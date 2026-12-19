@@ -32,7 +32,7 @@ pub(crate) fn server_with(
     let mut config =
         ServerConfig::with_single_cert(vec![der], PrivatePkcs8KeyDer::from(id.private).into())?;
     let transport = Arc::get_mut(&mut config.transport).unwrap();
-    if resume_enabled() {
+    if resume_enabled() || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
         transport
             .max_idle_timeout(Some(Duration::from_secs(4).try_into()?))
             .keep_alive_interval(Some(Duration::from_secs(1)));
@@ -417,7 +417,12 @@ pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
         .await?
         .context("host encerrado")?
         .await?;
-    let count = send(c, key, mode).await?;
+    let count = if std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
+        println!("connecting");
+        send_allowed(c, key, mode, crate::pair::Grants::View).await?
+    } else {
+        send(c, key, mode).await?
+    };
     println!("{count} blocos enviados");
     Ok(())
 }

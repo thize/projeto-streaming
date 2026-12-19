@@ -14,6 +14,16 @@ O produto conecta um computador que executa jogos ou aplicativos a um cliente de
 
 Esta pasta é o ponto de partida de um monorepo independente. O nome é provisório. A implementação começa do zero, sem dependências de caminho para Artemis, Apollo ou a PoC. Os marcos organizam a verificação de uma arquitetura completa. Não são etapas de migração dos forks antigos.
 
+## Conexão rápida pela interface
+
+1. Abra o launcher nas duas máquinas. No Windows use launcher.exe na pasta extraída. No Mac compile como descrito no [guia macOS](docs/24-macos.md) e abra target/release/launcher.
+2. No host confira o endereço em Este PC. Use Trocar rede para alternar entre endereços privados detectados, inclusive Tailscale quando disponível. 127.0.0.1 funciona apenas no próprio computador. Feche antes uma demonstração antiga na porta UDP 4343.
+3. Escolha Transmitir demo para vídeo e áudio sintéticos ou Compartilhar tela e confirme para transmitir a tela inteira em modo de visualização. Mantenha a janela do host aberta.
+4. Clique em Copiar convite e transfira o texto completo por um canal privado ao outro dispositivo. Quem tiver esse convite poderá assistir. A validade é de dois minutos e ele permite uma conexão. Copiar ID copia apenas o endereço.
+5. No cliente copie o convite recebido e clique em Colar e conectar. Pare na janela do host com Parar transmissão. Uma nova sessão rápida precisa de um novo convite.
+
+O convite reúne endereço e credencial e não é um PIN. O fluxo de pareamento permanente por agente continua disponível no [guia LAN](docs/21-lan.md).
+
 ## Executar o protótipo
 
 [Guia de execução](docs/13-execucao-v2.md) · [Validação até M5A e M7](docs/14-validacao-v2.md) · [Rune e GPUI](docs/12-rune.md)

@@ -1,9 +1,11 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use gpui::{
     App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::{net::SocketAddr, process::Command};
 mod access_panel;
 mod lobby_profiles;
+mod quick;
 mod session_state;
 use lobby_profiles::{Host, Library};
 fn playing(hosts: &[SocketAddr]) -> Vec<SocketAddr> {
@@ -21,9 +23,123 @@ struct Lobby {
     mic: bool,
     panel: Option<access_panel::Panel>,
     status: String,
+    routes: Vec<SocketAddr>,
+    route: usize,
+    confirm: bool,
+    sharing: Option<quick::Share>,
+    result: Option<std::sync::mpsc::Receiver<bool>>,
 }
 impl Lobby {
     fn act(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key != "screen" {
+            self.confirm = false;
+        }
+        let address = self.routes[self.route];
+        match key {
+            "network" if self.sharing.is_none() => {
+                self.route = (self.route + 1) % self.routes.len();
+                self.status = "Endereço alterado.".into();
+            }
+            "demo" | "screen" if self.sharing.is_none() => {
+                if key == "screen" && !self.confirm {
+                    self.confirm = true;
+                    self.status =
+                        "A tela inteira ficará visível. Clique novamente para confirmar.".into();
+                } else {
+                    self.confirm = false;
+                    match quick::Share::start(address, key == "screen") {
+                        Ok(share) => {
+                            self.sharing = Some(share);
+                            self.status = "Preparando transmissão…".into();
+                        }
+                        Err(_) => self.status = "Não foi possível iniciar o host.".into(),
+                    }
+                }
+            }
+            "stop" => {
+                self.sharing = None;
+                self.status = "Transmissão encerrada.".into();
+            }
+            "copy" | "address" => {
+                let item = if key == "address" {
+                    Some(address.to_string())
+                } else {
+                    self.sharing.as_ref().and_then(|s| s.link.clone())
+                };
+                if let Some(text) = item {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.status = if key == "address" {
+                        "ID copiado."
+                    } else {
+                        "Convite copiado. Envie em privado ao outro dispositivo."
+                    }
+                    .into();
+                } else {
+                    self.status = "Não há convite disponível.".into();
+                }
+            }
+            _ => {
+                self.normal(key, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if let Some(share) = &mut self.sharing {
+            let mut end = false;
+            loop {
+                match share.lines.try_recv() {
+                    Ok(line) if line == "idle" => {
+                        end = true;
+                        break;
+                    }
+                    Ok(line) if line == "connecting" => {
+                        share.link = None;
+                        self.status = "Cliente conectado ao host.".into();
+                        cx.notify();
+                    }
+                    Ok(line) => {
+                        let link = format!("stream://{}/{}", self.routes[self.route], line);
+                        if quick::split(&link).is_some() {
+                            share.link = Some(link);
+                            self.status =
+                                "Convite pronto por 2 minutos. Copie e envie em privado.".into();
+                            cx.notify();
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        end = true;
+                        break;
+                    }
+                }
+            }
+            if end {
+                self.status = if self.status.starts_with("Preparando") {
+                    "Host indisponível. Confira a rede e a porta 4343."
+                } else {
+                    "Sessão encerrada ou convite expirado."
+                }
+                .into();
+                self.sharing = None;
+                cx.notify();
+            }
+        }
+        if let Some(rx) = &self.result
+            && let Ok(ok) = rx.try_recv()
+        {
+            self.status = if ok {
+                "Reprodução encerrada."
+            } else {
+                "Falha na sessão. Verifique o convite, a rede e o player."
+            }
+            .into();
+            self.result = None;
+            cx.notify();
+        }
+    }
+    fn normal(&mut self, key: &str, cx: &mut Context<Self>) {
         if key == "p" || self.panel.is_some() {
             self.access_action(key, cx);
             return;
@@ -33,17 +149,37 @@ impl Lobby {
         match key {
             "up" => self.selected = (self.selected + count - 1) % count,
             "down" => self.selected = (self.selected + 1) % count,
-            "enter" => {
-                if session_state::active(host.address) {
-                    return;
+            "enter" | "paste" => {
+                let mut target = host.clone();
+                let mut token = None;
+                if key == "paste" || (host.paired.is_none() && std::env::args_os().len() == 1) {
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|i| i.text())
+                        .unwrap_or_default();
+                    if let Some((address, code)) = quick::split(&text) {
+                        target.address = address;
+                        target.paired = None;
+                        target.listen = true;
+                        token = Some(code.to_owned());
+                    } else {
+                        self.status =
+                            "Copie um convite do host e clique em Colar e conectar.".into();
+                        cx.notify();
+                        return;
+                    }
                 }
-                self.status = match launch(host, self.mic)
-                    .inspect_err(|error| eprintln!("Falha ao iniciar player: {error}"))
-                {
-                    Ok(()) if host.paired.is_some() => "Abrindo sessão pareada.".into(),
-                    Ok(()) => "Player iniciado. Cole o convite no terminal.".into(),
-                    Err(e) => e.to_string(),
-                };
+                if session_state::active(target.address) {
+                    self.status = "Sessão já aberta.".into();
+                } else {
+                    match launch(&target, self.mic, token) {
+                        Ok(result) => {
+                            self.result = Some(result);
+                            self.status = format!("Abrindo sessão em {}…", target.address);
+                        }
+                        Err(_) => self.status = "Não foi possível abrir o player.".into(),
+                    }
+                }
                 self.mic = false;
             }
             "m" => self.mic = !self.mic,
@@ -105,6 +241,66 @@ impl Render for Lobby {
                     .text_sm()
                     .text_color(rgb(0x65ddba))
                     .child("STREAM   /   REDE LOCAL"),
+            )
+            .child(div().text_2xl().child("Conexão rápida"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(format!("Este PC   {}", self.routes[self.route]))
+                    .children(
+                        [("network", "Trocar rede"), ("address", "Copiar ID")]
+                            .into_iter()
+                            .map(|(k, label)| {
+                                div()
+                                    .id(k)
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .p_2()
+                                    .bg(rgb(0x243341))
+                                    .text_sm()
+                                    .child(label)
+                                    .on_click(cx.listener(move |s, _, _, cx| s.act(k, cx)))
+                            }),
+                    ),
+            )
+            .child(
+                div().flex().gap_2().children(
+                    if self.sharing.is_some() {
+                        vec![("copy", "Copiar convite"), ("stop", "Parar transmissão")]
+                    } else {
+                        vec![
+                            ("paste", "Colar e conectar"),
+                            ("demo", "Transmitir demo"),
+                            (
+                                "screen",
+                                if self.confirm {
+                                    "Confirmar tela inteira"
+                                } else {
+                                    "Compartilhar tela"
+                                },
+                            ),
+                        ]
+                    }
+                    .into_iter()
+                    .map(|(k, label)| {
+                        div()
+                            .id(k)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .p_2()
+                            .text_sm()
+                            .bg(rgb(match k {
+                                "paste" | "copy" => 0x246858,
+                                "stop" => 0x873743,
+                                _ => 0x243341,
+                            }))
+                            .hover(|s| s.bg(rgb(0x326275)))
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, _, cx| s.act(k, cx)))
+                    }),
+                ),
             )
             .child(div().text_2xl().child("Computadores"))
             .children(self.library.hosts.iter().enumerate().map(|(i, host)| {
@@ -186,7 +382,11 @@ impl Render for Lobby {
             .into_any_element()
     }
 }
-fn launch(host: &Host, mic: bool) -> std::io::Result<()> {
+fn launch(
+    host: &Host,
+    mic: bool,
+    token: Option<String>,
+) -> std::io::Result<std::sync::mpsc::Receiver<bool>> {
     let exe =
         std::env::current_exe()?.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Command::new(&exe);
@@ -221,13 +421,22 @@ fn launch(host: &Host, mic: bool) -> std::io::Result<()> {
         cmd.env("STREAM_LISTEN", "1");
     }
     cmd.env("STREAM_MIC", if mic { "1" } else { "0" });
+    quick::quiet(&mut cmd);
+    if token.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    }
     let mut child = cmd.spawn()?;
-    std::thread::spawn(move || match child.wait() {
-        Ok(status) if !status.success() => eprintln!("player encerrou com {status}"),
-        Err(e) => eprintln!("falha ao aguardar player: {e}"),
-        _ => {}
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        if let Some(mut pipe) = child.stdin.take()
+            && let Some(code) = token
+        {
+            let _ = writeln!(pipe, "{code}");
+        }
+        let _ = tx.send(child.wait().is_ok_and(|v| v.success()));
     });
-    Ok(())
+    Ok(rx)
 }
 fn main() -> anyhow::Result<()> {
     let library = Library::load(&std::env::args().skip(1).collect::<Vec<_>>())?;
@@ -241,7 +450,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
         let bounds = Bounds::centered(
             None,
-            size(px(680.), px(300. + hosts.len() as f32 * 78.)),
+            size(px(680.), px(458. + hosts.len() as f32 * 78.)),
             cx,
         );
         cx.open_window(
@@ -255,6 +464,24 @@ fn main() -> anyhow::Result<()> {
                 cx.new(|cx: &mut Context<Lobby>| {
                     let active = playing(&hosts);
                     eprintln!("active_sessions={}", active.len());
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(400))
+                                .await;
+                            if this
+                                .update(cx, |s, cx| {
+                                    if s.sharing.is_some() || s.result.is_some() {
+                                        s.poll(cx)
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
                     let poll = hosts.clone();
                     cx.spawn(async move |this, cx| {
                         loop {
@@ -315,7 +542,12 @@ fn main() -> anyhow::Result<()> {
                         selected: 0,
                         mic: false,
                         panel: None,
-                        status: "Selecione um host e mantenha o terminal aberto.".into(),
+                        routes: quick::routes(),
+                        route: 0,
+                        sharing: None,
+                        confirm: false,
+                        result: None,
+                        status: "Recebeu um convite? Copie e use Colar e conectar.".into(),
                     }
                 })
             },
