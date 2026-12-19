@@ -1,0 +1,67 @@
+diff --git a/crates/rune-media-surface/src/native_surface/importer_tests.rs b/crates/rune-media-surface/src/native_surface/importer_tests.rs
+index 1c6cd84e..d3d0c229 100644
+--- a/crates/rune-media-surface/src/native_surface/importer_tests.rs
++++ b/crates/rune-media-surface/src/native_surface/importer_tests.rs
+@@ -637,12 +637,7 @@ pub(super) fn headless_wgpu_with_16bit_norm() -> Option<(rune_gpu::Device, rune_
+     desc.flags &= !rune_gpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+     let instance = rune_gpu::Instance::new(desc);
+     let pick = rune_gpu::pick::pick(&instance, None, false).ok()?;
+-    if !pick.adapter.features().contains(rune_gpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+-        return None;
+-    }
+-    let required_features = rune_gpu::Features::TEXTURE_FORMAT_16BIT_NORM
+-        | (pick.adapter.features() & rune_gpu::backend::free_features(&pick.adapter));
+-    let adapter_limits = pick.adapter.limits();
++    eprintln!("NORM16={}",pick.adapter.features().contains(rune_gpu::Features::TEXTURE_FORMAT_16BIT_NORM)); let required_features=pick.adapter.features() & rune_gpu::backend::free_features(&pick.adapter); let adapter_limits = pick.adapter.limits();
+     let required_limits = if adapter_limits.max_inter_stage_shader_variables
+         < rune_gpu::Limits::default().max_inter_stage_shader_variables
+         || adapter_limits.max_color_attachments < rune_gpu::Limits::default().max_color_attachments
+diff --git a/crates/rune-media-surface/src/native_surface/windows_tests.rs b/crates/rune-media-surface/src/native_surface/windows_tests.rs
+index 39455224..3e5dbfa5 100644
+--- a/crates/rune-media-surface/src/native_surface/windows_tests.rs
++++ b/crates/rune-media-surface/src/native_surface/windows_tests.rs
+@@ -589,13 +589,13 @@ fn d3d11_shared_texture_and_frame_bridge_nv12_p010_slices() {
+ 
+     let Some((device, queue)) = super::super::importer_tests::headless_wgpu_with_16bit_norm()
+     else {
+-        return;
++        panic!("unexpected skip");
+     };
+     let Some((_, luid)) = rune_gpu::d3d11_interop::d3d12_device_luid(&device) else {
+-        return;
++        panic!("unexpected skip");
+     };
+-    let Ok(d3d11) = rune_gpu::d3d11_interop::create_d3d11_device_for_luid(luid, false, true) else {
+-        return;
++    let Ok(d3d11) = rune_gpu::d3d11_interop::create_d3d11_device_for_luid(luid, true, true) else {
++        panic!("unexpected skip");
+     };
+ 
+     // 1. Non-shared D3D11 NV12 4-slice array is rejected by from_d3d11_texture and imported via
+@@ -611,7 +611,7 @@ fn d3d11_shared_texture_and_frame_bridge_nv12_p010_slices() {
+             Quality: 0,
+         },
+         Usage: D3D11_USAGE_DEFAULT,
+-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
++        BindFlags: 520,
+         CPUAccessFlags: 0,
+         MiscFlags: 0,
+     };
+@@ -679,7 +679,7 @@ fn d3d11_shared_texture_and_frame_bridge_nv12_p010_slices() {
+     );
+     assert!(renderer.windows_importer().unwrap().cached_texture_count() <= 2);
+ 
+-    // 2. Shared D3D11 P010 texture (D3D11_RESOURCE_MISC_SHARED_NTHANDLE) imports directly via
++    eprintln!("RUNE_NV12_BRIDGE_OK"); if !device.features().contains(rune_gpu::Features::TEXTURE_FORMAT_16BIT_NORM) { return; } // 2. Shared D3D11 P010 texture (D3D11_RESOURCE_MISC_SHARED_NTHANDLE) imports directly via
+     //    SharedTexture::from_d3d11_texture without a D3D11 copy.
+     let shared_p010_desc = D3D11_TEXTURE2D_DESC {
+         Width: 16,
+@@ -713,7 +713,7 @@ fn d3d11_shared_texture_and_frame_bridge_nv12_p010_slices() {
+             .unwrap()
+             .with_color(hdr)
+             .with_hdr_peak_nits(1000.0);
+-        assert_eq!(frame.format(), Format::P010Video);
++        assert_eq!(frame.format(), Format::P010Video); eprintln!("RUNE_P010_DIRECT");
+         surface.push_shared(frame, 10).unwrap();
+         renderer.prepare(
+             &device,

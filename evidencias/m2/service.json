@@ -1,0 +1,13 @@
+{
+  "restart": true,
+  "revoked": true,
+  "stale_refused": true,
+  "stats": {
+    "delivered": 2513,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 2833724,
+    "nacks": 0
+  }
+}

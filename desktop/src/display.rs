@@ -1,0 +1,390 @@
+//! Opt-in mode leases on already attached Windows displays. Never installs an IDD.
+use anyhow::{Context, Result, ensure};
+use engine::journal::{Devices, Journal, Resource};
+use sha2::{Digest, Sha256};
+use std::{fs::File, path::PathBuf, ptr::null};
+use windows_sys::Win32::Graphics::Gdi::*;
+fn text(s: &[u16]) -> String {
+    String::from_utf16_lossy(&s[..s.iter().position(|v| *v == 0).unwrap_or(s.len())])
+}
+fn mode(w: u32, h: u32, hz: u32) -> u64 {
+    u64::from(w) << 32 | u64::from(h) << 16 | u64::from(hz)
+}
+fn unpack(n: u64) -> (u32, u32, u32) {
+    ((n >> 32) as u32, (n >> 16) as u16 as u32, n as u16 as u32)
+}
+fn parse(s: &str) -> Result<u64> {
+    let (size, hz) = s.split_once('@').context("largura x altura @ Hz")?;
+    let (w, h) = size.split_once('x').context("dimensões")?;
+    let (w, h, hz) = (w.parse()?, h.parse()?, hz.parse()?);
+    ensure!((640..=16384).contains(&w) && (480..=8640).contains(&h) && (24..=500).contains(&hz));
+    Ok(mode(w, h, hz))
+}
+struct Screen {
+    device: DISPLAY_DEVICEW,
+    key: String,
+    monitor: String,
+}
+impl Screen {
+    fn all() -> Vec<Self> {
+        let mut outputs = Vec::new();
+        for i in 0..64 {
+            let mut d = DISPLAY_DEVICEW {
+                cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: structures are initialized with the ABI size, strings come from Win32.
+            if unsafe { EnumDisplayDevicesW(null(), i, &mut d, 0) } == 0 {
+                break;
+            }
+            if d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+                continue;
+            }
+            let mut monitor = DISPLAY_DEVICEW {
+                cb: d.cb,
+                ..Default::default()
+            };
+            if unsafe { EnumDisplayDevicesW(d.DeviceName.as_ptr(), 0, &mut monitor, 1) } == 0 {
+                continue;
+            }
+            let identity = [
+                text(&d.DeviceName),
+                text(&d.DeviceID),
+                text(&monitor.DeviceID),
+            ]
+            .join("|");
+            let key = format!("{:x}", Sha256::digest(identity));
+            outputs.push(Self {
+                device: d,
+                key,
+                monitor: text(&monitor.DeviceID),
+            });
+        }
+        outputs
+    }
+    fn read(&self) -> Result<DEVMODEW> {
+        let mut result = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: no private driver buffer requested.
+        ensure!(
+            unsafe {
+                EnumDisplaySettingsExW(
+                    self.device.DeviceName.as_ptr(),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut result,
+                    0,
+                )
+            } != 0
+        );
+        Ok(result)
+    }
+}
+impl Devices for Screen {
+    fn current(&self, r: Resource) -> Result<u64> {
+        ensure!(r == Resource::Display);
+        let d = self.read()?;
+        Ok(mode(d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency))
+    }
+    fn assign(&mut self, r: Resource, n: u64) -> Result<()> {
+        ensure!(
+            r == Resource::Display && Self::all().iter().any(|s| s.key == self.key),
+            "saída removida"
+        );
+        let mut d = self.read()?;
+        (d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency) = unpack(n);
+        d.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+        for flags in [CDS_TEST, CDS_FULLSCREEN] {
+            // SAFETY: test the exact mode first, never persist it to the registry.
+            let status = unsafe {
+                ChangeDisplaySettingsExW(
+                    self.device.DeviceName.as_ptr(),
+                    &d,
+                    std::ptr::null_mut(),
+                    flags,
+                    null(),
+                )
+            };
+            ensure!(status == DISP_CHANGE_SUCCESSFUL, "modo recusado {status}");
+        }
+        Ok(())
+    }
+}
+fn outputs() -> Result<Vec<(u32, String)>> {
+    let exe = std::env::current_exe()?
+        .with_file_name("native")
+        .join("capture.exe");
+    let response = std::process::Command::new(exe).arg("--outputs").output()?;
+    ensure!(response.status.success(), "consulta de saídas DXGI falhou");
+    let list = String::from_utf8(response.stdout)?;
+    list.lines()
+        .map(|line| {
+            let (index, name) = line.split_once(' ').context("saída DXGI inválida")?;
+            Ok((index.parse()?, name.into()))
+        })
+        .collect()
+}
+fn match_output(routes: &[(u32, String)], name: &str, hint: Option<u32>) -> Result<u32> {
+    let mut matching = routes.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name));
+    let (index, _) = matching
+        .next()
+        .context("tela fora do adaptador DXGI da captura")?;
+    ensure!(
+        matching.next().is_none() && *index < 32,
+        "saída DXGI ambígua"
+    );
+    ensure!(
+        hint.is_none_or(|v| v == *index),
+        "STREAM_MONITOR e STREAM_DISPLAY_KEY indicam telas diferentes"
+    );
+    Ok(*index)
+}
+pub fn capture_target() -> Result<(u32, String, String)> {
+    let routes = outputs()?;
+    let hint = std::env::var("STREAM_MONITOR")
+        .ok()
+        .map(|v| v.parse::<u32>())
+        .transpose()?;
+    let key = std::env::var("STREAM_DISPLAY_KEY").ok();
+    let screen = Screen::all()
+        .into_iter()
+        .find(|s| {
+            if let Some(k) = key.as_ref() {
+                return &s.key == k;
+            }
+            let name = text(&s.device.DeviceName);
+            routes
+                .iter()
+                .any(|(id, n)| *id == hint.unwrap_or(0) && name.eq_ignore_ascii_case(n))
+        })
+        .context("tela solicitada indisponível")?;
+    let name = text(&screen.device.DeviceName);
+    let index = match_output(&routes, &name, hint)?;
+    ensure!(!screen.monitor.is_empty(), "identidade de tela ausente");
+    Ok((index, name, screen.monitor))
+}
+pub fn list() -> Result<()> {
+    let routes = outputs().unwrap_or_default();
+    for d in Screen::all() {
+        let (w, h, hz) = unpack(d.current(Resource::Display)?);
+        println!(
+            "{} {} {}x{}@{} {} dxgi={}",
+            d.key,
+            text(&d.device.DeviceName),
+            w,
+            h,
+            hz,
+            text(&d.device.DeviceString),
+            match_output(&routes, &text(&d.device.DeviceName), None)
+                .map_or_else(|_| "indisponível".to_owned(), |id| id.to_string())
+        );
+    }
+    Ok(())
+}
+pub struct Lease {
+    screen: Screen,
+    journal: Journal,
+    _lock: File,
+}
+impl Lease {
+    fn acquire(key: &str) -> Result<Self> {
+        let screen = Screen::all()
+            .into_iter()
+            .find(|s| s.key == key)
+            .context("saída não encontrada")?;
+        let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("perfil local")?)
+            .join("stream/modes");
+        std::fs::create_dir_all(&root)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(format!("{key}.lock")))?;
+        lock.try_lock()?;
+        let journal = Journal::load(&root.join(format!("{key}.jsonl")))?;
+        Ok(Self {
+            screen,
+            journal,
+            _lock: lock,
+        })
+    }
+    pub fn restore(key: &str) -> Result<()> {
+        let mut lease = Self::acquire(key)?;
+        lease.journal.restore(&mut lease.screen)
+    }
+    fn begin(source: &str) -> Result<Option<Self>> {
+        if std::env::var("STREAM_PRIVATE_WINDOW").as_deref() == Ok("1") {
+            ensure!(
+                source == "window" && std::env::var_os("STREAM_HWND").is_some(),
+                "privacidade exige janela explícita"
+            );
+        }
+        let Ok(requested) = std::env::var("STREAM_DISPLAY_MODE") else {
+            return Ok(None);
+        };
+        ensure!(source != "demo", "demo não altera telas");
+        let desired = parse(&requested)?;
+        let mut lease = Self::acquire(&std::env::var("STREAM_DISPLAY_KEY")?)?;
+        lease.journal.restore(&mut lease.screen)?;
+        if lease.screen.current(Resource::Display)? != desired {
+            lease
+                .journal
+                .reserve(&mut lease.screen, &[(Resource::Display, desired)])?;
+            ensure!(
+                lease.screen.current(Resource::Display)? == desired,
+                "modo solicitado não foi aplicado"
+            );
+        }
+        Ok(Some(lease))
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Err(e) = self.journal.restore(&mut self.screen) {
+            eprintln!("restauração pendente — {e}")
+        }
+    }
+}
+#[test]
+fn display_identity_beats_enumeration_order() {
+    let routes = vec![(0, "DISPLAY5".to_string()), (1, "DISPLAY2".to_string())];
+    assert_eq!(match_output(&routes, "display2", None).unwrap(), 1);
+    assert!(match_output(&routes, "DISPLAY5", Some(1)).is_err());
+    assert!(match_output(&routes, "DISPLAY1", None).is_err());
+    assert!(match_output(&[routes[0].clone(), routes[0].clone()], "DISPLAY5", None).is_err());
+}
+#[test]
+fn validates_modes() {
+    assert_eq!(unpack(parse("3440x1440@144").unwrap()), (3440, 1440, 144));
+    for invalid in ["0x0@0", "3840x2160@99999", "1080p"] {
+        assert!(parse(invalid).is_err())
+    }
+}
+
+// One worker owns the journal and lives until EOF on an anonymous pipe. It also
+// restores after an abrupt host exit, without depending on Rust unwinding there.
+pub fn worker(source: &str) -> Result<()> {
+    use std::io::{Read, Write};
+    ensure!(matches!(source, "window" | "desktop"));
+    let lease = Lease::begin(source)?.context("modo ausente")?;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"READY\n")?;
+    stdout.flush()?;
+    let _ = std::io::stdin().read(&mut [0u8; 1]);
+    drop(lease);
+    Ok(())
+}
+struct Worker(std::process::Child);
+impl Worker {
+    fn launch(exe: PathBuf, args: &[&str]) -> Result<Self> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let mut worker = Self(
+            Command::new(exe)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let mut signal = [0; 6];
+        worker
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_exact(&mut signal)
+            .context("proteção da tela indisponível")?;
+        ensure!(
+            &signal == b"READY\n" || &signal == b"READY\r",
+            "resposta da proteção de tela inválida"
+        );
+        Ok(worker)
+    }
+    fn check(&mut self) -> Result<()> {
+        ensure!(
+            self.0.try_wait()?.is_none(),
+            "proteção de tela encerrada localmente"
+        );
+        Ok(())
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+#[derive(Default)]
+pub struct Session {
+    // Field order ensures the cover exits before the mode is restored.
+    cover: Option<Worker>,
+    mode: Option<Worker>,
+}
+impl Session {
+    pub fn begin(source: &str) -> Result<Self> {
+        let mut session = Self::default();
+        let key = std::env::var("STREAM_COVER_KEY").ok();
+        let mode = std::env::var_os("STREAM_DISPLAY_MODE").is_some();
+        if std::env::var("STREAM_PRIVATE_WINDOW").as_deref() == Ok("1") {
+            ensure!(
+                source == "window"
+                    && std::env::var("STREAM_HWND")
+                        .ok()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .is_some_and(|v| v != 0),
+                "privacidade exige janela explícita"
+            );
+        }
+        if !mode && key.is_none() {
+            return Ok(session);
+        }
+        ensure!(
+            matches!(source, "window" | "desktop"),
+            "demo não altera telas"
+        );
+        if source == "desktop" {
+            capture_target()?;
+        }
+        if mode {
+            session.mode = Some(Worker::launch(
+                std::env::current_exe()?,
+                &["display-worker", source],
+            )?);
+        }
+        if let Some(key) = key {
+            let screen = Screen::all()
+                .into_iter()
+                .find(|s| s.key == key)
+                .context("tela a cobrir ausente")?;
+            let name = text(&screen.device.DeviceName);
+            if source == "desktop" {
+                let (_, captured, _) = capture_target()?;
+                ensure!(
+                    !captured.eq_ignore_ascii_case(&name),
+                    "a tela capturada não pode ser coberta"
+                );
+            } else {
+                ensure!(
+                    std::env::var("STREAM_PRIVATE_WINDOW").as_deref() == Ok("1"),
+                    "ative a janela privada antes da cobertura"
+                );
+            }
+            let exe = std::env::current_exe()?
+                .with_file_name("native")
+                .join("capture.exe");
+            session.cover = Some(Worker::launch(exe, &["--cover", &name])?);
+        }
+        Ok(session)
+    }
+    pub fn check(&mut self) -> Result<()> {
+        if let Some(worker) = &mut self.mode {
+            worker.check()?
+        }
+        if let Some(worker) = &mut self.cover {
+            worker.check()?
+        }
+        Ok(())
+    }
+}

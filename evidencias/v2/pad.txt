@@ -1,0 +1,5 @@
+pad=0 xinput=0 feedback=true
+pad=1 xinput=1 feedback=true
+pad=2 xinput=2 feedback=true
+pad=3 xinput=3 feedback=true
+released=4

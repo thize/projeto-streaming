@@ -1,0 +1,2 @@
+startup_drops=4 steady_drops=0
+decoded=297 presented=293 superseded=4 ready_to_present_ms p50=0.082 p95=0.112 p99=6.810

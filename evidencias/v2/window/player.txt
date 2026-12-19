@@ -1,0 +1,10 @@
+Cole o convite privado:
+display=2880x1800 refresh_hz=60
+surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1
+1002 ms RTT 2.089303ms Stats { delivered: 428, recovered: 0, lost: 0, late: 0, bytes: 482784, nacks: 0 }
+2002 ms RTT 1.260527ms Stats { delivered: 1110, recovered: 0, lost: 0, late: 0, bytes: 1252080, nacks: 0 }
+3002 ms RTT 684.916µs Stats { delivered: 1781, recovered: 0, lost: 0, late: 0, bytes: 2008968, nacks: 0 }
+4006 ms RTT 382.427µs Stats { delivered: 2486, recovered: 0, lost: 0, late: 0, bytes: 2804208, nacks: 0 }
+5013 ms RTT 225.984µs Stats { delivered: 3157, recovered: 0, lost: 0, late: 0, bytes: 3561096, nacks: 0 }
+startup_drops=21 steady_drops=0
+decoded=292 presented=271 superseded=21 ready_to_present_ms p50=0.114 p95=0.147 p99=0.731

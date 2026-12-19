@@ -1,0 +1,1824 @@
+[
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8085,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9118940,
+      "nacks": 0
+    },
+    "shown": 681,
+    "startup": 18,
+    "steady": 0,
+    "fps": 58.23,
+    "gap99": 33.036,
+    "ready_ms": [
+      0.0926,
+      0.1244,
+      0.1392
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "base",
+    "resources": [
+      [
+        9.2,
+        422.289
+      ],
+      [
+        1.5,
+        422.547
+      ],
+      [
+        6.1,
+        419.809
+      ],
+      [
+        4.6,
+        419.879
+      ],
+      [
+        6.1,
+        419.922
+      ],
+      [
+        9.2,
+        383.988
+      ],
+      [
+        7.7,
+        384.059
+      ],
+      [
+        3.1,
+        384.258
+      ],
+      [
+        4.6,
+        384.301
+      ],
+      [
+        12.5,
+        384.371
+      ]
+    ],
+    "trial": 0
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8073,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9106344,
+      "nacks": 0
+    },
+    "shown": 681,
+    "startup": 17,
+    "steady": 0,
+    "fps": 58.24,
+    "gap99": 33.217,
+    "ready_ms": [
+      0.0803,
+      0.1109,
+      0.122
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "fast",
+    "resources": [
+      [
+        1.5,
+        417.902
+      ],
+      [
+        3.0,
+        418.105
+      ],
+      [
+        3.1,
+        415.293
+      ],
+      [
+        0.0,
+        415.383
+      ],
+      [
+        9.3,
+        415.453
+      ],
+      [
+        7.7,
+        382.316
+      ],
+      [
+        6.1,
+        382.555
+      ],
+      [
+        4.7,
+        382.625
+      ],
+      [
+        4.6,
+        382.695
+      ],
+      [
+        4.6,
+        382.742
+      ]
+    ],
+    "trial": 0
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8016,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9041484,
+      "nacks": 0
+    },
+    "shown": 680,
+    "startup": 13,
+    "steady": 0,
+    "fps": 57.82,
+    "gap99": 49.427,
+    "ready_ms": [
+      0.093,
+      0.1248,
+      0.1354
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 1.27,
+    "private": 193.32,
+    "variant": "base",
+    "resources": [
+      [
+        21.9,
+        595.133
+      ],
+      [
+        4.7,
+        595.648
+      ],
+      [
+        4.7,
+        594.125
+      ],
+      [
+        1.6,
+        594.191
+      ],
+      [
+        12.5,
+        594.262
+      ],
+      [
+        7.8,
+        567.168
+      ],
+      [
+        12.5,
+        567.371
+      ],
+      [
+        6.3,
+        567.441
+      ],
+      [
+        9.4,
+        567.512
+      ],
+      [
+        4.7,
+        567.547
+      ]
+    ],
+    "trial": 1
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8016,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9041484,
+      "nacks": 0
+    },
+    "shown": 683,
+    "startup": 10,
+    "steady": 0,
+    "fps": 58.16,
+    "gap99": 32.969,
+    "ready_ms": [
+      0.0851,
+      0.1248,
+      0.1409
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.56,
+    "private": 191.94,
+    "variant": "fast",
+    "resources": [
+      [
+        1.6,
+        586.832
+      ],
+      [
+        9.4,
+        588.293
+      ],
+      [
+        0.0,
+        585.77
+      ],
+      [
+        12.5,
+        585.836
+      ],
+      [
+        4.7,
+        585.973
+      ],
+      [
+        6.2,
+        564.852
+      ],
+      [
+        4.7,
+        565.09
+      ],
+      [
+        6.1,
+        565.16
+      ],
+      [
+        3.1,
+        565.23
+      ],
+      [
+        10.7,
+        565.641
+      ]
+    ],
+    "trial": 1
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7832,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8833556,
+      "nacks": 0
+    },
+    "shown": 660,
+    "startup": 17,
+    "steady": 0,
+    "fps": 55.85,
+    "gap99": 33.931,
+    "ready_ms": [
+      0.112,
+      0.1404,
+      0.163
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.28,
+    "private": 75.42,
+    "variant": "base",
+    "resources": [
+      [
+        6.3,
+        501.391
+      ],
+      [
+        14.1,
+        501.664
+      ],
+      [
+        7.7,
+        499.105
+      ],
+      [
+        14.0,
+        489.285
+      ],
+      [
+        30.6,
+        489.355
+      ],
+      [
+        25.2,
+        456.453
+      ],
+      [
+        9.2,
+        456.324
+      ],
+      [
+        21.8,
+        456.309
+      ],
+      [
+        15.6,
+        456.379
+      ],
+      [
+        18.7,
+        456.449
+      ]
+    ],
+    "trial": 2
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7970,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8989596,
+      "nacks": 0
+    },
+    "shown": 674,
+    "startup": 15,
+    "steady": 0,
+    "fps": 57.4,
+    "gap99": 33.634,
+    "ready_ms": [
+      0.1062,
+      0.1386,
+      0.1478
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 1.7,
+    "private": 74.26,
+    "variant": "fast",
+    "resources": [
+      [
+        14.2,
+        495.641
+      ],
+      [
+        11.1,
+        495.938
+      ],
+      [
+        15.7,
+        493.074
+      ],
+      [
+        15.6,
+        483.324
+      ],
+      [
+        9.5,
+        483.387
+      ],
+      [
+        10.9,
+        453.297
+      ],
+      [
+        15.6,
+        453.312
+      ],
+      [
+        12.4,
+        453.383
+      ],
+      [
+        7.8,
+        453.41
+      ],
+      [
+        13.9,
+        453.457
+      ]
+    ],
+    "trial": 2
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7820,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8820208,
+      "nacks": 0
+    },
+    "shown": 656,
+    "startup": 20,
+    "steady": 0,
+    "fps": 56.22,
+    "gap99": 33.686,
+    "ready_ms": [
+      0.1095,
+      0.136,
+      0.1547
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.71,
+    "private": 74.23,
+    "variant": "base",
+    "resources": [
+      [
+        15.6,
+        486.562
+      ],
+      [
+        20.3,
+        486.848
+      ],
+      [
+        10.9,
+        474.426
+      ],
+      [
+        16.9,
+        474.48
+      ],
+      [
+        13.8,
+        474.586
+      ],
+      [
+        9.3,
+        474.664
+      ],
+      [
+        7.7,
+        447.504
+      ],
+      [
+        26.5,
+        447.547
+      ],
+      [
+        15.5,
+        447.605
+      ],
+      [
+        17.1,
+        447.68
+      ]
+    ],
+    "trial": 3
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8028,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9054832,
+      "nacks": 0
+    },
+    "shown": 680,
+    "startup": 14,
+    "steady": 0,
+    "fps": 57.83,
+    "gap99": 33.54,
+    "ready_ms": [
+      0.1056,
+      0.1394,
+      0.1594
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.57,
+    "private": 74.38,
+    "variant": "fast",
+    "resources": [
+      [
+        12.5,
+        495.469
+      ],
+      [
+        6.3,
+        495.754
+      ],
+      [
+        12.3,
+        483.309
+      ],
+      [
+        9.3,
+        483.418
+      ],
+      [
+        23.4,
+        483.527
+      ],
+      [
+        9.3,
+        456.438
+      ],
+      [
+        17.1,
+        456.438
+      ],
+      [
+        10.7,
+        456.516
+      ],
+      [
+        10.9,
+        456.559
+      ],
+      [
+        3.1,
+        456.594
+      ]
+    ],
+    "trial": 3
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7993,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9015540,
+      "nacks": 0
+    },
+    "shown": 672,
+    "startup": 19,
+    "steady": 0,
+    "fps": 57.2,
+    "gap99": 33.463,
+    "ready_ms": [
+      0.1104,
+      0.1375,
+      0.1485
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "base",
+    "resources": [
+      [
+        23.4,
+        420.695
+      ],
+      [
+        18.7,
+        420.934
+      ],
+      [
+        20.4,
+        418.02
+      ],
+      [
+        7.7,
+        418.133
+      ],
+      [
+        13.8,
+        418.168
+      ],
+      [
+        14.1,
+        394.051
+      ],
+      [
+        7.7,
+        382.414
+      ],
+      [
+        12.3,
+        382.484
+      ],
+      [
+        15.7,
+        382.555
+      ],
+      [
+        6.4,
+        382.594
+      ]
+    ],
+    "trial": 4
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7924,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8938084,
+      "nacks": 0
+    },
+    "shown": 669,
+    "startup": 16,
+    "steady": 0,
+    "fps": 57.83,
+    "gap99": 33.286,
+    "ready_ms": [
+      0.1057,
+      0.1367,
+      0.1504
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "fast",
+    "resources": [
+      [
+        9.2,
+        412.73
+      ],
+      [
+        9.4,
+        412.969
+      ],
+      [
+        10.8,
+        410.156
+      ],
+      [
+        10.8,
+        410.309
+      ],
+      [
+        12.3,
+        410.344
+      ],
+      [
+        7.7,
+        383.254
+      ],
+      [
+        9.2,
+        383.492
+      ],
+      [
+        13.8,
+        383.562
+      ],
+      [
+        9.3,
+        383.598
+      ],
+      [
+        7.8,
+        383.668
+      ]
+    ],
+    "trial": 4
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7981,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9002192,
+      "nacks": 0
+    },
+    "shown": 674,
+    "startup": 16,
+    "steady": 0,
+    "fps": 57.28,
+    "gap99": 33.544,
+    "ready_ms": [
+      0.1092,
+      0.134,
+      0.1543
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.56,
+    "private": 181.04,
+    "variant": "base",
+    "resources": [
+      [
+        7.9,
+        587.293
+      ],
+      [
+        11.0,
+        587.535
+      ],
+      [
+        18.5,
+        585.215
+      ],
+      [
+        21.7,
+        585.281
+      ],
+      [
+        15.6,
+        585.395
+      ],
+      [
+        15.6,
+        555.289
+      ],
+      [
+        7.8,
+        555.5
+      ],
+      [
+        13.9,
+        555.617
+      ],
+      [
+        21.6,
+        555.688
+      ],
+      [
+        12.3,
+        555.723
+      ]
+    ],
+    "trial": 5
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8050,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9080400,
+      "nacks": 0
+    },
+    "shown": 684,
+    "startup": 12,
+    "steady": 0,
+    "fps": 58.4,
+    "gap99": 32.589,
+    "ready_ms": [
+      0.1054,
+      0.1554,
+      0.2725
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.84,
+    "private": 193.86,
+    "variant": "fast",
+    "resources": [
+      [
+        12.4,
+        592.918
+      ],
+      [
+        12.5,
+        593.371
+      ],
+      [
+        7.7,
+        591.434
+      ],
+      [
+        9.3,
+        591.52
+      ],
+      [
+        10.9,
+        591.59
+      ],
+      [
+        12.6,
+        570.5
+      ],
+      [
+        9.2,
+        567.828
+      ],
+      [
+        3.2,
+        567.898
+      ],
+      [
+        12.4,
+        567.969
+      ],
+      [
+        4.6,
+        568.004
+      ]
+    ],
+    "trial": 5
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8005,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9028888,
+      "nacks": 0
+    },
+    "shown": 680,
+    "startup": 12,
+    "steady": 0,
+    "fps": 58.21,
+    "gap99": 33.399,
+    "ready_ms": [
+      0.1081,
+      0.1357,
+      0.1566
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.86,
+    "private": 190.45,
+    "variant": "base",
+    "resources": [
+      [
+        17.1,
+        587.418
+      ],
+      [
+        9.3,
+        588.906
+      ],
+      [
+        17.2,
+        585.953
+      ],
+      [
+        6.3,
+        586.039
+      ],
+      [
+        15.6,
+        586.242
+      ],
+      [
+        7.8,
+        568.293
+      ],
+      [
+        7.8,
+        565.449
+      ],
+      [
+        7.8,
+        565.52
+      ],
+      [
+        9.3,
+        565.625
+      ],
+      [
+        6.3,
+        565.66
+      ]
+    ],
+    "trial": 6
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8108,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9144884,
+      "nacks": 0
+    },
+    "shown": 686,
+    "startup": 15,
+    "steady": 0,
+    "fps": 58.78,
+    "gap99": 33.032,
+    "ready_ms": [
+      0.1045,
+      0.1378,
+      0.1464
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.28,
+    "private": 179.14,
+    "variant": "fast",
+    "resources": [
+      [
+        9.4,
+        609.383
+      ],
+      [
+        11.0,
+        609.742
+      ],
+      [
+        14.0,
+        606.492
+      ],
+      [
+        7.9,
+        597.156
+      ],
+      [
+        14.1,
+        597.227
+      ],
+      [
+        7.8,
+        561.121
+      ],
+      [
+        7.8,
+        561.359
+      ],
+      [
+        10.9,
+        561.402
+      ],
+      [
+        12.3,
+        561.473
+      ],
+      [
+        9.2,
+        561.543
+      ]
+    ],
+    "trial": 6
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7878,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8885444,
+      "nacks": 0
+    },
+    "shown": 666,
+    "startup": 15,
+    "steady": 0,
+    "fps": 56.59,
+    "gap99": 33.915,
+    "ready_ms": [
+      0.1111,
+      0.1381,
+      0.1583
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.97,
+    "private": 74.4,
+    "variant": "base",
+    "resources": [
+      [
+        17.1,
+        496.777
+      ],
+      [
+        17.2,
+        496.805
+      ],
+      [
+        18.6,
+        494.234
+      ],
+      [
+        7.8,
+        484.402
+      ],
+      [
+        13.9,
+        484.465
+      ],
+      [
+        6.2,
+        457.57
+      ],
+      [
+        6.2,
+        457.531
+      ],
+      [
+        26.0,
+        457.461
+      ],
+      [
+        9.4,
+        457.5
+      ],
+      [
+        23.1,
+        457.566
+      ]
+    ],
+    "trial": 7
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7751,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8742376,
+      "nacks": 0
+    },
+    "shown": 654,
+    "startup": 16,
+    "steady": 0,
+    "fps": 55.55,
+    "gap99": 36.72,
+    "ready_ms": [
+      0.1056,
+      0.143,
+      0.2619
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.7,
+    "private": 75.12,
+    "variant": "fast",
+    "resources": [
+      [
+        7.8,
+        498.25
+      ],
+      [
+        12.4,
+        498.551
+      ],
+      [
+        9.2,
+        495.867
+      ],
+      [
+        7.8,
+        486.094
+      ],
+      [
+        4.6,
+        486.102
+      ],
+      [
+        8.0,
+        456.031
+      ],
+      [
+        9.2,
+        456.238
+      ],
+      [
+        7.7,
+        456.195
+      ],
+      [
+        6.3,
+        456.254
+      ],
+      [
+        6.2,
+        456.301
+      ]
+    ],
+    "trial": 7
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7612,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8585960,
+      "nacks": 0
+    },
+    "shown": 640,
+    "startup": 18,
+    "steady": 0,
+    "fps": 54.31,
+    "gap99": 33.705,
+    "ready_ms": [
+      0.111,
+      0.1379,
+      0.1601
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "base",
+    "resources": [
+      [
+        14.0,
+        419.723
+      ],
+      [
+        9.3,
+        420.043
+      ],
+      [
+        12.5,
+        417.109
+      ],
+      [
+        15.5,
+        417.145
+      ],
+      [
+        7.9,
+        417.215
+      ],
+      [
+        12.5,
+        390.156
+      ],
+      [
+        9.3,
+        384.445
+      ],
+      [
+        12.6,
+        384.516
+      ],
+      [
+        18.7,
+        384.586
+      ],
+      [
+        6.1,
+        384.625
+      ]
+    ],
+    "trial": 8
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7797,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8795016,
+      "nacks": 0
+    },
+    "shown": 659,
+    "startup": 15,
+    "steady": 0,
+    "fps": 56.18,
+    "gap99": 46.386,
+    "ready_ms": [
+      0.0816,
+      0.1185,
+      0.1403
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "fast",
+    "resources": [
+      [
+        10.9,
+        408.262
+      ],
+      [
+        9.5,
+        408.5
+      ],
+      [
+        4.7,
+        405.688
+      ],
+      [
+        3.0,
+        405.781
+      ],
+      [
+        3.0,
+        405.816
+      ],
+      [
+        4.5,
+        372.875
+      ],
+      [
+        6.3,
+        372.945
+      ],
+      [
+        7.8,
+        373.02
+      ],
+      [
+        6.3,
+        373.09
+      ],
+      [
+        7.8,
+        373.129
+      ]
+    ],
+    "trial": 8
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7555,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8521476,
+      "nacks": 0
+    },
+    "shown": 634,
+    "startup": 17,
+    "steady": 2,
+    "fps": 53.62,
+    "gap99": 49.309,
+    "ready_ms": [
+      0.1196,
+      0.2286,
+      0.6814
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.43,
+    "private": 74.01,
+    "variant": "base",
+    "resources": [
+      [
+        10.7,
+        493.43
+      ],
+      [
+        21.5,
+        493.707
+      ],
+      [
+        23.0,
+        491.164
+      ],
+      [
+        16.9,
+        481.348
+      ],
+      [
+        10.7,
+        481.496
+      ],
+      [
+        15.3,
+        445.559
+      ],
+      [
+        14.3,
+        445.672
+      ],
+      [
+        21.4,
+        448.48
+      ],
+      [
+        4.7,
+        448.551
+      ],
+      [
+        3.1,
+        448.586
+      ]
+    ],
+    "trial": 9
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7659,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8638976,
+      "nacks": 0
+    },
+    "shown": 643,
+    "startup": 19,
+    "steady": 0,
+    "fps": 54.81,
+    "gap99": 39.272,
+    "ready_ms": [
+      0.107,
+      0.1491,
+      0.2011
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 1.13,
+    "private": 74.14,
+    "variant": "fast",
+    "resources": [
+      [
+        12.5,
+        480.988
+      ],
+      [
+        14.1,
+        481.266
+      ],
+      [
+        10.7,
+        478.684
+      ],
+      [
+        17.0,
+        468.914
+      ],
+      [
+        13.9,
+        468.977
+      ],
+      [
+        10.8,
+        444.887
+      ],
+      [
+        12.6,
+        445.129
+      ],
+      [
+        7.8,
+        444.938
+      ],
+      [
+        7.7,
+        445.004
+      ],
+      [
+        9.2,
+        445.055
+      ]
+    ],
+    "trial": 9
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7946,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8962900,
+      "nacks": 0
+    },
+    "shown": 670,
+    "startup": 17,
+    "steady": 0,
+    "fps": 56.53,
+    "gap99": 36.944,
+    "ready_ms": [
+      0.1034,
+      0.1337,
+      0.1474
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.59,
+    "private": 190.37,
+    "variant": "base",
+    "resources": [
+      [
+        21.9,
+        592.188
+      ],
+      [
+        11.0,
+        592.641
+      ],
+      [
+        9.5,
+        591.109
+      ],
+      [
+        9.4,
+        591.176
+      ],
+      [
+        13.8,
+        591.309
+      ],
+      [
+        10.9,
+        573.219
+      ],
+      [
+        10.9,
+        573.805
+      ],
+      [
+        10.8,
+        573.062
+      ],
+      [
+        9.3,
+        573.098
+      ],
+      [
+        13.8,
+        573.172
+      ]
+    ],
+    "trial": 10
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7739,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8729028,
+      "nacks": 0
+    },
+    "shown": 656,
+    "startup": 13,
+    "steady": 0,
+    "fps": 55.78,
+    "gap99": 48.666,
+    "ready_ms": [
+      0.0814,
+      0.116,
+      0.1419
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 1.73,
+    "private": 190.71,
+    "variant": "fast",
+    "resources": [
+      [
+        6.3,
+        601.789
+      ],
+      [
+        12.5,
+        603.277
+      ],
+      [
+        14.1,
+        600.715
+      ],
+      [
+        7.8,
+        600.781
+      ],
+      [
+        10.9,
+        600.789
+      ],
+      [
+        3.1,
+        573.73
+      ],
+      [
+        6.1,
+        574.031
+      ],
+      [
+        7.6,
+        574.066
+      ],
+      [
+        4.6,
+        574.109
+      ],
+      [
+        1.5,
+        574.18
+      ]
+    ],
+    "trial": 10
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7809,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8807612,
+      "nacks": 0
+    },
+    "shown": 657,
+    "startup": 18,
+    "steady": 0,
+    "fps": 56.15,
+    "gap99": 33.652,
+    "ready_ms": [
+      0.1084,
+      0.1345,
+      0.1502
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 1.13,
+    "private": 191.08,
+    "variant": "base",
+    "resources": [
+      [
+        14.1,
+        610.836
+      ],
+      [
+        15.3,
+        611.328
+      ],
+      [
+        9.1,
+        608.789
+      ],
+      [
+        15.6,
+        608.82
+      ],
+      [
+        18.4,
+        609.859
+      ],
+      [
+        9.2,
+        573.949
+      ],
+      [
+        10.7,
+        574.02
+      ],
+      [
+        13.8,
+        574.465
+      ],
+      [
+        9.4,
+        574.5
+      ],
+      [
+        7.7,
+        574.535
+      ]
+    ],
+    "trial": 11
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7855,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8859500,
+      "nacks": 0
+    },
+    "shown": 666,
+    "startup": 13,
+    "steady": 0,
+    "fps": 56.91,
+    "gap99": 33.882,
+    "ready_ms": [
+      0.0811,
+      0.1114,
+      0.1233
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 1.13,
+    "private": 190.67,
+    "variant": "fast",
+    "resources": [
+      [
+        7.8,
+        597.762
+      ],
+      [
+        9.2,
+        598.312
+      ],
+      [
+        6.0,
+        595.75
+      ],
+      [
+        10.8,
+        595.781
+      ],
+      [
+        9.2,
+        595.824
+      ],
+      [
+        12.2,
+        568.77
+      ],
+      [
+        4.5,
+        570.008
+      ],
+      [
+        3.1,
+        570.043
+      ],
+      [
+        4.6,
+        570.086
+      ],
+      [
+        6.1,
+        570.156
+      ]
+    ],
+    "trial": 11
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7785,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8781292,
+      "nacks": 0
+    },
+    "shown": 655,
+    "startup": 18,
+    "steady": 0,
+    "fps": 55.83,
+    "gap99": 44.317,
+    "ready_ms": [
+      0.1107,
+      0.1684,
+      0.2502
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.85,
+    "private": 74.18,
+    "variant": "base",
+    "resources": [
+      [
+        15.3,
+        491.977
+      ],
+      [
+        7.7,
+        492.297
+      ],
+      [
+        15.3,
+        489.738
+      ],
+      [
+        23.4,
+        479.902
+      ],
+      [
+        15.4,
+        480.004
+      ],
+      [
+        13.8,
+        447.109
+      ],
+      [
+        17.3,
+        447.152
+      ],
+      [
+        12.4,
+        446.957
+      ],
+      [
+        18.5,
+        447.035
+      ],
+      [
+        18.6,
+        447.105
+      ]
+    ],
+    "trial": 12
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 7681,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 8664168,
+      "nacks": 0
+    },
+    "shown": 652,
+    "startup": 12,
+    "steady": 0,
+    "fps": 55.26,
+    "gap99": 35.67,
+    "ready_ms": [
+      0.1062,
+      0.1435,
+      0.2208
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.28,
+    "private": 73.95,
+    "variant": "fast",
+    "resources": [
+      [
+        9.4,
+        486.266
+      ],
+      [
+        10.8,
+        486.48
+      ],
+      [
+        10.8,
+        474.039
+      ],
+      [
+        7.8,
+        474.125
+      ],
+      [
+        9.2,
+        474.16
+      ],
+      [
+        7.7,
+        447.105
+      ],
+      [
+        7.8,
+        447.09
+      ],
+      [
+        6.0,
+        447.156
+      ],
+      [
+        10.8,
+        447.227
+      ],
+      [
+        13.9,
+        447.266
+      ]
+    ],
+    "trial": 12
+  }
+]

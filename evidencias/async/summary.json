@@ -1,0 +1,86 @@
+{
+  "async": {
+    "marker_ms": [
+      40.88,
+      45.35
+    ],
+    "command_to_render": [
+      11.9869,
+      15.4267
+    ],
+    "render_to_detect": [
+      29.3462,
+      29.9093
+    ],
+    "cpu": 12.655,
+    "private": 432.68,
+    "gpu": {
+      "MiB": 251.1602,
+      "3D": 2.0888,
+      "Copy": 0.01,
+      "VideoDecode": 6.0145,
+      "VideoEncode": 8.2663
+    },
+    "solo": null,
+    "submit": [
+      0.2532,
+      0.4468
+    ],
+    "first_ms": [
+      309.145,
+      415.246
+    ],
+    "fps": 59.875,
+    "scene_fps": 59.9695,
+    "gap99": 19.333,
+    "samples": 26,
+    "lost": 0,
+    "startup": 3,
+    "steady": 2,
+    "shown": 1435,
+    "scene_skips": 1,
+    "encoder_busy": 2
+  },
+  "sync": {
+    "marker_ms": [
+      39.76,
+      45.67
+    ],
+    "command_to_render": [
+      10.8009,
+      16.307
+    ],
+    "render_to_detect": [
+      28.9977,
+      29.4493
+    ],
+    "cpu": 8.64,
+    "private": 423.03,
+    "gpu": {
+      "MiB": 242.7168,
+      "3D": 10.3358,
+      "Copy": 0.0115,
+      "VideoDecode": 6.0148,
+      "VideoEncode": 8.2652
+    },
+    "solo": null,
+    "submit": [
+      1.9279,
+      4.3469
+    ],
+    "first_ms": [
+      325.817,
+      356.068
+    ],
+    "fps": 59.8,
+    "scene_fps": 59.9465,
+    "gap99": 17.1665,
+    "samples": 26,
+    "lost": 0,
+    "startup": 3,
+    "steady": 2,
+    "shown": 1435,
+    "scene_skips": 1,
+    "encoder_busy": 0
+  }
+}

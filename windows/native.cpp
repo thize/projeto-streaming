@@ -1,0 +1,348 @@
+// Native video bridge for the isolated Rust player process (Windows x64).
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dxgi1_5.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <atomic>
+#include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <vector>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <fcntl.h>
+#include <io.h>
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/hwcontext_d3d11va.h>
+}
+using Microsoft::WRL::ComPtr;
+using Clock=std::chrono::steady_clock;
+#include "metrics.h"
+#include "player_input.h"
+
+static void check(HRESULT hr,const char *where){
+    if(FAILED(hr)){fprintf(stderr,"%s %08lx\n",where,hr);throw std::runtime_error(where);}
+}
+#define DX(call) check((call),#call)
+static void avcheck(int rc,const char* where){
+    if(rc<0){char msg[160]{};av_strerror(rc,msg,sizeof(msg));fprintf(stderr,"%s: %s\n",where,msg);throw std::runtime_error(where);}
+}
+static AVPixelFormat format(AVCodecContext*,const AVPixelFormat *p){
+    for(;*p!=AV_PIX_FMT_NONE;p++) if(*p==AV_PIX_FMT_D3D11)return *p;
+    return AV_PIX_FMT_NONE;
+}
+struct Input {
+    AVFormatContext* file=nullptr;
+    AVBufferRef *device=nullptr;
+    AVCodecContext *codec=nullptr;
+    AVPacket *packet=av_packet_alloc();
+    int video=-1;
+    bool raw=false;
+    int64_t sequence=0;
+    bool trace=getenv("STREAM_TRACE")!=nullptr;
+    bool exact(void* p,int size){
+        int offset=0;
+        while(offset<size){
+            int n=_read(0,(char*)p+offset,size-offset);
+            if(n==0&&!offset)return false;
+            if(n<=0)throw std::runtime_error("truncated RAW1");
+            offset+=n;
+        }
+        return true;
+    }
+    int readPacket(){
+        if(!raw)return av_read_frame(file,packet);
+        unsigned n=0;
+        if(!exact(&n,4))return AVERROR_EOF;
+        if(!n||n>8388608)return AVERROR_INVALIDDATA;
+        avcheck(av_new_packet(packet,n),"RAW1 allocation");
+        if(!exact(packet->data,n))return AVERROR_INVALIDDATA;
+        packet->stream_index=0;
+        packet->pts=++sequence;
+        if(trace)fprintf(stderr,"RX %lld %.7f\n",(long long)sequence,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+        return 0;
+    }
+    void open(bool mkv){
+        if(!packet)throw std::bad_alloc();
+        const AVCodec* decoder=nullptr;
+        raw=getenv("STREAM_RAW_INPUT")!=nullptr;
+        // Initialize the GPU while the sender is still preparing the stream.
+        avcheck(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_D3D11VA,nullptr,nullptr,0),"D3D11VA");
+        if(getenv("STREAM_READY_PIPE") && _write(1,"R",1)!=1)
+            throw std::runtime_error("video readiness");
+        if(raw){
+            unsigned char id=0;
+            if(!exact(&id,1)||id<1||id>3)throw std::runtime_error("RAW1 codec");
+            video=0;
+            decoder=id==3?avcodec_find_decoder_by_name("av1"):avcodec_find_decoder(id==1?AV_CODEC_ID_H264:AV_CODEC_ID_HEVC);
+            if(!decoder)throw std::runtime_error("RAW1 decoder");
+            codec=avcodec_alloc_context3(decoder);
+            if(!codec)throw std::bad_alloc();
+        }else{
+        AVDictionary* opts=nullptr;
+        av_dict_set(&opts,"protocol_whitelist","pipe",0);
+        const char* directEnv=getenv("STREAM_DIRECT_TS");
+        const bool direct=!mkv && directEnv && !std::strcmp(directEnv,"1");
+        if(direct)fprintf(stderr,"direct_ts=1\n");
+        av_dict_set(&opts,"probesize",direct?"4096":"65536",0);
+        const bool quick=!mkv&&!getenv("STREAM_FULL_PROBE");
+        av_dict_set(&opts,"analyzeduration",direct||quick?"1":"100000",0);
+        if(quick)av_dict_set(&opts,"fpsprobesize","0",0);
+        int result=avformat_open_input(&file,"pipe:0",av_find_input_format(mkv?"matroska":"mpegts"),&opts);
+        av_dict_free(&opts);avcheck(result,"open");
+        // RAU1 carries one complete H.264 access unit per PES on an ordered stream.
+        if(direct)file->flags|=AVFMT_FLAG_NOPARSE|AVFMT_FLAG_NOFILLIN;
+        avcheck(avformat_find_stream_info(file,nullptr),"stream info");
+        video=av_find_best_stream(file,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
+        avcheck(video,"find video");
+        auto params=file->streams[video]->codecpar;
+        if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)
+            throw std::runtime_error("unsupported codec");
+        if(params->codec_id==AV_CODEC_ID_AV1)decoder=avcodec_find_decoder_by_name("av1");
+        if(!decoder)throw std::runtime_error("decoder missing");
+        codec=avcodec_alloc_context3(decoder);
+        if(!codec)throw std::bad_alloc();
+        avcheck(avcodec_parameters_to_context(codec,params),"params");
+        }
+
+        codec->hw_device_ctx=av_buffer_ref(device);
+        if(!codec->hw_device_ctx)throw std::bad_alloc();
+        codec->get_format=format;
+        codec->thread_count=1;
+        codec->max_pixels=8192LL*4320;
+        codec->flags|=AV_CODEC_FLAG_LOW_DELAY;
+        codec->extra_hw_frames=3;
+        avcheck(avcodec_open2(codec,decoder,nullptr),"decoder");
+    }
+    ~Input(){
+        av_packet_free(&packet);avcodec_free_context(&codec);
+        avformat_close_input(&file);av_buffer_unref(&device);
+    }
+};
+
+struct Mailbox {
+    std::mutex lock;
+    std::condition_variable wake;
+    unsigned firstSecondDrops=0;
+    Clock::time_point origin=Clock::now();
+    AVFrame* latest=nullptr;
+    Clock::time_point ready;
+    std::atomic_bool done=false,failed=false;
+    unsigned decoded=0;
+    std::atomic<unsigned> drops{0};
+    void put(AVFrame* f){
+        std::lock_guard guard(lock);
+        if(latest){av_frame_free(&latest);++drops;if(Clock::now()-origin<std::chrono::seconds(1))++firstSecondDrops;}
+        latest=f;ready=Clock::now();++decoded;wake.notify_one();
+    }
+    AVFrame* take(Clock::time_point& time){
+        std::unique_lock guard(lock);
+        wake.wait_for(guard,std::chrono::milliseconds(15),[&]{return latest||done.load();});
+        auto f=latest;latest=nullptr;time=ready;return f;
+    }
+    ~Mailbox(){av_frame_free(&latest);}
+};
+
+static void decode(Input& input,Mailbox& box){
+    try{
+        input.open(getenv("STREAM_CONTAINER_MKV")!=nullptr);
+        for(;;){
+            int rc=input.readPacket();
+            bool eof=rc==AVERROR_EOF;
+            if(!eof){
+                avcheck(rc,"read packet");
+                if(input.packet->stream_index!=input.video){av_packet_unref(input.packet);continue;}
+            }
+            auto start=Clock::now();
+            rc=avcodec_send_packet(input.codec,eof?nullptr:input.packet);
+            av_packet_unref(input.packet);
+            avcheck(rc,"submit");
+            for(;;){
+                AVFrame* f=av_frame_alloc();
+                if(!f)throw std::bad_alloc();
+                rc=avcodec_receive_frame(input.codec,f);
+                if(rc<0){
+                    av_frame_free(&f);
+                    if(rc==AVERROR(EAGAIN)||rc==AVERROR_EOF)break;
+                    avcheck(rc,"receive");
+                }
+                if(f->format!=AV_PIX_FMT_D3D11||f->width<=0||f->height<=0){
+                    av_frame_free(&f);throw std::runtime_error("expected D3D11 texture");
+                }
+                if(input.trace)fprintf(stderr,"DEC %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+                if(metrics.enabled)metrics.decode.add(start);
+                box.put(f);
+            }
+            if(eof)break;
+        }
+    }catch(const std::exception& ex){fprintf(stderr,"decode: %s\n",ex.what());box.failed=true;}
+    box.done=true;box.wake.notify_one();
+}
+static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
+    controls.event(h,msg,w,l);
+    if(msg==WM_CLOSE||(msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
+    return DefWindowProcW(h,msg,w,l);
+}
+struct DeviceLock{
+    AVD3D11VADeviceContext* d;
+    explicit DeviceLock(AVD3D11VADeviceContext* p):d(p){d->lock(d->lock_ctx);}
+    ~DeviceLock(){d->unlock(d->lock_ctx);}
+};
+struct Output{
+    bool tearing=false;
+    HWND hwnd=nullptr;
+    HANDLE wait=nullptr;
+    unsigned width=0,height=0;
+    ComPtr<IDXGISwapChain2> swap;
+    ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
+    ComPtr<ID3D11VideoProcessor> processor;
+    ComPtr<ID3D11VideoProcessorOutputView> view;
+    AVD3D11VADeviceContext *gpu=nullptr;
+    void init(AVBufferRef *device,AVFrame* frame){
+        width=frame->width;height=frame->height;
+        gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
+        if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
+        WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
+        wc.lpszClassName=L"StreamD3D11";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+        RegisterClassW(&wc);
+        DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
+        RECT rect{0,0,LONG(width),LONG(height)};
+        AdjustWindowRect(&rect,style,FALSE);
+        if(width==GetSystemMetrics(SM_CXSCREEN)&&height==GetSystemMetrics(SM_CYSCREEN)){
+            style=WS_POPUP;rect={0,0,LONG(width),LONG(height)};
+        }
+        hwnd=CreateWindowW(wc.lpszClassName,L"Stream  •  D3D11",style,0,0,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,wc.hInstance,nullptr);
+        if(!hwnd)throw std::runtime_error("window");
+        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory2> factory;
+        DX(gpu->device->QueryInterface(IID_PPV_ARGS(&dx)));
+        DX(dx->GetAdapter(&adapter));DX(adapter->GetParent(IID_PPV_ARGS(&factory)));
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width=width;desc.Height=height;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.BufferCount=2;desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Flags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if(getenv("STREAM_TEARING") && !strcmp(getenv("STREAM_TEARING"),"1")){
+            ComPtr<IDXGIFactory5> f5;
+            BOOL allow=FALSE;
+            if(SUCCEEDED(factory.As(&f5)) && SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&allow,sizeof allow)) && allow){
+                desc.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+                tearing=true;
+                fprintf(stderr,"tearing=1\n");
+            }
+        }
+        ComPtr<IDXGISwapChain1> first;
+        DX(factory->CreateSwapChainForHwnd(gpu->device,hwnd,&desc,nullptr,nullptr,&first));
+        DX(first.As(&swap));DX(swap->SetMaximumFrameLatency(1));wait=swap->GetFrameLatencyWaitableObject();
+        factory->MakeWindowAssociation(hwnd,DXGI_MWA_NO_ALT_ENTER);
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+        content.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        content.InputWidth=content.OutputWidth=width;content.InputHeight=content.OutputHeight=height;
+        content.InputFrameRate=content.OutputFrameRate={60,1};
+        content.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        DX(gpu->video_device->CreateVideoProcessorEnumerator(&content,&enumerator));
+        DX(gpu->video_device->CreateVideoProcessor(enumerator.Get(),0,&processor));
+        ComPtr<ID3D11Texture2D> target;
+        DX(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
+        DX(gpu->video_device->CreateVideoProcessorOutputView(target.Get(),enumerator.Get(),&ov,&view));
+        ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
+        metrics.init(hwnd,adapter.Get());
+        controls.init(hwnd);
+        D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
+        RECT client{};GetClientRect(hwnd,&client);
+        DEVMODEW display{};display.dmSize=sizeof(display);
+        if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&display))
+            fprintf(stderr,"display=%lux%lu refresh_hz=%lu\n",display.dmPelsWidth,display.dmPelsHeight,display.dmDisplayFrequency);
+        fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld flip=discard queue=1\n",td.Format,width,height,client.right,client.bottom);
+    }
+    void show(AVFrame* f,bool vsync){
+        auto start=Clock::now();
+        if(width!=f->width||height!=f->height)throw std::runtime_error("surface dimensions changed");
+        if(f->color_trc==AVCOL_TRC_SMPTE2084||f->color_trc==AVCOL_TRC_ARIB_STD_B67)throw std::runtime_error("HDR requires tone mapping");
+        {
+            DeviceLock guard(gpu);
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};iv.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
+            iv.Texture2D.ArraySlice=(UINT)(uintptr_t)f->data[1];
+            ComPtr<ID3D11VideoProcessorInputView> input;
+            DX(gpu->video_device->CreateVideoProcessorInputView((ID3D11Texture2D*)f->data[0],enumerator.Get(),&iv,&input));
+            D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
+            color.YCbCr_Matrix=f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&height>=720);
+            color.Nominal_Range=f->color_range==AVCOL_RANGE_JPEG?2:1;
+            RECT area{0,0,LONG(width),LONG(height)};
+            gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&area);
+            gpu->video_context->VideoProcessorSetStreamColorSpace(processor.Get(),0,&color);
+            gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+            D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
+            DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
+        }
+        if(metrics.enabled)metrics.blit.add(start);
+        auto before=Clock::now();
+        auto status=swap->Present(vsync?1:0,(!vsync&&tearing)?DXGI_PRESENT_ALLOW_TEARING:0);
+        if(metrics.enabled){
+            metrics.present.add(before);
+            if(status==DXGI_STATUS_OCCLUDED)++metrics.occluded;
+        }
+        check(status,"DXGI Present");
+    }
+    ~Output(){if(wait)CloseHandle(wait);if(hwnd)DestroyWindow(hwnd);}
+};
+extern "C" __declspec(dllexport) int stream_play(){
+    _setmode(_fileno(stdin),_O_BINARY);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const bool vsync=getenv("STREAM_VSYNC")&&atoi(getenv("STREAM_VSYNC"))==1;
+    int delay=getenv("STREAM_DELAY_MS")?std::clamp(atoi(getenv("STREAM_DELAY_MS")),0,200):0;
+    Input input;Mailbox box;Output output;
+    std::thread worker(decode,std::ref(input),std::ref(box));
+    const bool waitForSlot=!getenv("STREAM_DXGI_WAIT")||atoi(getenv("STREAM_DXGI_WAIT"))!=0;
+    bool ownsSlot=false;
+    unsigned shown=0;
+    std::vector<double> durations;
+    try{
+        for(;;){
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+                if(msg.message==WM_QUIT)ExitProcess(0);
+                TranslateMessage(&msg);DispatchMessageW(&msg);
+            }
+            controls.send(output.hwnd);
+            if(output.wait&&waitForSlot&&!ownsSlot){
+                auto start=Clock::now();
+                DWORD rc=WaitForSingleObject(output.wait,50);
+                if(metrics.enabled)metrics.wait.add(start);
+                if(rc==WAIT_TIMEOUT)++metrics.timeouts;
+                if(rc==WAIT_FAILED)throw std::runtime_error("DXGI wait");
+                if(rc==WAIT_TIMEOUT&&!box.done)continue;
+                ownsSlot=true;
+            }
+            Clock::time_point t;bool last=box.done;
+            AVFrame* f=box.take(t);
+            if(!f){if(last)break;continue;}
+            if(metrics.enabled)metrics.queue.add(t);
+            if(!output.hwnd)output.init(input.device,f);
+            output.show(f,vsync);
+            if(input.trace)fprintf(stderr,"PRES %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+            ownsSlot=false;av_frame_free(&f);++shown;
+            auto duration=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
+            if(durations.size()<60000)durations.push_back(duration);else durations[shown%60000]=duration;
+            if(metrics.enabled){metrics.total.add(t);metrics.tick(shown,box.drops.load(),duration);}
+            if(delay)Sleep(delay);
+        }
+    }catch(const std::exception& e){fprintf(stderr,"present: %s\n",e.what());fflush(stderr);ExitProcess(2);}
+    worker.join();
+    metrics.report();
+    std::sort(durations.begin(),durations.end());
+    auto pct=[&](double quantile){return durations.empty()?0.0:durations[size_t((durations.size()-1)*quantile)];};
+    fprintf(stderr,"startup_drops=%u steady_drops=%u\n",box.firstSecondDrops,box.drops-box.firstSecondDrops);
+    fprintf(stderr,"decoded=%u presented=%u superseded=%u ready_to_present_ms p50=%.3f p95=%.3f p99=%.3f\n",box.decoded,shown,box.drops.load(),pct(.5),pct(.95),pct(.99));
+    return box.failed||!shown||box.decoded!=shown+box.drops?1:0;
+}
+
+
+
+

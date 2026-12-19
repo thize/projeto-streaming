@@ -1,0 +1,8 @@
+{
+  "input": "simulated",
+  "gyro_motion": true,
+  "contacts": 2,
+  "independent_release": true,
+  "focus_loss_snapshots": 3,
+  "system_input_injected": false
+}

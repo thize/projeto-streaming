@@ -1,0 +1,302 @@
+[
+  {
+    "mode": "none",
+    "rtt": 2,
+    "jitter": 0,
+    "drop_pct": 0,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 1000,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 1128000,
+      "nacks": 0
+    }
+  },
+  {
+    "mode": "rtx",
+    "rtt": 2,
+    "jitter": 0,
+    "drop_pct": 0,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 1000,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 1128000,
+      "nacks": 0
+    }
+  },
+  {
+    "mode": "fec",
+    "rtt": 2,
+    "jitter": 0,
+    "drop_pct": 0,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 834,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 940752,
+      "nacks": 0
+    }
+  },
+  {
+    "mode": "hybrid",
+    "rtt": 2,
+    "jitter": 0,
+    "drop_pct": 0,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 834,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 940752,
+      "nacks": 0
+    }
+  },
+  {
+    "mode": "none",
+    "rtt": 10,
+    "jitter": 3,
+    "drop_pct": 1,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 994,
+      "recovered": 0,
+      "lost": 6,
+      "late": 0,
+      "bytes": 1121232,
+      "nacks": 18
+    }
+  },
+  {
+    "mode": "rtx",
+    "rtt": 10,
+    "jitter": 3,
+    "drop_pct": 1,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 988,
+      "recovered": 0,
+      "lost": 0,
+      "late": 6,
+      "bytes": 1114464,
+      "nacks": 12
+    }
+  },
+  {
+    "mode": "fec",
+    "rtt": 10,
+    "jitter": 3,
+    "drop_pct": 1,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 834,
+      "recovered": 34,
+      "lost": 0,
+      "late": 31,
+      "bytes": 940752,
+      "nacks": 1
+    }
+  },
+  {
+    "mode": "hybrid",
+    "rtt": 10,
+    "jitter": 3,
+    "drop_pct": 1,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 834,
+      "recovered": 34,
+      "lost": 0,
+      "late": 31,
+      "bytes": 940752,
+      "nacks": 1
+    }
+  },
+  {
+    "mode": "none",
+    "rtt": 30,
+    "jitter": 8,
+    "drop_pct": 3,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 966,
+      "recovered": 0,
+      "lost": 34,
+      "late": 0,
+      "bytes": 1089648,
+      "nacks": 105
+    }
+  },
+  {
+    "mode": "rtx",
+    "rtt": 30,
+    "jitter": 8,
+    "drop_pct": 3,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 892,
+      "recovered": 0,
+      "lost": 25,
+      "late": 74,
+      "bytes": 1006176,
+      "nacks": 102
+    }
+  },
+  {
+    "mode": "fec",
+    "rtt": 30,
+    "jitter": 8,
+    "drop_pct": 3,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 829,
+      "recovered": 81,
+      "lost": 5,
+      "late": 61,
+      "bytes": 935112,
+      "nacks": 56
+    }
+  },
+  {
+    "mode": "hybrid",
+    "rtt": 30,
+    "jitter": 8,
+    "drop_pct": 3,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 795,
+      "recovered": 73,
+      "lost": 5,
+      "late": 89,
+      "bytes": 896760,
+      "nacks": 52
+    }
+  },
+  {
+    "mode": "none",
+    "rtt": 80,
+    "jitter": 15,
+    "drop_pct": 5,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 949,
+      "recovered": 0,
+      "lost": 51,
+      "late": 0,
+      "bytes": 1070472,
+      "nacks": 110
+    }
+  },
+  {
+    "mode": "rtx",
+    "rtt": 80,
+    "jitter": 15,
+    "drop_pct": 5,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 872,
+      "recovered": 0,
+      "lost": 48,
+      "late": 77,
+      "bytes": 983616,
+      "nacks": 109
+    }
+  },
+  {
+    "mode": "fec",
+    "rtt": 80,
+    "jitter": 15,
+    "drop_pct": 5,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 821,
+      "recovered": 67,
+      "lost": 13,
+      "late": 40,
+      "bytes": 926088,
+      "nacks": 98
+    }
+  },
+  {
+    "mode": "hybrid",
+    "rtt": 80,
+    "jitter": 15,
+    "drop_pct": 5,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 763,
+      "recovered": 70,
+      "lost": 11,
+      "late": 112,
+      "bytes": 860664,
+      "nacks": 100
+    }
+  },
+  {
+    "mode": "none",
+    "rtt": 120,
+    "jitter": 20,
+    "drop_pct": 10,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 899,
+      "recovered": 0,
+      "lost": 101,
+      "late": 0,
+      "bytes": 1014072,
+      "nacks": 116
+    }
+  },
+  {
+    "mode": "rtx",
+    "rtt": 120,
+    "jitter": 20,
+    "drop_pct": 10,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 833,
+      "recovered": 0,
+      "lost": 89,
+      "late": 66,
+      "bytes": 939624,
+      "nacks": 111
+    }
+  },
+  {
+    "mode": "fec",
+    "rtt": 120,
+    "jitter": 20,
+    "drop_pct": 10,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 794,
+      "recovered": 45,
+      "lost": 40,
+      "late": 1,
+      "bytes": 895632,
+      "nacks": 107
+    }
+  },
+  {
+    "mode": "hybrid",
+    "rtt": 120,
+    "jitter": 20,
+    "drop_pct": 10,
+    "wire_bytes": 1135000,
+    "stats": {
+      "delivered": 748,
+      "recovered": 44,
+      "lost": 44,
+      "late": 46,
+      "bytes": 843744,
+      "nacks": 107
+    }
+  }
+]

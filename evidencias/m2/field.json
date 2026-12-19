@@ -1,0 +1,19 @@
+{
+  "events": [
+    {
+      "generation": 0,
+      "frame": 1,
+      "gap_ms": 0.0,
+      "input": "1920x1080",
+      "output": "1920x1080"
+    }
+  ],
+  "stats": {
+    "delivered": 4002,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 4513950,
+    "nacks": 0
+  }
+}

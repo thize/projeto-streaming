@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stream · Sala privada</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#10171d;color:#e9f2f5;--green:#83e8be}
+body{margin:0 auto;padding:clamp(14px,3vw,48px);max-width:1260px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding-bottom:24px}strong{color:var(--green);letter-spacing:3px;font-size:14px}h1{margin:5px 0;font-size:clamp(22px,3vw,32px);letter-spacing:-.7px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:22px}
+video{background:#05090a;aspect-ratio:16/9;width:100%;display:block;border-radius:12px;object-fit:contain;touch-action:none}
+aside,section{min-width:0}article{padding:18px;background:#1a252e;border-radius:14px;margin-bottom:14px}
+h2{font-size:16px;margin:0 0 12px}small,p,output{color:#a7bcc8;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
+button,input,textarea{font:inherit;border-radius:8px;border:1px solid #435764;color:inherit;background:#243642;padding:10px 13px;box-sizing:border-box;max-width:100%}
+button{font-weight:600;font-size:14px;cursor:pointer}button:hover{border-color:var(--green)}button:disabled{opacity:.55;cursor:default}
+.primary{background:var(--green);color:#09201a;border-color:transparent}
+input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input[type=checkbox]{width:auto;accent-color:var(--green)}
+#qr{width:145px;display:block;margin:12px auto}#qr:not([src]){display:none}
+#status{padding:7px 13px;background:#21343a;color:var(--green);border-radius:30px}
+#session{margin-top:12px}.peer{padding:12px 0;border-top:1px solid #364551}a{color:var(--green)}[hidden]{display:none!important}
+@media(max-width:840px){main{grid-template-columns:1fr}}
+</style></head><body>
+<header><div><strong>STREAM / WEB</strong><h1 id="title">Sala privada</h1></div><output id="status" role="status">Aguardando convite</output></header>
+<main><section>
+<video id="screen" autoplay playsinline muted tabindex="0" aria-label="Vídeo da sessão"></video>
+<div class="row" id="session"><output id="metrics">Sem transmissão</output><div class="row"><button id="sound" hidden>Ouvir áudio</button><button id="full">Tela cheia</button><button id="leave">Sair</button></div></div>
+<p id="message" role="status"></p>
+<canvas id="scene" width="960" height="540" hidden></canvas>
+</section><aside>
+<article id="owner" hidden>
+<h2>Fonte de vídeo</h2>
+<div class="row"><button id="demo">Cena de teste</button><button id="share" class="primary">Compartilhar tela</button></div>
+<p>O controle remoto movimenta o cursor da cena de teste. Não injeta comandos no computador.</p>
+<button id="invite" disabled>Criar convite de 2 minutos</button>
+<img id="qr" alt="Convite por QR"><input id="url" readonly hidden aria-label="Link de acesso">
+<div id="peers"></div>
+</article>
+<article id="guest" hidden><h2>Participação</h2><p id="rights">Observador</p><p>Com controle, toque no vídeo ou use as setas na cena de teste.</p></article>
+<article id="exchange" hidden>
+<h2>Compartilhar</h2>
+<small>Somente com permissão. O envio de cada arquivo é limitado a 4 MiB.</small>
+<textarea rows="2" id="text" maxlength="2048" placeholder="Texto para enviar" aria-label="Texto para enviar"></textarea>
+<div class="row"><button id="paste">Colar</button><button id="send">Enviar texto</button></div>
+<input id="file" type="file" aria-label="Arquivo"><div class="row"><button id="upload">Enviar arquivo</button><button id="cancel">Cancelar</button></div>
+<p id="incoming"></p><button id="copy" hidden>Copiar texto recebido</button><a id="download" hidden>Salvar arquivo</a>
+</article>
+</aside></main><script type="module" src="/app.js"></script></body></html>

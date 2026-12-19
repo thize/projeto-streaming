@@ -1,0 +1,296 @@
+//! Host-approved per-peer credentials. The exported invitation never contains the server signing key.
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Grants {
+    View,
+    Play,
+    Voice,
+}
+impl Grants {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "view" => Ok(Self::View),
+            "play" => Ok(Self::Play),
+            "voice" => Ok(Self::Voice),
+            _ => anyhow::bail!("perfil inválido"),
+        }
+    }
+    pub fn input(self) -> bool {
+        self != Self::View
+    }
+    pub fn microphone(self) -> bool {
+        self == Self::Voice
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub cert: Vec<u8>,
+    pub private: Vec<u8>,
+    pub key: [u8; 32],
+    pub grants: Grants,
+}
+impl Identity {
+    pub fn generate(grants: Grants) -> Result<Self> {
+        let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+        Ok(Self {
+            cert: id.cert.der().to_vec(),
+            private: id.key_pair.serialize_der(),
+            key: rand::random(),
+            grants,
+        })
+    }
+    pub fn invitation(&self) -> String {
+        format!("{}.{}", B64.encode(&self.cert), B64.encode(self.key))
+    }
+}
+#[cfg(windows)]
+pub(crate) fn seal(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+    ensure!(!bytes.is_empty() && bytes.len() <= 16384);
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr().cast_mut(),
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // SAFETY: DPAPI borrows input only during this call. Its result is copied before LocalFree.
+    unsafe {
+        let ok = if protect {
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        ensure!(!out.pbData.is_null());
+        let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(out.pbData.cast());
+        Ok(result)
+    }
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn seal(_: &[u8], _: bool) -> Result<Vec<u8>> {
+    anyhow::bail!("cofre indisponível neste sistema")
+}
+#[derive(Clone)]
+pub struct Vault(PathBuf);
+impl Vault {
+    pub fn local() -> Result<Self> {
+        Ok(Self(
+            PathBuf::from(
+                std::env::var_os(if cfg!(target_os = "macos") {
+                    "HOME"
+                } else {
+                    "LOCALAPPDATA"
+                })
+                .context("cofre indisponível")?,
+            )
+            .join("stream/peers"),
+        ))
+    }
+    fn path(&self, id: &str, host: bool) -> Result<PathBuf> {
+        ensure!(
+            (1..=48).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+            "ID inválido"
+        );
+        let side = if host { "host" } else { "client" };
+        Ok(self
+            .0
+            .join(format!("{side}-{}.bin", id.to_ascii_lowercase())))
+    }
+    #[cfg(target_os = "macos")]
+    fn store(&self, id: &str, host: bool, data: &[u8]) -> Result<()> {
+        let account = self.path(id, host)?;
+        crate::apple::vault("add", account.file_name().unwrap().to_str().unwrap(), data)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn store(&self, id: &str, host: bool, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let path = self.path(id, host)?;
+        let encrypted = seal(data, true)?;
+        std::fs::create_dir_all(&self.0)?;
+        let mut file =
+            std::fs::File::create_new(path).context("ID existente ou cofre inacessível")?;
+        file.write_all(&encrypted)?;
+        file.sync_all()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn load(&self, id: &str, host: bool) -> Result<Vec<u8>> {
+        let account = self.path(id, host)?;
+        crate::apple::vault("read", account.file_name().unwrap().to_str().unwrap(), &[])
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn load(&self, id: &str, host: bool) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        std::fs::File::open(self.path(id, host)?)?
+            .take(16385)
+            .read_to_end(&mut buf)?;
+        seal(&buf, false)
+    }
+    fn writer(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.0)?;
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.0.join("host.lock"))?;
+        lock.try_lock()?;
+        Ok(lock)
+    }
+    fn summary(&self, id: &str) -> Result<serde_json::Value> {
+        use sha2::{Digest, Sha256};
+        let host = self.host(id)?;
+        Ok(
+            serde_json::json!({"id":id,"profile":host.grants,"revision":format!("{:x}",Sha256::digest(host.cert))}),
+        )
+    }
+    pub fn permissions(&self) -> Result<Vec<serde_json::Value>> {
+        #[cfg(target_os = "macos")]
+        let names: Vec<String> =
+            serde_json::from_slice(&crate::apple::vault("list", "host", &[])?)?;
+        #[cfg(not(target_os = "macos"))]
+        let names: Vec<String> = {
+            if !self.0.try_exists()? {
+                return Ok(Vec::new());
+            }
+            let mut items = Vec::new();
+            for item in std::fs::read_dir(&self.0)? {
+                let item = item?;
+                if item.file_type()?.is_file() {
+                    items.push(item.file_name().to_string_lossy().into_owned())
+                }
+            }
+            items
+        };
+        let mut people = Vec::new();
+        for file in names {
+            if let Some(id) = file
+                .strip_prefix("host-")
+                .and_then(|s| s.strip_suffix(".bin"))
+            {
+                people.push(self.summary(id)?);
+            }
+        }
+        people.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        Ok(people)
+    }
+    pub fn revoke(&self, id: &str, revision: &str) -> Result<()> {
+        let _lock = self.writer()?;
+        ensure!(
+            self.summary(id)?["revision"] == revision,
+            "o pareamento mudou, atualize a lista"
+        );
+        self.delete(id, true)
+    }
+    pub fn forget(&self, id: &str, host: bool) -> Result<()> {
+        let _lock = if host { Some(self.writer()?) } else { None };
+        self.delete(id, host)
+    }
+    pub fn create(&self, id: &str, g: Grants) -> Result<String> {
+        let _lock = self.writer()?;
+        let identity = Identity::generate(g)?;
+        self.store(id, true, &serde_json::to_vec(&identity)?)?;
+        Ok(identity.invitation())
+    }
+    pub fn host(&self, id: &str) -> Result<Identity> {
+        Ok(serde_json::from_slice(&self.load(id, true)?)?)
+    }
+    pub fn import(&self, id: &str, invite: &str) -> Result<()> {
+        ensure!(invite.len() <= 4096);
+        let (cert, key) = invite.trim().split_once('.').context("convite inválido")?;
+        ensure!(B64.decode(key)?.len() == 32);
+        rustls::RootCertStore::empty()
+            .add(rustls::pki_types::CertificateDer::from(B64.decode(cert)?))?;
+        self.store(id, false, invite.trim().as_bytes())
+    }
+    pub fn client(&self, id: &str) -> Result<String> {
+        Ok(String::from_utf8(self.load(id, false)?)?)
+    }
+    #[cfg(target_os = "macos")]
+    fn delete(&self, id: &str, host: bool) -> Result<()> {
+        let account = self.path(id, host)?;
+        crate::apple::vault(
+            "delete",
+            account.file_name().unwrap().to_str().unwrap(),
+            &[],
+        )?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn delete(&self, id: &str, host: bool) -> Result<()> {
+        let path = self.path(id, host)?;
+        if path.try_exists()? {
+            std::fs::remove_file(path)?
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn protected_pair_roundtrip() {
+    let vault = Vault(std::env::temp_dir().join(format!("pair-{}", rand::random::<u64>())));
+    assert!(vault.path("../escape", true).is_err());
+    let invitation = vault.create("tablet", Grants::View).unwrap();
+    assert!(vault.create("TABLET", Grants::Voice).is_err());
+    vault.import("local", &invitation).unwrap();
+    assert_eq!(vault.client("local").unwrap(), invitation);
+    assert!(!vault.host("tablet").unwrap().grants.input());
+    assert!(!Grants::Play.microphone());
+    let mut stored = std::fs::read(vault.path("local", false).unwrap()).unwrap();
+    assert!(
+        !stored
+            .windows(invitation.len())
+            .any(|v| v == invitation.as_bytes())
+    );
+    stored[0] ^= 1;
+    assert!(seal(&stored, false).is_err());
+    let list = vault.permissions().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["profile"], "View");
+    assert_eq!(list[0].as_object().unwrap().len(), 3);
+    let revision = list[0]["revision"].as_str().unwrap();
+    vault.forget("tablet", true).unwrap();
+    vault.create("tablet", Grants::Play).unwrap();
+    assert!(vault.revoke("tablet", revision).is_err());
+    let new = vault.permissions().unwrap();
+    vault
+        .revoke("tablet", new[0]["revision"].as_str().unwrap())
+        .unwrap();
+    assert!(vault.permissions().unwrap().is_empty());
+    assert!(vault.host("tablet").is_err());
+    vault.forget("local", false).unwrap();
+    std::fs::remove_file(vault.0.join("host.lock")).unwrap();
+    std::fs::remove_dir(vault.0).unwrap();
+}

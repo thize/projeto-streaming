@@ -1,0 +1,47 @@
+name: desktop
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.98.1 --profile minimal --component clippy,rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix web --ignore-scripts
+      - run: npm run build --prefix web
+      - run: git diff --exit-code -- web/built
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - run: cargo test --locked --all-features
+      - run: cargo build --locked --release --features ui
+      - if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg pkgconf
+          sh macos/build.sh
+          target/release/stream check
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y
+          ./ferramentas/validar.ps1
+          ./ferramentas/processos.ps1
+          ./target/release/stream.exe diagnose runs/diagnostic.json
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-validation
+          path: |
+            runs/
+            target/release/stream.exe
+            target/release/launcher.exe
+

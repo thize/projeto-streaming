@@ -1,0 +1,72 @@
+[
+  {
+    "encoder": "libx264",
+    "ok": true,
+    "ms": 324,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "h264_nvenc",
+    "ok": true,
+    "ms": 298,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "hevc_nvenc",
+    "ok": true,
+    "ms": 282,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "av1_nvenc",
+    "ok": true,
+    "ms": 299,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "h264_amf",
+    "ok": false,
+    "ms": 54,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "hevc_amf",
+    "ok": false,
+    "ms": 52,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "av1_amf",
+    "ok": false,
+    "ms": 52,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "h264_qsv",
+    "ok": false,
+    "ms": 190,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "hevc_qsv",
+    "ok": false,
+    "ms": 187,
+    "frames_requested": 60,
+    "size": "1280x720"
+  },
+  {
+    "encoder": "av1_qsv",
+    "ok": false,
+    "ms": 186,
+    "frames_requested": 60,
+    "size": "1280x720"
+  }
+]

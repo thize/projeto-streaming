@@ -1,0 +1,6 @@
+{
+  "input": "keyboard-mouse",
+  "controller": "bus present",
+  "audio": "virtual endpoint present",
+  "package": "not supplied"
+}

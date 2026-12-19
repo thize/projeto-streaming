@@ -1,0 +1,12 @@
+{
+  "sha256": "F5579464834823266A5BFA57EAB69E0BD52E533C52B735D4BE7AAA7A53DB0096",
+  "version": "stream@0.1.0",
+  "test": {
+    "delivered": 1247,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 1405676,
+    "nacks": 0
+  }
+}

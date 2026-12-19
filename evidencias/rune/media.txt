@@ -1,0 +1,4 @@
+     Running unittests src\lib.rs (target\release\deps\rune_media_surface-1cc3836ccee5026f.exe)
+running 1 test
+rune: GPU "NVIDIA GeForce RTX 4070 SUPER" (wgpu; Dx12, DiscreteGpu): lowest power
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 0.02s

@@ -1,0 +1,8 @@
+{
+  "empty": "rejected",
+  "unknown": "rejected",
+  "short_header": "rejected",
+  "empty_frame": "rejected",
+  "oversized": "rejected",
+  "short_body": "rejected"
+}

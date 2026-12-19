@@ -1,0 +1,23 @@
+/target/
+/runs/
+*.ts
+*.log
+
+/web/node_modules/
+!/web/*.ts
+/dist/local/
+
+# Generated files and private local configuration
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+field-host-*/
+field-client-*/
+/dist/*.zip
+!/dist/stream-0.2.0-desktop-windows-x64.zip
+!/dist/stream-0.2.0-macos-source.zip

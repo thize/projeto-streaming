@@ -1,0 +1,18 @@
+{
+  "before": {
+    "sha256": "b76170c9e3e99f24991159acefaa7a940d3af017e74b571cb3d2cea5cb0c4173",
+    "trials": 3,
+    "median_restart_gap_ms": 453.92,
+    "median_bitrate_gap_ms": 282.991,
+    "median_frames": 325,
+    "median_encode_p95_ms": 1.7585
+  },
+  "after": {
+    "sha256": "2d6e8ff0bbc6dbbece8855f4d23df99200294137c02215ef5319cabc0feea914",
+    "trials": 3,
+    "median_restart_gap_ms": 300.021,
+    "median_bitrate_gap_ms": 25.331,
+    "median_frames": 348,
+    "median_encode_p95_ms": 2.8544
+  }
+}

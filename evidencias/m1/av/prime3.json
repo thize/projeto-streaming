@@ -1,0 +1,136 @@
+{
+  "backend": "WASAPI",
+  "timing": "QPC, GetPixel and estimated CPAL playback",
+  "rate": 48000,
+  "median_abs_ms": 19.4,
+  "p95_abs_ms": 32.837,
+  "counters": {
+    "audio_frames": "769248",
+    "underruns": "21",
+    "overflow_blocks": "0",
+    "output_changes": "2",
+    "pending_blocks": "3"
+  },
+  "samples": [
+    {
+      "output": 0,
+      "switches": 0,
+      "clock_frames": 24096,
+      "visual_ms": 23.116,
+      "audio_ms": 35.49,
+      "signed_delta_ms": 12.375
+    },
+    {
+      "output": 0,
+      "switches": 0,
+      "clock_frames": 72096,
+      "visual_ms": 21.644,
+      "audio_ms": 34.628,
+      "signed_delta_ms": 12.985
+    },
+    {
+      "output": 0,
+      "switches": 0,
+      "clock_frames": 120096,
+      "visual_ms": 22.289,
+      "audio_ms": 34.852,
+      "signed_delta_ms": 12.562
+    },
+    {
+      "output": 0,
+      "switches": 0,
+      "clock_frames": 168096,
+      "visual_ms": 21.88,
+      "audio_ms": 34.573,
+      "signed_delta_ms": 12.693
+    },
+    {
+      "output": 0,
+      "switches": 0,
+      "clock_frames": 216096,
+      "visual_ms": 21.167,
+      "audio_ms": 34.074,
+      "signed_delta_ms": 12.907
+    },
+    {
+      "output": 1,
+      "switches": 1,
+      "clock_frames": 283392,
+      "visual_ms": 16.85,
+      "audio_ms": 37.005,
+      "signed_delta_ms": 20.154
+    },
+    {
+      "output": 1,
+      "switches": 1,
+      "clock_frames": 331392,
+      "visual_ms": 16.667,
+      "audio_ms": 36.598,
+      "signed_delta_ms": 19.931
+    },
+    {
+      "output": 1,
+      "switches": 1,
+      "clock_frames": 379392,
+      "visual_ms": 16.428,
+      "audio_ms": 36.311,
+      "signed_delta_ms": 19.883
+    },
+    {
+      "output": 1,
+      "switches": 1,
+      "clock_frames": 427392,
+      "visual_ms": 16.183,
+      "audio_ms": 36.166,
+      "signed_delta_ms": 19.983
+    },
+    {
+      "output": 1,
+      "switches": 1,
+      "clock_frames": 475392,
+      "visual_ms": 16.302,
+      "audio_ms": 35.702,
+      "signed_delta_ms": 19.4
+    },
+    {
+      "output": 0,
+      "switches": 2,
+      "clock_frames": 542208,
+      "visual_ms": 4.418,
+      "audio_ms": 37.102,
+      "signed_delta_ms": 32.685
+    },
+    {
+      "output": 0,
+      "switches": 2,
+      "clock_frames": 590208,
+      "visual_ms": 4.157,
+      "audio_ms": 36.994,
+      "signed_delta_ms": 32.837
+    },
+    {
+      "output": 0,
+      "switches": 2,
+      "clock_frames": 637728,
+      "visual_ms": 3.608,
+      "audio_ms": 36.326,
+      "signed_delta_ms": 32.718
+    },
+    {
+      "output": 0,
+      "switches": 2,
+      "clock_frames": 686208,
+      "visual_ms": 20.296,
+      "audio_ms": 35.697,
+      "signed_delta_ms": 15.401
+    },
+    {
+      "output": 0,
+      "switches": 2,
+      "clock_frames": 734208,
+      "visual_ms": 20.199,
+      "audio_ms": 35.52,
+      "signed_delta_ms": 15.322
+    }
+  ]
+}

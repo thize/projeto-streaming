@@ -1,0 +1,46 @@
+{
+  "packet_gap_ms": [
+    298.46
+  ],
+  "generation_keys": [
+    1,
+    111
+  ],
+  "max_rgb_errors": [
+    3,
+    3
+  ],
+  "early_restart": false,
+  "source": "synthetic WGC",
+  "frames": 705,
+  "adapt": false,
+  "nv12": true,
+  "sizes": [
+    "1920x1080",
+    "1920x1080"
+  ],
+  "restarts": 1,
+  "forced_idr": 2,
+  "b_frames": 0,
+  "keys": [
+    1,
+    34,
+    94,
+    111,
+    171,
+    175,
+    235,
+    295,
+    355,
+    415,
+    475,
+    535,
+    595,
+    655
+  ],
+  "encode_ms": [
+    3.0705,
+    6.2175,
+    6.7454
+  ]
+}

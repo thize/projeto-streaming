@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["engine","desktop"]
+
+[workspace.dependencies]
+anyhow = "1"
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+
+[profile.distribution]
+inherits="release"

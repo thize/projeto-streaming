@@ -1,0 +1,29 @@
+[
+  {
+    "delivered": 1452,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 1637668,
+    "nacks": 0,
+    "encoder": "h264_nvenc"
+  },
+  {
+    "delivered": 1304,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 1470348,
+    "nacks": 0,
+    "encoder": "hevc_nvenc"
+  },
+  {
+    "delivered": 1387,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 1563840,
+    "nacks": 0,
+    "encoder": "av1_nvenc"
+  }
+]

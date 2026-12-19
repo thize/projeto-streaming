@@ -1,0 +1,18 @@
+[
+  {
+    "schema": 1,
+    "version": "0.2.0",
+    "component": "video",
+    "stage": "decode",
+    "elapsed_ms": 221,
+    "status": "failed"
+  },
+  {
+    "schema": 1,
+    "version": "0.2.0",
+    "component": "client",
+    "stage": "authenticate",
+    "elapsed_ms": 0,
+    "status": "failed"
+  }
+]

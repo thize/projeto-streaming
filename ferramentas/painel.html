@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto de streaming · Roadmap</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#142a30;font:16px/1.5 "Segoe UI",sans-serif}header{background:#102d35;color:white;padding:38px 0 32px}
+main,.wrap{width:min(1170px,92%);margin:auto}h1{font-size:clamp(28px,4vw,46px);line-height:1.1;letter-spacing:-1px;margin:12px 0}p{margin:6px 0 12px}
+header p{color:#c2dadd}.tag{font:600 12px monospace;letter-spacing:2px;color:#73e8cb}
+#metrics{display:flex;gap:40px;flex-wrap:wrap;font-size:14px;color:#bcd5d7;margin-top:25px}#metrics b{display:block;color:#88f4d4;font-size:30px;line-height:1.1}
+nav{display:flex;gap:16px;flex-wrap:wrap;padding:18px 0;font-size:14px}a{color:#126759;text-underline-offset:4px}
+form{display:flex;gap:10px;flex-wrap:wrap;align-items:end}label{display:grid;gap:5px;font-weight:600;font-size:13px;min-width:0}label:first-child{flex:1;min-width:180px}
+input,select,button{border:1px solid #bacbca;background:white;padding:10px;border-radius:6px;font:inherit;color:inherit;max-width:100%;height:42px}button{background:#194b51;color:white;cursor:pointer;font-size:14px}
+#count,footer{font-size:14px;color:#476267;padding:14px 0}details{background:white;border:1px solid #d6e1e1;border-radius:10px;margin:0 0 12px;overflow:hidden}
+summary{padding:18px;cursor:pointer;color:#173942;font-size:17px;font-weight:650}summary:hover{background:#f0fcf9}summary span{font-size:13px;font-weight:500;color:#476267;float:right}
+.intro{padding:0 20px 13px;font-size:15px;color:#466269}article{display:grid;grid-template-columns:155px 1fr;gap:16px;padding:16px 20px;border-top:1px solid #e1ebeb}
+article p{margin:4px 0;font-size:14px;color:#405a5d}article small{font-size:13px;color:#546a6e}code{font-size:14px;color:#145d54;font-weight:bold}
+.mark{background:#d6f5eb;border-radius:5px;padding:2px 6px;color:#125845;font-size:12px;display:inline-block;margin-top:5px}h3{font-size:16px;margin:0;font-weight:600}footer{padding-bottom:48px}
+@media(max-width:760px){article{grid-template-columns:1fr;gap:6px}summary span{float:none;display:block}#metrics{gap:18px}label{flex:1 1 42%}label:first-child{flex:1 1 100%}}
+@media print{nav,form,button,footer{display:none}details,article{overflow:visible}article{break-inside:avoid}}
+</style>
+<header><div class="wrap"><div class="tag">PROJETO DE STREAMING &nbsp; / &nbsp; ENGENHARIA</div><h1>Roadmap de implementação</h1><p>Do primeiro player local à distribuição multiplataforma.</p><div id="metrics"></div></div></header>
+<main>
+<nav><a href="docs/26-entrega.md">Entrega</a><a href="docs/20-player.md">Player</a><a href="docs/21-lan.md">LAN</a><a href="docs/22-rede.md">Rede</a><a href="docs/23-windows.md">Windows</a><a href="docs/24-macos.md">macOS</a><a href="docs/25-web.md">WebRTC</a><a href="README.md">Índice</a><a href="docs/02-arquitetura.md">Arquitetura</a><a href="docs/06-validacao.md">Validação</a><a href="docs/07-roadmap.md">Estimativas</a><a href="docs/08-backlog.md">Backlog</a></nav>
+<form id="filters" onsubmit="return false">
+<label>Buscar tarefa ou ID<input id="q" type="search" placeholder="Ex. microfone, DXGI, A01"></label>
+<label>Marco<select id="phase"><option value="">Todos</option></select></label>
+<label>Área<select id="area"><option value="">Todas</option></select></label>
+<label>Prioridade<select id="priority"><option value="">Todas</option><option>P0</option><option>P1</option><option>P2</option></select></label>
+<label>Estado<select id="status"><option value="">Todos</option><option value="ready">Pode avançar</option><option>pendente</option><option>em andamento</option><option>bloqueada</option><option>concluída</option></select></label>
+<button type="reset">Limpar</button></form>
+<div id="count" role="status"></div><div id="list"></div>
+<footer>P0 · Partida Windows em LAN &nbsp; / &nbsp; P1 · Versão multiplataforma &nbsp; / &nbsp; P2 · Expansões<br>Consulta local. Atualize planejamento.json e execute node ferramentas/gerar.mjs para publicar mudanças neste painel.</footer></main>
+<script>
+const roadmap=/*DATA*/[];
+const all=roadmap.flatMap(m=>m.tasks),ids=new Map(all.map(t=>[t.id,t]));
+const $=id=>document.getElementById(id);
+const ready=t=>['pendente','em andamento'].includes(t.status)&&t.deps.every(d=>ids.get(d).status==='concluída');
+function el(parent,tag,text,cls=''){const e=document.createElement(tag);if(text)e.textContent=text;e.className=cls;parent.append(e);return e}
+for(const [v,t] of [[roadmap.length,'Marcos'],[all.length,'Tarefas'],[all.filter(t=>t.priority==='P0').length,'Primeira partida'],[all.filter(ready).length,'Podem avançar'],[all.filter(t=>t.status==='concluída').length,'Concluídas']]){
+ const m=el($('metrics'),'div');el(m,'b',String(v));el(m,'span',t)
+}
+for(const m of roadmap)$('phase').add(new Option(m.id,m.id));
+for(const a of [...new Set(all.map(t=>t.area))].sort((a,b)=>a.localeCompare(b,'pt')))$('area').add(new Option(a,a));
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function show(){
+ const [q,phase,area,priority,status]=['q','phase','area','priority','status'].map(k=>$(k).value.trim());
+ $('list').replaceChildren();let found=0;
+ for(const m of roadmap){
+ if(phase&&phase!==m.id)continue;
+ const items=m.tasks.filter(t=>(!area||area===t.area)&&(!priority||priority===t.priority)&&(!status||(status==='ready'?ready(t):status===t.status))&&norm([m.id,t.id,t.area,t.title,t.accept,...t.deps].join(' ')).includes(norm(q)));
+ if(!items.length)continue;
+ const box=el($('list'),'details');box.open=!!(q||phase||area||priority||status||!found);found+=items.length;
+ const summary=el(box,'summary',m.id+'  ·  '+m.title);
+ el(summary,'span',items.length+' de '+m.tasks.length+' tarefas  ·  '+(m.id==='M9'?'sob avaliação':m.effort+' semanas'));
+ el(box,'div',m.goal+' '+m.gate,'intro');
+ for(const t of items){
+ const row=el(box,'article'),side=el(row,'div'),content=el(row,'div');
+ el(side,'code',t.id+'  /  '+t.priority);el(side,'p',t.area);el(side,'small',ready(t)?t.status+' · liberada':t.status,ready(t)?'mark':'');
+ el(content,'h3',t.title);el(content,'p','Aceite — '+t.accept);
+ el(content,'small','Depende de '+(t.deps.join(', ')||'nenhuma tarefa'));
+ if(t.implementation)el(content,'p','Implementação — '+t.implementation);
+ if(t.fieldTest)el(content,'p','Validação externa — '+t.fieldTest);
+ if(t.reason)el(content,'p',t.reason);if(t.evidence)el(content,'p',t.evidence);
+ }}
+ $('count').textContent=found?found+' de '+all.length+' tarefas. Abra um marco para consultar os critérios.':'Nenhuma tarefa corresponde a esses filtros.';
+}
+$('filters').addEventListener('input',show);$('filters').addEventListener('reset',()=>setTimeout(show));show()
+</script></html>
+
+

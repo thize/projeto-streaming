@@ -1,0 +1,52 @@
+{
+  "engine": "firefox",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore"
+  ],
+  "errors": [],
+  "version": "144.0.2",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "transfer": {
+    "bytes": 3145729,
+    "decoded": 113,
+    "ms": 5695
+  },
+  "metrics": "Direta · host/prflx/udp · 0 ms RTT · video/VP8 · 20 fps · 120 quadros",
+  "media": [
+    {
+      "kind": "video",
+      "codec": "video/VP8",
+      "received": 222,
+      "lost": 0,
+      "frames": 136,
+      "dropped": 0,
+      "jitterMs": 0.45555555555555555
+    },
+    {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "received": 346,
+      "lost": 0,
+      "jitterMs": 10
+    }
+  ],
+  "passed": true
+}

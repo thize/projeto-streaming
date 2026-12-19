@@ -1,0 +1,149 @@
+{
+  "solo": {
+    "n": 3,
+    "totals": {
+      "shown": 2097,
+      "startup": 54,
+      "steady": 0,
+      "delivered": 24872,
+      "bytes": 28053548,
+      "lost": 0,
+      "late": 0
+    },
+    "median": {
+      "fps": 59.5,
+      "gap99": 19.461
+    },
+    "ready_ms": [
+      0.0942,
+      0.2488,
+      0.2699
+    ],
+    "diagnostics": {
+      "samples": 16,
+      "counters": {
+        "video_3D": 0.297,
+        "video_Copy": 0.0071,
+        "video_LegacyOverlay": 0.0,
+        "video_MiB": 99.9688,
+        "video_OFA_0": 0.0,
+        "video_Security": 0.0,
+        "video_Security_1": 0.0,
+        "video_VR": 0.0,
+        "video_VideoDecode": 11.4166,
+        "video_VideoEncode": 0.0
+      },
+      "events": 26,
+      "marker_ms": [
+        64.845,
+        79.77
+      ]
+    }
+  },
+  "gpui": {
+    "n": 5,
+    "totals": {
+      "shown": 3511,
+      "startup": 82,
+      "steady": 0,
+      "delivered": 41553,
+      "bytes": 46870656,
+      "lost": 0,
+      "late": 0
+    },
+    "median": {
+      "fps": 59.48,
+      "gap99": 17.226,
+      "cpu": 0.71,
+      "private": 74.26
+    },
+    "ready_ms": [
+      6.5813,
+      13.5,
+      13.9716
+    ],
+    "diagnostics": {
+      "samples": 16,
+      "counters": {
+        "ui_3D": 0.0527,
+        "ui_Copy": 0.006,
+        "ui_LegacyOverlay": 0.0,
+        "ui_MiB": 51.0938,
+        "ui_OFA_0": 0.0,
+        "ui_Security": 0.0,
+        "ui_Security_1": 0.0,
+        "ui_VR": 0.0,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.28,
+        "video_Copy": 0.0079,
+        "video_LegacyOverlay": 0.0,
+        "video_MiB": 99.9707,
+        "video_OFA_0": 0.0,
+        "video_Security": 0.0,
+        "video_Security_1": 0.0,
+        "video_VR": 0.0,
+        "video_VideoDecode": 11.0203,
+        "video_VideoEncode": 0.0
+      },
+      "events": 26,
+      "marker_ms": [
+        64.97,
+        80.11
+      ]
+    }
+  },
+  "rune": {
+    "n": 5,
+    "totals": {
+      "shown": 3502,
+      "startup": 85,
+      "steady": 0,
+      "delivered": 41497,
+      "bytes": 46806924,
+      "lost": 0,
+      "late": 0
+    },
+    "median": {
+      "fps": 59.5,
+      "gap99": 20.164,
+      "cpu": 0.0,
+      "private": 190.1
+    },
+    "ready_ms": [
+      0.1679,
+      13.5469,
+      14.0291
+    ],
+    "diagnostics": {
+      "samples": 16,
+      "counters": {
+        "ui_3D": 0.6186,
+        "ui_Copy": 0.0,
+        "ui_LegacyOverlay": 0.0,
+        "ui_MiB": 96.8008,
+        "ui_OFA_0": 0.0,
+        "ui_Security": 0.0,
+        "ui_Security_1": 0.0,
+        "ui_VR": 0.0,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.2619,
+        "video_Copy": 0.0083,
+        "video_LegacyOverlay": 0.0,
+        "video_MiB": 99.9707,
+        "video_OFA_0": 0.0,
+        "video_Security": 0.0,
+        "video_Security_1": 0.0,
+        "video_VR": 0.0,
+        "video_VideoDecode": 11.2858,
+        "video_VideoEncode": 0.0
+      },
+      "events": 26,
+      "marker_ms": [
+        64.88,
+        77.75
+      ]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+[
+  {
+    "transport": "reliable",
+    "kbps": 2414,
+    "budget": 4500,
+    "stats": {
+      "delivered": 3142,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3543236,
+      "nacks": 0
+    }
+  },
+  {
+    "transport": "rtp",
+    "kbps": 1977,
+    "budget": 4500,
+    "stats": {
+      "delivered": 3152,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3554704,
+      "nacks": 0
+    }
+  }
+]

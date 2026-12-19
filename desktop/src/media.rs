@@ -1,0 +1,543 @@
+use anyhow::{Result, bail, ensure};
+use std::{env, process::Stdio};
+use tokio::process::{Child, Command};
+
+fn number(key: &str, default: u32, min: u32, max: u32) -> Result<u32> {
+    let value = env::var(key).map_or(Ok(default), |s| s.parse::<u32>())?;
+    ensure!((min..=max).contains(&value), "{key} fora de {min}..{max}");
+    Ok(value)
+}
+// RAU1 has a narrower contract than a generic MPEG-TS source. Do not
+// bypass the decoder parser for containers or encoders outside this profile.
+pub fn fast_ts(mode: &str) -> bool {
+    cfg!(windows)
+        && matches!(mode, "desktop" | "window")
+        && env::var("STREAM_LOW_DELAY").as_deref() == Ok("1")
+        && env::var("STREAM_RELIABLE").as_deref() == Ok("1")
+        && env::var("STREAM_ENCODER").unwrap_or_else(|_| "h264_nvenc".into()) == "h264_nvenc"
+        && env::var_os("STREAM_AUDIO").is_none()
+        && matches!(number("STREAM_FPS", 60, 15, 144), Ok(60))
+        && matches!(number("STREAM_KBPS", 6000, 500, 100000), Ok(500..=10000))
+}
+pub fn raw_video(mode: &str) -> bool {
+    cfg!(windows)
+        && matches!(mode, "window" | "desktop")
+        && env::var("STREAM_RAW").as_deref() == Ok("1")
+        && env::var("STREAM_RELIABLE").as_deref() == Ok("1")
+        && env::var_os("STREAM_AUDIO").is_none()
+}
+pub fn capabilities() -> Option<u8> {
+    let pen = env::var("STREAM_PEN").as_deref() == Ok("1");
+    let touch = cfg!(windows) && env::var("STREAM_TOUCH").as_deref() == Ok("1");
+    let wide = env::var("STREAM_SURROUND").as_deref() == Ok("1");
+    let formats = env::var("STREAM_ACCEPT")
+        .ok()
+        .or_else(|| (wide || pen || touch || cfg!(target_os = "macos")).then(|| "h264".into()))?;
+    let mut mask = if wide { 16 } else { 0 };
+    if touch {
+        mask |= 128;
+    }
+    if pen {
+        mask |= 32
+    }
+    for v in formats.split(',') {
+        mask |= match v.trim() {
+            "hevc" => 1,
+            "av1" => 2,
+            "10bit" => 4,
+            _ => 0,
+        };
+    }
+    if cfg!(target_os = "macos") {
+        mask |= 64;
+    }
+    Some(mask)
+}
+pub fn selection(mode: &str, accept: u8) -> (String, bool) {
+    let enc = env::var("STREAM_ENCODER").unwrap_or_else(|_| {
+        if mode == "demo" {
+            "libx264"
+        } else if cfg!(target_os = "macos") {
+            "h264_videotoolbox"
+        } else {
+            "h264_nvenc"
+        }
+        .into()
+    });
+    select(enc, accept, env::var("STREAM_10BIT").as_deref() == Ok("1"))
+}
+fn select(mut enc: String, accept: u8, want10: bool) -> (String, bool) {
+    if (enc.starts_with("hevc_") && accept & 1 == 0) || (enc.starts_with("av1_") && accept & 2 == 0)
+    {
+        eprintln!("codec recusado pelo cliente, usando H.264");
+        enc = format!("h264_{}", enc.split_once('_').unwrap().1);
+    }
+    let ten = want10
+        && accept & 4 != 0
+        && (enc.starts_with("hevc_") || enc.starts_with("av1_"))
+        && enc.ends_with("_nvenc");
+    if want10 && !ten {
+        eprintln!("perfil de dez bits incompatível, usando SDR de oito bits");
+    }
+    (enc, ten)
+}
+#[test]
+fn negotiated_fallback() {
+    assert_eq!(
+        select("hevc_nvenc".into(), 0, true),
+        ("h264_nvenc".into(), false)
+    );
+    assert_eq!(
+        select("av1_nvenc".into(), 2, true),
+        ("av1_nvenc".into(), false)
+    );
+    assert!(select("hevc_nvenc".into(), 5, true).1);
+}
+pub fn source(
+    mode: &str,
+    enc: String,
+    ten: bool,
+    raw: bool,
+    _connection: &crate::audio::Route,
+    rate: u32,
+) -> Result<(Child, Option<Child>)> {
+    let fps = number("STREAM_FPS", 60, 15, 144)?;
+
+    let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
+    ensure!(
+        matches!(codec, "h264" | "hevc" | "av1" | "libx264")
+            && matches!(
+                backend,
+                "nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "cpu"
+            ),
+        "encoder inválido"
+    );
+    ensure!((backend == "cpu") == (enc == "libx264"));
+    #[cfg(windows)]
+    let target = if mode == "desktop" && (raw || env::var_os("STREAM_DISPLAY_KEY").is_some()) {
+        Some(crate::display::capture_target()?)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let target: Option<(u32, String, String)> = None;
+    let monitor = || {
+        target
+            .as_ref()
+            .map_or_else(|| number("STREAM_MONITOR", 0, 0, 31), |t| Ok(t.0))
+    };
+    if raw {
+        ensure!(backend == "nvenc", "raw exige NVENC");
+        let (filter, selector) = if mode == "window" {
+            let hwnd = env::var("STREAM_HWND")?.parse::<u64>()?;
+            ensure!(hwnd != 0);
+            (
+                "gfxcapture",
+                format!("hwnd={hwnd}:capture_cursor=0:max_framerate={fps}:width=-2:height=-2"),
+            )
+        } else {
+            (
+                "ddagrab",
+                format!("output_idx={}:framerate={fps}:draw_mouse=1", monitor()?),
+            )
+        };
+        let seconds = if env::var_os("STREAM_LIMIT").is_some() {
+            number("STREAM_LIMIT", 15, 1, 86400)?
+        } else {
+            0
+        };
+        let mut capture = Command::new(
+            env::current_exe()?
+                .with_file_name("native")
+                .join("capture.exe"),
+        );
+        capture
+            .env_remove("STREAM_EXPECT_DISPLAY")
+            .env_remove("STREAM_EXPECT_MONITOR");
+        if let Some((_, name, identity)) = &target {
+            capture
+                .env("STREAM_EXPECT_DISPLAY", name)
+                .env("STREAM_EXPECT_MONITOR", identity);
+        }
+        let child = capture
+            .args([
+                filter,
+                &selector,
+                &enc,
+                &fps.to_string(),
+                &rate.to_string(),
+                &seconds.to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        return Ok((child, None));
+    }
+    let mut c = Command::new("ffmpeg");
+    c.kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stdin(Stdio::null())
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    let mut audio = false;
+    match mode {
+        "demo" => {
+            c.args([
+                "-re",
+                // FFmpeg treats zero as the default 500 ms initial burst.
+                "-readrate_initial_burst",
+                "0.001",
+                "-readrate_catchup",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size=640x360:rate={fps}"),
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-t",
+                &number("STREAM_SECONDS", 5, 1, 3600)?.to_string(),
+            ]);
+            audio = true;
+        }
+        "desktop" | "window" if cfg!(windows) => {
+            let hdr = mode == "desktop" && env::var("STREAM_SOURCE_PQ").as_deref() == Ok("1");
+            let fmt = if hdr {
+                ":output_fmt=10bit:force_fmt=1"
+            } else {
+                ""
+            };
+            let filter = if mode == "desktop" {
+                format!("ddagrab=output_idx={}:framerate={fps}{fmt}", monitor()?)
+            } else {
+                if let Ok(hwnd) = env::var("STREAM_HWND") {
+                    let id = hwnd.parse::<u64>()?;
+                    ensure!(id != 0, "identificador de janela inválido");
+                    format!(
+                        "gfxcapture=hwnd={id}:capture_cursor=0:max_framerate={fps}:width=-2:height=-2"
+                    )
+                } else {
+                    let name = env::var("STREAM_EXE")?;
+                    ensure!(
+                        !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|x| x.is_ascii_alphanumeric() || b"-_.".contains(&x))
+                    );
+                    format!(
+                        "gfxcapture=window_exe=^{}$:max_framerate={fps}",
+                        name.replace('.', "\\\\.")
+                    )
+                }
+            };
+            c.args(["-f", "lavfi", "-i", &filter]);
+            if env::var("STREAM_LIMIT").is_ok() {
+                c.args(["-t", &number("STREAM_LIMIT", 15, 1, 86400)?.to_string()]);
+            }
+            if let Ok(device) = env::var("STREAM_AUDIO") {
+                c.args([
+                    "-f",
+                    "dshow",
+                    "-audio_buffer_size",
+                    "20",
+                    "-i",
+                    &format!("audio={device}"),
+                ]);
+                audio = true;
+            }
+            if hdr {
+                eprintln!("HDR PQ para BT.709 SDR com conversão em CPU e cópia GPU para RAM");
+                c.args(["-vf","hwdownload,format=x2bgr10le,format=gbrp10le,zscale=pin=2020:tin=smpte2084:min=gbr:rin=full:p=2020:t=linear:m=gbr:npl=100,format=gbrpf32le,tonemap=tonemap=mobius:desat=0:peak=10,zscale=pin=2020:tin=linear:min=gbr:p=709:t=709:m=709:r=limited,format=yuv420p","-colorspace","bt709","-color_trc","bt709","-color_primaries","bt709"]);
+            } else if ten {
+                eprintln!("SDR para P010 em CPU. A fonte de oito bits mantém a precisão original.");
+                c.args(["-vf", "hwdownload,format=bgra,format=p010le"]);
+            } else if backend != "nvenc" {
+                eprintln!("backend {backend} exige conversão de textura em CPU");
+                c.args(["-vf", "hwdownload,format=bgra,format=nv12"]);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        "desktop" => {
+            ensure!(
+                enc == "h264_videotoolbox",
+                "ScreenCaptureKit requer H.264 VideoToolbox"
+            );
+            let path = env::current_exe()?.with_file_name("screen-host");
+            let mut capture = Command::new(path)
+                .stdin(if env::var("STREAM_LOOPBACK").as_deref() == Ok("1") {
+                    crate::apple::audio(_connection.clone())?
+                } else {
+                    Stdio::null()
+                })
+                .args([
+                    number("STREAM_MONITOR", 0, 0, 31)?.to_string(),
+                    fps.to_string(),
+                    rate.to_string(),
+                ])
+                .kill_on_drop(true)
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let pipe: Stdio = capture.stdout.take().unwrap().try_into()?;
+            let mux = c
+                .stdin(pipe)
+                .args([
+                    "-fflags",
+                    "+genpts",
+                    "-r",
+                    &fps.to_string(),
+                    "-f",
+                    "h264",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "copy",
+                    "-muxdelay",
+                    "0",
+                    "-f",
+                    "mpegts",
+                    "pipe:1",
+                ])
+                .spawn()?;
+            return Ok((mux, Some(capture)));
+        }
+        _ => bail!("fonte indisponível"),
+    }
+    c.args([
+        "-c:v",
+        &enc,
+        "-g",
+        &fps.to_string(),
+        "-bf",
+        "0",
+        "-b:v",
+        &format!("{rate}k"),
+        "-maxrate",
+        &format!("{rate}k"),
+        "-bufsize",
+        &format!("{}k", rate * 2 / fps),
+    ]);
+    if ten {
+        c.args(["-pix_fmt", "p010le"]);
+    }
+    match backend {
+        "cpu" => {
+            c.args([
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+        "nvenc" => {
+            if env::var("STREAM_NVENC_DEFAULTS").as_deref() != Ok("1") {
+                c.args(["-delay", "0", "-surfaces", "4", "-rc-lookahead", "0"]);
+            }
+            c.args([
+                "-preset",
+                "p2",
+                "-tune",
+                "ull",
+                "-rc",
+                "cbr",
+                "-zerolatency",
+                "1",
+            ]);
+        }
+        "amf" => {
+            c.args(["-usage", "ultralowlatency"]);
+        }
+        "mf" => {
+            c.args(["-hw_encoding", "1"]);
+        }
+        "qsv" => {
+            c.args(["-async_depth", "1"]);
+        }
+        "videotoolbox" => {
+            c.args(["-realtime", "1", "-allow_sw", "0"]);
+        }
+        _ => unreachable!(),
+    }
+    if audio {
+        c.args([
+            "-c:a",
+            "libopus",
+            "-application",
+            "lowdelay",
+            "-frame_duration",
+            "5",
+            "-b:a",
+            "96k",
+        ]);
+    }
+    c.args(["-flush_packets", "1"]);
+    if codec == "av1" {
+        c.args(["-f", "matroska", "-live", "1", "-cluster_time_limit", "5"]);
+    } else {
+        if fast_ts(mode) || env::var("STREAM_PES").as_deref() == Ok("1") {
+            c.args(["-omit_video_pes_length", "0"]);
+        }
+        c.args(["-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts"]);
+    }
+    Ok((c.arg("pipe:1").spawn()?, None))
+}
+pub fn sink(headless: bool, mkv: bool, direct: bool, raw: bool, mic: bool) -> Result<Child> {
+    ensure!(
+        !raw || cfg!(windows) && !headless && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
+        "RAW1 exige player nativo Windows"
+    );
+    #[cfg(not(windows))]
+    let _ = (direct, mic);
+    #[cfg(windows)]
+    if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
+        let mut proc = Command::new(env::current_exe()?);
+        proc.arg("native-sink")
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .env_remove("STREAM_CONTAINER_MKV")
+            .env_remove("STREAM_DIRECT_TS");
+        proc.env_remove("STREAM_RAW_INPUT");
+        proc.env_remove("STREAM_READY_PIPE")
+            .env_remove("STREAM_MIC_GRANTED");
+        if mic {
+            proc.env("STREAM_MIC_GRANTED", "1");
+        }
+        if mic
+            || env::var("STREAM_MOUSE").is_ok_and(|s| matches!(s.as_str(), "relative" | "absolute"))
+        {
+            proc.stdout(Stdio::piped());
+        }
+        if raw {
+            proc.env("STREAM_RAW_INPUT", "1");
+        }
+        if env::var("STREAM_WAIT_VIDEO").as_deref() != Ok("0") {
+            proc.env("STREAM_READY_PIPE", "1").stdout(Stdio::piped());
+        }
+        if direct && env::var("STREAM_FORCE_PARSER").as_deref() != Ok("1") {
+            proc.env("STREAM_DIRECT_TS", "1");
+        }
+        if mkv {
+            proc.env("STREAM_CONTAINER_MKV", "1");
+        }
+        return Ok(proc.spawn()?);
+    }
+    #[cfg(target_os = "macos")]
+    if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
+        let mut proc = Command::new(env::current_exe()?.with_file_name("metal-player"));
+        proc.env_remove("STREAM_MIC_GRANTED");
+        if mic {
+            proc.env("STREAM_MIC_GRANTED", "1");
+        }
+        if mic
+            || env::var_os("STREAM_MOUSE").is_some()
+            || env::var("STREAM_PAD").as_deref() == Ok("1")
+        {
+            proc.stdout(Stdio::piped());
+        }
+        proc.kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .env_remove("STREAM_CONTAINER_MKV");
+        if mkv {
+            proc.env("STREAM_CONTAINER_MKV", "1");
+        }
+        return Ok(proc.spawn()?);
+    }
+    let mut c = Command::new(if headless { "ffmpeg" } else { "ffplay" });
+    c.kill_on_drop(true).stdin(Stdio::piped()).args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-probesize",
+        "32768",
+        "-analyzeduration",
+        "100000",
+    ]);
+    let format = if mkv { "matroska" } else { "mpegts" };
+    if env::var("STREAM_HW").as_deref() == Ok("1") {
+        let api = if cfg!(windows) {
+            "d3d11va"
+        } else {
+            "videotoolbox"
+        };
+        c.args(["-hwaccel", api]);
+        if headless && cfg!(windows) {
+            c.args(["-hwaccel_output_format", "d3d11"]);
+        }
+    }
+    if headless {
+        c.args([
+            "-xerror", "-f", format, "-i", "pipe:0", "-map", "0:v", "-map", "0:a?", "-f", "null",
+            "-",
+        ]);
+    } else {
+        c.args([
+            "-autoexit",
+            "-framedrop",
+            "-flags",
+            "low_delay",
+            "-f",
+            format,
+            "-i",
+            "pipe:0",
+        ]);
+    }
+    Ok(c.spawn()?)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::fast_ts;
+    use std::{env, process::Command};
+
+    #[test]
+    fn direct_profile_is_opt_in_and_bounded() {
+        // Separate processes keep env changes local even under parallel tests.
+        if let Ok(wanted) = env::var("TEST_RAU1_EXPECTED") {
+            assert_eq!(fast_ts("window"), wanted == "yes");
+            assert_eq!(fast_ts("desktop"), wanted == "yes");
+            assert!(!fast_ts("demo"));
+            assert!(!fast_ts("invalid"));
+            return;
+        }
+        for (key, value, enabled) in [
+            ("STREAM_LOW_DELAY", "0", false),
+            ("STREAM_RELIABLE", "0", false),
+            ("STREAM_ENCODER", "hevc_nvenc", false),
+            ("STREAM_ENCODER", "av1_nvenc", false),
+            ("STREAM_ENCODER", "libx264", false),
+            ("STREAM_ENCODER", "h264_nvenc", true),
+            ("STREAM_AUDIO", "device", false),
+            ("STREAM_FPS", "120", false),
+            ("STREAM_FPS", "invalid", false),
+            ("STREAM_KBPS", "10001", false),
+            ("STREAM_KBPS", "10000", true),
+            ("STREAM_KBPS", "6000", true),
+        ] {
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            for (k, _) in env::vars_os() {
+                if k.to_string_lossy().starts_with("STREAM_") {
+                    cmd.env_remove(k);
+                }
+            }
+            let result = cmd
+                .args([
+                    "--exact",
+                    "media::tests::direct_profile_is_opt_in_and_bounded",
+                ])
+                .env("TEST_RAU1_EXPECTED", if enabled { "yes" } else { "no" })
+                .env("STREAM_LOW_DELAY", "1")
+                .env("STREAM_RELIABLE", "1")
+                .env(key, value)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "profile mismatch {key}={value}: {result:?}"
+            );
+        }
+    }
+}

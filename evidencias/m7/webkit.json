@@ -1,0 +1,17 @@
+{
+  "engine": "webkit",
+  "steps": [
+    "unauthenticated request rejected",
+    "unsupported WebRTC reported"
+  ],
+  "errors": [],
+  "version": "26.0",
+  "capabilities": {
+    "rtc": false,
+    "canvas": false,
+    "share": false,
+    "crypto": true
+  },
+  "passed": false,
+  "failure": "Error WebRTC ou captura sintética indisponível neste motor"
+}

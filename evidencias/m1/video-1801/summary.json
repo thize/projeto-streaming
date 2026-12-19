@@ -1,0 +1,63 @@
+{
+  "duration_s": 1801.0,
+  "fps": 59.9789,
+  "drops_pct": 0.0352,
+  "minutes": [
+    {
+      "elapsed": "60.464",
+      "rss_bytes": "81207296",
+      "private_bytes": "174735360",
+      "handles": "524",
+      "cpu_seconds": "0.8125",
+      "available_system_bytes": "16268804096"
+    },
+    {
+      "elapsed": "360.022",
+      "rss_bytes": "82497536",
+      "private_bytes": "175534080",
+      "handles": "524",
+      "cpu_seconds": "1.4219",
+      "available_system_bytes": "15688646656"
+    },
+    {
+      "elapsed": "660.343",
+      "rss_bytes": "82800640",
+      "private_bytes": "175833088",
+      "handles": "520",
+      "cpu_seconds": "1.8906",
+      "available_system_bytes": "16107274240"
+    },
+    {
+      "elapsed": "960.142",
+      "rss_bytes": "83255296",
+      "private_bytes": "176304128",
+      "handles": "518",
+      "cpu_seconds": "2.0312",
+      "available_system_bytes": "16431910912"
+    },
+    {
+      "elapsed": "1260.131",
+      "rss_bytes": "83415040",
+      "private_bytes": "176439296",
+      "handles": "518",
+      "cpu_seconds": "2.875",
+      "available_system_bytes": "16368529408"
+    },
+    {
+      "elapsed": "1560.962",
+      "rss_bytes": "83415040",
+      "private_bytes": "176439296",
+      "handles": "518",
+      "cpu_seconds": "4.5",
+      "available_system_bytes": "16318754816"
+    }
+  ],
+  "histogram_counts": {
+    "decode": 108060,
+    "queue": 108022,
+    "dxgi_wait": 108022,
+    "video_processor": 108022,
+    "present": 108022,
+    "ready_to_present": 108022
+  }
+}

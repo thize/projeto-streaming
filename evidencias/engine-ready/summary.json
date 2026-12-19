@@ -1,0 +1,119 @@
+{
+  "fast": {
+    "marker_ms": [
+      70.845,
+      86.98
+    ],
+    "command_to_render": [
+      8.5641,
+      15.08
+    ],
+    "render_to_detect": [
+      62.6356,
+      79.4165
+    ],
+    "cpu": 11.403,
+    "private": 532.2,
+    "gpu": {
+      "MiB": 297.9232,
+      "3D": 21.4933,
+      "Copy": 0.0111,
+      "VideoDecode": 5.9838,
+      "VideoEncode": 5.8241
+    },
+    "solo": null,
+    "submit": [],
+    "first_ms": [
+      612.465,
+      612.465
+    ],
+    "fps": 60.0,
+    "scene_fps": 60.001,
+    "gap99": 17.358,
+    "samples": 38,
+    "lost": 0,
+    "startup": 45,
+    "steady": 0,
+    "shown": 2101,
+    "scene_skips": 0
+  },
+  "raw": {
+    "marker_ms": [
+      40.14,
+      59.36
+    ],
+    "command_to_render": [
+      9.9886,
+      14.0012
+    ],
+    "render_to_detect": [
+      29.2818,
+      45.866
+    ],
+    "cpu": 11.583,
+    "private": 502.25,
+    "gpu": {
+      "MiB": 281.0508,
+      "3D": 9.1797,
+      "Copy": 0.0105,
+      "VideoDecode": 5.9925,
+      "VideoEncode": 5.9804
+    },
+    "solo": null,
+    "submit": [],
+    "first_ms": [
+      407.536,
+      407.536
+    ],
+    "fps": 59.79,
+    "scene_fps": 59.999,
+    "gap99": 17.394,
+    "samples": 39,
+    "lost": 0,
+    "startup": 12,
+    "steady": 0,
+    "shown": 2152,
+    "scene_skips": 0
+  },
+  "raw+sdk+ready": {
+    "marker_ms": [
+      53.89,
+      61.6
+    ],
+    "command_to_render": [
+      9.9767,
+      16.0045
+    ],
+    "render_to_detect": [
+      45.5352,
+      46.0856
+    ],
+    "cpu": 7.757,
+    "private": 425.64,
+    "gpu": {
+      "MiB": 242.7174,
+      "3D": 17.8862,
+      "Copy": 0.0104,
+      "VideoDecode": 6.0125,
+      "VideoEncode": 8.1489
+    },
+    "solo": null,
+    "submit": [
+      1.8787,
+      4.2944
+    ],
+    "first_ms": [
+      304.956,
+      304.956
+    ],
+    "fps": 59.99,
+    "scene_fps": 60.001,
+    "gap99": 17.147,
+    "samples": 39,
+    "lost": 0,
+    "startup": 3,
+    "steady": 1,
+    "shown": 2159,
+    "scene_skips": 0
+  }
+}

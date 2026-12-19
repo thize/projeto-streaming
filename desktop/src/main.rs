@@ -1,0 +1,108 @@
+mod adaptive;
+mod agent;
+#[cfg(target_os = "macos")]
+mod apple;
+mod diagnostic;
+mod discovery;
+#[cfg(windows)]
+mod display;
+#[cfg(windows)]
+mod gamepads;
+mod health;
+mod media;
+mod net;
+mod pair;
+#[cfg(windows)]
+mod pen;
+mod policy;
+mod room;
+#[cfg(windows)]
+mod service;
+mod session_state;
+mod tools;
+#[cfg(windows)]
+mod touch;
+#[cfg(windows)]
+mod video;
+mod web;
+use anyhow::Result;
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if args.as_slice() == ["native-sink"] {
+        return video::run();
+    }
+    let run = async {
+        match args.as_slice() {
+            #[cfg(windows)]
+            [a, n] if a == "pad-test" => gamepads::check(n.parse()?),
+            #[cfg(windows)]
+            [a] if a == "displays" => display::list(),
+            #[cfg(windows)]
+            [a, source] if a == "display-worker" => display::worker(source),
+            #[cfg(windows)]
+            [a, key] if a == "restore-display" => display::Lease::restore(key),
+            #[cfg(windows)]
+            [a] if a == "audio-test" => audio::playback::probe(),
+            [a] if a == "permissions" => {
+                println!(
+                    "{}",
+                    serde_json::to_string(&pair::Vault::local()?.permissions()?)?
+                );
+                Ok(())
+            }
+            [a, id, revision] if a == "revoke-peer" => pair::Vault::local()?.revoke(id, revision),
+            [a, id] if a == "pair-import" => {
+                let mut invitation = String::new();
+                std::io::stdin().read_line(&mut invitation)?;
+                pair::Vault::local()?.import(id, &invitation)
+            }
+            [a, id] if a == "pair-delete" => pair::Vault::local()?.forget(id, false),
+            [a, addr, id] if a == "paired" || a == "paired-verify" => {
+                let key = pair::Vault::local()?.client(id)?;
+                let result = net::resume(addr.parse()?, &key, a == "paired-verify").await?;
+                println!("{}", serde_json::to_string(&result)?);
+                Ok(())
+            }
+            #[cfg(windows)]
+            [a, addr] if a == "service" => service::run(addr.parse()?, None).await,
+            #[cfg(windows)]
+            [a, addr, file] if a == "service" => {
+                service::run(addr.parse()?, Some(file.as_ref())).await
+            }
+            #[cfg(windows)]
+            [a] if a == "operator" => service::operator().await,
+            [a, mode, addr, ids @ ..] if a == "room" => room::run(mode, addr.parse()?, ids).await,
+            [a, addr] if a == "agent" => agent::run(addr.parse()?, None).await,
+            [a, addr, file] if a == "agent" => agent::run(addr.parse()?, Some(file.as_ref())).await,
+            [a, path] if a == "diagnose" => diagnostic::export(path.as_ref()),
+            [a, addr] if a == "route" => web::route(addr.parse()?),
+            [a, addr] if a == "web" => web::run(addr.parse()?).await,
+            [a, ip] if a == "discover" => discovery::find(ip.parse()?).await,
+            [a] if a == "probe" => tools::probe(),
+            [a, mac] if a == "wake" => tools::wake(mac),
+            [a] if a == "lab" => {
+                println!("{}", serde_json::to_string_pretty(&engine::lab::matrix())?);
+                Ok(())
+            }
+            [a] if a == "check" => net::check().await,
+            [a, mode, addr] if a == "host" => net::host(addr.parse()?, mode).await,
+            [a, addr] if a == "play" || a == "verify" => {
+                eprintln!("Cole o convite privado:");
+                let mut invite = String::new();
+                std::io::stdin().read_line(&mut invite)?;
+                let stats = net::client(addr.parse()?, &invite, a == "verify").await?;
+                println!("{}", serde_json::to_string(&stats)?);
+                Ok(())
+            }
+            _ => anyhow::bail!(
+                "stream agent IP:PORTA [CATALOGO] | diagnose ARQUIVO | web IP:PORTA | check | lab | probe | wake MAC | host demo|desktop|window IP:PORTA | play|verify IP:PORTA"
+            ),
+        }
+    };
+    tokio::select! {v=run=>v,_=tokio::signal::ctrl_c()=>Ok(())}
+}
+mod audio;
+#[cfg(windows)]
+mod controls;

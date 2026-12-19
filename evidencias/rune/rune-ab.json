@@ -1,0 +1,104 @@
+[
+  {
+    "mode": "solo",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=18 steady_drops=0",
+      "decoded=180 presented=162 superseded=18 ready_to_present_ms p50=0.091 p95=0.112 p99=5.761"
+    ]
+  },
+  {
+    "mode": "gpui",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=16 steady_drops=0",
+      "decoded=180 presented=164 superseded=16 ready_to_present_ms p50=0.091 p95=0.129 p99=6.785"
+    ],
+    "cpu_one_core_pct": 0.0,
+    "private_MiB": 66.88
+  },
+  {
+    "mode": "rune",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=14 steady_drops=0",
+      "decoded=180 presented=166 superseded=14 ready_to_present_ms p50=0.086 p95=0.113 p99=6.804"
+    ],
+    "cpu_one_core_pct": 0.5,
+    "private_MiB": 149.16,
+    "hud": [
+      "frames=300 fps=60.0 main_ms_per_s=0.0 main_us_per_frame=0.0 callback_us_per_frame=0.0 process_cpu_pct=0.0 allocs_per_frame=46.0"
+    ]
+  },
+  {
+    "mode": "rune",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=15 steady_drops=0",
+      "decoded=180 presented=165 superseded=15 ready_to_present_ms p50=0.092 p95=0.119 p99=6.469"
+    ],
+    "cpu_one_core_pct": 1.0,
+    "private_MiB": 147.25,
+    "hud": [
+      "frames=300 fps=60.0 main_ms_per_s=0.0 main_us_per_frame=0.0 callback_us_per_frame=0.0 process_cpu_pct=0.0 allocs_per_frame=46.0"
+    ]
+  },
+  {
+    "mode": "gpui",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=15 steady_drops=0",
+      "decoded=180 presented=165 superseded=15 ready_to_present_ms p50=0.091 p95=0.112 p99=6.421"
+    ],
+    "cpu_one_core_pct": 1.5,
+    "private_MiB": 68.36
+  },
+  {
+    "mode": "solo",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=15 steady_drops=0",
+      "decoded=180 presented=165 superseded=15 ready_to_present_ms p50=0.089 p95=0.114 p99=6.328"
+    ]
+  },
+  {
+    "mode": "gpui",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=16 steady_drops=1",
+      "decoded=180 presented=163 superseded=17 ready_to_present_ms p50=9.454 p95=9.978 p99=10.024"
+    ],
+    "cpu_one_core_pct": 1.0,
+    "private_MiB": 67.16
+  },
+  {
+    "mode": "solo",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=17 steady_drops=1",
+      "decoded=180 presented=162 superseded=18 ready_to_present_ms p50=6.470 p95=6.529 p99=6.663"
+    ]
+  },
+  {
+    "mode": "rune",
+    "player": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=15 steady_drops=0",
+      "decoded=180 presented=165 superseded=15 ready_to_present_ms p50=0.092 p95=0.122 p99=6.758"
+    ],
+    "cpu_one_core_pct": 0.5,
+    "private_MiB": 149.03,
+    "hud": [
+      "frames=299 fps=59.8 main_ms_per_s=0.0 main_us_per_frame=0.0 callback_us_per_frame=0.0 process_cpu_pct=0.0 allocs_per_frame=46.0"
+    ]
+  }
+]

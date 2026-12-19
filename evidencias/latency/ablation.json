@@ -1,0 +1,887 @@
+[
+  {
+    "mode": "solo",
+    "seconds": 8,
+    "stats": {
+      "delivered": 5009,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 5649964,
+      "nacks": 0
+    },
+    "shown": 414,
+    "startup": 19,
+    "steady": 0,
+    "fps": 52.91,
+    "gap99": 66.694,
+    "ready_ms": [
+      0.0919,
+      0.1196,
+      0.1344
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "base",
+    "resources": [
+      [
+        7.6,
+        407.691
+      ],
+      [
+        4.7,
+        407.93
+      ],
+      [
+        7.6,
+        405.012
+      ],
+      [
+        3.1,
+        405.051
+      ],
+      [
+        11.0,
+        405.098
+      ],
+      [
+        6.3,
+        375.027
+      ]
+    ],
+    "gpu": [
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578
+      },
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578,
+        "video_3D": 0.14354,
+        "video_Copy": 0.00438,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.71582,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 18.50275,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.47489,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578,
+        "video_3D": 0.13576,
+        "video_Copy": 0.00434,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.2748,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 17.93555,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.05556,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578,
+        "video_3D": 0.13189,
+        "video_Copy": 0.00422,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.19785,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 17.16118,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.06633,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578,
+        "video_3D": 0.12741,
+        "video_Copy": 0.0036,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.07824,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 16.60079,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 4.76824,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96484,
+        "encoder_MiB": 95.42578,
+        "video_3D": 0.13399,
+        "video_Copy": 0.0036,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.27101,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 16.73681,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.06969,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      }
+    ],
+    "marker_ms": [
+      87.51,
+      63.8,
+      65.82,
+      65.63,
+      65.99,
+      62.77,
+      65.3,
+      66.63,
+      64.94
+    ]
+  },
+  {
+    "mode": "solo",
+    "seconds": 8,
+    "stats": {
+      "delivered": 5171,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 5832324,
+      "nacks": 0
+    },
+    "shown": 429,
+    "startup": 18,
+    "steady": 0,
+    "fps": 54.38,
+    "gap99": 49.983,
+    "ready_ms": [
+      0.0807,
+      0.1142,
+      0.1434
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "push",
+    "resources": [
+      [
+        11.0,
+        417.148
+      ],
+      [
+        6.0,
+        417.367
+      ],
+      [
+        7.8,
+        414.527
+      ],
+      [
+        4.7,
+        414.613
+      ],
+      [
+        10.9,
+        414.648
+      ],
+      [
+        6.2,
+        381.875
+      ]
+    ],
+    "gpu": [
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875
+      },
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875,
+        "encoder_3D": 19.06405,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.41471,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.1432,
+        "video_Copy": 0.00434,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.65524,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875,
+        "encoder_3D": 17.89712,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.37632,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13933,
+        "video_Copy": 0.00428,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.61179,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875,
+        "encoder_3D": 14.60474,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.23665,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14089,
+        "video_Copy": 0.0044,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.37426,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875,
+        "encoder_3D": 13.96673,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.18116,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14179,
+        "video_Copy": 0.0042,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.51602,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.4375,
+        "video_MiB": 99.96875,
+        "encoder_3D": 12.7773,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.15346,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13626,
+        "video_Copy": 0.00417,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.38344,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      }
+    ],
+    "marker_ms": [
+      82.07,
+      64.78,
+      54.01,
+      67.99,
+      66.94,
+      65.52,
+      68.38,
+      65.76,
+      67.64
+    ]
+  },
+  {
+    "mode": "solo",
+    "seconds": 8,
+    "stats": {
+      "delivered": 5113,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 5767088,
+      "nacks": 0
+    },
+    "shown": 422,
+    "startup": 20,
+    "steady": 0,
+    "fps": 54.53,
+    "gap99": 59.475,
+    "ready_ms": [
+      0.0962,
+      6.7223,
+      6.7505
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "pes",
+    "resources": [
+      [
+        14.0,
+        425.441
+      ],
+      [
+        9.3,
+        425.77
+      ],
+      [
+        4.7,
+        423.395
+      ],
+      [
+        12.4,
+        423.441
+      ],
+      [
+        6.2,
+        423.484
+      ],
+      [
+        4.7,
+        423.434
+      ]
+    ],
+    "gpu": [
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.98047
+      },
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.97656,
+        "encoder_3D": 16.09393,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.46644,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14583,
+        "video_Copy": 0.0091,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.71941,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.97266,
+        "encoder_3D": 14.3591,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.35868,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14347,
+        "video_Copy": 0.00803,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.675,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.97266,
+        "encoder_3D": 14.81671,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.14798,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13671,
+        "video_Copy": 0.00676,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.18282,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.97266,
+        "encoder_3D": 14.97486,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.152,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.1365,
+        "video_Copy": 0.00734,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.48364,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 112.43359,
+        "video_MiB": 99.97266,
+        "encoder_3D": 16.89567,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.16186,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13836,
+        "video_Copy": 0.00876,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.50106,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      }
+    ],
+    "marker_ms": [
+      56.54,
+      65.26,
+      53.0,
+      68.23,
+      68.25,
+      65.68,
+      65.87,
+      65.37,
+      66.02
+    ]
+  },
+  {
+    "mode": "solo",
+    "seconds": 8,
+    "stats": {
+      "delivered": 5102,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 5754116,
+      "nacks": 0
+    },
+    "shown": 423,
+    "startup": 18,
+    "steady": 0,
+    "fps": 53.69,
+    "gap99": 50.253,
+    "ready_ms": [
+      0.0823,
+      0.1105,
+      0.1197
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "push+pes",
+    "resources": [
+      [
+        1.5,
+        408.043
+      ],
+      [
+        7.8,
+        408.281
+      ],
+      [
+        3.1,
+        405.469
+      ],
+      [
+        4.7,
+        405.523
+      ],
+      [
+        3.1,
+        405.727
+      ],
+      [
+        6.2,
+        372.652
+      ]
+    ],
+    "gpu": [
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875
+      },
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875,
+        "encoder_3D": 14.77664,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.58294,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14515,
+        "video_Copy": 0.00449,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.814,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875,
+        "encoder_3D": 13.7807,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.06393,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13536,
+        "video_Copy": 0.00452,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.29615,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875,
+        "encoder_3D": 14.7688,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.35118,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.14196,
+        "video_Copy": 0.00458,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.50596,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875,
+        "encoder_3D": 13.7579,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.07022,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13408,
+        "video_Copy": 0.00381,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.39185,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      },
+      {
+        "encoder_MiB": 95.42578,
+        "video_MiB": 99.96875,
+        "encoder_3D": 15.98053,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.1658,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0,
+        "video_3D": 0.13676,
+        "video_Copy": 0.00438,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.39823,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0
+      }
+    ],
+    "marker_ms": [
+      54.93,
+      49.41,
+      50.14,
+      50.37,
+      36.45,
+      36.08,
+      51.95,
+      51.8,
+      36.52
+    ]
+  },
+  {
+    "mode": "solo",
+    "seconds": 8,
+    "stats": {
+      "delivered": 5125,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 5780436,
+      "nacks": 0
+    },
+    "shown": 425,
+    "startup": 18,
+    "steady": 0,
+    "fps": 54.67,
+    "gap99": 50.066,
+    "ready_ms": [
+      0.0825,
+      0.1189,
+      0.1365
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "variant": "push+pes+direct",
+    "resources": [
+      [
+        9.0,
+        418.207
+      ],
+      [
+        3.2,
+        418.41
+      ],
+      [
+        4.6,
+        415.598
+      ],
+      [
+        7.8,
+        415.641
+      ],
+      [
+        1.5,
+        415.676
+      ],
+      [
+        6.3,
+        382.602
+      ]
+    ],
+    "gpu": [
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375
+      },
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375,
+        "video_3D": 0.13939,
+        "video_Copy": 0.0045,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.55789,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 15.53656,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.34492,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375,
+        "video_3D": 0.14254,
+        "video_Copy": 0.00447,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.49264,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 16.44035,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.26354,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375,
+        "video_3D": 0.13684,
+        "video_Copy": 0.00445,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.40309,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 13.7659,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.26266,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375,
+        "video_3D": 0.13386,
+        "video_Copy": 0.0045,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.38902,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 14.0734,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 5.06837,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      },
+      {
+        "video_MiB": 99.96875,
+        "encoder_MiB": 112.4375,
+        "video_3D": 0.13352,
+        "video_Copy": 0.00373,
+        "video_Security_1": 0.0,
+        "video_LegacyOverlay": 0.0,
+        "video_VideoDecode": 5.18083,
+        "video_Security": 0.0,
+        "video_VideoEncode": 0.0,
+        "video_OFA_0": 0.0,
+        "video_VR": 0.0,
+        "encoder_3D": 13.02587,
+        "encoder_Copy": 0.0,
+        "encoder_Security_1": 0.0,
+        "encoder_LegacyOverlay": 0.0,
+        "encoder_VideoDecode": 0.0,
+        "encoder_Security": 0.0,
+        "encoder_VideoEncode": 4.9697,
+        "encoder_OFA_0": 0.0,
+        "encoder_VR": 0.0
+      }
+    ],
+    "marker_ms": [
+      51.67,
+      33.54,
+      31.96,
+      34.18,
+      32.64,
+      35.09,
+      23.79,
+      19.73,
+      27.21
+    ]
+  }
+]

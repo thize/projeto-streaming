@@ -1,0 +1,344 @@
+{
+  "solo": {
+    "base": {
+      "n": 3,
+      "marker_n": 26,
+      "marker50": 66.14,
+      "marker95": 68.82,
+      "fps": 57.2,
+      "gap99": 33.463,
+      "ready_ms": [
+        0.1104,
+        0.1375,
+        0.1485
+      ],
+      "cpu_pct_one_core": 10.773,
+      "cpu_range": [
+        6.46,
+        14.02
+      ],
+      "private_MiB": 403.632,
+      "gpu": {
+        "encoder_3D": 18.0034,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 112.4375,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.1878,
+        "video_3D": 0.1361,
+        "video_Copy": 0.0042,
+        "video_MiB": 99.9707,
+        "video_VideoDecode": 5.4137,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 1993,
+      "startup": 55,
+      "steady": 0,
+      "delivered": 23690,
+      "lost": 0,
+      "late": 0,
+      "bytes": 26720440
+    },
+    "fast": {
+      "n": 3,
+      "marker_n": 26,
+      "marker50": 24.59,
+      "marker95": 35.97,
+      "fps": 57.83,
+      "gap99": 33.286,
+      "ready_ms": [
+        0.0816,
+        0.1185,
+        0.1403
+      ],
+      "cpu_pct_one_core": 6.957,
+      "cpu_range": [
+        4.46,
+        10.03
+      ],
+      "private_MiB": 396.912,
+      "gpu": {
+        "encoder_3D": 18.2556,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 112.4375,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.2126,
+        "video_3D": 0.1371,
+        "video_Copy": 0.0043,
+        "video_MiB": 99.9688,
+        "video_VideoDecode": 5.4288,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 2009,
+      "startup": 48,
+      "steady": 0,
+      "delivered": 23794,
+      "lost": 0,
+      "late": 0,
+      "bytes": 26839444
+    }
+  },
+  "gpui": {
+    "base": {
+      "n": 5,
+      "marker_n": 26,
+      "marker50": 65.51,
+      "marker95": 66.92,
+      "fps": 55.85,
+      "gap99": 33.931,
+      "ready_ms": [
+        0.1111,
+        0.1404,
+        0.163
+      ],
+      "cpu_pct_one_core": 15.232,
+      "cpu_range": [
+        14.16,
+        16.32
+      ],
+      "private_MiB": 470.986,
+      "gpu": {
+        "encoder_3D": 17.9928,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 103.9316,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.1519,
+        "ui_3D": 0.0145,
+        "ui_Copy": 0.0019,
+        "ui_MiB": 51.0938,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.1363,
+        "video_Copy": 0.0042,
+        "video_MiB": 99.9727,
+        "video_VideoDecode": 5.3852,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 3271,
+      "startup": 87,
+      "steady": 2,
+      "delivered": 38870,
+      "lost": 0,
+      "late": 0,
+      "bytes": 43841976
+    },
+    "fast": {
+      "n": 5,
+      "marker_n": 26,
+      "marker50": 31.64,
+      "marker95": 34.67,
+      "fps": 55.55,
+      "gap99": 35.67,
+      "ready_ms": [
+        0.1062,
+        0.143,
+        0.2011
+      ],
+      "cpu_pct_one_core": 10.626,
+      "cpu_range": [
+        7.92,
+        12.67
+      ],
+      "private_MiB": 468.39,
+      "gpu": {
+        "encoder_3D": 17.8813,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 103.9355,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.2039,
+        "ui_3D": 0.0145,
+        "ui_Copy": 0.0008,
+        "ui_MiB": 51.0938,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.1374,
+        "video_Copy": 0.0043,
+        "video_MiB": 99.9707,
+        "video_VideoDecode": 5.4253,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 3303,
+      "startup": 76,
+      "steady": 0,
+      "delivered": 39089,
+      "lost": 0,
+      "late": 0,
+      "bytes": 44089948
+    }
+  },
+  "rune": {
+    "base": {
+      "n": 5,
+      "marker_n": 26,
+      "marker50": 65.915,
+      "marker95": 68.2,
+      "fps": 57.28,
+      "gap99": 33.652,
+      "ready_ms": [
+        0.1081,
+        0.134,
+        0.1502
+      ],
+      "cpu_pct_one_core": 11.622,
+      "cpu_range": [
+        8.61,
+        14.59
+      ],
+      "private_MiB": 580.836,
+      "gpu": {
+        "encoder_3D": 17.9811,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 103.9375,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.188,
+        "ui_3D": 0.6218,
+        "ui_Copy": 0.0,
+        "ui_MiB": 96.8008,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.1392,
+        "video_Copy": 0.0042,
+        "video_MiB": 99.9688,
+        "video_VideoDecode": 5.4244,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 3361,
+      "startup": 76,
+      "steady": 0,
+      "delivered": 39757,
+      "lost": 0,
+      "late": 0,
+      "bytes": 44843076
+    },
+    "fast": {
+      "n": 5,
+      "marker_n": 26,
+      "marker50": 33.415,
+      "marker95": 35.26,
+      "fps": 58.16,
+      "gap99": 33.032,
+      "ready_ms": [
+        0.0851,
+        0.1248,
+        0.1419
+      ],
+      "cpu_pct_one_core": 8.124,
+      "cpu_range": [
+        5.9,
+        10.44
+      ],
+      "private_MiB": 580.967,
+      "gpu": {
+        "encoder_3D": 18.3523,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 95.4316,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.2089,
+        "ui_3D": 1.2411,
+        "ui_Copy": 0.0,
+        "ui_MiB": 96.8008,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.14,
+        "video_Copy": 0.0041,
+        "video_MiB": 99.9707,
+        "video_VideoDecode": 5.4316,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 3375,
+      "startup": 63,
+      "steady": 0,
+      "delivered": 39768,
+      "lost": 0,
+      "late": 0,
+      "bytes": 44855296
+    }
+  },
+  "all": {
+    "base": {
+      "n": 13,
+      "marker_n": 78,
+      "marker50": 65.775,
+      "marker95": 82.03,
+      "fps": 56.53,
+      "gap99": 33.705,
+      "ready_ms": [
+        0.1095,
+        0.136,
+        0.1547
+      ],
+      "cpu_pct_one_core": 12.815,
+      "cpu_range": [
+        6.46,
+        16.32
+      ],
+      "private_MiB": 472.869,
+      "gpu": {
+        "encoder_3D": 17.9924,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 112.4375,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.1759,
+        "ui_3D": 0.3181,
+        "ui_Copy": 0.0009,
+        "ui_MiB": 73.9473,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.1372,
+        "video_Copy": 0.0042,
+        "video_MiB": 99.9707,
+        "video_VideoDecode": 5.4078,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 8625,
+      "startup": 218,
+      "steady": 2,
+      "delivered": 102317,
+      "lost": 0,
+      "late": 0,
+      "bytes": 115405492
+    },
+    "fast": {
+      "n": 13,
+      "marker_n": 78,
+      "marker50": 31.995,
+      "marker95": 35.59,
+      "fps": 57.4,
+      "gap99": 33.634,
+      "ready_ms": [
+        0.1054,
+        0.1378,
+        0.1478
+      ],
+      "cpu_pct_one_core": 8.817,
+      "cpu_range": [
+        4.46,
+        12.67
+      ],
+      "private_MiB": 469.952,
+      "gpu": {
+        "encoder_3D": 18.1631,
+        "encoder_Copy": 0.0,
+        "encoder_MiB": 103.9375,
+        "encoder_VideoDecode": 0.0,
+        "encoder_VideoEncode": 5.2085,
+        "ui_3D": 0.6278,
+        "ui_Copy": 0.0004,
+        "ui_MiB": 73.9473,
+        "ui_VideoDecode": 0.0,
+        "ui_VideoEncode": 0.0,
+        "video_3D": 0.1382,
+        "video_Copy": 0.0042,
+        "video_MiB": 99.9688,
+        "video_VideoDecode": 5.4286,
+        "video_VideoEncode": 0.0
+      },
+      "shown": 8687,
+      "startup": 187,
+      "steady": 0,
+      "delivered": 102651,
+      "lost": 0,
+      "late": 0,
+      "bytes": 115784688
+    }
+  }
+}

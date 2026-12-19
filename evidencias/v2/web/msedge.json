@@ -1,0 +1,27 @@
+{
+  "engine": "msedge",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "handoff, revoke, restore"
+  ],
+  "errors": [],
+  "version": "159.0.4402.55",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "metrics": "Direta · 0 ms RTT · video/H264 · 4 fps · 13 quadros",
+  "passed": true
+}

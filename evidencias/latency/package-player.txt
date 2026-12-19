@@ -1,0 +1,4 @@
+direct_ts=1
+surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1
+startup_drops=17 steady_drops=0
+decoded=293 presented=276 superseded=17 ready_to_present_ms p50=0.102 p95=0.151 p99=0.214

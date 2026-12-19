@@ -1,0 +1,52 @@
+{
+  "engine": "msedge",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore"
+  ],
+  "errors": [],
+  "version": "159.0.4402.55",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "transfer": {
+    "bytes": 3145729,
+    "decoded": 10,
+    "ms": 4410
+  },
+  "metrics": "Direta · host/host/udp · 0 ms RTT · video/H264 · 2 fps · 17 quadros",
+  "media": [
+    {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "received": 576,
+      "lost": 0,
+      "jitterMs": 2
+    },
+    {
+      "kind": "video",
+      "codec": "video/H264",
+      "received": 43,
+      "lost": 0,
+      "frames": 19,
+      "dropped": 0,
+      "jitterMs": 4
+    }
+  ],
+  "passed": true
+}

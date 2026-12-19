@@ -1,0 +1,119 @@
+{
+  "fast": {
+    "marker_ms": [
+      57.21,
+      77.22
+    ],
+    "command_to_render": [
+      8.5015,
+      15.5129
+    ],
+    "render_to_detect": [
+      45.8896,
+      62.7467
+    ],
+    "cpu": 10.62,
+    "private": 528.63,
+    "gpu": {
+      "MiB": 297.9167,
+      "3D": 7.3842,
+      "Copy": 0.0108,
+      "VideoDecode": 6.0215,
+      "VideoEncode": 5.9658
+    },
+    "solo": [
+      54.67,
+      57.77
+    ],
+    "submit": [],
+    "first_ms": [],
+    "fps": 59.87,
+    "scene_fps": 60.001,
+    "gap99": 17.392,
+    "samples": 39,
+    "lost": 0,
+    "startup": 42,
+    "steady": 0,
+    "shown": 2112,
+    "scene_skips": 0
+  },
+  "raw": {
+    "marker_ms": [
+      43.9,
+      59.97
+    ],
+    "command_to_render": [
+      10.2669,
+      15.9945
+    ],
+    "render_to_detect": [
+      29.3545,
+      46.1221
+    ],
+    "cpu": 11.88,
+    "private": 497.88,
+    "gpu": {
+      "MiB": 281.0508,
+      "3D": 8.9459,
+      "Copy": 0.0099,
+      "VideoDecode": 5.9965,
+      "VideoEncode": 5.9822
+    },
+    "solo": [
+      36.21,
+      41.67
+    ],
+    "submit": [],
+    "first_ms": [],
+    "fps": 59.8,
+    "scene_fps": 60.001,
+    "gap99": 17.376,
+    "samples": 38,
+    "lost": 0,
+    "startup": 11,
+    "steady": 0,
+    "shown": 2153,
+    "scene_skips": 0
+  },
+  "raw+sdk": {
+    "marker_ms": [
+      55.36,
+      61.81
+    ],
+    "command_to_render": [
+      10.8739,
+      15.9943
+    ],
+    "render_to_detect": [
+      45.7326,
+      46.643
+    ],
+    "cpu": 4.5,
+    "private": 435.7,
+    "gpu": {
+      "MiB": 242.7188,
+      "3D": 9.3213,
+      "Copy": 0.0105,
+      "VideoDecode": 6.0106,
+      "VideoEncode": 8.2543
+    },
+    "solo": [
+      38.72,
+      40.78
+    ],
+    "submit": [
+      2.6498,
+      2.9431
+    ],
+    "first_ms": [],
+    "fps": 60.0,
+    "scene_fps": 60.001,
+    "gap99": 17.126,
+    "samples": 39,
+    "lost": 0,
+    "startup": 34,
+    "steady": 1,
+    "shown": 2128,
+    "scene_skips": 0
+  }
+}

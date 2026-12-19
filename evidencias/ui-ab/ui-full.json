@@ -1,0 +1,341 @@
+[
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8291,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9351308,
+      "nacks": 0
+    },
+    "shown": 699,
+    "startup": 18,
+    "steady": 0,
+    "fps": 59.5,
+    "gap99": 19.394,
+    "ready_ms": [
+      0.0948,
+      0.2488,
+      0.2699
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1"
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8302,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9364280,
+      "nacks": 0
+    },
+    "shown": 701,
+    "startup": 17,
+    "steady": 0,
+    "fps": 59.5,
+    "gap99": 20.164,
+    "ready_ms": [
+      0.0985,
+      13.399,
+      13.9074
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 0.0,
+    "private": 190.1
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8324,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9389472,
+      "nacks": 0
+    },
+    "shown": 702,
+    "startup": 17,
+    "steady": 0,
+    "fps": 59.38,
+    "gap99": 17.226,
+    "ready_ms": [
+      6.5813,
+      13.3615,
+      13.9451
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.71,
+    "private": 73.84
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8302,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9363904,
+      "nacks": 0
+    },
+    "shown": 702,
+    "startup": 16,
+    "steady": 0,
+    "fps": 59.5,
+    "gap99": 19.866,
+    "ready_ms": [
+      0.0992,
+      13.4648,
+      13.9716
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.71,
+    "private": 74.28
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8290,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9350932,
+      "nacks": 0
+    },
+    "shown": 699,
+    "startup": 18,
+    "steady": 0,
+    "fps": 59.62,
+    "gap99": 20.697,
+    "ready_ms": [
+      0.0942,
+      0.2424,
+      0.273
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1"
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8245,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9299420,
+      "nacks": 0
+    },
+    "shown": 695,
+    "startup": 17,
+    "steady": 0,
+    "fps": 59.22,
+    "gap99": 20.288,
+    "ready_ms": [
+      0.0951,
+      0.237,
+      0.2656
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.0,
+    "private": 189.11
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8324,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9389472,
+      "nacks": 0
+    },
+    "shown": 704,
+    "startup": 16,
+    "steady": 0,
+    "fps": 59.52,
+    "gap99": 17.19,
+    "ready_ms": [
+      9.867,
+      13.9028,
+      14.3874
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.27,
+    "private": 190.36
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8324,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9389472,
+      "nacks": 0
+    },
+    "shown": 703,
+    "startup": 17,
+    "steady": 0,
+    "fps": 59.49,
+    "gap99": 17.208,
+    "ready_ms": [
+      10.2373,
+      13.8576,
+      14.1552
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 1.15,
+    "private": 74.2
+  },
+  {
+    "mode": "solo",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8291,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9351308,
+      "nacks": 0
+    },
+    "shown": 699,
+    "startup": 18,
+    "steady": 0,
+    "fps": 59.5,
+    "gap99": 19.461,
+    "ready_ms": [
+      0.094,
+      0.2497,
+      0.2698
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1"
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8279,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9338336,
+      "nacks": 0
+    },
+    "shown": 700,
+    "startup": 16,
+    "steady": 0,
+    "fps": 59.4,
+    "gap99": 20.671,
+    "ready_ms": [
+      0.0958,
+      13.7453,
+      14.1612
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 50,
+    "cpu": 1.13,
+    "private": 74.38
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8302,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9364280,
+      "nacks": 0
+    },
+    "shown": 700,
+    "startup": 18,
+    "steady": 0,
+    "fps": 59.6,
+    "gap99": 20.389,
+    "ready_ms": [
+      0.1679,
+      14.0328,
+      14.4097
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 1.13,
+    "private": 190.06
+  },
+  {
+    "mode": "rune",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8324,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9389472,
+      "nacks": 0
+    },
+    "shown": 702,
+    "startup": 17,
+    "steady": 0,
+    "fps": 59.41,
+    "gap99": 17.17,
+    "ready_ms": [
+      10.0596,
+      13.5469,
+      14.0291
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.0,
+    "private": 190.46
+  },
+  {
+    "mode": "gpui",
+    "seconds": 12,
+    "stats": {
+      "delivered": 8324,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 9389472,
+      "nacks": 0
+    },
+    "shown": 704,
+    "startup": 16,
+    "steady": 0,
+    "fps": 59.48,
+    "gap99": 17.159,
+    "ready_ms": [
+      9.8822,
+      13.5,
+      13.9698
+    ],
+    "surface": "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+    "embed": "embedded=1920x1080 bar=96",
+    "updates": 51,
+    "cpu": 0.57,
+    "private": 74.26
+  }
+]

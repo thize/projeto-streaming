@@ -1,0 +1,125 @@
+[
+  {
+    "delay": 0,
+    "vsync": 0,
+    "wait": 1,
+    "decoded": 240,
+    "presented": 180,
+    "drops": 60,
+    "log": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=22 steady_drops=38",
+      "decoded=240 presented=180 superseded=60 ready_to_present_ms p50=14.648 p95=15.411 p99=15.493"
+    ],
+    "expected": [
+      "ffffff",
+      "ffff00",
+      "00ffff",
+      "00ff00",
+      "ff00ff",
+      "ff0000",
+      "0000ff",
+      "000000"
+    ],
+    "observed": [
+      [
+        "ffffff",
+        "ffff00",
+        "00feff",
+        "00fe00",
+        "ff00fe",
+        "fe0000",
+        "0000ff",
+        "000000"
+      ],
+      [
+        "ffffff",
+        "ffff00",
+        "00feff",
+        "00fe00",
+        "ff00fe",
+        "fe0000",
+        "0000ff",
+        "000000"
+      ],
+      [
+        "ffffff",
+        "ffff00",
+        "00feff",
+        "00fe00",
+        "ff00fe",
+        "fe0000",
+        "0000ff",
+        "000000"
+      ],
+      [
+        "ffffff",
+        "ffff00",
+        "00feff",
+        "00fe00",
+        "ff00fe",
+        "fe0000",
+        "0000ff",
+        "000000"
+      ]
+    ],
+    "max_error": 1
+  },
+  {
+    "delay": 0,
+    "vsync": 0,
+    "wait": 1,
+    "decoded": 240,
+    "presented": 216,
+    "drops": 24,
+    "log": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=24 steady_drops=0",
+      "decoded=240 presented=216 superseded=24 ready_to_present_ms p50=0.107 p95=0.178 p99=6.810"
+    ]
+  },
+  {
+    "delay": 40,
+    "vsync": 0,
+    "wait": 1,
+    "decoded": 240,
+    "presented": 90,
+    "drops": 150,
+    "log": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=44 steady_drops=106",
+      "decoded=240 presented=90 superseded=150 ready_to_present_ms p50=8.178 p95=16.039 p99=36.549"
+    ]
+  },
+  {
+    "delay": 0,
+    "vsync": 1,
+    "wait": 1,
+    "decoded": 240,
+    "presented": 216,
+    "drops": 24,
+    "log": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=24 steady_drops=0",
+      "decoded=240 presented=216 superseded=24 ready_to_present_ms p50=0.097 p95=0.163 p99=6.741"
+    ]
+  },
+  {
+    "delay": 0,
+    "vsync": 0,
+    "wait": 0,
+    "decoded": 240,
+    "presented": 218,
+    "drops": 22,
+    "log": [
+      "display=2880x1800 refresh_hz=60",
+      "surface=d3d11va texture=103 video=1920x1080 client=1920x1080 flip=discard queue=1",
+      "startup_drops=22 steady_drops=0",
+      "decoded=240 presented=218 superseded=22 ready_to_present_ms p50=0.116 p95=0.160 p99=3.034"
+    ]
+  }
+]

@@ -1,0 +1,8 @@
+
+delivered : 6663
+recovered : 0
+lost      : 0
+late      : 0
+bytes     : 7514910
+nacks     : 0
+

@@ -1,0 +1,46 @@
+{
+  "packet_gap_ms": [
+    453.336,
+    282.991
+  ],
+  "generation_keys": [
+    1,
+    111,
+    206
+  ],
+  "max_rgb_errors": [
+    3,
+    3,
+    5
+  ],
+  "early_restart": false,
+  "source": "synthetic WGC",
+  "frames": 325,
+  "adapt": true,
+  "nv12": true,
+  "sizes": [
+    "1920x1080",
+    "1920x1080",
+    "1920x1080"
+  ],
+  "restarts": 1,
+  "forced_idr": 2,
+  "b_frames": 0,
+  "keys": [
+    1,
+    34,
+    94,
+    111,
+    171,
+    175,
+    206,
+    266
+  ],
+  "encode_ms": [
+    1.5002,
+    1.75,
+    2.1816
+  ],
+  "baseline": true,
+  "sha256": "b76170c9e3e99f24991159acefaa7a940d3af017e74b571cb3d2cea5cb0c4173"
+}

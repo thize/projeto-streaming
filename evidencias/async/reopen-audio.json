@@ -1,0 +1,13 @@
+{
+  "listen": "1",
+  "reopened_active": 1,
+  "after_exit": 0,
+  "stats": {
+    "delivered": 7504,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 8463572,
+    "nacks": 0
+  }
+}

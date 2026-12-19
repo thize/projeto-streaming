@@ -1,0 +1,5 @@
+running 1 test
+rune: GPU "NVIDIA GeForce RTX 4070 SUPER" (wgpu; Dx12, DiscreteGpu): lowest power
+NORM16=false
+CreateTexture2D non-shared NV12 array: HResult(0x80070057)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 211 filtered out; finished in 0.40s

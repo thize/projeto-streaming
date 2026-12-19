@@ -1,0 +1,14 @@
+{
+  "sha256": "92134241c4f2e1e0e5741af33f046220375a34f495468684becd94c9d226b821",
+  "seconds": 1800,
+  "host": 0,
+  "client": 0,
+  "stats": {
+    "delivered": 1301926,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 1468571588,
+    "nacks": 0
+  }
+}
