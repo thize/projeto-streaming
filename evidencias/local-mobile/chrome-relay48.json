@@ -1,0 +1,54 @@
+{
+  "engine": "chrome",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore",
+    "relay accounting and quota shutdown"
+  ],
+  "errors": [],
+  "version": "159.0.8154.108",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "transfer": {
+    "bytes": 3145729,
+    "decoded": 124,
+    "ms": 4138
+  },
+  "metrics": "Relay · relay/relay/udp · 0 ms RTT · video/H264 · 30 fps · 145 quadros",
+  "media": [
+    {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "received": 332,
+      "lost": 0,
+      "jitterMs": 3
+    },
+    {
+      "kind": "video",
+      "codec": "video/H264",
+      "received": 322,
+      "lost": 0,
+      "frames": 145,
+      "dropped": 0,
+      "jitterMs": 0
+    }
+  ],
+  "usage": "3.89 MB · R$ 0.010",
+  "passed": true
+}

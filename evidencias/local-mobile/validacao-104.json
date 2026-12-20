@@ -1,0 +1,79 @@
+{
+  "packages": {
+    "Stream-Mac.zip": "6043d2b9721358288d64ff36b36e34552155c2667d42af4e91206cd7b853114e",
+    "Stream-Simulator-arm64.zip": "c1fec575dea07fd4581066f15c52eb82ceb5e22e2a34f3ebc11b693d7eaeaec0",
+    "Stream-Android-arm64-debug.apk": "7816c2f2dd6c8a1b7e3b782787c24ea6798112720166338df8fc6b37e3078db2",
+    "Stream-Sources.zip": "a2df8e48e442e6d7cf243b9e9e6064f69e3a9131f87db25f75f92756215eeaef",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "b660934e9e71559382deab20857b7bf3ba5a8693ef3f14ea3c769fe75cf4051d",
+    "Stream-Linux-arm64-cli.tar.gz": "8fce640d770bef1ebf8411bd3dea62dc2f54b188529afd74cd23ed005e6c04b2",
+    "Stream-Windows-x64-cli.zip": "3451c6ffc756d3e329999c0864ff0332f92cbd7e369e090b4e8d3b7ce53b38f9"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "6b8b51c224853e477aacaf2bb488da3b1843bba069242acdbe8dd31f991a00ee",
+    "Stream-Android-arm64-unsigned.apk": "85f467d64c382211904ca1a3fb937b5c78cec059063173931db52e7d226ce68a",
+    "Stream-Android-arm64-unsigned.aab": "97889e89c71f2f526a8ddb5bc2de0d40ed0a970d88fcef8f05f97582b029a9b4"
+  },
+  "installed": {
+    "stream": "f5ae76f1ab700d4481ab1a595c3020139b77df42fa32a43a2c57ab279365494e",
+    "metal-player": "1cefafe6484984338acbdf0c4db0bb73c096fe5aeb40aa849b4db36d46ae9450",
+    "StreamClient": "a57a8d06cc40f1e94ba68e0fb95622130537f0b911ec74f97ea4021cffc3ff84"
+  },
+  "rust_offline_passed": 70,
+  "extra_quick_session": "passed",
+  "Android": {
+    "unit_passed": 31,
+    "video_emulator": [
+      [
+        "Video=H.264 frames=275 queueDrops=25 peak=15 waitMs=443 overflowMs=666 configureMs=446 mode=unsupported requested=true switches=0 resumed=0 limit=0 limited=0",
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 470400"
+      ],
+      [
+        "Video=H.264 frames=281 queueDrops=19 peak=16 waitMs=316 overflowMs=828 configureMs=222 mode=unsupported requested=true switches=0 resumed=0 limit=0 limited=0",
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 459480"
+      ]
+    ],
+    "under_load_below_270": [
+      232,
+      257
+    ]
+  },
+  "ios_ui": [
+    "Test Case '-[StreamUITests.HomeTests testManualAccess]' passed (43.048 seconds).",
+    "Test Case '-[StreamUITests.HomeTests testPersonalization]' passed (28.739 seconds)."
+  ],
+  "ios_hevc_ipv6": [
+    "hevc HEVC 480 frames decoded",
+    "Metal submitted, completed, errors, repeats skipped 222 222 0 17",
+    "Metal display limit 30",
+    "Decoded, scheduled and non-silent PCM 384000 362040 362040",
+    "Local pause, interruption, unplug and manual resume passed"
+  ],
+  "mac_player": [
+    "VideoToolbox decoded=300 submitted=215 superseded=85 status=0 completed=215 unavailable=0 gpuErrors=0",
+    "{\"delivered\": 3145, \"recovered\": 0, \"lost\": 0, \"late\": 0, \"bytes\": 3546808, \"nacks\": 0}"
+  ],
+  "linux_guest": {
+    "media": [
+      "media [{'delivered': 2980, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3360500, 'nacks': 0}, {'delivered': 2982, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3363508, 'nacks': 0}]",
+      "Linux ARM64 tests passed"
+    ],
+    "linux-host": [
+      "linux-host [2506, 969]",
+      "linux-host [{'delivered': 2976, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3356740, 'nacks': 0}]",
+      "Linux ARM64 tests passed"
+    ],
+    "mac-host": [
+      "mac-host [257, 2498]",
+      "mac-host [{'delivered': 2980, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3361252, 'nacks': 0}]",
+      "Linux ARM64 tests passed"
+    ]
+  },
+  "web": [
+    "chrome-103.json",
+    "firefox-103.json",
+    "webkit-103.json"
+  ]
+}

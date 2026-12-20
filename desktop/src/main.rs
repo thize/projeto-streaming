@@ -6,10 +6,15 @@ mod diagnostic;
 mod discovery;
 #[cfg(windows)]
 mod display;
+mod extras;
 #[cfg(windows)]
 mod gamepads;
 mod health;
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux;
 mod media;
+mod nearby;
 mod net;
 mod pair;
 #[cfg(windows)]
@@ -35,6 +40,14 @@ async fn main() -> Result<()> {
     }
     let run = async {
         match args.as_slice() {
+            [a] if a == "nearby" => nearby::scan().await,
+            [a, addr] if a == "connect" => nearby::connect(addr.parse()?, None).await,
+            [a, addr, fingerprint] if a == "reconnect" => {
+                nearby::connect(addr.parse()?, Some(fingerprint)).await
+            }
+            [a, addr] if a == "available" && cfg!(any(windows, target_os = "macos")) => {
+                nearby::host(addr.parse()?).await
+            }
             #[cfg(windows)]
             [a, n] if a == "pad-test" => gamepads::check(n.parse()?),
             #[cfg(windows)]
@@ -43,6 +56,7 @@ async fn main() -> Result<()> {
             [a, source] if a == "display-worker" => display::worker(source),
             #[cfg(windows)]
             [a, key] if a == "restore-display" => display::Lease::restore(key),
+            [a] if a == "audio-outputs" => audio::outputs(),
             #[cfg(windows)]
             [a] if a == "audio-test" => audio::playback::probe(),
             [a] if a == "permissions" => {
@@ -53,6 +67,36 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             [a, id, revision] if a == "revoke-peer" => pair::Vault::local()?.revoke(id, revision),
+            #[cfg(target_os = "macos")]
+            [a, addr, id] if a == "mac-client" => {
+                let mut code = String::new();
+                std::io::stdin().read_line(&mut code)?;
+                let vault = pair::Vault::local()?;
+                if code.starts_with("pw:") {
+                    net::client_with_status(addr.parse()?, &code, false, false, |stage| {
+                        println!("{stage}")
+                    })
+                    .await?;
+                    return Ok(());
+                }
+                let saved = code.trim().is_empty();
+                if saved {
+                    println!("vault");
+                    code = vault.client(id)?;
+                }
+                net::resume_with_status(addr.parse()?, &code, false, |stage| {
+                    println!("{stage}");
+                    if stage == "authenticated"
+                        && !saved
+                        && vault.import(id, &code).is_err()
+                        && vault.client(id).ok().as_deref() != Some(code.trim())
+                    {
+                        println!("unsaved");
+                    }
+                })
+                .await?;
+                Ok(())
+            }
             [a, id] if a == "pair-import" => {
                 let mut invitation = String::new();
                 std::io::stdin().read_line(&mut invitation)?;
@@ -73,6 +117,10 @@ async fn main() -> Result<()> {
             }
             #[cfg(windows)]
             [a] if a == "operator" => service::operator().await,
+            #[cfg(target_os = "macos")]
+            [a, mode, addr, ids @ ..] if a == "isolated" => {
+                room::isolated::run(mode, addr.parse()?, ids).await
+            }
             [a, mode, addr, ids @ ..] if a == "room" => room::run(mode, addr.parse()?, ids).await,
             [a, addr] if a == "agent" => agent::run(addr.parse()?, None).await,
             [a, addr, file] if a == "agent" => agent::run(addr.parse()?, Some(file.as_ref())).await,
@@ -87,6 +135,8 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             [a] if a == "check" => net::check().await,
+            #[cfg(target_os = "linux")]
+            [a, mode, addr] if a == "host" && mode == "portal" => linux::host(addr.parse()?).await,
             [a, mode, addr] if a == "host" => net::host(addr.parse()?, mode).await,
             [a, addr] if a == "play" || a == "verify" => {
                 eprintln!("Cole o convite privado:");

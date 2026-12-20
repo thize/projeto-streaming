@@ -1,0 +1,15 @@
+#!/bin/bash
+# Run the monitor selection and retry policy without touching physical displays.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p target
+work=$(mktemp -d "$PWD/target/capture-route.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    windows/capture_route_test.cpp -o "$work/test"
+"$work/test"
+if [[ -n "${STREAM_FFMPEG_HEADERS:-}" ]]; then
+    x86_64-w64-mingw32-g++ -std=c++17 -O2 -c -I"$STREAM_FFMPEG_HEADERS" \
+        windows/capture.cpp -o "$work/capture.o"
+    file "$work/capture.o" | grep 'amd64 COFF'
+fi

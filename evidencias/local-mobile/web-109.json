@@ -1,0 +1,496 @@
+{
+  "chrome": {
+    "engine": "chrome",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "incomplete file expires on both peers without a download",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore",
+      "stalled guest timed out without ending active session"
+    ],
+    "errors": [],
+    "version": "159.0.8154.108",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 120,
+      "ms": 3999,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 42,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        3,
+        3
+      ]
+    },
+    "metrics": "Direta · host/host/udp · 1 ms RTT · video/H264 · 29 fps · 1158 quadros",
+    "media": [
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 2153,
+        "lost": 0,
+        "jitterMs": 3
+      },
+      {
+        "kind": "video",
+        "codec": "video/H264",
+        "received": 2376,
+        "lost": 0,
+        "frames": 1171,
+        "dropped": 0,
+        "jitterMs": 1
+      }
+    ],
+    "passed": true
+  },
+  "chrome-relay": {
+    "engine": "chrome",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore",
+      "relay accounting and quota shutdown"
+    ],
+    "errors": [],
+    "version": "159.0.8154.108",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 131,
+      "ms": 4527,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 40,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        21,
+        18
+      ]
+    },
+    "metrics": "Relay · relay/relay/udp · 10 ms RTT · video/H264 · 13 fps · 310 quadros",
+    "media": [
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 730,
+        "lost": 0,
+        "jitterMs": 4
+      },
+      {
+        "kind": "video",
+        "codec": "video/H264",
+        "received": 659,
+        "lost": 0,
+        "frames": 312,
+        "dropped": 0,
+        "jitterMs": 16
+      }
+    ],
+    "usage": "5.30 MB · R$ 0.013",
+    "passed": true
+  },
+  "firefox": {
+    "engine": "firefox",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "errors": [],
+    "version": "144.0.2",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 105,
+      "ms": 4753,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 40,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        3,
+        3
+      ]
+    },
+    "metrics": "Direta · host/prflx/udp · 0 ms RTT · video/VP8 · 21 fps · 289 quadros",
+    "media": [
+      {
+        "kind": "video",
+        "codec": "video/VP8",
+        "received": 613,
+        "lost": 0,
+        "frames": 305,
+        "dropped": 0,
+        "jitterMs": 14.822222222222223
+      },
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 733,
+        "lost": 0,
+        "jitterMs": 8
+      }
+    ],
+    "passed": true
+  },
+  "firefox-relay": {
+    "engine": "firefox",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore",
+      "relay accounting and quota shutdown"
+    ],
+    "errors": [],
+    "version": "144.0.2",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 107,
+      "ms": 4887,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 34,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        3,
+        3
+      ]
+    },
+    "metrics": "Relay · relay/relay/udp · 1 ms RTT · video/VP8 · 24 fps · 250 quadros",
+    "media": [
+      {
+        "kind": "video",
+        "codec": "video/VP8",
+        "received": 515,
+        "lost": 0,
+        "frames": 265,
+        "dropped": 0,
+        "jitterMs": 5.333333333333333
+      },
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 580,
+        "lost": 0,
+        "jitterMs": 3
+      }
+    ],
+    "usage": "5.18 MB · R$ 0.013",
+    "passed": true
+  },
+  "webkit": {
+    "engine": "webkit",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "errors": [],
+    "version": "26.0",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 118,
+      "ms": 4296,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 46,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        12,
+        12
+      ]
+    },
+    "metrics": "Direta · host/host/udp · 6 ms RTT · video/H264 · 25 fps · 280 quadros",
+    "media": [
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 586,
+        "lost": 0,
+        "jitterMs": 6
+      },
+      {
+        "kind": "video",
+        "codec": "video/H264",
+        "received": 337,
+        "lost": 0,
+        "frames": 307,
+        "dropped": 0,
+        "jitterMs": 8
+      }
+    ],
+    "passed": true
+  },
+  "webkit-relay": {
+    "engine": "webkit",
+    "steps": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore",
+      "relay accounting and quota shutdown"
+    ],
+    "errors": [],
+    "version": "26.0",
+    "capabilities": {
+      "rtc": true,
+      "canvas": true,
+      "share": true,
+      "crypto": true
+    },
+    "tracks": [
+      "audio",
+      "video"
+    ],
+    "transfer": {
+      "bytes": 3145729,
+      "decoded": 109,
+      "ms": 3858,
+      "first": [
+        1,
+        1
+      ],
+      "second": [
+        45,
+        45
+      ],
+      "during": 43,
+      "cancelAt": [
+        1,
+        1
+      ],
+      "revokedAt": [
+        1,
+        1
+      ],
+      "reverseAt": [
+        3,
+        6
+      ]
+    },
+    "metrics": "Relay · relay/relay/udp · 2 ms RTT · video/H264 · 28 fps · 258 quadros",
+    "media": [
+      {
+        "kind": "audio",
+        "codec": "audio/opus",
+        "received": 504,
+        "lost": 0,
+        "jitterMs": 4
+      },
+      {
+        "kind": "video",
+        "codec": "video/H264",
+        "received": 467,
+        "lost": 0,
+        "frames": 271,
+        "dropped": 0,
+        "jitterMs": 5
+      }
+    ],
+    "usage": "5.03 MB · R$ 0.013",
+    "passed": true
+  }
+}

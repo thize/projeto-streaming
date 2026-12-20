@@ -1,0 +1,20 @@
+{
+  "transport": "quic",
+  "configured_rtt_ms": 0,
+  "loss": 0,
+  "seed": 42,
+  "wire": {
+    "datagrams": 4374,
+    "bytes": 3936022
+  },
+  "result": {
+    "delivered": 3350,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 3778236,
+    "nacks": 0,
+    "elapsed_s": 12.601,
+    "rtt_reports": 12
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "packages": {
+    "Stream-Mac.zip": "f5cf1689e50534ba9dc88dce17d11ee223f0ae93d6ce0bad955b017d07533e03",
+    "Stream-Simulator-arm64.zip": "736dfeabb735c4e293cf0d9f98a2545c1495b960a8cac12f371e0227fb4a6bc8",
+    "Stream-Android-arm64-debug.apk": "55082af3d9cff8a448822ae3da728d489334110b0b0de26ce6eb74ac28cd6427",
+    "Stream-Sources.zip": "bec8196c711db0a4d863965605373d0dd3911584e5fc99a227fefdf647a93671",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "5fb1a5f74053e44f579005ee9285aa455e3a345470cf4191902dbccf5194402c",
+    "Stream-Linux-arm64-cli.tar.gz": "7b93d52ff81661a21fef16627d3ce07397140329e47670fd4a366f38370de43c",
+    "Stream-Windows-x64-cli.zip": "09e704d4ecf9a70be38279d4edfc774899b072d406c404fc469b1699c968689f"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "01f73495688084f2897346b5dc628a089e99e19e685cc5571ecd92ec305fa812",
+    "Stream-Android-arm64-unsigned.apk": "588288be24fdc50a5adf012669f772b5533912f23da851c84dd4ab12caf95884",
+    "Stream-Android-arm64-unsigned.aab": "3c8cffd70ec1624d1732e2f7f9799a418d76c0e1e8e66f79bc0d8598c9231221"
+  },
+  "rust_offline": {
+    "passed": 76,
+    "failed": 0,
+    "ignored": 2,
+    "separate": [
+      "test quick::quick_session ... ok",
+      "test agent::tests::sample_child ... ok"
+    ]
+  },
+  "android_tests": 53,
+  "android_ui": "OK warning, cancel, confirm, closed, exact request count",
+  "ios_ui": [
+    "Test Case '-[StreamUITests.SessionTests testCatalog]' passed (14.789 seconds)."
+  ],
+  "mac_metal": [
+    "VideoToolbox decoded=300 submitted=209 superseded=91 status=0 completed=209 unavailable=0 gpuErrors=0",
+    "{\"delivered\": 3156, \"recovered\": 0, \"lost\": 0, \"late\": 0, \"bytes\": 3559968, \"nacks\": 0}"
+  ],
+  "mac_reconnect": [
+    "VideoToolbox decoded=180 submitted=128 superseded=52 status=0 completed=128 unavailable=0 gpuErrors=0",
+    "OK IPv6 reconnect, isolated credential, QUIC and Metal demo: 1908 blocos enviados"
+  ],
+  "mac_access": [
+    "Error: connection lost",
+    "",
+    "Caused by:",
+    "    closed by peer: 0",
+    "Error: connection lost",
+    "",
+    "Caused by:",
+    "    closed by peer: 0",
+    "OK reconnect refuses unenrolled host, replaced certificate and absent credential; matching pin reaches TLS",
+    "127.0.0.1 comparison matched, refusal preserved empty permissions",
+    "::1 comparison matched, refusal preserved empty permissions"
+  ],
+  "mac_credential_ui": [
+    "OK nearby reconnect eligibility, address binding and temporary permissions",
+    "OK local, manual and guest access, password boundaries and credential clearing"
+  ],
+  "mac_library": "OK fixture only, preexisting refused, new PID, reconnect, resume same PID, deny and normal close",
+  "abi": "OK 500 C ABI sessions, 250 live cancellations, 250 errors, no late callbacks",
+  "catalog_android": [
+    "OK legacy catalog",
+    "OK running, ownership, pending, denied",
+    "OK warning, cancel, confirm, closed, exact request count"
+  ],
+  "ios_image": "ios-biblioteca.png",
+  "mac_permissions": {
+    "accessibility": false,
+    "screenCapture": false
+  },
+  "mac_cli_sha256": "ccd1aeffbc4d5b4f8f2924ba9fe1a72daed233c6f682e09b34afa9a64bb7577f",
+  "transport": "bridge-termination-108.json",
+  "scope": "Biblioteca no Mac com aplicativo temporário real e decisões locais simuladas. Testes de interface com eventos simulados no Android e iOS. QUIC em loopback. Falta partida com Apple TCC, jogo e aparelhos móveis físicos. Sem TV."
+}

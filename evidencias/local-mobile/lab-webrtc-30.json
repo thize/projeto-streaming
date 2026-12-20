@@ -1,0 +1,33 @@
+{
+  "transport": "webrtc",
+  "configured_rtt_ms": 30,
+  "loss": 0.01,
+  "seed": 42,
+  "wire": {
+    "method_1": 6,
+    "method_3": 8,
+    "method_8": 2,
+    "method_22": 16,
+    "method_4": 2,
+    "datagrams": 2089,
+    "bytes": 993702,
+    "method_9": 2,
+    "discarded": 19
+  },
+  "result": {
+    "relay": true,
+    "rttMs": 37,
+    "audio": "audio/opus",
+    "codec": "video/H264",
+    "width": 480,
+    "height": 270,
+    "decoded": 333,
+    "dropped": 0,
+    "lost": 5,
+    "jitterBuffer": 14.020822999999998,
+    "emitted": 333,
+    "videoBytes": 799518,
+    "elapsed_s": 12.011341958000001,
+    "externalHttpAttempts": 0
+  }
+}

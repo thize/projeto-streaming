@@ -21,13 +21,14 @@ static void check(int r,const char* op){
     char msg[256];av_strerror(r,msg,sizeof msg);
     fprintf(stderr,"%s: %s\n",op,msg);exit(2);
 }
+#include "capture_route.h"
 #include "nv12.h"
 #include "curtain.h"
 #pragma comment(lib,"gdi32.lib")
 #pragma comment(lib,"dxgi.lib")
 using Microsoft::WRL::ComPtr;
 // DDA uses the default D3D11 adapter. Never assume GDI display order is DXGI order.
-static int outputs(){
+static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const wchar_t* identity=nullptr){
     ComPtr<IDXGIFactory1> factory;
     ComPtr<IDXGIAdapter1> adapter;
     if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))||
@@ -38,7 +39,13 @@ static int outputs(){
         if(hr==DXGI_ERROR_NOT_FOUND)break;
         DXGI_OUTPUT_DESC desc{};
         if(FAILED(hr)||FAILED(output->GetDesc(&desc)))return 9;
-        if(desc.AttachedToDesktop)printf("%u %ls\n",i,desc.DeviceName);
+        if(!desc.AttachedToDesktop)continue;
+        if(!route){printf("%u %ls\n",i,desc.DeviceName);continue;}
+        if(_wcsicmp(desc.DeviceName,name))continue;
+        DISPLAY_DEVICEW monitor{};monitor.cb=sizeof monitor;
+        bool same=EnumDisplayDevicesW(name,0,&monitor,EDD_GET_DEVICE_INTERFACE_NAME)&&
+                  !_wcsicmp(monitor.DeviceID,identity);
+        route->consider(i,true,true,same);
     }
     return 0;
 }
@@ -72,13 +79,13 @@ int main(int argc,char** argv){
     const bool desktop=!strcmp(argv[1],"ddagrab");
     auto expected=_wgetenv(L"STREAM_EXPECT_DISPLAY"),identity=_wgetenv(L"STREAM_EXPECT_MONITOR");
     unsigned selected=0;
-    if(desktop&&expected&&(!identity||sscanf_s(argv[2],"output_idx=%u:",&selected)!=1))return 9;
+    if(desktop&&(expected||identity)&&(!expected||!*expected||!identity||!*identity))return 9;
     const bool convert=desktop||(getenv("STREAM_NV12")&&atoi(getenv("STREAM_NV12"))==1);
     const auto dynamicOption=getenv("STREAM_DYNAMIC_NVENC");
     bool dynamic=!dynamicOption||atoi(dynamicOption)!=0;
     int lastKey=0;
-    int healthy=0;
-    int count=0,retries=0,width=0,height=0,keys=0,epoch=0;
+    CaptureRecovery recovery;
+    int count=0,width=0,height=0,keys=0,epoch=0;
     double start=0,sumMs=0,maxMs=0,lastPacket=0,lastRestart=-1;
     auto control=GetStdHandle(STD_INPUT_HANDLE);
     const bool commands=control&&GetFileType(control)==FILE_TYPE_PIPE;
@@ -87,7 +94,18 @@ int main(int argc,char** argv){
     int digits=-1,pendingRate=0;
     bool recover=false;
     do{
-    recover=false;healthy=0;
+    recover=false;
+    std::string selector=argv[2];
+    if(desktop&&expected){
+        CaptureRoute route;
+        if(outputs(&route,expected,identity)!=0||!route.resolve()){
+            if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");return 9;}
+            recovery.retry();Sleep(150);recover=true;continue;
+        }
+        selected=*route.resolve();
+        selector=route.selector(fps);
+        fprintf(stderr,"capture_output_index=%u\n",selected);
+    }
     AVFilterGraph* graph=avfilter_graph_alloc();
     if(!graph)return 2;
     graph->nb_threads=1;
@@ -95,7 +113,7 @@ int main(int argc,char** argv){
     if(!src||!sink)return 2;
     AVFilterContext *a=nullptr,*b=nullptr;
     auto setup=[&]()->int{
-        int r=avfilter_graph_create_filter(&a,src,"capture",argv[2],nullptr,graph);
+        int r=avfilter_graph_create_filter(&a,src,"capture",selector.c_str(),nullptr,graph);
         if(r<0)return r;
         r=avfilter_graph_create_filter(&b,sink,"out",nullptr,nullptr,graph);
         if(r<0)return r;
@@ -104,8 +122,8 @@ int main(int argc,char** argv){
         return avfilter_graph_config(graph,nullptr);
     };
     int init=setup();
-    if(init<0&&desktop&&retries<8){
-        ++retries;avfilter_graph_free(&graph);Sleep(150);recover=true;continue;
+    if(init<0&&desktop&&recovery.available()){
+        recovery.retry();avfilter_graph_free(&graph);Sleep(150);recover=true;continue;
     }
     check(init,"capture graph");
     auto frame=av_frame_alloc();
@@ -115,12 +133,22 @@ int main(int argc,char** argv){
     AVCodecContext* c=nullptr;
     Nv12 converter;
     bool fresh=true;
+    recovery.begin(now());
     while(!count||!limit||now()-start<limit){
         int received=av_buffersink_get_frame(b,frame);
-        if(received==AVERROR(EAGAIN)){Sleep(1);continue;}
-        if(received<0&&desktop&&retries<8){recover=true;break;}
+        if(received==AVERROR(EAGAIN)){
+            // A live DDA graph duplicates idle frames. A prolonged absence
+            // of any frame can mean the display is changing modes.
+            if(desktop&&recovery.stalled(now())){
+                if(!recovery.available())return 5;
+                recover=true;break;
+            }
+            Sleep(1);continue;
+        }
+        if(received<0&&desktop&&recovery.available()){recover=true;break;}
         check(received,"frame");
         double capture=now();
+        recovery.received(capture);
         DWORD queued=0;
         bool force=false,change=false;
         if(commands&&PeekNamedPipe(control,nullptr,0,nullptr,&queued,nullptr)&&queued){
@@ -136,7 +164,7 @@ int main(int argc,char** argv){
                     if(ch=='\n'&&digits==6&&pendingRate>=500&&pendingRate<=100000)
                         requested=pendingRate;
                     if(ch=='I')force=true;
-                    if(ch=='R'&&retries<8)recover=true;
+                    if(ch=='R'&&recovery.available())recover=true;
                     digits=-1;
                 }
                 change=requested!=rate;
@@ -147,15 +175,18 @@ int main(int argc,char** argv){
 
         if(convert){
             if(!frame->hw_frames_ctx||frame->format!=AV_PIX_FMT_D3D11)return 3;
-            if(desktop&&expected&&(fresh||healthy%fps==0)&&!correctDisplay(frame,selected,expected,identity)){
-                fprintf(stderr,"capture_output_changed=1\n");return 9;
+            if(desktop&&expected&&(fresh||recovery.recheck(fps))&&!correctDisplay(frame,selected,expected,identity)){
+                // Topology changed between enumeration and frame delivery.
+                // Never convert or submit a frame from an unconfirmed output.
+                if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");return 9;}
+                recover=true;break;
             }
             if(fresh){
                 fprintf(stderr,"source_size=%dx%d\n",frame->width,frame->height);
                 converter.open(frame,width?width:frame->width,height?height:frame->height,fps);
             }
             if(frame->width!=converter.w||frame->height!=converter.h){
-                if(retries>=8)return 5;
+                if(!recovery.available())return 5;
                 recover=true;break;
             }
             converter.convert(frame);
@@ -220,7 +251,7 @@ int main(int argc,char** argv){
             fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=%d generation=%d next_frame=%d\n",int(convert),rate,c->max_b_frames,epoch++,count+1);
         }
         if(frame->width!=c->width||frame->height!=c->height){
-            if(desktop&&retries<8){recover=true;break;}
+            if(desktop&&recovery.available()){recover=true;break;}
             return 5;
         }
         if(!encoded){
@@ -248,15 +279,14 @@ int main(int argc,char** argv){
             start=now();
         }
         if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))return 7;
-        if(++healthy>=fps*3)retries=0;
+        recovery.submitted(fps);
         av_packet_unref(packet);
     }
     av_packet_free(&packet);av_frame_free(&frame);avcodec_free_context(&c);
     avfilter_graph_free(&graph);
     if(recover){
         // Try immediately once. Repeated losses still back off to avoid busy loops.
-        ++retries;
-        fprintf(stderr,"capture_restart=%d\n",retries);
+        fprintf(stderr,"capture_restart=%d\n",recovery.retry());
         double t=now();
         if(t-lastRestart<1.0)Sleep(150);
         lastRestart=t;

@@ -1,0 +1,232 @@
+{
+  "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "ade4285522d367f80c556f41677b493a85aef50cefb929e1701a573521a18348",
+  "transport": "QUIC confiável",
+  "seed": 42,
+  "budget_kbps": 4500,
+  "blackout_start_s": 2.0,
+  "requested_video_kbps": 1500,
+  "clip_seconds": 6,
+  "note": "Vídeo sintético em IPv4 loopback. Datagramas grandes são um indicador de tráfego, sem medição de tela. O blackout curto testa a sessão existente.",
+  "trials": [
+    {
+      "profile": {
+        "name": "ideal",
+        "rtt_ms": 2,
+        "jitter_ms": 0,
+        "kbps": 20000,
+        "loss_pct": 0,
+        "blackout_s": 0
+      },
+      "repetition": 1,
+      "sent": 1118,
+      "wire_kbps": 1747,
+      "stats": {
+        "delivered": 1118,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1260728,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 0,
+        "blackout_drops": 0,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1338007,
+        "first_large_datagram_after_blackout_ms": null,
+        "wall_s": 6.662
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true
+      },
+      "wall_to_clip_ratio": 1.11
+    },
+    {
+      "profile": {
+        "name": "limitado",
+        "rtt_ms": 30,
+        "jitter_ms": 8,
+        "kbps": 5000,
+        "loss_pct": 1,
+        "blackout_s": 0
+      },
+      "repetition": 1,
+      "sent": 1124,
+      "wire_kbps": 1775,
+      "stats": {
+        "delivered": 1124,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1267308,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 15,
+        "blackout_drops": 0,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1358610,
+        "first_large_datagram_after_blackout_ms": null,
+        "wall_s": 6.963
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true
+      },
+      "wall_to_clip_ratio": 1.161
+    },
+    {
+      "profile": {
+        "name": "interrupcao_curta",
+        "rtt_ms": 30,
+        "jitter_ms": 8,
+        "kbps": 5000,
+        "loss_pct": 1,
+        "blackout_s": 1
+      },
+      "repetition": 1,
+      "sent": 1140,
+      "wire_kbps": 1711,
+      "stats": {
+        "delivered": 1140,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1284980,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 11,
+        "blackout_drops": 20,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1364450,
+        "first_large_datagram_after_blackout_ms": 288.2,
+        "wall_s": 7.309
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true,
+        "trafego_retomado_apos_blackout": true
+      },
+      "wall_to_clip_ratio": 1.218
+    },
+    {
+      "profile": {
+        "name": "ideal",
+        "rtt_ms": 2,
+        "jitter_ms": 0,
+        "kbps": 20000,
+        "loss_pct": 0,
+        "blackout_s": 0
+      },
+      "repetition": 2,
+      "sent": 1139,
+      "wire_kbps": 1739,
+      "stats": {
+        "delivered": 1139,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1284228,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 0,
+        "blackout_drops": 0,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1362438,
+        "first_large_datagram_after_blackout_ms": null,
+        "wall_s": 6.831
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true
+      },
+      "wall_to_clip_ratio": 1.139
+    },
+    {
+      "profile": {
+        "name": "limitado",
+        "rtt_ms": 30,
+        "jitter_ms": 8,
+        "kbps": 5000,
+        "loss_pct": 1,
+        "blackout_s": 0
+      },
+      "repetition": 2,
+      "sent": 1141,
+      "wire_kbps": 1524,
+      "stats": {
+        "delivered": 1141,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1286860,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 15,
+        "blackout_drops": 0,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1371999,
+        "first_large_datagram_after_blackout_ms": null,
+        "wall_s": 8.135
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true
+      },
+      "wall_to_clip_ratio": 1.356
+    },
+    {
+      "profile": {
+        "name": "interrupcao_curta",
+        "rtt_ms": 30,
+        "jitter_ms": 8,
+        "kbps": 5000,
+        "loss_pct": 1,
+        "blackout_s": 1
+      },
+      "repetition": 2,
+      "sent": 1128,
+      "wire_kbps": 1575,
+      "stats": {
+        "delivered": 1128,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1272384,
+        "nacks": 0
+      },
+      "relay": {
+        "random_drops": 11,
+        "blackout_drops": 21,
+        "queue_drops": 0,
+        "forwarded_host_ipv4_bytes": 1349362,
+        "first_large_datagram_after_blackout_ms": 295.2,
+        "wall_s": 7.8
+      },
+      "criteria": {
+        "todos_blocos_recebidos": true,
+        "taxa_dentro_do_teto": true,
+        "sem_estouro_da_fila": true,
+        "perda_aplicada": true,
+        "trafego_retomado_apos_blackout": true
+      },
+      "wall_to_clip_ratio": 1.3
+    }
+  ],
+  "passed": true
+}

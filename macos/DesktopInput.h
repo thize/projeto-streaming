@@ -1,0 +1,257 @@
+// Window-local input only. Desktop sessions use an ordered 24-byte record stream.
+static bool desktopInput, grabbed, paused;
+static uint32_t padSequence[4];
+static __weak GCController *controllers[4];
+static bool attached[4];
+static void report(const uint8_t *p) {
+    if(emitInput && write(STDOUT_FILENO,p,24)!=24)emitInput=false;
+}
+static bool physicalKeys[128];
+static void padsInput(bool active);
+static void keyReport(uint8_t action, uint8_t scan=0) {
+    uint8_t p[24]={};
+    if(action==2)memset(physicalKeys,0,sizeof physicalKeys);
+    p[4]=16;p[5]=action;p[6]=scan;
+    report(p);
+}
+static void grabMouse(bool grab){
+    if(grab==grabbed)return;
+    if(CGAssociateMouseAndMouseCursorPosition(!grab)!=kCGErrorSuccess)return;
+    if(grab)[NSCursor hide];else [NSCursor unhide];
+    grabbed=grab;absolute=!grab;
+    posX=posY=0;
+}
+// ANSI and ISO positions to PC Set 1. E0 is encoded in the high bit.
+// Windows applies its active layout, including dead keys and right Alt.
+static constexpr uint8_t pcScan[128]={
+    0x1e,0x1f,0x20,0x21,0x23,0x22,0x2c,0x2d,0x2e,0x2f,0x56,0x30,0x10,0x11,0x12,0x13,
+    0x15,0x14,0x02,0x03,0x04,0x05,0x07,0x06,0x0d,0x0a,0x08,0x0c,0x09,0x0b,0x1b,0x18,
+    0x16,0x1a,0x17,0x19,0x1c,0x26,0x24,0x28,0x25,0x27,0x2b,0x33,0x35,0x31,0x32,0x34,
+    0x0f,0x39,0x29,0x0e,0,0x01,0xdc,0xdb,0x2a,0x3a,0x38,0x1d,0x36,0xb8,0x9d,0,
+    0x68,0x53,0,0x37,0,0x4e,0,0x45,0xb0,0xae,0xa0,0xb5,0x9c,0,0x4a,0x69,
+    0x6a,0x0d,0x52,0x4f,0x50,0x51,0x4b,0x4c,0x4d,0x47,0x6b,0x48,0x49,0,0,0,
+    0x3f,0x40,0x41,0x3d,0x42,0x43,0,0x57,0,0x64,0x67,0x65,0,0x44,0xdd,0x58,
+    0,0x66,0xd2,0xc7,0xc9,0xd3,0x3e,0xcf,0x3c,0xd1,0x3b,0xcb,0xcd,0xd0,0xc8,0
+};
+static void inputTitle(NSWindow *window){
+    window.title=paused?@"Stream · Controle pausado · Ctrl+Alt+Shift+Z para retomar":
+        [NSString stringWithFormat:@"Stream · %@ · Ctrl+Alt+Shift+M alterna mouse · Ctrl+Alt+Shift+Q sai%@",
+            grabbed?@"Jogo":@"Desktop",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
+}
+static void resetDesktop(){
+    keyReport(2);
+    grabMouse(false);
+}
+static bool desktopKey(NSWindow *window,NSEvent *e){
+    const unsigned k=e.keyCode;
+    if(k>=128)return false;
+    const uint8_t scan=pcScan[k];
+    const auto flags=e.modifierFlags;
+    const auto local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
+    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==3||k==2||k==100)){
+        if(e.isARepeat)return true;
+        keyReport(2);
+        switch(k){
+            case 12: [window close];return true;
+            case 6:
+                paused=!paused;
+                if(paused)padsInput(false);
+                grabMouse(false);
+                break;
+            case 46: if(!paused)grabMouse(!grabbed);break;
+            case 3: [window toggleFullScreen:nil];break;
+            case 2: [window miniaturize:nil];break;
+            case 100: if(mic)muted=!muted;break;
+            default:return false;
+        }
+        inputTitle(window);
+        return true;
+    }
+    if(paused||!scan)return false;
+    if(e.type==NSEventTypeFlagsChanged){
+        if(k==57){keyReport(1,scan);keyReport(0,scan);return true;}
+        // Device-specific masks distinguish left/right modifier transitions.
+        static constexpr unsigned masks[]={0x10,0x08,0x02,0,0x20,0x01,0x04,0x40,0x2000};
+        if(k>=54 && k<=62)keyReport((flags&masks[k-54])!=0,scan);
+    }else{
+        bool down=e.type==NSEventTypeKeyDown;
+        // Do not revive keys held through a focus loss or pause.
+        if((!down||e.isARepeat)&&!physicalKeys[k])return true;
+        physicalKeys[k]=down;
+        // Main and keypad equals share a Set 1 code. Release only the last owner.
+        for(unsigned i=0;i<128;i++)
+            if(i!=k&&physicalKeys[i]&&pcScan[i]==scan)return true;
+        keyReport(down,scan);
+    }
+    return true;
+}
+static void wheel(NSEvent *e){
+    static double carry[2]={};
+    uint8_t p[24]={};
+    p[4]=17;
+    const double factor=e.hasPreciseScrollingDeltas?3:120;
+    const double values[]={e.scrollingDeltaY,-e.scrollingDeltaX};
+    for(int i=0;i<2;i++){
+        double value=carry[i]+values[i]*factor;
+        carry[i]=value-trunc(value);
+        uint16_t v=htons((int16_t)fmin(2400,fmax(-2400,trunc(value))));
+        memcpy(p+5+2*i,&v,2);
+    }
+    report(p);
+}
+#import <CoreHaptics/CoreHaptics.h>
+#include <sys/socket.h>
+static CHHapticEngine *engines[4];
+static id<CHHapticPatternPlayer> effects[4];
+static void stopFeedback(unsigned slot){
+    [effects[slot] stopAtTime:CHHapticTimeImmediate error:nil];
+    effects[slot]=nil;
+}
+static void feedbackInput(bool active){
+    static const char *value=getenv("STREAM_RUMBLE_FD");
+    static int fd=value?atoi(value):-1;
+    if(fd<3)return;
+    uint8_t event[3];
+    for(int n=0;n<32 && recv(fd,event,sizeof(event),MSG_DONTWAIT)==3;n++){
+        unsigned slot=event[0];
+        if(slot>=4)continue;
+        stopFeedback(slot);
+        if(!active||!attached[slot]||(!event[1]&&!event[2]))continue;
+        if(!engines[slot]){
+            engines[slot]=[controllers[slot].haptics createEngineWithLocality:GCHapticsLocalityDefault];
+            if(![engines[slot] startAndReturnError:nil]){engines[slot]=nil;continue;}
+        }
+        float low=event[1],high=event[2];
+        NSArray *parameters=@[
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:fmax(low,high)/255.0],
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:high/(high+low)]
+        ];
+        CHHapticEvent *pulse=[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+            parameters:parameters relativeTime:0 duration:0.5];
+        CHHapticPattern *pattern=[[CHHapticPattern alloc] initWithEvents:@[pulse] parameters:@[] error:nil];
+        if(!pattern)continue;
+        effects[slot]=[engines[slot] createPlayerWithPattern:pattern error:nil];
+        [effects[slot] startAtTime:CHHapticTimeImmediate error:nil];
+    }
+}
+
+// On resume, sample held controls once and rearm each after its own release.
+struct PadGate {
+    bool resume=false;
+    uint32_t blocked=0;
+    uint32_t filter(uint32_t held){
+        blocked=resume?held:(blocked&held);
+        resume=false;
+        return held&~blocked;
+    }
+};
+static PadGate padGates[4],simpleGate;
+static void simplePad(GCExtendedGamepad *g,uint8_t *packet){
+    static __weak GCExtendedGamepad *previous;
+    static bool seen=false;
+    if(!g){simpleGate.resume=true;return;}
+    if(seen&&previous!=g)simpleGate.resume=true;
+    previous=g;seen=true;
+    float x=g.leftThumbstick.xAxis.value,y=g.leftThumbstick.yAxis.value;
+    uint32_t held=(y>.3)|((x<-.3)<<1)|((y<-.3)<<2)|((x>.3)<<3)|
+        (g.buttonA.pressed<<4)|(g.buttonX.pressed<<5)|(g.buttonY.pressed<<6)|
+        (g.rightTrigger.pressed<<8)|(g.leftTrigger.pressed<<9);
+    uint32_t allowed=simpleGate.filter(held);
+    packet[5]|=allowed&127;
+    packet[15]|=allowed>>8;
+    if(!absolute){posX+=(int)(g.rightThumbstick.xAxis.value*12);posY-=(int)(g.rightThumbstick.yAxis.value*12);}
+}
+
+static void reportPad(unsigned i,GCExtendedGamepad *g){
+    if(!g&&attached[i])padGates[i].resume=true;
+    if(!g&&!attached[i])return;
+    if(!g)stopFeedback(i);
+    uint8_t p[24]={};
+    uint32_t seq=htonl(++padSequence[i]);
+    memcpy(p,&seq,4);
+    p[4]=7;p[5]=i;p[6]=attached[i]=g!=nil;
+    if(g){
+        uint16_t buttons=g.dpad.up.pressed|(g.dpad.down.pressed<<1)|(g.dpad.left.pressed<<2)|
+            (g.dpad.right.pressed<<3)|(g.buttonMenu.pressed<<4)|(g.buttonOptions.pressed<<5)|
+            (g.leftThumbstickButton.pressed<<6)|(g.rightThumbstickButton.pressed<<7)|
+            (g.leftShoulder.pressed<<8)|(g.rightShoulder.pressed<<9)|(g.buttonHome.pressed<<10)|
+            (g.buttonA.pressed<<12)|(g.buttonB.pressed<<13)|(g.buttonX.pressed<<14)|(g.buttonY.pressed<<15);
+        unsigned left=round(g.leftTrigger.value*255),right=round(g.rightTrigger.value*255);
+        uint32_t allowed=padGates[i].filter(buttons|((left!=0)<<16)|((right!=0)<<17));
+        p[7]=allowed>>8;p[8]=allowed;
+        p[9]=(allowed&(1<<16))?left:0;p[10]=(allowed&(1<<17))?right:0;
+        float axes[]={g.leftThumbstick.xAxis.value,g.leftThumbstick.yAxis.value,
+                      g.rightThumbstick.xAxis.value,g.rightThumbstick.yAxis.value};
+        for(int j=0;j<4;j++){
+            uint16_t v=htons((int16_t)round(axes[j]*(axes[j]<0?32768:32767)));
+            memcpy(p+11+2*j,&v,2);
+        }
+    }
+    report(p);
+}
+
+static void updatePads(NSArray<GCController *> *list,bool active){
+    for(unsigned i=0;i<4;i++){
+        GCController *current=controllers[i];
+        if(!current||[list indexOfObjectIdenticalTo:current]==NSNotFound||!current.extendedGamepad){
+            // A replacement can arrive between two polls. Detach before slot reuse.
+            reportPad(i,nil);
+            if(engines[i]){stopFeedback(i);[engines[i] stopWithCompletionHandler:nil];engines[i]=nil;}
+            controllers[i]=nil;
+        }
+    }
+    // Consume queued vibration while vacated slots are still detached.
+    feedbackInput(active);
+    for(GCController *pad in list){
+        if(!pad.extendedGamepad)continue;
+        int slot=-1;
+        for(int i=0;i<4;i++){
+            if(controllers[i]==pad){slot=-1;break;}
+            if(!controllers[i] && slot<0)slot=i;
+        }
+        if(slot>=0)controllers[slot]=pad;
+    }
+    for(unsigned i=0;i<4;i++){
+        if(!active)padGates[i].resume=true;
+        reportPad(i,active?controllers[i].extendedGamepad:nil);
+    }
+}
+
+static void padsInput(bool active){
+    static const bool enabled=enabledFlag("STREAM_VIRTUAL_PAD");
+    if(enabled)updatePads(GCController.controllers,active);
+}
+// Explicit commands for shortcuts intercepted by macOS before the window sees them.
+@interface RemoteCommands : NSObject
+-(void)sendShortcut:(NSMenuItem*)sender;
+@end
+@implementation RemoteCommands
+-(void)sendShortcut:(NSMenuItem*)sender{
+    if(!desktopInput||paused||!NSApp.keyWindow)return;
+    static constexpr uint8_t commands[][3]={
+        {0xdb},{0x38,0x0f},{0xdb,0x0f},{0xdb,0x20},{0xdb,0x13},
+        {0x1d,0x2a,0x01},{0x38,0x3e},{0xb7},{0x1d,0x2e},{0x1d,0x2f}
+    };
+    if(sender.tag<0||sender.tag>=sizeof(commands)/sizeof(commands[0]))return;
+    keyReport(2);
+    for(uint8_t code:commands[sender.tag])if(code)keyReport(1,code);
+    for(int i=2;i>=0;i--)if(commands[sender.tag][i])keyReport(0,commands[sender.tag][i]);
+}
+@end
+static void commandMenu(){
+    static RemoteCommands *target=[RemoteCommands new];
+    NSMenu *bar=[NSMenu new];
+    NSMenu *appMenu=[NSMenu new];
+    [appMenu addItemWithTitle:@"Encerrar transmissão" action:@selector(terminate:) keyEquivalent:@""];
+    [bar addItemWithTitle:@"Stream" action:nil keyEquivalent:@""].submenu=appMenu;
+    NSMenu *commands=[[NSMenu alloc] initWithTitle:@"Enviar ao Windows"];
+    NSArray *names=@[@"Iniciar  ·  Win",@"Trocar janela  ·  Alt+Tab",@"Visão de tarefas  ·  Win+Tab",
+       @"Área de trabalho  ·  Win+D",@"Executar  ·  Win+R",@"Gerenciador de tarefas  ·  Ctrl+Shift+Esc",
+       @"Fechar janela  ·  Alt+F4",@"Capturar tela  ·  Print Screen",@"Copiar  ·  Ctrl+C",@"Colar  ·  Ctrl+V"];
+    for(unsigned i=0;i<names.count;i++){
+        NSMenuItem *item=[commands addItemWithTitle:names[i] action:@selector(sendShortcut:) keyEquivalent:@""];
+        item.target=target;item.tag=i;
+    }
+    [bar addItemWithTitle:commands.title action:nil keyEquivalent:@""].submenu=commands;
+    NSApp.mainMenu=bar;
+}

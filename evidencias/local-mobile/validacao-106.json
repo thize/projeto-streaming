@@ -1,0 +1,45 @@
+{
+  "packages": {
+    "Stream-Mac.zip": "ad1ff1396246e0a4448109265571b25c8279ff7e882ba3373c7da623d73f6b3d",
+    "Stream-Simulator-arm64.zip": "c5fd1f5645ec40808c9254909341fd6c59c1559de843895786b777e305181199",
+    "Stream-Android-arm64-debug.apk": "7f4bbbefc8f3236b5e855b91649ae1928aef687f7cfe917da257c8d04f67fcb7",
+    "Stream-Sources.zip": "f4108cb089c1b2e89306e7b7281f1a35781bbe14fa3abbf0c07e5d447c900f1c",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "452170e99c41e450abb23e9c80a5c242fecdcfdcaa5c750cb2e99a7f771a0400",
+    "Stream-Linux-arm64-cli.tar.gz": "d8feca1f6df3dcbf458e1ef52409f2a56bc48c671e00489e7b0b4f186090e7b9",
+    "Stream-Windows-x64-cli.zip": "f016b6b602dcf44424fa2cbca01d9f17bfaf4a5d75cdd023b6bce7db283c9ad7"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "ddbb821c08ffa107307dd181d39e603823d702933bde6201ae38e0c0c3730458",
+    "Stream-Android-arm64-unsigned.apk": "3d83655c5d250ad4ae195497917055f93551e82285f5f53cd697d6cdfb418899",
+    "Stream-Android-arm64-unsigned.aab": "20d787183478aa59095e73aa44de5b3793f12dbe311c0f1c6ec602ab82afb3f1"
+  },
+  "rust": {
+    "passed": 72,
+    "failed": 0,
+    "ignored": 2
+  },
+  "android_tests": 43,
+  "android_ui": "Emulador com quatro sessões. Segundo plano, retomada, saída, dispensa e revogação. A proteção posterior para registro ausente foi testada em unidade.",
+  "ios_ui": [
+    "Test Case '-[StreamUITests.SessionTests testSavedReconnect]' passed (71.493 seconds)."
+  ],
+  "mac_metal": [
+    "Cole o convite privado:",
+    "1000 ms RTT 759.623µs Stats { delivered: 595, recovered: 0, lost: 0, late: 0, bytes: 671160, nacks: 0 }",
+    "2001 ms RTT 576.297µs Stats { delivered: 1226, recovered: 0, lost: 0, late: 0, bytes: 1382928, nacks: 0 }",
+    "3001 ms RTT 360.749µs Stats { delivered: 1871, recovered: 0, lost: 0, late: 0, bytes: 2110488, nacks: 0 }",
+    "4003 ms RTT 346.903µs Stats { delivered: 2505, recovered: 0, lost: 0, late: 0, bytes: 2825640, nacks: 0 }",
+    "5005 ms RTT 318.787µs Stats { delivered: 3138, recovered: 0, lost: 0, late: 0, bytes: 3539664, nacks: 0 }",
+    "VideoToolbox decoded=300 submitted=259 superseded=41 status=0 completed=259 unavailable=0 gpuErrors=0",
+    "{\"delivered\": 3170, \"recovered\": 0, \"lost\": 0, \"late\": 0, \"bytes\": 3574820, \"nacks\": 0}"
+  ],
+  "mac_reconnect": [
+    "3001 ms RTT 299.152µs Stats { delivered: 1871, recovered: 0, lost: 0, late: 0, bytes: 2110488, nacks: 0 }",
+    "VideoToolbox decoded=180 submitted=147 superseded=33 status=0 completed=147 unavailable=0 gpuErrors=0",
+    "OK IPv6 reconnect, isolated credential, QUIC and Metal demo: 1895 blocos enviados"
+  ],
+  "sanitizers": "OK 500 C ABI sessions, 250 live cancellations, 250 errors, no late callbacks",
+  "transport": "bridge-termination.json",
+  "scope": "Ensaios sintéticos no Mac. Sem TV, hardware móvel físico ou execução nativa em Windows e Linux."
+}

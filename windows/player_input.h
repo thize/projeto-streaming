@@ -6,7 +6,8 @@ struct PlayerInput {
     Contacts contacts;
     Sensors sensors;
     static bool flag(const char* k){const char* value=getenv(k);return value&&!strcmp(value,"1");}
-    bool touch=flag("STREAM_TOUCH");
+    bool desktop=flag("STREAM_DESKTOP_INPUT"),ready=false,grabbed=false;
+    bool touch=flag("STREAM_TOUCH")&&!desktop;
     bool microphone=getenv("STREAM_MIC_GRANTED")!=nullptr;
     bool muted=false,focused=false,positioned=false;
     const char* mode=getenv("STREAM_MOUSE");
@@ -17,13 +18,33 @@ struct PlayerInput {
     bool ink=getenv("STREAM_PEN")&&atoi(getenv("STREAM_PEN"))==1;
     unsigned char keys=0,buttons=0;
     Clock::time_point last{};
+    void key(unsigned char kind,unsigned char code=0){
+        unsigned char packet[24]{};
+        packet[4]=16;packet[5]=kind;packet[6]=code;
+        if(_write(1,packet,24)!=24)PostQuitMessage(1);
+    }
+    void grab(HWND h,bool on){
+        if(on==grabbed)return;
+        RAWINPUTDEVICE dev{1,2,on?0u:DWORD(RIDEV_REMOVE),on?h:nullptr};
+        if(!RegisterRawInputDevices(&dev,1,sizeof(dev))&&on)return;
+        if(on){
+            RECT r{};GetClientRect(h,&r);
+            MapWindowPoints(h,nullptr,reinterpret_cast<POINT*>(&r),2);
+            ClipCursor(&r);ShowCursor(FALSE);
+        }else{ClipCursor(nullptr);ShowCursor(TRUE);}
+        grabbed=on;absolute=!on;positioned=false;x=y=0;
+    }
     void title(HWND h){
+        if(desktop){
+            SetWindowTextW(h,L"Stream  |  Ctrl+Alt+Shift+M: mouse  |  Ctrl+Alt+Shift+Q: sair");
+            return;
+        }
         if(microphone)SetWindowTextW(h,muted?L"Stream  |  Mic desligado  |  F8":L"Stream  |  MIC ATIVO  |  F8 silenciar");
     }
     void init(HWND h){
         if(!enabled&&!microphone)return;
         _setmode(_fileno(stdout),_O_BINARY);
-        title(h);
+        ready=true;focused=GetForegroundWindow()==h;title(h);
         if(enabled)sensors.start(!absolute&&flag("STREAM_GYRO"),touch&&flag("STREAM_TOUCHPAD"));
         if(enabled&&!absolute){
             RAWINPUTDEVICE d{1,2,0,h};
@@ -32,11 +53,49 @@ struct PlayerInput {
     }
     void event(HWND h,UINT msg,WPARAM w,LPARAM l){
         if(!enabled&&!microphone)return;
+        if(desktop&&!ready)return;
+        if(desktop&&(msg==WM_KILLFOCUS||msg==WM_DESTROY)){
+            key(2);grab(h,false);buttons=0;focused=false;
+        }
         if(msg==WM_DESTROY){sensors.stop();contacts.clear();return;}
         if(msg==WM_POINTERCAPTURECHANGED)contacts.clear();
         if(msg==WM_KILLFOCUS){contacts.clear();focused=false;pen[0]=0;positioned=false;keys=buttons=0;last={};return;}
         if(GetForegroundWindow()!=h)return;
         focused=true;
+        if(desktop&&(msg==WM_KEYDOWN||msg==WM_KEYUP||msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP)){
+            bool down=msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN;
+            auto held=[](int vk){return (GetKeyState(vk)&0x8000)!=0;};
+            bool local=held(VK_CONTROL)&&held(VK_SHIFT)&&held(VK_MENU);
+            if(down&&local&&w>='1'&&w<='6'){
+                static constexpr unsigned char chords[][3]={
+                    {0xdb},{0x38,0x0f},{0xdb,0x0f},{0xdb,0x20},{0xdb,0x13},{0x1d,0x2a,0x01}
+                };
+                if(l&(1L<<30))return;
+                key(2);
+                for(auto code:chords[w-'1'])if(code)key(1,code);
+                for(int i=2;i>=0;i--)if(auto code=chords[w-'1'][i])key(0,code);
+                return;
+            }
+            if(down&&local&&(w=='Q'||w=='M'||w=='D'||w==VK_F8)){
+                if(l&(1L<<30))return;
+                key(2);
+                if(w=='Q')PostQuitMessage(0);
+                if(w=='M')grab(h,!grabbed);
+                if(w=='D')ShowWindow(h,SW_MINIMIZE);
+                if(w==VK_F8&&microphone)muted=!muted;
+                return;
+            }
+            unsigned scan=((l>>16)&127)|((l>>17)&128);
+            if(scan)key(down,static_cast<unsigned char>(scan));
+            return;
+        }
+        if(desktop&&(msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL)){
+            unsigned char p[24]{};p[4]=17;
+            int offset=msg==WM_MOUSEWHEEL?5:7;
+            unsigned short delta=HIWORD(w);p[offset]=delta>>8;p[offset+1]=delta;
+            if(_write(1,p,24)!=24)PostQuitMessage(1);
+            return;
+        }
         if(msg==WM_KEYDOWN&&w==VK_F8&&!(l&(1L<<30))&&microphone){
             muted=!muted;title(h);last={};return;
         }
@@ -67,15 +126,23 @@ struct PlayerInput {
                 if(msg==WM_KEYDOWN)keys|=1u<<i;else keys&=~(1u<<i);
             }
         }
+        bool click=msg==WM_LBUTTONDOWN||msg==WM_LBUTTONUP||msg==WM_RBUTTONDOWN||msg==WM_RBUTTONUP;
+        if(desktop&&(msg==WM_MBUTTONDOWN||msg==WM_MBUTTONUP||msg==WM_XBUTTONDOWN||msg==WM_XBUTTONUP)){
+            click=true;
+            unsigned bit=(msg==WM_MBUTTONDOWN||msg==WM_MBUTTONUP)?4:(HIWORD(w)==XBUTTON1?8:16);
+            if(msg==WM_MBUTTONDOWN||msg==WM_XBUTTONDOWN){buttons|=bit;SetCapture(h);}
+            else{buttons&=~bit;if(!buttons)ReleaseCapture();}
+        }
         if(msg==WM_LBUTTONDOWN||msg==WM_RBUTTONDOWN){buttons|=msg==WM_LBUTTONDOWN?1:2;SetCapture(h);}
         if(msg==WM_LBUTTONUP||msg==WM_RBUTTONUP){buttons&=msg==WM_LBUTTONUP?~1u:~2u;if(!buttons)ReleaseCapture();}
         if(msg==WM_CAPTURECHANGED)buttons=0;
-        if(msg==WM_MOUSEMOVE&&absolute){
+        if((msg==WM_MOUSEMOVE||click)&&absolute){
             positioned=true;
             RECT r{};GetClientRect(h,&r);
             auto norm=[](int p,int size){return unsigned(std::clamp(p*65535LL/std::max(1,size-1),0LL,65535LL));};
             x=norm(short(LOWORD(l)),r.right);y=norm(short(HIWORD(l)),r.bottom);
         }
+        if(desktop&&click){last={};send(h);}
         if(msg==WM_INPUT&&!absolute&&GET_RAWINPUT_CODE_WPARAM(w)==RIM_INPUT){
             RAWINPUT raw{};UINT size=sizeof(raw);
             if(GetRawInputData((HRAWINPUT)l,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==sizeof(raw)
@@ -90,6 +157,7 @@ struct PlayerInput {
         if(now-last<std::chrono::milliseconds(enabled?7:100))return;
         last=now;
         bool active=enabled&&focused&&GetForegroundWindow()==h;
+        if(desktop)key(active?3:2);
         sensors.poll(active,x,y,contacts);
         if(touch)contacts.send(active,muted);
         unsigned char packet[24]{};
@@ -97,7 +165,7 @@ struct PlayerInput {
         auto store=[](unsigned char* p,unsigned v){for(int i=0;i<4;++i)p[i]=(unsigned char)(v>>(24-8*i));};
         store(packet,++seq);packet[4]=10;packet[5]=keys;store(packet+6,x);store(packet+10,y);
         packet[14]=enabled&&focused&&(!absolute||positioned)&&GetForegroundWindow()==h;
-        packet[15]=buttons;packet[16]=absolute;packet[17]=muted;
+        packet[15]=buttons&3;if(desktop)packet[18]=buttons&28;packet[16]=absolute;packet[17]=muted;
         if(_write(1,packet,sizeof(packet))!=sizeof(packet))throw std::runtime_error("local input channel");
     }
 };

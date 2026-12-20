@@ -63,20 +63,17 @@ impl Screen {
         outputs
     }
     fn read(&self) -> Result<DEVMODEW> {
+        Self::read_mode(&self.device.DeviceName)
+    }
+    fn read_mode(name: &[u16; 32]) -> Result<DEVMODEW> {
         let mut result = DEVMODEW {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
         // SAFETY: no private driver buffer requested.
         ensure!(
-            unsafe {
-                EnumDisplaySettingsExW(
-                    self.device.DeviceName.as_ptr(),
-                    ENUM_CURRENT_SETTINGS,
-                    &mut result,
-                    0,
-                )
-            } != 0
+            unsafe { EnumDisplaySettingsExW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut result, 0) }
+                != 0
         );
         Ok(result)
     }
@@ -163,6 +160,106 @@ pub fn capture_target() -> Result<(u32, String, String)> {
     let index = match_output(&routes, &name, hint)?;
     ensure!(!screen.monitor.is_empty(), "identidade de tela ausente");
     Ok((index, name, screen.monitor))
+}
+pub(crate) type Bounds = (i32, i32, u32, u32);
+
+/// Pin the GDI name and monitor interface before any display mode lease.
+/// DXGI indices are only used for initial selection, never for subsequent input.
+pub(crate) enum DesktopTarget {
+    Physical {
+        name: [u16; 32],
+        monitor: String,
+    },
+    #[cfg(test)]
+    Simulated(Option<Bounds>),
+}
+
+impl DesktopTarget {
+    pub(crate) fn selected() -> Result<Self> {
+        let screens = Screen::all();
+        let screen = if screens.len() == 1
+            && std::env::var_os("STREAM_MONITOR").is_none()
+            && std::env::var_os("STREAM_DISPLAY_KEY").is_none()
+        {
+            &screens[0]
+        } else {
+            let (_, name, monitor) = capture_target()?;
+            screens
+                .iter()
+                .find(|s| {
+                    text(&s.device.DeviceName).eq_ignore_ascii_case(&name)
+                        && s.monitor.eq_ignore_ascii_case(&monitor)
+                })
+                .context("monitor indisponível")?
+        };
+        ensure!(!screen.monitor.is_empty(), "identidade de tela ausente");
+        let target = Self::Physical {
+            name: screen.device.DeviceName,
+            monitor: screen.monitor.clone(),
+        };
+        target
+            .bounds()
+            .context("geometria do monitor indisponível")?;
+        Ok(target)
+    }
+
+    pub(crate) fn bounds(&self) -> Option<Bounds> {
+        match self {
+            #[cfg(test)]
+            Self::Simulated(bounds) => *bounds,
+            Self::Physical { name, monitor } => {
+                let d = Screen::read_mode(name).ok()?;
+                let fields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+                if d.dmFields & fields != fields {
+                    return None;
+                }
+                // SAFETY: the display settings union includes DM_POSITION.
+                let origin = unsafe { d.Anonymous1.Anonymous2.dmPosition };
+                let mut current = DISPLAY_DEVICEW {
+                    cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: name was copied from EnumDisplayDevicesW and the output
+                // structure is sized. Check identity after reading the geometry.
+                if unsafe { EnumDisplayDevicesW(name.as_ptr(), 0, &mut current, 1) } == 0
+                    || current.StateFlags & DISPLAY_DEVICE_ACTIVE == 0
+                {
+                    return None;
+                }
+                verified_bounds(
+                    monitor,
+                    &text(&current.DeviceID),
+                    (origin.x, origin.y, d.dmPelsWidth, d.dmPelsHeight),
+                )
+            }
+        }
+    }
+}
+
+fn verified_bounds(expected: &str, current: &str, bounds: Bounds) -> Option<Bounds> {
+    let (x, y, w, h) = bounds;
+    if expected.is_empty() || !current.eq_ignore_ascii_case(expected) || w < 2 || h < 2 {
+        return None;
+    }
+    x.checked_add(i32::try_from(w - 1).ok()?)?;
+    y.checked_add(i32::try_from(h - 1).ok()?)?;
+    Some(bounds)
+}
+
+#[test]
+fn input_rechecks_monitor_identity_and_physical_extent() {
+    let bounds = (-1920, 100, 1920, 1080);
+    assert_eq!(verified_bounds("Panel-A", "panel-a", bounds), Some(bounds));
+    assert_eq!(verified_bounds("Panel-A", "Panel-B", bounds), None);
+    assert_eq!(verified_bounds("", "", bounds), None);
+    for bad in [
+        (0, 0, 1, 1080),
+        (0, 0, 1920, 0),
+        (i32::MAX, 0, 2, 2),
+        (0, i32::MAX, 2, 2),
+    ] {
+        assert_eq!(verified_bounds("A", "A", bad), None);
+    }
 }
 pub fn list() -> Result<()> {
     let routes = outputs().unwrap_or_default();

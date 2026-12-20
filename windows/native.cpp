@@ -31,6 +31,9 @@ static void check(HRESULT hr,const char *where){
     if(FAILED(hr)){fprintf(stderr,"%s %08lx\n",where,hr);throw std::runtime_error(where);}
 }
 #define DX(call) check((call),#call)
+#ifdef STREAM_DXGI_LAB
+#include "dxgi_lab.h"
+#endif
 static void avcheck(int rc,const char* where){
     if(rc<0){char msg[160]{};av_strerror(rc,msg,sizeof(msg));fprintf(stderr,"%s: %s\n",where,msg);throw std::runtime_error(where);}
 }
@@ -186,8 +189,12 @@ static void decode(Input& input,Mailbox& box){
     box.done=true;box.wake.notify_one();
 }
 static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
+#ifdef STREAM_DXGI_LAB
+    if(m2::lab.key(h,msg,w,l))return 0;
+#endif
     controls.event(h,msg,w,l);
-    if(msg==WM_CLOSE||(msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
+    if(controls.desktop&&(msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP||msg==WM_SYSCHAR))return 0;
+    if(msg==WM_CLOSE||(!controls.desktop&&msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
     return DefWindowProcW(h,msg,w,l);
 }
 struct DeviceLock{
@@ -280,6 +287,9 @@ struct Output{
             gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
             D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
             DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
+#ifdef STREAM_DXGI_LAB
+            m2::lab.sample(hwnd,gpu,swap.Get(),width,height,f->pts);
+#endif
         }
         if(metrics.enabled)metrics.blit.add(start);
         auto before=Clock::now();
@@ -325,6 +335,9 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(!f){if(last)break;continue;}
             if(metrics.enabled)metrics.queue.add(t);
             if(!output.hwnd)output.init(input.device,f);
+#ifdef STREAM_DXGI_LAB
+            if(!shown)m2::lab.start(input.raw);
+#endif
             output.show(f,vsync);
             if(input.trace)fprintf(stderr,"PRES %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
             ownsSlot=false;av_frame_free(&f);++shown;

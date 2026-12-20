@@ -1,0 +1,79 @@
+package local.stream
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class SessionDiagnosticsTest {
+    @Test fun recordingOffByDefault() {
+        val session = SessionDiagnostics(false)
+        session.power(0,0,false)
+        session.sample(0,0,91,false,80)
+        assertNull(session.export())
+        assertFalse(session.recording)
+        assertTrue(session.report(0,0,0,0).contains("Aguardando vídeo"))
+    }
+
+    @Test fun eightHoursAtThirtyFps() {
+        val session = SessionDiagnostics(true)
+        session.beginRecording()
+        for (i in 0..960) {
+            val now = 5678L + i * 30000
+            session.power(now, 1, false)
+            assertTrue(session.sampleDue(now))
+            session.sample(now, i*900, 100-i/12, false, 50)
+            assertFalse(session.sampleDue(now+29999))
+        }
+        val rows = session.export()!!.trimEnd().lines()
+        assertEquals(962,rows.size)
+        assertEquals("platform,profile,elapsed_s,frames,battery_pct,thermal,charging,interruptions,brightness_pct",rows.first())
+        assertEquals("android,economy,0.000,0,100,1,0,0,50",rows[1])
+        assertEquals("android,economy,28800.000,864000,20,1,0,0,50",rows.last())
+        assertEquals(30, session.limit)
+        assertTrue(session.report(28805678,864000,0,0).contains("8:00:00"))
+    }
+
+    @Test fun missingValuesAndFinalSampleAtSameInstant() {
+        val session = SessionDiagnostics(false)
+        session.beginRecording()
+        session.power(100,-1,false)
+        session.sample(100,0,Int.MIN_VALUE,null,null)
+        session.sample(12345,44,101,false,300)
+        session.sample(12345,45,80,true,null)
+        val rows = session.export()!!.trimEnd().lines()
+        assertEquals(3,rows.size)
+        assertEquals("android,auto,0.000,0,,,,0,",rows[1])
+        assertEquals("android,auto,12.245,45,80,,1,0,",rows[2])
+    }
+
+    @Test fun pausesExcludedFromActiveFpsAndCountedOnce() {
+        val session = SessionDiagnostics(false)
+        session.beginRecording()
+        session.power(0,2,false)
+        session.sample(0,0,95,false,60)
+        session.pause(10000,true)
+        session.pause(14000,true)
+        session.pause(20000,false)
+        session.pause(21000,false)
+        session.pause(30000,true)
+        session.sample(40000,1200,90,true,60)
+        val text = session.report(40000,1200,3,2)
+        assertTrue(text.contains("ativa 0:00:20"))
+        assertTrue(text.contains("%.1f fps".format(60.0)))
+        assertTrue(text.contains("recarga detectada"))
+        assertTrue(session.export()!!.contains("android,auto,40.000,1200,90,2,1,2,60"))
+    }
+
+    @Test fun heatPeakAndProfileIndependentOfSystemThrottle() {
+        val session = SessionDiagnostics(false)
+        session.power(0,4,false)
+        assertEquals(15,session.limit)
+        session.power(1000,0,true)
+        assertEquals(30,session.limit)
+        session.power(2000,0,false)
+        assertEquals(0,session.limit)
+        val text = session.report(2000,80,30,3)
+        assertTrue(text.contains("Automático"))
+        assertTrue(text.contains("normal · pico crítico"))
+        assertTrue(text.contains("limite 30 · descartes na fila 3"))
+    }
+}

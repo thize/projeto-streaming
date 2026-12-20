@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+dir="$(dirname "$(readlink -f "$0")")/usr/bin"
+export STREAM_RELIABLE=1
+export STREAM_ACCEPT="${STREAM_ACCEPT:-h264}"
+if [ -f /etc/os-release ] && grep -q '^ID=steamos' /etc/os-release; then
+  export STREAM_FPS="${STREAM_FPS:-60}"
+  export STREAM_KBPS="${STREAM_KBPS:-8000}"
+  export STREAM_HW="${STREAM_HW:-1}"
+fi
+# Scope the custom sink to this app. The stream binary invokes ffplay via PATH.
+if [ "${STREAM_LINUX_PLAYER:-}" = vulkan ]; then
+  player="$dir/../libexec/stream-vulkan"
+  if [ -x "$player/ffplay" ] && "$player/ffplay" --check-libraries 2>/dev/null; then
+    export STREAM_SYSTEM_FFPLAY="$(command -v ffplay || true)"
+    export PATH="$player:$PATH"
+  else
+    echo "Stream: player Vulkan indisponível. Usando ffplay." >&2
+  fi
+fi
+if [ "$#" -eq 0 ]; then exec "$dir/launcher"; fi
+exec "$dir/stream" "$@"

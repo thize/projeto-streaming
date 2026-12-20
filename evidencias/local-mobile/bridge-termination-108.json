@@ -1,0 +1,126 @@
+{
+  "sha256": {
+    "libstream_mobile.a": "af7e8cfc85cc8790bfcf18c3565b03e5e3c5eec951dfc32561609e4245e81011",
+    "stream": "ccd1aeffbc4d5b4f8f2924ba9fe1a72daed233c6f682e09b34afa9a64bb7577f"
+  },
+  "note": "ABI C macOS. Loopback QUIC. Eventos 4 sessão, 5 vídeo e 8 erro. Evento 23 retry imediatamente antes de 8 somente na queda de transporte. Corte após 8 quadros. Observação de callbacks por pelo menos 500 ms após liberação.",
+  "trials": [
+    {
+      "mode": "normal",
+      "events": {
+        "10": 1,
+        "21": 1,
+        "12": 1,
+        "15": 1,
+        "4": 1,
+        "7": 3,
+        "6": 401,
+        "5": 120,
+        "20": 2
+      },
+      "errors": [],
+      "dropped": 0,
+      "last_events": [
+        6,
+        5
+      ],
+      "retry": [],
+      "return_ms_since_action_or_start": 2582,
+      "host_exit_at_check": 0,
+      "passed": true
+    },
+    {
+      "mode": "cancel",
+      "events": {
+        "10": 1,
+        "21": 1,
+        "12": 1,
+        "15": 1,
+        "4": 1,
+        "7": 1,
+        "6": 27,
+        "5": 8
+      },
+      "errors": [],
+      "dropped": 0,
+      "last_events": [
+        6,
+        5
+      ],
+      "retry": [],
+      "return_ms_since_action_or_start": 95,
+      "host_exit_at_check": 0,
+      "passed": true
+    },
+    {
+      "mode": "cancel_offline",
+      "events": {
+        "10": 1,
+        "21": 1,
+        "12": 1,
+        "15": 1,
+        "4": 1,
+        "7": 1,
+        "6": 30,
+        "5": 9
+      },
+      "errors": [],
+      "dropped": 21,
+      "last_events": [
+        6,
+        5
+      ],
+      "retry": [],
+      "return_ms_since_action_or_start": 97,
+      "host_exit_at_check": null,
+      "passed": true
+    },
+    {
+      "mode": "invalid_invite",
+      "events": {
+        "8": 1
+      },
+      "errors": [
+        "Convite inválido"
+      ],
+      "dropped": 0,
+      "last_events": [
+        8
+      ],
+      "retry": [],
+      "return_ms_since_action_or_start": 0,
+      "host_exit_at_check": null,
+      "passed": true
+    },
+    {
+      "mode": "loss",
+      "events": {
+        "10": 1,
+        "21": 1,
+        "12": 1,
+        "15": 1,
+        "4": 1,
+        "7": 31,
+        "6": 29,
+        "5": 8,
+        "20": 30,
+        "23": 1,
+        "8": 1
+      },
+      "errors": [
+        "connection lost"
+      ],
+      "dropped": 26,
+      "last_events": [
+        23,
+        8
+      ],
+      "retry": [
+        "retry"
+      ],
+      "return_ms_since_action_or_start": 30006,
+      "host_exit_at_check": 1,
+      "passed": true
+    }
+  ]
+}

@@ -12,7 +12,7 @@ fn private(ip: Ipv4Addr) -> bool {
 }
 pub fn routes() -> Vec<SocketAddr> {
     let mut list = Vec::new();
-    for dst in ["100.100.100.100:4343", "192.168.1.1:4343", "10.0.0.1:4343"] {
+    for dst in ["192.168.1.1:4343", "10.0.0.1:4343", "100.100.100.100:4343"] {
         if let Ok(s) = UdpSocket::bind("0.0.0.0:0")
             && s.connect(dst).is_ok()
             && let Ok(SocketAddr::V4(a)) = s.local_addr()
@@ -57,11 +57,33 @@ pub fn quiet(cmd: &mut Command) {
 }
 pub struct Share {
     child: Child,
+    commands: mpsc::SyncSender<String>,
     pub lines: Receiver<String>,
     pub link: Option<String>,
 }
 impl Share {
     pub fn start(addr: SocketAddr, desktop: bool) -> std::io::Result<Self> {
+        let mut this = Self::spawn(addr, "agent")?;
+        this.reply(if desktop {
+            "share desktop"
+        } else {
+            "share demo"
+        })?;
+        Ok(this)
+    }
+    pub fn reply(&mut self, line: &str) -> std::io::Result<()> {
+        self.commands
+            .try_send(line.to_owned())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::WouldBlock, "host ocupado"))
+    }
+    pub fn spawn(addr: SocketAddr, mode: &str) -> std::io::Result<Self> {
+        Self::configured(addr, mode, &[])
+    }
+    pub fn configured(
+        addr: SocketAddr,
+        mode: &str,
+        options: &[(&str, String)],
+    ) -> std::io::Result<Self> {
         let mut cmd = Command::new(
             std::env::current_exe()?
                 .with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)),
@@ -72,7 +94,13 @@ impl Share {
                 cmd.env_remove(key);
             }
         }
-        cmd.args(["agent", &addr.to_string()])
+        if mode == "available" && std::env::var("STREAM_CPU_FALLBACK").as_deref() == Ok("1") {
+            cmd.env("STREAM_ENCODER", "libx264").env("STREAM_FPS", "30");
+        }
+        for (key, value) in options {
+            cmd.env(key, value);
+        }
+        cmd.args([mode, &addr.to_string()])
             .env("STREAM_UI_VIEW", "1")
             .env("STREAM_RELIABLE", "1")
             .env("STREAM_SECONDS", "600");
@@ -81,7 +109,17 @@ impl Share {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let (tx, lines) = mpsc::channel();
+        // A stalled remote reader must never block the launcher or its Pause button.
+        let (commands, input) = mpsc::sync_channel::<String>(4);
+        let mut stdin = child.stdin.take().unwrap();
+        std::thread::spawn(move || {
+            for line in input {
+                if writeln!(stdin, "{line}").is_err() || line == "quit" {
+                    break;
+                }
+            }
+        });
+        let (tx, lines) = mpsc::sync_channel(16);
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -90,24 +128,17 @@ impl Share {
                 }
             }
         });
-        let mut this = Self {
+        Ok(Self {
             child,
+            commands,
             lines,
             link: None,
-        };
-        writeln!(
-            this.child.stdin.as_mut().unwrap(),
-            "share {}",
-            if desktop { "desktop" } else { "demo" }
-        )?;
-        Ok(this)
+        })
     }
 }
 impl Drop for Share {
     fn drop(&mut self) {
-        if let Some(mut input) = self.child.stdin.take() {
-            let _ = writeln!(input, "quit");
-        }
+        let _ = self.reply("quit");
         for _ in 0..40 {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return;
@@ -159,4 +190,22 @@ fn quick_session() {
     );
     assert!(stopped.elapsed() < Duration::from_secs(8));
     UdpSocket::bind(addr).expect("port released");
+}
+
+pub fn scan() -> Vec<SocketAddr> {
+    let Ok(exe) = std::env::current_exe() else {
+        return vec![];
+    };
+    let mut cmd =
+        Command::new(exe.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)));
+    quiet(&mut cmd);
+    let Ok(out) = cmd.arg("nearby").output() else {
+        return vec![];
+    };
+    let own = routes();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|s| format!("{s}:4343").parse().ok())
+        .filter(|addr| !own.contains(addr))
+        .collect()
 }

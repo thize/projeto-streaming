@@ -52,6 +52,19 @@ fn channels(mono: bool) -> Channels {
         Channels::Stereo
     }
 }
+pub fn outputs() -> Result<()> {
+    let mut names: Vec<_> = cpal::default_host()
+        .output_devices()?
+        .filter_map(|d| d.name().ok())
+        .collect();
+    names.sort();
+    let list: Vec<_> = names
+        .iter()
+        .filter(|n| !n.is_empty() && names.iter().filter(|s| s == n).count() == 1)
+        .collect();
+    println!("{}", serde_json::to_string(&list)?);
+    Ok(())
+}
 fn output(name: Option<String>) -> Result<Device> {
     let host = cpal::default_host();
     if let Some(name) = name {

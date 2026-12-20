@@ -1,0 +1,55 @@
+{
+  "sha256": "af95464d5c98f6cfdb1a8b254402ff41d6840cf76761ea80dc56ce56bbf15412",
+  "transport": "QUIC/RTP loopback",
+  "trials": [
+    {
+      "fec": 0,
+      "skipped": 0,
+      "stats": {
+        "delivered": 2416,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2724496,
+        "nacks": 0
+      }
+    },
+    {
+      "fec": 0,
+      "skipped": 46,
+      "stats": {
+        "delivered": 2408,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2715284,
+        "nacks": 48
+      }
+    },
+    {
+      "fec": 1,
+      "skipped": 46,
+      "stats": {
+        "delivered": 2411,
+        "recovered": 43,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2719420,
+        "nacks": 3
+      }
+    },
+    {
+      "fec": 2,
+      "skipped": 46,
+      "stats": {
+        "delivered": 2416,
+        "recovered": 44,
+        "lost": 0,
+        "late": 1,
+        "bytes": 2725248,
+        "nacks": 4
+      }
+    }
+  ],
+  "passed": true
+}

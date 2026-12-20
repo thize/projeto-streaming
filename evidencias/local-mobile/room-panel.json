@@ -1,0 +1,51 @@
+{
+  "port": 4343,
+  "shared": true,
+  "duplicate_refused": true,
+  "panel_test": true,
+  "grants_per_client": 2,
+  "releases_per_client": 2,
+  "ios": {
+    "frames": 480,
+    "pcm": [
+      384000,
+      376080
+    ]
+  },
+  "android": {
+    "frames": 300,
+    "pcm": [
+      480000,
+      480000
+    ]
+  },
+  "interop": [
+    {
+      "host": "mac-host",
+      "delivered": 2974,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3353920,
+      "nacks": 0
+    },
+    {
+      "host": "linux-host",
+      "delivered": 2953,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3330984,
+      "nacks": 0
+    },
+    {
+      "host": "mac-host",
+      "delivered": 2976,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3356928,
+      "nacks": 0
+    }
+  ]
+}

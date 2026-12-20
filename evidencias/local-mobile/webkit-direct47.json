@@ -1,0 +1,53 @@
+{
+  "engine": "webkit",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore",
+    "stalled guest timed out without ending active session"
+  ],
+  "errors": [],
+  "version": "26.0",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "transfer": {
+    "bytes": 3145729,
+    "decoded": 102,
+    "ms": 3427
+  },
+  "metrics": "Direta · host/host/udp · 1 ms RTT · video/H264 · 29 fps · 105 quadros",
+  "media": [
+    {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "received": 223,
+      "lost": 0,
+      "jitterMs": 1
+    },
+    {
+      "kind": "video",
+      "codec": "video/H264",
+      "received": 149,
+      "lost": 0,
+      "frames": 130,
+      "dropped": 0,
+      "jitterMs": 0
+    }
+  ],
+  "passed": true
+}

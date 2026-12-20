@@ -1,0 +1,26 @@
+{
+  "budget_denied": true,
+  "control_denied": true,
+  "alpha": {
+    "delivered": 4797,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 5410640,
+    "nacks": 0,
+    "width": 640,
+    "hz": 440.1
+  },
+  "beta": {
+    "delivered": 5000,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 5640000,
+    "nacks": 0,
+    "width": 704,
+    "hz": 550.03
+  },
+  "slow_viewer_paused": true,
+  "revoked": true
+}

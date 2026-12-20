@@ -1,0 +1,123 @@
+{
+  "source": "Synthetic QUIC/RTP loopback, H.264 requested cadence, every 53rd data block omitted",
+  "sha256": "579f9effb9e67cf8e25e31734fd342966026ff654d3473e60e496d04ef0a2b1c",
+  "results": [
+    {
+      "fps": 24,
+      "fec": 0,
+      "code": 0,
+      "stats": {
+        "delivered": 2373,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2675804,
+        "nacks": 45
+      }
+    },
+    {
+      "fps": 24,
+      "fec": 1,
+      "code": 0,
+      "stats": {
+        "delivered": 2402,
+        "recovered": 45,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2709080,
+        "nacks": 1
+      }
+    },
+    {
+      "fps": 24,
+      "fec": 2,
+      "code": 0,
+      "stats": {
+        "delivered": 2390,
+        "recovered": 41,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2695168,
+        "nacks": 5
+      }
+    },
+    {
+      "fps": 30,
+      "fec": 0,
+      "code": 0,
+      "stats": {
+        "delivered": 2373,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2676556,
+        "nacks": 45
+      }
+    },
+    {
+      "fps": 30,
+      "fec": 1,
+      "code": 0,
+      "stats": {
+        "delivered": 2356,
+        "recovered": 44,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2656628,
+        "nacks": 1
+      }
+    },
+    {
+      "fps": 30,
+      "fec": 2,
+      "code": 0,
+      "stats": {
+        "delivered": 2367,
+        "recovered": 44,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2669788,
+        "nacks": 1
+      }
+    },
+    {
+      "fps": 60,
+      "fec": 0,
+      "code": 0,
+      "stats": {
+        "delivered": 2390,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2695168,
+        "nacks": 46
+      }
+    },
+    {
+      "fps": 60,
+      "fec": 1,
+      "code": 0,
+      "stats": {
+        "delivered": 2386,
+        "recovered": 40,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2691408,
+        "nacks": 5
+      }
+    },
+    {
+      "fps": 60,
+      "fec": 2,
+      "code": 0,
+      "stats": {
+        "delivered": 2402,
+        "recovered": 43,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2709456,
+        "nacks": 3
+      }
+    }
+  ]
+}

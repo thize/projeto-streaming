@@ -1,0 +1,704 @@
+{
+  "at": "2026-12-20T16:00:54.052663-03:00",
+  "scope": "Sem TV. Percentuais por aceite formal. Os ensaios usam cenas sintéticas e redes locais.",
+  "roadmap": [
+    {
+      "id": "M0",
+      "title": "Fundação e contratos",
+      "accepted": 7,
+      "total": 7,
+      "percent": 100.0
+    },
+    {
+      "id": "M1",
+      "title": "Player Windows e diagnóstico",
+      "accepted": 6,
+      "total": 6,
+      "percent": 100.0
+    },
+    {
+      "id": "M2",
+      "title": "Primeira partida Windows em LAN",
+      "accepted": 2,
+      "total": 11,
+      "percent": 18.2
+    },
+    {
+      "id": "M3",
+      "title": "Qualidade de rede e estabilidade",
+      "accepted": 0,
+      "total": 8,
+      "percent": 0.0
+    },
+    {
+      "id": "M4",
+      "title": "Desktop Windows completo",
+      "accepted": 0,
+      "total": 9,
+      "percent": 0.0
+    },
+    {
+      "id": "M5A",
+      "title": "macOS",
+      "accepted": 0,
+      "total": 2,
+      "percent": 0.0
+    },
+    {
+      "id": "M7",
+      "title": "Web, internet e colaboração",
+      "accepted": 0,
+      "total": 6,
+      "percent": 0.0
+    },
+    {
+      "id": "M6A",
+      "title": "Android e iOS",
+      "accepted": 0,
+      "total": 6,
+      "percent": 0.0
+    },
+    {
+      "id": "M8",
+      "title": "Distribuição estável e suporte",
+      "accepted": 0,
+      "total": 5,
+      "percent": 0.0
+    },
+    {
+      "id": "M5B",
+      "title": "Linux e Steam Deck",
+      "accepted": 0,
+      "total": 4,
+      "percent": 0.0
+    },
+    {
+      "id": "M6B",
+      "title": "iPadOS",
+      "accepted": 0,
+      "total": 1,
+      "percent": 0.0
+    },
+    {
+      "id": "M9",
+      "title": "Expansões condicionadas",
+      "accepted": 0,
+      "total": 5,
+      "percent": 0.0
+    }
+  ],
+  "packages": {
+    "Stream-Mac.zip": "7d1f09115aded9fe582eff5d53f703c5d9daf1f5369d971bff3228a877c8df3d",
+    "Stream-Simulator-arm64.zip": "736dfeabb735c4e293cf0d9f98a2545c1495b960a8cac12f371e0227fb4a6bc8",
+    "Stream-Android-arm64-debug.apk": "55082af3d9cff8a448822ae3da728d489334110b0b0de26ce6eb74ac28cd6427",
+    "Stream-Sources.zip": "53b4975868d13f894e0a9ea0d9b7975d203fc74fcabd6730eb0d41051e647fb5",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "5fb1a5f74053e44f579005ee9285aa455e3a345470cf4191902dbccf5194402c",
+    "Stream-Linux-arm64-cli.tar.gz": "ea0d3f684cdca797caa9cc5c6098ae762cc36aeebe483d7beab6d90fb9941bd4",
+    "Stream-CLI-aarch64.AppImage": "ec4cbc3a33f351efa685c8df65b455bada2451efd24550861f48d0e26677d138",
+    "Stream-Windows-x64-cli.zip": "cffea0b8aec9e62433194cd3efb3ddd27f7627de5dab2834d115901ddfe2ceb9"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "01f73495688084f2897346b5dc628a089e99e19e685cc5571ecd92ec305fa812",
+    "Stream-Android-arm64-unsigned.apk": "588288be24fdc50a5adf012669f772b5533912f23da851c84dd4ab12caf95884",
+    "Stream-Android-arm64-unsigned.aab": "3c8cffd70ec1624d1732e2f7f9799a418d76c0e1e8e66f79bc0d8598c9231221"
+  },
+  "rust": [
+    {
+      "log": "rust109c.log",
+      "passed": 76,
+      "failed": 0,
+      "ignored": 2
+    },
+    {
+      "log": "source109b.log",
+      "passed": 76,
+      "failed": 0,
+      "ignored": 2
+    }
+  ],
+  "quick": "passed separately beside release stream",
+  "installed": {
+    "sha256": "d2366a3c67a15326b3f7fcee73da275f4aac1b770bdfbef4153fbfd38f26dfa7",
+    "permissions": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "check": {
+      "delivered": 2550,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 2876024,
+      "nacks": 0
+    },
+    "soak": {
+      "sha256": "d2366a3c67a15326b3f7fcee73da275f4aac1b770bdfbef4153fbfd38f26dfa7",
+      "seconds": 120,
+      "fps": 60,
+      "elapsed": 120.93,
+      "peak_rss_bytes": 74186752,
+      "samples": 117,
+      "stats": {
+        "delivered": 75480,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 85141064,
+        "nacks": 0
+      }
+    }
+  },
+  "mac": {
+    "player": {
+      "delivered": 3150,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3553012,
+      "nacks": 0
+    },
+    "metal": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 74,
+        "superseded": 16,
+        "status": 0,
+        "completed": 74,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 67,
+        "superseded": 23,
+        "status": 0,
+        "completed": 67,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 84,
+        "superseded": 6,
+        "status": 0,
+        "completed": 84,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 78,
+        "superseded": 12,
+        "status": 0,
+        "completed": 78,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 75,
+        "superseded": 15,
+        "status": 0,
+        "completed": 75,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 69,
+        "superseded": 21,
+        "status": 0,
+        "completed": 69,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "fidelity": {
+      "target_kbps": 4000,
+      "fps": 30,
+      "frames": 90,
+      "size": "1280x720",
+      "reference_rows": 4,
+      "results": {
+        "h264-nv12": {
+          "kbps": 4026,
+          "profile": "High",
+          "psnr_db": {
+            "y": 48.669,
+            "u": 49.184,
+            "v": 49.269,
+            "average": 48.847
+          },
+          "ssim": 0.998878,
+          "exact_rows": 4
+        },
+        "hevc-nv12": {
+          "kbps": 4032,
+          "profile": "Main",
+          "psnr_db": {
+            "y": 50.369,
+            "u": 49.383,
+            "v": 49.531,
+            "average": 50.043
+          },
+          "ssim": 0.998773,
+          "exact_rows": 4
+        },
+        "hevc-p010le": {
+          "kbps": 4020,
+          "profile": "Main 10",
+          "psnr_db": {
+            "y": 50.443,
+            "u": 49.123,
+            "v": 49.292,
+            "average": 49.991
+          },
+          "ssim": 0.998582,
+          "exact_rows": 4
+        }
+      }
+    },
+    "reconnect": [
+      {
+        "metal": 1902,
+        "early_exit": 239
+      },
+      {
+        "metal": 1901,
+        "early_exit": 237
+      },
+      {
+        "metal": 1902,
+        "early_exit": 242
+      },
+      {
+        "metal": 1899,
+        "early_exit": 238
+      }
+    ],
+    "prior_issue": "Dois prazos excedidos antes da alteração de encerramento. Os registros originais não isolam a causa.",
+    "library": "OK fixture only, preexisting refused, new PID, reconnect, resume same PID, deny and normal close",
+    "refusal": [
+      "OK reconnect refuses unenrolled host, replaced certificate and absent credential; matching pin reaches TLS",
+      "127.0.0.1 comparison matched, refusal preserved empty permissions",
+      "::1 comparison matched, refusal preserved empty permissions"
+    ]
+  },
+  "network": {
+    "resume": {
+      "binary_sha256": "d2366a3c67a15326b3f7fcee73da275f4aac1b770bdfbef4153fbfd38f26dfa7",
+      "transport": "QUIC confiável IPv4 loopback, demo de 6 s por geração, perfil view",
+      "limits": "Cofre temporário. Processo sleep retomado via catálogo após a mídia. Sem entrada, troca de rota, sensor ou jogo real. Estatísticas da última geração.",
+      "relay": {
+        "blackout_s": 10,
+        "start_s": 2,
+        "client_ports": 2,
+        "dropped_up": 21,
+        "dropped_down": 32,
+        "large_before": 981,
+        "large_after": 3049,
+        "first_large_ms": 1374.5,
+        "forwarding_gap_s": 11.382461415996659
+      },
+      "host_generations": [
+        "0",
+        "1"
+      ],
+      "client_attempts": [
+        0,
+        1
+      ],
+      "stats": {
+        "delivered": 3786,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 4270420,
+        "nacks": 0
+      },
+      "criteria": {
+        "complete_cut": true,
+        "traffic": true,
+        "new_generation": true,
+        "verified": true,
+        "host_finished": true,
+        "single_process": true
+      }
+    },
+    "loopback": {
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "d2366a3c67a15326b3f7fcee73da275f4aac1b770bdfbef4153fbfd38f26dfa7",
+      "transport": "QUIC confiável",
+      "seed": 42,
+      "budget_kbps": 4500,
+      "blackout_start_s": 2.0,
+      "requested_video_kbps": 6000,
+      "clip_seconds": 6,
+      "note": "Vídeo sintético em IPv4 loopback. Datagramas grandes são um indicador de tráfego, sem medição de tela. O blackout curto testa a sessão existente.",
+      "trials": [
+        {
+          "profile": {
+            "name": "ideal",
+            "rtt_ms": 2,
+            "jitter_ms": 0,
+            "kbps": 20000,
+            "loss_pct": 0,
+            "blackout_s": 0
+          },
+          "repetition": 1,
+          "sent": 2443,
+          "wire_kbps": 3827,
+          "stats": {
+            "delivered": 2443,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2755704,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 0,
+            "blackout_drops": 0,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2914776,
+            "first_large_datagram_after_blackout_ms": null,
+            "wall_s": 6.614
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true
+          },
+          "wall_to_clip_ratio": 1.102
+        },
+        {
+          "profile": {
+            "name": "limitado",
+            "rtt_ms": 30,
+            "jitter_ms": 8,
+            "kbps": 5000,
+            "loss_pct": 1,
+            "blackout_s": 0
+          },
+          "repetition": 1,
+          "sent": 2451,
+          "wire_kbps": 2198,
+          "stats": {
+            "delivered": 2451,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2764352,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 33,
+            "blackout_drops": 0,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2942075,
+            "first_large_datagram_after_blackout_ms": null,
+            "wall_s": 11.129
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true
+          },
+          "wall_to_clip_ratio": 1.855
+        },
+        {
+          "profile": {
+            "name": "interrupcao_curta",
+            "rtt_ms": 30,
+            "jitter_ms": 8,
+            "kbps": 5000,
+            "loss_pct": 1,
+            "blackout_s": 1
+          },
+          "repetition": 1,
+          "sent": 2431,
+          "wire_kbps": 1830,
+          "stats": {
+            "delivered": 2431,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2741980,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 32,
+            "blackout_drops": 17,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2911286,
+            "first_large_datagram_after_blackout_ms": 206.5,
+            "wall_s": 13.694
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true,
+            "trafego_retomado_apos_blackout": true
+          },
+          "wall_to_clip_ratio": 2.282
+        },
+        {
+          "profile": {
+            "name": "ideal",
+            "rtt_ms": 2,
+            "jitter_ms": 0,
+            "kbps": 20000,
+            "loss_pct": 0,
+            "blackout_s": 0
+          },
+          "repetition": 2,
+          "sent": 2454,
+          "wire_kbps": 3843,
+          "stats": {
+            "delivered": 2454,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2767736,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 0,
+            "blackout_drops": 0,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2927268,
+            "first_large_datagram_after_blackout_ms": null,
+            "wall_s": 6.616
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true
+          },
+          "wall_to_clip_ratio": 1.103
+        },
+        {
+          "profile": {
+            "name": "limitado",
+            "rtt_ms": 30,
+            "jitter_ms": 8,
+            "kbps": 5000,
+            "loss_pct": 1,
+            "blackout_s": 0
+          },
+          "repetition": 2,
+          "sent": 2444,
+          "wire_kbps": 2155,
+          "stats": {
+            "delivered": 2444,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2756832,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 31,
+            "blackout_drops": 0,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2929767,
+            "first_large_datagram_after_blackout_ms": null,
+            "wall_s": 11.295
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true
+          },
+          "wall_to_clip_ratio": 1.883
+        },
+        {
+          "profile": {
+            "name": "interrupcao_curta",
+            "rtt_ms": 30,
+            "jitter_ms": 8,
+            "kbps": 5000,
+            "loss_pct": 1,
+            "blackout_s": 1
+          },
+          "repetition": 2,
+          "sent": 2431,
+          "wire_kbps": 1931,
+          "stats": {
+            "delivered": 2431,
+            "recovered": 0,
+            "lost": 0,
+            "late": 0,
+            "bytes": 2741416,
+            "nacks": 0
+          },
+          "relay": {
+            "random_drops": 32,
+            "blackout_drops": 17,
+            "queue_drops": 0,
+            "forwarded_host_ipv4_bytes": 2915207,
+            "first_large_datagram_after_blackout_ms": 315.9,
+            "wall_s": 12.991
+          },
+          "criteria": {
+            "todos_blocos_recebidos": true,
+            "taxa_dentro_do_teto": true,
+            "sem_estouro_da_fila": true,
+            "perda_aplicada": true,
+            "trafego_retomado_apos_blackout": true
+          },
+          "wall_to_clip_ratio": 2.165
+        }
+      ],
+      "passed": true
+    },
+    "room": [
+      {
+        "failed_handoff_restored_ms": 1602,
+        "source_count": 1,
+        "observer_denied": true,
+        "revoked": true,
+        "restored": true,
+        "alpha": {
+          "delivered": 8792,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 9917376,
+          "nacks": 0
+        },
+        "viewer": {
+          "delivered": 7542,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 8506812,
+          "nacks": 0
+        }
+      },
+      {
+        "failed_handoff_restored_ms": 1616,
+        "source_count": 1,
+        "observer_denied": true,
+        "revoked": true,
+        "restored": true,
+        "alpha": {
+          "delivered": 8773,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 9895568,
+          "nacks": 0
+        },
+        "viewer": {
+          "delivered": 7526,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 8488576,
+          "nacks": 0
+        }
+      },
+      {
+        "failed_handoff_restored_ms": 1614,
+        "source_count": 1,
+        "observer_denied": true,
+        "revoked": true,
+        "restored": true,
+        "alpha": {
+          "delivered": 8796,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 9921136,
+          "nacks": 0
+        },
+        "viewer": {
+          "delivered": 7544,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 8509632,
+          "nacks": 0
+        }
+      }
+    ]
+  },
+  "linux": {
+    "vulkan": {
+      "delivered": 700,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 788848,
+      "nacks": 0
+    },
+    "appimage": {
+      "delivered": 1799,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 2028896,
+      "nacks": 0
+    },
+    "interop": [
+      "media [{'delivered': 2969, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3348280, 'nacks': 0}, {'delivered': 2971, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3350912, 'nacks': 0}]",
+      "Linux ARM64 tests passed",
+      "linux-host [2495, 913]",
+      "linux-host [{'delivered': 2968, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3347716, 'nacks': 0}]",
+      "Linux ARM64 tests passed",
+      "mac-host [312, 2509]",
+      "mac-host [{'delivered': 2977, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 3358056, 'nacks': 0}]",
+      "Linux ARM64 tests passed"
+    ]
+  },
+  "mobile": {
+    "interop": {
+      "valid": 20160,
+      "invalid": 20374,
+      "stdlib": "kotlin-stdlib-2.4.21.jar",
+      "corpus_sha256": "4bafd02cd7f970587babc06ef0fbecf6dcf00da3947ece0e9dc67962757c903f",
+      "sha256": {
+        "Preferences.swift": "b0296d252a0dd72b7e59a90d9af51d325d0626be0f11dd575f91cfe06a581e3b",
+        "PlaybackPreferences.kt": "945faba95741e5da69adc1770773f3b9a021cadbf4ed094963c1f663755f4ee1",
+        "PlaybackPreferences.class": "c59737b98c5abea35031ee607308b03c4202f02dd0be5570656b0b4565e50438",
+        "PlaybackPreferences$Companion.class": "d75ca0259a71f8c4c0957ff3ab2816363c556cd0a34b9605fe9a817cd6ac9b0f"
+      },
+      "scope": "CLI Swift e JVM debug. Sem sessão offline, UI ou armazenamento.",
+      "swift_to_kotlin": {
+        "encoding_errors": 0,
+        "model_errors": 0,
+        "invalid_accepted": 0
+      },
+      "kotlin_to_swift": {
+        "encoding_errors": 0,
+        "model_errors": 0,
+        "invalid_accepted": 0
+      }
+    },
+    "bridge": "bridge-termination-109.json"
+  },
+  "web": "web-109.json",
+  "soak_24h": {
+    "note": "Amostra parcial. Iniciado em versão anterior à rodada 109.",
+    "sample": "6714548 ms RTT 1.567949ms Stats { delivered: 3981422, recovered: 0, lost: 0, late: 0, bytes: 4491044016, nacks: 0 }"
+  }
+}

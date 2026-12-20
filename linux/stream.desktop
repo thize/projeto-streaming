@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Stream
+Exec=AppRun
+Icon=stream
+Terminal=false
+Categories=Network;AudioVideo;

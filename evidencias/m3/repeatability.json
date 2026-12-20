@@ -1,0 +1,49 @@
+{
+  "saturation": {
+    "random_drops": 0,
+    "blackout_drops": 0,
+    "queue_drops": 760,
+    "forwarded_host_ipv4_bytes": 1620960,
+    "first_large_datagram_after_blackout_ms": null,
+    "wall_s": 7.009,
+    "spacing_ns": 1964800,
+    "kbps": 5000
+  },
+  "seed": 42,
+  "packets": 2400,
+  "repetitions": 3,
+  "tolerance_ns": 1,
+  "clock": "virtual",
+  "profiles": {
+    "ideal": {
+      "random_drops": 0,
+      "blackout_drops": 0,
+      "queue_drops": 0,
+      "forwarded_host_ipv4_bytes": 2357760,
+      "first_large_datagram_after_blackout_ms": null,
+      "wall_s": 7.009,
+      "trace_sha256": "f902164a838efbabca914dc4bcb5f318e02cbe16d227c472cea4f11fabe96499",
+      "forwarded": 2400
+    },
+    "limitado": {
+      "random_drops": 23,
+      "blackout_drops": 0,
+      "queue_drops": 0,
+      "forwarded_host_ipv4_bytes": 2339340,
+      "first_large_datagram_after_blackout_ms": null,
+      "wall_s": 7.01,
+      "trace_sha256": "07003f433852f8bfeaab76083a4896a0dff8f3ebebd8b0c6d1e11298039d8a91",
+      "forwarded": 2377
+    },
+    "interrupcao_curta": {
+      "random_drops": 16,
+      "blackout_drops": 409,
+      "queue_drops": 0,
+      "forwarded_host_ipv4_bytes": 1940240,
+      "first_large_datagram_after_blackout_ms": 24.8,
+      "wall_s": 7.001,
+      "trace_sha256": "9ab16fb07fb98b0f90fc099e7ed0db608d1a5f78a4b5fc0692a98a0636f4a455",
+      "forwarded": 1975
+    }
+  }
+}

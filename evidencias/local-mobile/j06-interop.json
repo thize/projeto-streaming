@@ -1,0 +1,23 @@
+{
+  "valid": 20160,
+  "invalid": 20374,
+  "stdlib": "kotlin-stdlib-2.4.21.jar",
+  "corpus_sha256": "4bafd02cd7f970587babc06ef0fbecf6dcf00da3947ece0e9dc67962757c903f",
+  "sha256": {
+    "Preferences.swift": "b0296d252a0dd72b7e59a90d9af51d325d0626be0f11dd575f91cfe06a581e3b",
+    "PlaybackPreferences.kt": "945faba95741e5da69adc1770773f3b9a021cadbf4ed094963c1f663755f4ee1",
+    "PlaybackPreferences.class": "c59737b98c5abea35031ee607308b03c4202f02dd0be5570656b0b4565e50438",
+    "PlaybackPreferences$Companion.class": "d75ca0259a71f8c4c0957ff3ab2816363c556cd0a34b9605fe9a817cd6ac9b0f"
+  },
+  "scope": "CLI Swift e JVM debug. Sem sessão offline, UI ou armazenamento.",
+  "swift_to_kotlin": {
+    "encoding_errors": 0,
+    "model_errors": 0,
+    "invalid_accepted": 0
+  },
+  "kotlin_to_swift": {
+    "encoding_errors": 0,
+    "model_errors": 0,
+    "invalid_accepted": 0
+  }
+}

@@ -60,6 +60,8 @@ pub struct Pads {
     seq: [u32; 4],
     active: [bool; 4],
     allowed: bool,
+    desktop: bool,
+    unavailable: bool,
     client: bool,
     pid: u32,
     last_rumble: [Option<Instant>; 4],
@@ -121,12 +123,19 @@ impl Pads {
             slots: Default::default(),
             seq: [0; 4],
             active: [false; 4],
+            desktop: false,
+            unavailable: false,
             allowed: allow && pid != 0 && std::env::var("STREAM_VIRTUAL_PAD").as_deref() == Ok("1"),
             client,
             pid,
             last_rumble: [None; 4],
             last_sample: Instant::now(),
         }
+    }
+    pub fn enable_desktop(&mut self) {
+        self.desktop = true;
+        self.allowed = (!self.client || self.pid != 0)
+            && std::env::var("STREAM_VIRTUAL_PAD").as_deref() != Ok("0");
     }
     pub fn receive(&mut self, p: &[u8]) -> Result<()> {
         if !self.allowed {
@@ -151,17 +160,34 @@ impl Pads {
                 self.slots[i] = None;
                 return Ok(());
             }
-            if !crate::controls::foreground(self.pid) {
+            if self.unavailable || (!self.desktop && !crate::controls::foreground(self.pid)) {
                 return Ok(());
             }
             if self.slots[i].is_none() {
-                self.slots[i] = Some(Slot::connect()?)
+                match Slot::connect() {
+                    Ok(slot) => self.slots[i] = Some(slot),
+                    Err(e) if self.desktop => {
+                        self.unavailable = true;
+                        println!("pad-unavailable");
+                        eprintln!("Controle Xbox indisponível: {e:#}");
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             if let Some(s) = &mut self.slots[i] {
                 if Instant::now() < s.ready {
                     return Ok(());
                 }
-                s.pad.update(&g).context("ViGEm report")?;
+                if let Err(e) = s.pad.update(&g) {
+                    if self.desktop {
+                        self.slots[i] = None;
+                        self.unavailable = true;
+                        println!("pad-unavailable");
+                        return Ok(());
+                    }
+                    return Err(e).context("ViGEm report");
+                }
                 s.last = Instant::now();
                 s.neutral = false;
             }
@@ -172,7 +198,7 @@ impl Pads {
         if !self.allowed {
             return Ok(());
         }
-        let focus = crate::controls::foreground(self.pid);
+        let focus = (self.desktop && !self.client) || crate::controls::foreground(self.pid);
         if self.client {
             if self.last_sample.elapsed() < Duration::from_millis(4) {
                 return Ok(());

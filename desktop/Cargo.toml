@@ -4,6 +4,7 @@ version="0.2.0"
 edition="2024"
 
 [dependencies]
+stream-access = { path="../access" }
 axum={version="0.8",default-features=false,features=["http1","tokio","json"]}
 serde.workspace=true
 qrcode={version="0.14",default-features=false,features=["svg"]}
@@ -21,6 +22,7 @@ socket2="0.6"
 subtle="2"
 
 bytes="1"
+image={version="0.25",default-features=false,optional=true,features=["jpeg"]}
 gpui={package="gpui-pre",version="=0.3.14",optional=true}
 gpui_platform={package="gpui-pre-platform",version="=0.3.14",optional=true}
 cpal="0.15"
@@ -28,7 +30,7 @@ concurrent-queue="2.5"
 opus="0.4"
 
 [features]
-ui=["dep:gpui","dep:gpui_platform"]
+ui=["dep:image","dep:gpui","dep:gpui_platform","gpui_platform/font-kit","gpui_platform/runtime_shaders"]
 
 [[bin]]
 name="launcher"
@@ -37,7 +39,7 @@ required-features=["ui"]
 
 [target.'cfg(windows)'.dependencies]
 hmac="0.12"
-windows-sys={version="0.61",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_Security_Cryptography","Win32_System_LibraryLoader","Win32_UI_Controls","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input_XboxController","Win32_UI_WindowsAndMessaging"]}
+windows-sys={version="0.61",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_Security_Cryptography","Win32_System_Memory","Win32_System_LibraryLoader","Win32_UI_Controls","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input_XboxController","Win32_UI_WindowsAndMessaging"]}
 
 vigem-client={version="=0.1.4",features=["unstable_xtarget_notification"]}
 
@@ -46,3 +48,9 @@ vigem-client={version="=0.1.4",features=["unstable_xtarget_notification"]}
 
 
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc="0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13.13", features = ["screencast"] }
+futures-util = "0.3"

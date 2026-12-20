@@ -1,0 +1,4 @@
+platform,profile,elapsed_s,frames,battery_pct,thermal,charging,interruptions,brightness_pct
+android,auto,0.000,0,100,0,1,0,40
+android,auto,30.073,765,100,0,1,0,40
+android,auto,43.112,1130,100,0,1,0,40

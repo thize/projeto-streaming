@@ -1,0 +1,45 @@
+{
+  "target_kbps": 4000,
+  "fps": 30,
+  "frames": 90,
+  "size": "1280x720",
+  "reference_rows": 4,
+  "results": {
+    "h264-nv12": {
+      "kbps": 4026,
+      "profile": "High",
+      "psnr_db": {
+        "y": 48.669,
+        "u": 49.184,
+        "v": 49.269,
+        "average": 48.847
+      },
+      "ssim": 0.998878,
+      "exact_rows": 4
+    },
+    "hevc-nv12": {
+      "kbps": 4032,
+      "profile": "Main",
+      "psnr_db": {
+        "y": 50.369,
+        "u": 49.383,
+        "v": 49.531,
+        "average": 50.043
+      },
+      "ssim": 0.998773,
+      "exact_rows": 4
+    },
+    "hevc-p010le": {
+      "kbps": 4020,
+      "profile": "Main 10",
+      "psnr_db": {
+        "y": 50.443,
+        "u": 49.123,
+        "v": 49.292,
+        "average": 49.991
+      },
+      "ssim": 0.998582,
+      "exact_rows": 4
+    }
+  }
+}

@@ -1,0 +1,986 @@
+{
+  "rodada": 113,
+  "limites": "Sessões locais e cenas sintéticas. Sem bateria física, latência de tela, controle físico ou aceite de campo. Sem TV.",
+  "mac": {
+    "assinaturas": {
+      "StreamClient": "394582f714a7d58c9686632573459ad2ebdfb3f95c63e184ab66c2a38bc824be",
+      "game-input": "8f4627cfd00e86d97d4a4d7ddfa7c6a5b84268e0265ad0f8f2b37e1b4fa0056a",
+      "metal-player": "e5951b5c733e1b3b2101c23cafe1207774c17e574c1fd7a77c04d6b3c2c36c5e",
+      "peer-vault": "de7853074312efb4159939751913270dc521e5bb7485b160b15639d0e4ea44d1",
+      "screen-host": "b2ae76556283facda91cca7c20dae6f3a5242cce7c668ce2cbc33161dd3ad3fd",
+      "stream": "af95464d5c98f6cfdb1a8b254402ff41d6840cf76761ea80dc56ce56bbf15412"
+    },
+    "permissions": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "client": [
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing"
+    ],
+    "metalSobCargaAntesDoDiagnostico": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 73,
+        "superseded": 17,
+        "status": 0,
+        "completed": 73,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 81,
+        "superseded": 9,
+        "status": 0,
+        "completed": 81,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 76,
+        "superseded": 14,
+        "status": 0,
+        "completed": 76,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 83,
+        "superseded": 7,
+        "status": 0,
+        "completed": 83,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "instaladoAntesDoDiagnostico": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 79,
+        "superseded": 11,
+        "status": 0,
+        "completed": 79,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 72,
+        "superseded": 18,
+        "status": 0,
+        "completed": 72,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 84,
+        "superseded": 6,
+        "status": 0,
+        "completed": 84,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 75,
+        "superseded": 15,
+        "status": 0,
+        "completed": 75,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "matroska",
+        "decoded": 90,
+        "submitted": 84,
+        "superseded": 6,
+        "status": 0,
+        "completed": 84,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "instaladoFinal": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 78,
+        "superseded": 12,
+        "status": 0,
+        "completed": 78,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 86,
+        "superseded": 4,
+        "status": 0,
+        "completed": 86,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "matroska",
+        "decoded": 90,
+        "submitted": 76,
+        "superseded": 14,
+        "status": 0,
+        "completed": 76,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "chroma": {
+      "player": "e5951b5c733e1b3b2101c23cafe1207774c17e574c1fd7a77c04d6b3c2c36c5e",
+      "trials": [
+        {
+          "codec_name": "h264",
+          "profile": "Constrained Baseline",
+          "pix_fmt": "yuv420p",
+          "decoded": 90,
+          "submitted": 74,
+          "superseded": 16,
+          "status": 0,
+          "completed": 74,
+          "unavailable": 0,
+          "gpuErrors": 0,
+          "chroma": "320x180",
+          "fourcc": "420v",
+          "encoded_bytes": 227856
+        },
+        {
+          "codec_name": "h264",
+          "profile": "Constrained Baseline",
+          "pix_fmt": "yuv420p",
+          "decoded": 90,
+          "submitted": 84,
+          "superseded": 6,
+          "status": 0,
+          "completed": 84,
+          "unavailable": 0,
+          "gpuErrors": 0,
+          "chroma": "320x180",
+          "fourcc": "420v",
+          "encoded_bytes": 227856
+        },
+        {
+          "codec_name": "h264",
+          "profile": "High 4:4:4 Predictive",
+          "pix_fmt": "yuv444p",
+          "decoded": 90,
+          "submitted": 84,
+          "superseded": 6,
+          "status": 0,
+          "completed": 84,
+          "unavailable": 0,
+          "gpuErrors": 0,
+          "chroma": "640x360",
+          "fourcc": "444v",
+          "encoded_bytes": 248724
+        },
+        {
+          "codec_name": "h264",
+          "profile": "High 4:4:4 Predictive",
+          "pix_fmt": "yuv444p",
+          "decoded": 90,
+          "submitted": 59,
+          "superseded": 31,
+          "status": 0,
+          "completed": 59,
+          "unavailable": 0,
+          "gpuErrors": 0,
+          "chroma": "640x360",
+          "fourcc": "444v",
+          "encoded_bytes": 248724
+        }
+      ],
+      "scope": "CPU libx264, H.264 MPEG-TS, VideoToolbox to Metal. No panel measurement or desktop capture."
+    },
+    "fidelity": {
+      "target_kbps": 4000,
+      "fps": 30,
+      "frames": 90,
+      "size": "1280x720",
+      "reference_rows": 4,
+      "results": {
+        "h264-nv12": {
+          "kbps": 4026,
+          "profile": "High",
+          "psnr_db": {
+            "y": 48.669,
+            "u": 49.184,
+            "v": 49.269,
+            "average": 48.847
+          },
+          "ssim": 0.998878,
+          "exact_rows": 4
+        },
+        "hevc-nv12": {
+          "kbps": 4032,
+          "profile": "Main",
+          "psnr_db": {
+            "y": 50.369,
+            "u": 49.383,
+            "v": 49.531,
+            "average": 50.043
+          },
+          "ssim": 0.998773,
+          "exact_rows": 4
+        },
+        "hevc-p010le": {
+          "kbps": 4020,
+          "profile": "Main 10",
+          "psnr_db": {
+            "y": 50.443,
+            "u": 49.123,
+            "v": 49.292,
+            "average": 49.991
+          },
+          "ssim": 0.998582,
+          "exact_rows": 4
+        }
+      }
+    },
+    "codecs": {
+      "4K": {
+        "codec_name": "hevc",
+        "profile": "Main 10",
+        "width": 3840,
+        "height": 2160,
+        "pix_fmt": "yuv420p10le",
+        "nb_read_frames": "60",
+        "ok": true,
+        "elapsed": 3.916,
+        "requested_frames": 60,
+        "requested_fps": 60,
+        "requested_format": "p010le",
+        "matches": true
+      },
+      "8K": {
+        "codec_name": "hevc",
+        "profile": "Main 10",
+        "width": 7680,
+        "height": 4320,
+        "pix_fmt": "yuv420p10le",
+        "nb_read_frames": "12",
+        "ok": true,
+        "elapsed": 3.585,
+        "requested_frames": 12,
+        "requested_fps": 30,
+        "requested_format": "p010le",
+        "matches": true
+      },
+      "240fps": {
+        "codec_name": "hevc",
+        "profile": "Main",
+        "width": 1280,
+        "height": 720,
+        "pix_fmt": "yuv420p",
+        "nb_read_frames": "240",
+        "ok": true,
+        "elapsed": 1.961,
+        "requested_frames": 240,
+        "requested_fps": 240,
+        "requested_format": "nv12",
+        "matches": true
+      },
+      "444": {
+        "codec_name": "hevc",
+        "profile": "Main",
+        "width": 1280,
+        "height": 720,
+        "pix_fmt": "yuv420p",
+        "nb_read_frames": "30",
+        "ok": true,
+        "elapsed": 1.058,
+        "requested_frames": 30,
+        "requested_fps": 60,
+        "requested_format": "yuv444p",
+        "matches": false
+      }
+    },
+    "player": {
+      "delivered": 3175,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3581024,
+      "nacks": 0
+    }
+  },
+  "web": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "ios": {
+    "report": {
+      "profiles": {
+        "auto": {
+          "platform": "ios",
+          "profile": "auto",
+          "samples": 2,
+          "duration_s": 8.748,
+          "max_gap_s": 8.748,
+          "gaps_over_limit": 0,
+          "interruptions": 5,
+          "eight_hours_covered": false,
+          "duration_issues": [
+            "shorter_than_8h",
+            "unknown_or_interrupted_session"
+          ],
+          "missing_samples": {
+            "battery": 2,
+            "thermal": 0,
+            "charging": 2,
+            "interruptions": 0,
+            "brightness": 0
+          },
+          "frames": 461,
+          "fps": 52.69775948788295,
+          "sustained_window_s": 0,
+          "fps_after_30min": null,
+          "battery_start_pct": null,
+          "battery_end_pct": null,
+          "drain_pp_per_hour": null,
+          "battery_issues": [
+            "battery_unavailable",
+            "unknown_or_external_power"
+          ],
+          "brightness_range_pct": [
+            50.0,
+            50.0
+          ],
+          "thermal_peak": 0,
+          "thermal_samples_by_level": {
+            "0": 2,
+            "1": 0,
+            "2": 0,
+            "3": 0
+          }
+        },
+        "economy": {
+          "platform": "ios",
+          "profile": "economy",
+          "samples": 2,
+          "duration_s": 8.464,
+          "max_gap_s": 8.464,
+          "gaps_over_limit": 0,
+          "interruptions": 5,
+          "eight_hours_covered": false,
+          "duration_issues": [
+            "shorter_than_8h",
+            "unknown_or_interrupted_session"
+          ],
+          "missing_samples": {
+            "battery": 2,
+            "thermal": 0,
+            "charging": 2,
+            "interruptions": 0,
+            "brightness": 0
+          },
+          "frames": 231,
+          "fps": 27.292060491493384,
+          "sustained_window_s": 0,
+          "fps_after_30min": null,
+          "battery_start_pct": null,
+          "battery_end_pct": null,
+          "drain_pp_per_hour": null,
+          "battery_issues": [
+            "battery_unavailable",
+            "unknown_or_external_power"
+          ],
+          "brightness_range_pct": [
+            50.0,
+            50.0
+          ],
+          "thermal_peak": 0,
+          "thermal_samples_by_level": {
+            "0": 2,
+            "1": 0,
+            "2": 0,
+            "3": 0
+          }
+        }
+      },
+      "comparison_issues": [
+        "auto.shorter_than_8h",
+        "auto.unknown_or_interrupted_session",
+        "auto.battery_unavailable",
+        "auto.unknown_or_external_power",
+        "economy.shorter_than_8h",
+        "economy.unknown_or_interrupted_session",
+        "economy.battery_unavailable",
+        "economy.unknown_or_external_power"
+      ],
+      "economy_drain_reduction_pct": null,
+      "nominal_interval_s": 30,
+      "max_gap_allowed_s": 45.0,
+      "required_s": 28800.0,
+      "limitations": "FPS de submissão. Níveis térmicos ordinais. Consumo em pontos percentuais por hora. Amostras não comprovam continuidade entre leituras, entrada física, temperatura em °C ou energia em Wh. Aparelho, cena e rede declarados pelo operador. Sem homologação automática.",
+      "device": "iPhone SE simulado",
+      "scene": "demo local, codecs diferentes, interrupções simuladas",
+      "network": "loopback"
+    },
+    "sessionUI": "testVideoControls",
+    "csv": {
+      "auto-energy.csv": [
+        {
+          "platform": "ios",
+          "profile": "auto",
+          "elapsed_s": "0.000",
+          "frames": "0",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "0",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "auto",
+          "elapsed_s": "8.748",
+          "frames": "461",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        }
+      ],
+      "economy-energy.csv": [
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "0.000",
+          "frames": "0",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "0",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "8.464",
+          "frames": "231",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        }
+      ],
+      "economy-energy-interval.csv": [
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "0.000",
+          "frames": "0",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "0",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "30.022",
+          "frames": "889",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "36.432",
+          "frames": "1065",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        }
+      ]
+    },
+    "testes": {
+      "smoke": [
+        "h264 H264 480 frames decoded",
+        "Metal submitted, completed, errors, repeats skipped 231 231 0 17",
+        "Metal display limit 30",
+        "Decoded, scheduled and non-silent PCM 384000 376080 376080",
+        "Local pause, interruption, unplug and manual resume passed",
+        "Session energy CSV economy 2 samples 231 submissions"
+      ],
+      "hevc": [
+        "hevc HEVC 480 frames decoded",
+        "Metal submitted, completed, errors, repeats skipped 461 461 0 33",
+        "Metal display limit 60",
+        "Decoded, scheduled and non-silent PCM 384000 373320 373320",
+        "Local pause, interruption, unplug and manual resume passed",
+        "Session energy CSV auto 2 samples 461 submissions"
+      ]
+    },
+    "intervaloSobCarga": {
+      "csv": [
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "0.000",
+          "frames": "0",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "0",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "30.031",
+          "frames": "344",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        },
+        {
+          "platform": "ios",
+          "profile": "economy",
+          "elapsed_s": "55.107",
+          "frames": "1011",
+          "battery_pct": "",
+          "thermal": "0",
+          "charging": "",
+          "interruptions": "5",
+          "brightness_pct": "50"
+        }
+      ],
+      "resultado": "Falhou no mínimo de 1680000 amostras agendadas.",
+      "medidas": [
+        "h264 H264 2160 frames decoded",
+        "Metal submitted, completed, errors, repeats skipped 1011 1011 0 594",
+        "Metal display limit 30",
+        "Decoded, scheduled and non-silent PCM 1728000 1644240 1644240"
+      ]
+    },
+    "intervaloRepetido": [
+      "h264 H264 2160 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 1065 1065 0 19",
+      "Metal display limit 30",
+      "Decoded, scheduled and non-silent PCM 1728000 1719840 1719840",
+      "Local pause, interruption, unplug and manual resume passed",
+      "Session energy CSV economy 3 samples 1065 submissions"
+    ]
+  },
+  "android": {
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "57d789cfbf2b293614439aeef99660d04c3be1598a19f3161a0865de8649fc70  app/build/outputs/apk/debug/app-debug.apk",
+      "c02f98245c5433e8e8f2fc4df33d853e071ead9fed62fa638b50efbe0f45e442  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "7d097d5b9c956b5a8fe65b01d4fe5ba68065621422921dc3deb27bcc20fc355e  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 73, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "syntheticAnalysisOnly": {
+      "profiles": {
+        "auto": {
+          "platform": "android",
+          "profile": "auto",
+          "samples": 961,
+          "duration_s": 28800.0,
+          "max_gap_s": 30.0,
+          "gaps_over_limit": 0,
+          "interruptions": 0,
+          "eight_hours_covered": true,
+          "duration_issues": [],
+          "missing_samples": {
+            "battery": 0,
+            "thermal": 0,
+            "charging": 0,
+            "interruptions": 0,
+            "brightness": 0
+          },
+          "frames": 1728000,
+          "fps": 60.0,
+          "sustained_window_s": 27000.0,
+          "fps_after_30min": 60.0,
+          "battery_start_pct": 100.0,
+          "battery_end_pct": 20.0,
+          "drain_pp_per_hour": 10.0,
+          "battery_issues": [],
+          "brightness_range_pct": [
+            50.0,
+            50.0
+          ],
+          "thermal_peak": 1,
+          "thermal_samples_by_level": {
+            "0": 0,
+            "1": 961,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          }
+        },
+        "economy": {
+          "platform": "android",
+          "profile": "economy",
+          "samples": 961,
+          "duration_s": 28800.0,
+          "max_gap_s": 30.0,
+          "gaps_over_limit": 0,
+          "interruptions": 0,
+          "eight_hours_covered": true,
+          "duration_issues": [],
+          "missing_samples": {
+            "battery": 0,
+            "thermal": 0,
+            "charging": 0,
+            "interruptions": 0,
+            "brightness": 0
+          },
+          "frames": 864000,
+          "fps": 30.0,
+          "sustained_window_s": 27000.0,
+          "fps_after_30min": 30.0,
+          "battery_start_pct": 100.0,
+          "battery_end_pct": 40.0,
+          "drain_pp_per_hour": 7.5,
+          "battery_issues": [],
+          "brightness_range_pct": [
+            50.0,
+            50.0
+          ],
+          "thermal_peak": 1,
+          "thermal_samples_by_level": {
+            "0": 0,
+            "1": 961,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          }
+        }
+      },
+      "comparison_issues": [],
+      "economy_drain_reduction_pct": 25.0,
+      "nominal_interval_s": 30,
+      "max_gap_allowed_s": 45.0,
+      "required_s": 28800.0,
+      "limitations": "FPS de submissão. Níveis térmicos ordinais. Consumo em pontos percentuais por hora. Amostras não comprovam continuidade entre leituras, entrada física, temperatura em °C ou energia em Wh. Aparelho, cena e rede declarados pelo operador. Sem homologação automática.",
+      "device": "dados sintéticos",
+      "scene": "simulação",
+      "network": "sem rede"
+    },
+    "analysis.json": {
+      "profiles": {
+        "auto": {
+          "platform": "android",
+          "profile": "auto",
+          "samples": 5,
+          "duration_s": 110.653,
+          "max_gap_s": 30.104,
+          "gaps_over_limit": 0,
+          "interruptions": 0,
+          "eight_hours_covered": false,
+          "duration_issues": [
+            "shorter_than_8h"
+          ],
+          "missing_samples": {
+            "battery": 0,
+            "thermal": 0,
+            "charging": 0,
+            "interruptions": 0,
+            "brightness": 0
+          },
+          "frames": 2988,
+          "fps": 27.003334749170833,
+          "sustained_window_s": 0,
+          "fps_after_30min": null,
+          "battery_start_pct": 100.0,
+          "battery_end_pct": 100.0,
+          "drain_pp_per_hour": null,
+          "battery_issues": [
+            "unknown_or_external_power"
+          ],
+          "brightness_range_pct": [
+            40.0,
+            40.0
+          ],
+          "thermal_peak": 0,
+          "thermal_samples_by_level": {
+            "0": 5,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0
+          }
+        }
+      },
+      "comparison_issues": [
+        "auto.shorter_than_8h",
+        "auto.unknown_or_external_power",
+        "missing_profile"
+      ],
+      "economy_drain_reduction_pct": null,
+      "nominal_interval_s": 30,
+      "max_gap_allowed_s": 45.0,
+      "required_s": 28800.0,
+      "limitations": "FPS de submissão. Níveis térmicos ordinais. Consumo em pontos percentuais por hora. Amostras não comprovam continuidade entre leituras, entrada física, temperatura em °C ou energia em Wh. Aparelho, cena e rede declarados pelo operador. Sem homologação automática.",
+      "device": "Android AVD",
+      "scene": "demo",
+      "network": "loopback"
+    },
+    "session.csv": [
+      {
+        "platform": "android",
+        "profile": "auto",
+        "elapsed_s": "0.000",
+        "frames": "0",
+        "battery_pct": "100",
+        "thermal": "0",
+        "charging": "1",
+        "interruptions": "0",
+        "brightness_pct": "40"
+      },
+      {
+        "platform": "android",
+        "profile": "auto",
+        "elapsed_s": "30.104",
+        "frames": "839",
+        "battery_pct": "100",
+        "thermal": "0",
+        "charging": "1",
+        "interruptions": "0",
+        "brightness_pct": "40"
+      },
+      {
+        "platform": "android",
+        "profile": "auto",
+        "elapsed_s": "60.101",
+        "frames": "1600",
+        "battery_pct": "100",
+        "thermal": "0",
+        "charging": "1",
+        "interruptions": "0",
+        "brightness_pct": "40"
+      },
+      {
+        "platform": "android",
+        "profile": "auto",
+        "elapsed_s": "90.104",
+        "frames": "2501",
+        "battery_pct": "100",
+        "thermal": "0",
+        "charging": "1",
+        "interruptions": "0",
+        "brightness_pct": "40"
+      },
+      {
+        "platform": "android",
+        "profile": "auto",
+        "elapsed_s": "110.653",
+        "frames": "2988",
+        "battery_pct": "100",
+        "thermal": "0",
+        "charging": "1",
+        "interruptions": "0",
+        "brightness_pct": "40"
+      }
+    ],
+    "queda": {
+      "analise": {
+        "profiles": {
+          "auto": {
+            "platform": "android",
+            "profile": "auto",
+            "samples": 4,
+            "duration_s": 71.655,
+            "max_gap_s": 30.98,
+            "gaps_over_limit": 0,
+            "interruptions": 0,
+            "eight_hours_covered": false,
+            "duration_issues": [
+              "shorter_than_8h"
+            ],
+            "missing_samples": {
+              "battery": 0,
+              "thermal": 0,
+              "charging": 0,
+              "interruptions": 0,
+              "brightness": 0
+            },
+            "frames": 1219,
+            "fps": 17.012071732607634,
+            "sustained_window_s": 0,
+            "fps_after_30min": null,
+            "battery_start_pct": 100.0,
+            "battery_end_pct": 100.0,
+            "drain_pp_per_hour": null,
+            "battery_issues": [
+              "unknown_or_external_power"
+            ],
+            "brightness_range_pct": [
+              40.0,
+              40.0
+            ],
+            "thermal_peak": 0,
+            "thermal_samples_by_level": {
+              "0": 4,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0,
+              "6": 0
+            }
+          }
+        },
+        "comparison_issues": [
+          "auto.shorter_than_8h",
+          "auto.unknown_or_external_power",
+          "missing_profile"
+        ],
+        "economy_drain_reduction_pct": null,
+        "nominal_interval_s": 30,
+        "max_gap_allowed_s": 45.0,
+        "required_s": 28800.0,
+        "limitations": "FPS de submissão. Níveis térmicos ordinais. Consumo em pontos percentuais por hora. Amostras não comprovam continuidade entre leituras, entrada física, temperatura em °C ou energia em Wh. Aparelho, cena e rede declarados pelo operador. Sem homologação automática.",
+        "device": "Android AVD",
+        "scene": "demo",
+        "network": "loopback"
+      },
+      "amostras": [
+        {
+          "platform": "android",
+          "profile": "auto",
+          "elapsed_s": "0.000",
+          "frames": "0",
+          "battery_pct": "100",
+          "thermal": "0",
+          "charging": "1",
+          "interruptions": "0",
+          "brightness_pct": "40"
+        },
+        {
+          "platform": "android",
+          "profile": "auto",
+          "elapsed_s": "30.980",
+          "frames": "931",
+          "battery_pct": "100",
+          "thermal": "0",
+          "charging": "1",
+          "interruptions": "0",
+          "brightness_pct": "40"
+        },
+        {
+          "platform": "android",
+          "profile": "auto",
+          "elapsed_s": "60.098",
+          "frames": "1215",
+          "battery_pct": "100",
+          "thermal": "0",
+          "charging": "1",
+          "interruptions": "0",
+          "brightness_pct": "40"
+        },
+        {
+          "platform": "android",
+          "profile": "auto",
+          "elapsed_s": "71.655",
+          "frames": "1219",
+          "battery_pct": "100",
+          "thermal": "0",
+          "charging": "1",
+          "interruptions": "0",
+          "brightness_pct": "40"
+        }
+      ]
+    },
+    "testeUI": "Ativação opcional, demo QUIC, painel, saída manual, seletor de arquivos, extração, análise e descarte."
+  },
+  "analysisTests": [
+    "..........",
+    "----------------------------------------------------------------------",
+    "Ran 10 tests in 15.700s",
+    "",
+    "OK"
+  ],
+  "packages": {
+    "local": [
+      "cb03916218606301d2a0c6211418e5fe8297cb0d3a3701b23de45f0a25f85444  Stream-Mac.zip",
+      "ca6f7b004855cc24f07f7e3ab1634df4500e837dad96cbb57b1dd5e3f393f57b  Stream-Simulator-arm64.zip",
+      "57d789cfbf2b293614439aeef99660d04c3be1598a19f3161a0865de8649fc70  Stream-Android-arm64-debug.apk",
+      "dbdb4d7d48f45b9d4752aa66244f42006c28c8099b5febdc1419edee4b8dffea  Stream-Sources.zip",
+      "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+      "38b229b21ad5ec185c6a10210a238cdb5034fc39a76f5d0c50ae47a45c165299  GUIA.md",
+      "b2c3a3d0bfd90fca1756f2053bcd6fab737d6939d96c5196a4868163b535d13b  Stream-Linux-arm64-cli.tar.gz",
+      "e4ff65bb8bc175bfdf81a6998f3169ac2fc9d39bf3d1f1027ff2e712f9e1c3e3  Stream-CLI-aarch64.AppImage",
+      "9ad838aa39db1ba573f92bb8a08775b9da43d56bfdb924a8edc44dec311bf980  Stream-Windows-x64-cli.zip"
+    ],
+    "mobile": [
+      "2af7838995f5b95a3da7db64f78d3ead6d898b281b9f9ef835f6bdc902dbe349  Stream-iOS-arm64-unsigned.zip",
+      "c02f98245c5433e8e8f2fc4df33d853e071ead9fed62fa638b50efbe0f45e442  Stream-Android-arm64-unsigned.apk",
+      "7d097d5b9c956b5a8fe65b01d4fe5ba68065621422921dc3deb27bcc20fc355e  Stream-Android-arm64-unsigned.aab"
+    ]
+  },
+  "offline": 91,
+  "atualizacaoAcessoIOS": {
+    "rodada": 114,
+    "testes": [
+      "testManualAccess",
+      "testPersonalization",
+      "testSavedPasswordAccess"
+    ],
+    "arquivosDesdeTesteOffline": [
+      "stream/docs/27-mobile.md",
+      "stream/mobile/ios/Stream/App.swift",
+      "stream/mobile/ios/UITests/HomeTests.swift"
+    ]
+  }
+}

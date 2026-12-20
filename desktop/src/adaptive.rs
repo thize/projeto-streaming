@@ -1,6 +1,7 @@
 //! Per-session feedback from delivered media. Never changes saved user settings.
 use anyhow::{Result, ensure};
 use engine::packet::Stats;
+use stream_access::quality::Reason;
 use tokio::time::{Duration, Instant};
 
 pub fn feedback(seq: u32, stats: &Stats) -> bytes::Bytes {
@@ -10,6 +11,14 @@ pub fn feedback(seq: u32, stats: &Stats) -> bytes::Bytes {
     p[5..13].copy_from_slice(&stats.bytes.to_be_bytes());
     p[13..].copy_from_slice(&stats.lost.to_be_bytes());
     bytes::Bytes::copy_from_slice(&p)
+}
+
+pub fn description(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Initial => "meta inicial",
+        Reason::Congestion => "perda ou fila persistente",
+        Reason::Stable => "seis amostras estáveis",
+    }
 }
 
 pub struct Rate {
@@ -36,12 +45,7 @@ impl Rate {
             floor: Duration::MAX,
         })
     }
-    pub fn observe(
-        &mut self,
-        p: &[u8],
-        rtt: Duration,
-        now: Instant,
-    ) -> Option<(u32, &'static str)> {
+    pub fn observe(&mut self, p: &[u8], rtt: Duration, now: Instant) -> Option<(u32, Reason)> {
         if p.len() != 17 || p[4] != 12 {
             return None;
         }
@@ -50,6 +54,7 @@ impl Rate {
         let lost = u32::from_be_bytes(p[13..].try_into().ok()?);
         let Some((old, prior, losses, then)) = self.last else {
             self.last = Some((seq, bytes, lost, now));
+            self.floor = rtt;
             return None;
         };
         if seq.wrapping_sub(old) as i32 <= 0 || bytes < prior || lost < losses {
@@ -60,6 +65,14 @@ impl Rate {
             return None;
         }
         self.last = Some((seq, bytes, lost, now));
+        // A long silence breaks both streaks and invalidates the path estimate.
+        if ms > 3000 {
+            self.clean = 0;
+            self.bad = 0;
+            self.smoothed = 0;
+            self.floor = rtt;
+            return None;
+        }
         let delivered = ((bytes - prior) as u128 * 8 / ms).min(200000) as u32;
         self.smoothed = if self.smoothed == 0 {
             delivered
@@ -67,7 +80,7 @@ impl Rate {
             (3 * self.smoothed + delivered) / 4
         };
         self.floor = self.floor.min(rtt);
-        let delayed = rtt > self.floor + Duration::from_millis(15);
+        let delayed = rtt.saturating_sub(self.floor) > Duration::from_millis(15);
         let congested = lost - losses >= 2 || delayed && self.smoothed < self.current * 9 / 10;
         self.clean = if congested {
             0
@@ -81,15 +94,12 @@ impl Rate {
         };
         let (next, why) = if self.bad >= 2 {
             self.bad = 0;
-            (
-                (self.current * 4 / 5).max(self.minimum),
-                "perda ou fila persistente",
-            )
+            ((self.current * 4 / 5).max(self.minimum), Reason::Congestion)
         } else if self.clean >= 6 {
             self.clean = 0;
             (
                 (self.current + self.maximum / 10).min(self.maximum),
-                "seis amostras estáveis",
+                Reason::Stable,
             )
         } else {
             return None;
@@ -125,4 +135,63 @@ fn hysteresis_and_stale_reports() {
         assert_eq!(step(i, 0), None)
     }
     assert_eq!(step(16, 0), Some(7200));
+}
+
+#[test]
+fn uninterrupted_samples_drive_viewer_events() {
+    use stream_access::quality::{Receiver, Target};
+    let mut rx = Receiver::default();
+    let mut rate = Rate::new(8000).unwrap();
+    let mut stats = Stats::default();
+    let start = Instant::now();
+    let mut sample = |i: u32, loss: u32| {
+        stats.bytes += 800000;
+        stats.lost += loss;
+        rate.observe(
+            &feedback(i, &stats),
+            Duration::MAX,
+            start + Duration::from_secs(i.into()),
+        )
+        .and_then(|(kbps, reason)| rx.accept(&Target { kbps, reason }.packet(i)))
+        .map(|t| t.event())
+    };
+    for i in 0..30 {
+        assert_eq!(sample(i, 2 * (i % 2)), None);
+    }
+    assert_eq!(sample(34, 2), None);
+    assert_eq!(sample(35, 2), None);
+    assert_eq!(sample(36, 2).as_deref(), Some("6400 congestion"));
+    for i in 37..42 {
+        assert_eq!(sample(i, 0), None);
+    }
+    for i in 46..52 {
+        assert_eq!(sample(i, 0), None);
+    }
+    assert_eq!(sample(52, 0).as_deref(), Some("7200 stable"));
+    assert_eq!(Rate::new(8000).unwrap().current, 8000);
+}
+
+#[test]
+fn persistent_delay_and_recovery_stay_within_profile() {
+    for (maximum, minimum) in [(500, 500), (1350, 500), (8000, 2000), (100000, 25000)] {
+        let mut rate = Rate::new(maximum).unwrap();
+        let start = Instant::now();
+        let stats = Stats::default();
+        for i in 0..100 {
+            let rtt = if (1..=30).contains(&i) { 17 } else { 1 };
+            rate.observe(
+                &feedback(i, &stats),
+                Duration::from_millis(rtt),
+                start + Duration::from_secs(i.into()),
+            );
+            assert!((minimum..=maximum).contains(&rate.current));
+            if i == 2 {
+                assert_eq!(rate.current, (maximum * 4 / 5).max(minimum));
+            }
+            if i == 30 {
+                assert_eq!(rate.current, minimum);
+            }
+        }
+        assert_eq!(rate.current, maximum);
+    }
 }

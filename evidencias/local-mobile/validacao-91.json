@@ -1,0 +1,35 @@
+{
+  "stream-0.2.0": {
+    "Stream-Mac.zip": "44460e806ec86b5863d454bd9d73d22cee6568d5dc9e034aa07fa9345be21d8d",
+    "Stream-Simulator-arm64.zip": "bad9eddd274808e1edfb45b2da298f2f38c6ab983d39b11a6563da450d95f287",
+    "Stream-Android-arm64-debug.apk": "99450dcd0e9d1ef4d729e01907ad3637450695b6dc9a0a07681429ac0df3aa6f",
+    "Stream-Sources.zip": "3d6b7afd22dab72e11f4841acad429004d30ec25caaffa4a4bc671634ba77621",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "ef371a80f420791fd1b6d40f78f388087abc9ce012aae5fd5dfc81026400aaf4",
+    "Stream-Linux-arm64-cli.tar.gz": "d195f75be041c7b8aa18666501dfd399d30d2a9082ef0a9ba0268fbf842ab1e3",
+    "Stream-Windows-x64-cli.zip": "ede3ed38b97258e857b6097ee859f68ebf5fd80031d606580418a5e1375f4eab"
+  },
+  "stream-0.2.0-unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "c9d2fe99bcfd8222ddebe2a4fca6b6be8da2a4659500bbe85817ec2f716eb842",
+    "Stream-Android-arm64-unsigned.apk": "b8ff21bd35a80b2a2d1c4a1098af5475e18af52c8890e5349c304a47087d27db",
+    "Stream-Android-arm64-unsigned.aab": "1fead6d0b57505b11b5ed6619fd7362e496738fe40cd7e8fa27fbd38570df548"
+  },
+  "rust_offline_passed": 70,
+  "bridge": "OK 500 C ABI sessions, 250 live cancellations, 250 errors, no late callbacks",
+  "ios_session": "Viewer stopped cleanly after 13117 blocks",
+  "h26487": [
+    "h264 H264 480 frames decoded",
+    "Metal submitted, completed, errors, repeats skipped 458 458 0 33",
+    "Metal display limit 60",
+    "Decoded, scheduled and non-silent PCM 384000 376800 376800",
+    "Local pause, interruption, unplug and manual resume passed"
+  ],
+  "zip91": [
+    "hevc HEVC 480 frames decoded",
+    "Metal submitted, completed, errors, repeats skipped 229 229 0 16",
+    "Metal display limit 30",
+    "Decoded, scheduled and non-silent PCM 384000 364680 364680",
+    "Local pause, interruption, unplug and manual resume passed"
+  ],
+  "soak_in_progress_last_sample": "547348 ms RTT 1.6266ms Stats { delivered: 323370, recovered: 0, lost: 0, late: 0, bytes: 364761360, nacks: 0 }"
+}

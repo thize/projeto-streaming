@@ -1,0 +1,288 @@
+{
+  "rodada": 118,
+  "data": "2026-12-20T18:39:59-03:00",
+  "limites": "Mídia e entrada sintéticas, sem homologação de uso físico. Sessões curtas e relógio simulado no teste de oito horas. Versão anterior no ensaio prolongado.",
+  "mobile": {
+    "G01": {
+      "local": "No Mac, 18 sessões da interface C cobriram cancelamento antes, durante e depois da conexão, inclusive com uma chamada de vídeo em andamento. Nenhuma chamada chegou após a liberação.",
+      "faltam": "Validar rotações, pressão de memória e destruição em aparelhos reais.",
+      "status": "em andamento"
+    },
+    "G02": {
+      "local": "O emulador estabilizado reproduziu 300 de 300 quadros em H.264 e em HEVC na rodada 117. Houve descartes em outras execuções. A fila de áudio passou nos testes de escrita parcial, pausa e cancelamento.",
+      "faltam": "Validar aparelho físico, baixa latência ligada e desligada, troca de superfície, áudio e microfone. Repetir a reprodução sob carga.",
+      "status": "em andamento"
+    },
+    "G03": {
+      "local": "Os testes Android verificaram gestos do touchpad, liberação independente de teclas e controles, desconexão e perda de foco.",
+      "faltam": "Conferir gestos simultâneos, headset, controle, sensores, segundo plano, permissão negada e troca de Wi-Fi no aparelho.",
+      "status": "em andamento"
+    },
+    "G05": {
+      "local": "No simulador, o iOS decodificou 2.160 quadros H.264 e 480 HEVC. Os testes cobriram pausa, interrupção de áudio, retirada de fone simulada e retomada manual.",
+      "faltam": "Jogar no iPhone físico e testar áudio, interrupções, aquecimento e orientação.",
+      "status": "em andamento"
+    },
+    "G06": {
+      "local": "No simulador, os testes cobriram touchpad, teclado virtual, rotação e retomada após desconexão. Quatro sessões verificaram a reconexão e a limpeza de permissões temporárias.",
+      "faltam": "Conferir multitoque, chamadas, acessórios e retorno do segundo plano em aparelho real.",
+      "status": "em andamento"
+    },
+    "G08": {
+      "local": "Ambos os apps geraram amostras de autonomia em CSV. O analisador passou em dez testes. As sessões curtas confirmam a coleta, sem medir a autonomia de um aparelho físico.",
+      "faltam": "Medir oito horas por aparelho e comparar bateria e temperatura nos perfis automático e econômico.",
+      "status": "em andamento"
+    }
+  },
+  "mac": {
+    "sha256": {
+      "stream": "1cd36d459c3272a5b574a24e845a3d27fb77348977cee8964d996119942bfbd6",
+      "StreamClient": "961368325d7d7d8f911bc7d824c7fa2045d0d9b8d8812c190aa8781a875c4789",
+      "metal-player": "6265ef9b575d8e0644819cbe70abbdbf97da00b4c1dc6fc5d05d4321e712ba42"
+    },
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "signature": "ad hoc",
+    "resize": [
+      "OK Metal 3 idle resizes, unavailable drawable retry, 104/104 buffers released"
+    ],
+    "player": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 83,
+        "superseded": 7,
+        "status": 0,
+        "completed": 83,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 67,
+        "superseded": 23,
+        "status": 0,
+        "completed": 67,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "matroska",
+        "decoded": 90,
+        "submitted": 87,
+        "superseded": 3,
+        "status": 0,
+        "completed": 87,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "quick": "test quick::quick_session ... ok"
+  },
+  "bridge": [
+    "libstream_mobile.a ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765",
+    "stream cde0cccf8bd9b0e33fc2a0378881051a5ccd6b34374314fad8337e9bc4b64872",
+    "pre callbacks=0 frames=0 after_stop_before_return=0 stop_ms=0.89",
+    "handshake callbacks=0 frames=0 after_stop_before_return=0 stop_ms=0.24",
+    "role callbacks=5 frames=0 after_stop_before_return=0 stop_ms=87.26",
+    "frame callbacks=11 frames=1 after_stop_before_return=0 stop_ms=86.91",
+    "blocked callbacks=11 frames=1 after_stop_before_return=0 stop_ms=117.18",
+    "normal callbacks=532 frames=120 after_stop_before_return=0 stop_ms=0.00",
+    "OK C ABI 6 sessions; no callbacks after return or free",
+    "libstream_mobile.a ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765",
+    "stream cde0cccf8bd9b0e33fc2a0378881051a5ccd6b34374314fad8337e9bc4b64872",
+    "pre callbacks=0 frames=0 after_stop_before_return=0 stop_ms=1.04",
+    "handshake callbacks=0 frames=0 after_stop_before_return=0 stop_ms=0.52",
+    "role callbacks=5 frames=0 after_stop_before_return=0 stop_ms=90.90",
+    "frame callbacks=11 frames=1 after_stop_before_return=0 stop_ms=101.37",
+    "blocked callbacks=11 frames=1 after_stop_before_return=0 stop_ms=222.54",
+    "normal callbacks=532 frames=120 after_stop_before_return=0 stop_ms=0.00",
+    "OK C ABI 6 sessions; no callbacks after return or free",
+    "libstream_mobile.a ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765",
+    "stream cde0cccf8bd9b0e33fc2a0378881051a5ccd6b34374314fad8337e9bc4b64872",
+    "pre callbacks=0 frames=0 after_stop_before_return=0 stop_ms=2.24",
+    "handshake callbacks=0 frames=0 after_stop_before_return=0 stop_ms=0.35",
+    "role callbacks=5 frames=0 after_stop_before_return=0 stop_ms=113.94",
+    "frame callbacks=11 frames=1 after_stop_before_return=0 stop_ms=115.51",
+    "blocked callbacks=11 frames=1 after_stop_before_return=0 stop_ms=130.28",
+    "normal callbacks=532 frames=120 after_stop_before_return=0 stop_ms=0.00",
+    "OK C ABI 6 sessions; no callbacks after return or free"
+  ],
+  "ios": {
+    "automatic": [
+      "h264 H264 2160 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 2031 2031 0 111",
+      "Metal display limit 60",
+      "Decoded, scheduled and non-silent PCM 1728000 1698960 1698960",
+      "Local pause, interruption, unplug and manual resume passed",
+      "Session energy CSV auto 3 samples 2031 unique Metal frames"
+    ],
+    "economy": [
+      "hevc HEVC 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 197 197 0 60",
+      "Metal display limit 30",
+      "Decoded, scheduled and non-silent PCM 384000 340920 340920",
+      "Local pause, interruption, unplug and manual resume passed",
+      "Session energy CSV economy 2 samples 197 unique Metal frames"
+    ],
+    "controls": [
+      "Test Case '-[StreamUITests.SessionTests testVideoControls]' passed (44.153 seconds).",
+      "Viewer stopped cleanly after [16533] blocks"
+    ],
+    "unit": [
+      "OK rotations, two in flight, duplicate and reordered completions, failures, retry, stall and simulated 8 h",
+      "OK elapsed, relative frames, invalid and missing readings, charging, interruptions, profile isolation"
+    ],
+    "analyzer": "OK"
+  },
+  "android": {
+    "unit": {
+      "local.stream.VideoQueueTest": 19,
+      "local.stream.AccessFormTest": 4,
+      "local.stream.SoundPolicyTest": 3,
+      "local.stream.LocalFixturesTest": 3,
+      "local.stream.TouchpadStrokeTest": 6,
+      "local.stream.PairingWriteTest": 4,
+      "local.stream.ComputerProfileTest": 2,
+      "local.stream.PermissionRequestTest": 2,
+      "local.stream.HeldKeysTest": 7,
+      "local.stream.CatalogAccessTest": 2,
+      "local.stream.ParameterSetsTest": 8,
+      "local.stream.PlaybackPreferencesTest": 5,
+      "local.stream.PcmQueueTest": 6,
+      "local.stream.SessionBitrateTest": 4,
+      "local.stream.SessionDiagnosticsTest": 5,
+      "local.stream.AppCatalogTest": 6,
+      "local.stream.CaptureGateTest": 4,
+      "local.stream.SessionResumeTest": 7,
+      "local.stream.FrameBudgetTest": 3
+    },
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "9c488f520171a5ac585ce439050d780247c90c897e3cb925915c570674bd8c41  app/build/outputs/apk/debug/app-debug.apk",
+      "0fa18bbe852c6b5f617b05ed541400fc7a34237a726a7ab5669c4bb2cd259850  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "d76f44921fac8f82aebd8b4a8010a4473018a3cdb69de26144e252a32700c347  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 100, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors",
+      "app-release-unsigned.apk PCM queue and JNI present, debug event marker False",
+      "app-debug.apk PCM queue and JNI present, debug event marker True",
+      "app-release.aab PCM queue and JNI present, debug event marker False"
+    ],
+    "smoke-h264.log": [
+      "Oboe frames=469800 queueDrops=8640 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0",
+      "Video metrics {\"Video\": \"H.264\", \"configureMs\": 381, \"frames\": 300, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": -1, \"peak\": 12, \"queueDrops\": 0, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 383, \"waitingDrops\": 0}",
+      "Session bitrate targets [('5200', 'initial')]",
+      "Decoded PCM and signal ('480000', '480000')",
+      "Silent PCM frames accepted by Oboe 469800"
+    ],
+    "smoke-hevc.log": [
+      "Oboe frames=476160 queueDrops=3840 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0",
+      "Video metrics {\"Video\": \"HEVC\", \"configureMs\": 113, \"frames\": 300, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": -1, \"peak\": 3, \"queueDrops\": 0, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 75, \"waitingDrops\": 0}",
+      "Session bitrate targets [('7000', 'initial')]",
+      "Decoded PCM and signal ('480000', '480000')",
+      "Silent PCM frames accepted by Oboe 476160"
+    ],
+    "smoke-track.log": [
+      "Oboe frames=0 queueDrops=0 shortWrites=1112 AudioTrack frames=478888 recovered=28032 invalidated=0",
+      "Video metrics {\"Video\": \"H.264\", \"configureMs\": 68, \"frames\": 300, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": -1, \"peak\": 2, \"queueDrops\": 0, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 58, \"waitingDrops\": 0}",
+      "Session bitrate targets [('5200', 'initial')]",
+      "Decoded PCM and signal ('480000', '480000')",
+      "Silent PCM frames accepted by AudioTrack 478888"
+    ]
+  },
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "distribution": [
+    "48afce3a32174397ab49bd2d9f98f4e3105c3ce7c91036dc170412cdf415a610  Stream-Mac.zip",
+    "c34ff92a9bb134811d3fd16e6bf474539c742524a472637b1137759c8e2c92c4  Stream-Simulator-arm64.zip",
+    "9c488f520171a5ac585ce439050d780247c90c897e3cb925915c570674bd8c41  Stream-Android-arm64-debug.apk",
+    "a152470cab995d9a7273c3b475fe4346bf18a6a48e1ec4230365b9664e400472  Stream-Sources.zip",
+    "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+    "24f90000ebb4e108a5b22ae154a7f8de027615ff86451427d14219cf29c56034  GUIA.md",
+    "c0d46d264ba337f23d8151b7ab1fac85330f5513ffb185d38894a6ce649f56a6  Stream-Linux-arm64-cli.tar.gz",
+    "659243809db448827bde04bc639fd648e61e66d4ffa6ea77191e421c922bcb34  Stream-CLI-aarch64.AppImage",
+    "d5a107fbe8d8db4e9915e112c6bc86b629ed3a21d168ab917997105e0ca39933  Stream-Windows-x64-cli.zip",
+    "c5e3278bf3035635d10a4136112ad7558e11fd3768473441d5a445872e5ad21a  Stream-iOS-arm64-unsigned.zip",
+    "0fa18bbe852c6b5f617b05ed541400fc7a34237a726a7ab5669c4bb2cd259850  Stream-Android-arm64-unsigned.apk",
+    "d76f44921fac8f82aebd8b4a8010a4473018a3cdb69de26144e252a32700c347  Stream-Android-arm64-unsigned.aab"
+  ],
+  "soak": {
+    "status": "partial",
+    "target_s": 86400,
+    "configured_fps": 30,
+    "sha256": null,
+    "terminal_sha256": null,
+    "elapsed_s": null,
+    "last_observed_s": 16153.708,
+    "progress_pct": 18.6964,
+    "memory": {
+      "samples": 1545,
+      "last_s": 16148.5,
+      "gaps": {
+        "period_s": 10,
+        "max_s": 76.92,
+        "over_twice_period": 18
+      },
+      "load_1m": {
+        "min": 1.48,
+        "max": 471.93,
+        "p50": 19.17,
+        "p95": 253.2,
+        "p99": 351.03
+      },
+      "rss_bytes": {
+        "min": 13271040,
+        "max": 84410368,
+        "p50": 59883520,
+        "p95": 69910528,
+        "p99": 83034112
+      },
+      "first_bytes": 13271040,
+      "last_bytes": 58179584,
+      "delta_bytes": 44908544,
+      "baseline_after_60s_bytes": 79003648,
+      "delta_after_60s_bytes": -20824064,
+      "tail_gap_s": 5.208
+    },
+    "transport": {
+      "samples": 16086,
+      "last_s": 16153.708,
+      "gaps": {
+        "period_s": 1,
+        "max_s": 2.167,
+        "over_twice_period": 1
+      },
+      "rtt_ms": {
+        "min": 0.415218,
+        "max": 484.70532,
+        "p50": 1.901595,
+        "p95": 14.360644,
+        "p99": 82.314301
+      },
+      "counters": {
+        "delivered": 9532160,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 10752276480,
+        "nacks": 0
+      },
+      "loss_pct": 0.0,
+      "counters_source": "verify",
+      "tail_gap_s": 0
+    },
+    "failure": null
+  }
+}

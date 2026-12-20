@@ -1,0 +1,225 @@
+{
+  "rodadas": [
+    114,
+    115
+  ],
+  "data": "2026-12-20T17:44:59-03:00",
+  "mac": {
+    "StreamClient_sha256": "a6ed4ae16e9f9a4fc35ca49ee0b896cc5e341d86a106ac9e5905d563dd235016",
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "signature": "ad hoc, codesign --verify --deep --strict",
+    "tests": [
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing",
+      "OK simulated initial denial, live screen and input loss, grant and child exit races, view-only, demos and graceful quit",
+      "OK per-device view by default, explicit control, refusal, stale request, timeout, target loss and invalid codes"
+    ],
+    "guest": [
+      {
+        "delivered": 944,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1064832,
+        "nacks": 0
+      },
+      {
+        "delivered": 944,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1064832,
+        "nacks": 0
+      }
+    ],
+    "quick_session": true
+  },
+  "ios": {
+    "device": "iPhone SE simulator",
+    "home114": [
+      "testManualAccess",
+      "testPersonalization",
+      "testSavedPasswordAccess"
+    ],
+    "home115": [
+      "testManualAccess",
+      "testMissingRegistration",
+      "testPersonalization",
+      "testSavedPasswordAccess"
+    ],
+    "screenshots": "ios-114",
+    "release_arm64_unsigned": true,
+    "iospair115": [
+      "OK iOS H264 120 decoded, 103 Metal completions",
+      "OK approved, resumed and revoked"
+    ],
+    "iosguest115": [
+      "OK iOS H264 150 decoded, 134 Metal completions",
+      "OK iOS H264 150 decoded, 131 Metal completions",
+      "OK reusable guest session"
+    ],
+    "iosrotate115b": [
+      "OK iOS H264 150 decoded, 134 Metal completions",
+      "OK denied session, zero video frames and Metal submissions",
+      "OK iOS H264 150 decoded, 127 Metal completions",
+      "OK guest rotation and replay refusal"
+    ],
+    "iosmultiple115": [
+      "OK iOS H264 120 decoded, 106 Metal completions",
+      "OK first registration",
+      "OK iOS H264 120 decoded, 104 Metal completions",
+      "OK two registrations with distinct IDs",
+      "OK denied session, zero video frames and Metal submissions",
+      "OK revoked first identity rejected",
+      "OK iOS H264 120 decoded, 91 Metal completions",
+      "OK survivor resumed without approval, final revocation cleared host"
+    ],
+    "iosresume115": [
+      "OK four sessions, reconnect, explicit exit, dismissal, temporary access"
+    ]
+  },
+  "android": {
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "178d89bb10804a853f525020b3ce55fabe29cabb2c461f727e79a2e0152831c1  app/build/outputs/apk/debug/app-debug.apk",
+      "32d87b9fb451b789b7fcfb360a4a18d2ce0eef665cc5746c90686431961748cd  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "168d3bbd50b59c1f3fcc7be80c5367357ba34b3631084ea89dc02e30d577e805  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 75, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "access": "OK approval by IP, optional invitation, guest password, clearing after collapse, mode changes and cancel",
+    "initial": "UIAutomator timeout. CSV exported and discarded separately.",
+    "partial": {
+      "platform": "android",
+      "profile": "auto",
+      "samples": 5,
+      "duration_s": 107.593,
+      "max_gap_s": 30.083,
+      "gaps_over_limit": 0,
+      "interruptions": 0,
+      "eight_hours_covered": false,
+      "duration_issues": [
+        "shorter_than_8h"
+      ],
+      "missing_samples": {
+        "battery": 0,
+        "thermal": 0,
+        "charging": 0,
+        "interruptions": 0,
+        "brightness": 0
+      },
+      "frames": 3104,
+      "fps": 28.84946046675899,
+      "sustained_window_s": 0,
+      "fps_after_30min": null,
+      "battery_start_pct": 100.0,
+      "battery_end_pct": 100.0,
+      "drain_pp_per_hour": null,
+      "battery_issues": [
+        "unknown_or_external_power"
+      ],
+      "brightness_range_pct": [
+        40.0,
+        40.0
+      ],
+      "thermal_peak": 0,
+      "thermal_samples_by_level": {
+        "0": 5,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0
+      }
+    },
+    "panel": "Segundo timeout na automação. Em seguida, abertura e fechamento por toque no emulador. 21,4 fps e 95 descartes aos 13 s. Ver android-115/.",
+    "rerun": {
+      "platform": "android",
+      "profile": "auto",
+      "samples": 3,
+      "duration_s": 43.112,
+      "max_gap_s": 30.073,
+      "gaps_over_limit": 0,
+      "interruptions": 0,
+      "eight_hours_covered": false,
+      "duration_issues": [
+        "shorter_than_8h"
+      ],
+      "missing_samples": {
+        "battery": 0,
+        "thermal": 0,
+        "charging": 0,
+        "interruptions": 0,
+        "brightness": 0
+      },
+      "frames": 1130,
+      "fps": 26.21079977732418,
+      "sustained_window_s": 0,
+      "fps_after_30min": null,
+      "battery_start_pct": 100.0,
+      "battery_end_pct": 100.0,
+      "drain_pp_per_hour": null,
+      "battery_issues": [
+        "unknown_or_external_power"
+      ],
+      "brightness_range_pct": [
+        40.0,
+        40.0
+      ],
+      "thermal_peak": 0,
+      "thermal_samples_by_level": {
+        "0": 3,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0
+      }
+    }
+  },
+  "windows": {
+    "offline_tests": 7,
+    "build": "MinGW x64 COFF, normal and STREAM_DXGI_LAB. No SDK linking or physical Windows test.",
+    "chrome_offline_bars_widths": [
+      1280,
+      1366,
+      1920,
+      2560
+    ]
+  },
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "candidates": [
+    "Stream-iOS-arm64-unsigned.zip: OK",
+    "Stream-Android-arm64-unsigned.apk: OK",
+    "Stream-Android-arm64-unsigned.aab: OK"
+  ],
+  "limites": "Vídeo sintético. Sem aceite de captura protegida, comandos físicos, autonomia ou distribuição pública. A rodada 114 está documentada junto da 115.",
+  "scope": {
+    "accepted": 15,
+    "without_tv": 70,
+    "tv_excluded": 4
+  },
+  "source": {
+    "offline_passed": 91,
+    "sha256": "f7d03810202cb2a89146a5aa0ec9786e823aaf393f4fe1e822af96e33d23f7e4",
+    "packaged_sha256": "4077cbcef34c8d0ed52f4c66c85b51b2504c57e23bcfa3e596b9cfb3119b5992",
+    "changes_after_offline": [
+      "stream/docs/28-validacao-local.md",
+      "stream/mobile/android/EnergyInvite.java",
+      "stream/mobile/android/energy-ui.py"
+    ]
+  },
+  "soak_previous_build": {
+    "latest_sample": "12852988 ms RTT 1.834464ms Stats { delivered: 7581547, recovered: 0, lost: 0, late: 0, bytes: 8551985016, nacks: 0 }",
+    "status": "intermediário"
+  }
+}

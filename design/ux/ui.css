@@ -1,0 +1,52 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--green:#86f4c6;--line:#303840;--sub:#abb7c2}
+body{margin:0;background:#101419;color:#f3f6fa;font:15px/1.5 system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit;background:#252d36;padding:11px 16px;border:1px solid transparent;border-radius:10px;cursor:pointer;max-width:100%}
+button{font-weight:570}button:hover,select:hover{border-color:var(--green)}
+:focus-visible{outline:3px solid #ffda86;outline-offset:2px}
+.primary,.active{background:var(--green);color:#09261e}.danger{background:#472930;color:#ffb3b3}
+header,nav,.bar,.row,.actions,.tabs{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.bar{justify-content:space-between}
+header{padding:18px 5%;border-bottom:1px solid var(--line)}
+.logo{font-size:23px;letter-spacing:-1px;font-weight:750}.logo i{display:inline-block;transform:skew(-18deg);background:var(--green);width:7px;height:19px;box-shadow:10px 0 var(--green);margin-right:20px}
+.tabs{padding:4px;background:#1b2229;border-radius:12px;gap:4px}
+.tabs button,nav button{padding:9px 16px}
+button.plain,nav button{background:transparent;color:var(--sub)}
+nav .here{color:var(--green);background:#19332f}
+main{max-width:1100px;margin:auto;padding:24px 5% 64px}
+nav{margin-bottom:38px;gap:3px}
+h1,h2,p{margin:0}h1{font-size:clamp(28px,4vw,40px);letter-spacing:-.04em;line-height:1.25;margin:6px 0 12px}h2{font-size:19px;letter-spacing:-.02em;margin:25px 0 12px}
+p,small,footer{color:var(--sub)}small{display:block;font-size:14px}
+em{color:var(--green);font:650 12px system-ui;letter-spacing:.1em;text-transform:uppercase}
+section,dialog{background:#191f26;border:1px solid var(--line);border-radius:18px;margin:18px 0;padding:24px}
+.row{padding:16px 0;border-bottom:1px solid var(--line)}.row:last-child{border:none}.row>div:first-child{flex:1;min-width:min(200px,100%)}
+.hero{background:linear-gradient(110deg,#203b38,#19272f);border-color:#35524e;display:grid;grid-template-columns:1fr 36%;align-items:center;padding:32px;gap:20px}
+.hero h2{font-size:30px;margin:8px 0}
+svg{width:100%;display:block;border-radius:10px}
+.actions{margin-top:20px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:16px;margin:20px 0}
+.tile{text-align:left;padding:12px;background:#1c232b}.tile svg{margin-bottom:12px}
+footer{margin-top:36px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}
+dialog{margin:auto;width:min(460px,94vw);color:inherit}dialog::backdrop{background:#040709cb}dialog h2{margin:0 0 12px}
+input[type=text]{width:100%;margin-top:10px;cursor:text}
+.code{font:600 36px monospace;letter-spacing:5px;margin:20px 0}
+input[type=checkbox]{width:23px;height:23px;accent-color:var(--green)}
+.notice{padding:14px 18px;background:#373023;color:#ffdda0;border-radius:12px;margin:16px 0}
+.stage{position:relative;margin-top:18px}.stage strong{position:absolute;left:5%;top:10%;font-size:clamp(20px,4vw,42px);text-shadow:0 2px 6px #101419}
+@media(max-width:680px){header{padding:14px 4%}.tabs button,nav button{padding:10px;font-size:14px}.hero{grid-template-columns:1fr;padding:20px}.hero svg{display:none}section{padding:16px}nav{margin-bottom:20px}.actions button{flex:auto}.grid{grid-template-columns:1fr 1fr;gap:8px}.tile{padding:8px}select{width:100%}}
+.machines{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,218px),1fr));gap:16px;margin-top:28px}
+article{background:#1a2129;border:1px solid #313d48;border-radius:16px;overflow:hidden}
+article:has(.machine:hover){border-color:var(--green)}
+.machine{display:block;text-align:left;width:100%;padding:17px;background:transparent;border:none}
+.machine .bar,.link{font-size:14px;color:var(--green)}
+.machine small{font-size:13px;font-weight:450}
+.machine svg{margin:20px auto;max-width:225px}
+.machine strong{font-size:21px}
+.link{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
+.offline{filter:grayscale(1);background:#171b20}
+.offline .bar,.offline .link{color:var(--sub)}
+.rights{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:20px 0}
+.rights label{display:flex;align-items:center;gap:8px;cursor:pointer}
+.pin{font:600 20px monospace;color:var(--green)}
+input[type=password]{width:100%;margin-top:14px;cursor:text}
+main>.bar .actions{margin:0}
+@media(max-width:520px){.machines{grid-template-columns:1fr 1fr;gap:9px}.machine{padding:10px}.machine strong{font-size:18px}.machine .bar{gap:2px}.machine svg{margin:12px auto}.machine small{overflow-wrap:anywhere}main>.bar{margin-bottom:12px}}

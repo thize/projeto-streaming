@@ -1,0 +1,23 @@
+{
+  "failed_handoff_restored_ms": 1619,
+  "source_count": 1,
+  "observer_denied": true,
+  "revoked": true,
+  "restored": true,
+  "alpha": {
+    "delivered": 8802,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 9928092,
+    "nacks": 0
+  },
+  "viewer": {
+    "delivered": 7547,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 8513016,
+    "nacks": 0
+  }
+}

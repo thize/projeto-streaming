@@ -1,5 +1,5 @@
 """Loopback-only test transport. No listeners on LAN, DNS or third-party forwarding.
-The TURN subset joins just two temporary allocations within one Python process.
+The TURN subset joins temporary allocations within one Python process.
 It cannot connect to arbitrary peer addresses. Only synthetic fixtures are accepted.
 """
 import socket,select,struct,hmac,hashlib,secrets,heapq,time,random,zlib,os,subprocess as sp,json,re
@@ -23,6 +23,7 @@ class Lab:
     def __init__(self,delay,loss,server=None):
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.bind((LOCAL,0))
+        self.local_sources={LOCAL}
         self.port=self.sock.getsockname()[1]
         self.queue=[]
         self.loss=loss
@@ -40,7 +41,7 @@ class Lab:
         self.permissions=set()
         self.tail={}
     def send(self,buf,to):
-        assert to[0]==LOCAL
+        assert to[0] in self.local_sources
         self.sock.sendto(buf,to)
     def deliver(self,data,dst):
         self.stats['datagrams']+=1
@@ -92,7 +93,7 @@ class Lab:
             return
         body=b''
         if t==3:
-            if len(self.alloc)>=8 and src not in self.alloc:return
+            if len(self.alloc)>=32 and src not in self.alloc:return
             self.alloc.setdefault(src,address(57000+len(self.alloc)))
             body=attr(0x16,self.alloc[src])+attr(0x20,address(src[1]))+attr(13,pack('!I',600))
         elif src not in self.alloc:return
@@ -104,8 +105,8 @@ class Lab:
             self.permissions.add(src)
             if t==9 and len(a.get(12,b''))==4:self.channels[src,peer]=unpack('!H',a[12][:2])[0]
         self.send(packet(t+0x100,tx,body,self.key),src)
-    def pump(self,child):
-        until=time.monotonic()+50
+    def pump(self,child,seconds=50):
+        until=time.monotonic()+seconds
         try:
             while child.poll() is None:
                 now=time.monotonic()
@@ -117,7 +118,8 @@ class Lab:
                 if select.select([self.sock],[],[],min(wait,.02))[0]:
                     try:data,src=self.sock.recvfrom(65535)
                     except ConnectionResetError:continue
-                    if src[0]!=LOCAL:continue
+                    if src[0] not in self.local_sources:
+                        self.stats['other_source']+=1;continue
                     if not self.server:self.turn(data,src)
                     else:
                         if src!=self.server and not self.client:self.client=src
@@ -130,7 +132,7 @@ class Lab:
 def run(web,delay,loss):
     env={k:v for k,v in os.environ.items() if not k.startswith('STREAM_')}
     env.update(STREAM_SECONDS='12',STREAM_KBPS='2500',STREAM_FPS='30',STREAM_RELIABLE='1')
-    exe=Path('target/distribution/stream.exe')
+    exe=(Path('target')/os.getenv('PROFILE','distribution')/('stream.exe' if os.name=='nt' else 'stream'))
     if web:
         lab=Lab(delay,loss)
         env.update(STREAM_TURN='turn:127.0.0.1:'+str(lab.port)+'?transport=udp',STREAM_TURN_USER='lab',STREAM_TURN_PASSWORD=lab.auth.decode(),STREAM_RELAY_ONLY='1')
@@ -156,7 +158,7 @@ def run(web,delay,loss):
                 if server.poll() is None:server.kill()
     return dict(transport='webrtc' if web else 'quic',configured_rtt_ms=delay,loss=loss,seed=42,wire=dict(lab.stats),result=metrics)
 if __name__=='__main__':
-    out=Path('evidencias/m7')
+    out=Path(os.getenv('REPORT_DIR','evidencias/m7'))
     out.mkdir(exist_ok=True,parents=True)
     for delay,loss in [(0,0),(30,0.01)]:
         for web in [True,False]:

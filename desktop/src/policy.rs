@@ -3,23 +3,66 @@ use engine::packet::DEADLINE;
 use std::collections::VecDeque;
 use tokio::time::{Duration, Instant};
 
+/// One limiter per encoder. Compare the request timestamp, not the time it
+/// happened to leave the queue, against completion of the previous write.
+#[derive(Default)]
+pub(crate) struct IdrLimit {
+    last_written: Option<Instant>,
+}
+impl IdrLimit {
+    pub(crate) fn allows(&self, requested: Instant) -> bool {
+        self.last_written.is_none_or(|last| {
+            requested.saturating_duration_since(last) >= Duration::from_millis(500)
+        })
+    }
+    pub(crate) fn written(&mut self, now: Instant) {
+        self.last_written = Some(now);
+    }
+}
+
 struct Stored {
     id: [u8; 4],
     data: Bytes,
     born: Instant,
     last: Option<Instant>,
+    attempts: u8,
 }
 #[derive(Default)]
 pub struct Cache {
     entries: VecDeque<Stored>,
+    pending_tail: bool,
 }
 impl Cache {
+    fn expire(&mut self, now: Instant) {
+        while self.entries.front().is_some_and(|p| {
+            now.saturating_duration_since(p.born) >= Duration::from_millis(DEADLINE)
+        }) {
+            self.entries.pop_front();
+        }
+    }
+    // A missing final packet of a video frame is invisible until another
+    // packet (or the stream length) reaches the receiver. At 30 fps that
+    // gap alone can consume almost the entire 35 ms repair window.
+    pub fn reveal_tail(&mut self, now: Instant) {
+        if self.pending_tail {
+            if let Some(tail) = self.entries.back_mut()
+                && tail.attempts == 0
+            {
+                tail.born = now;
+            }
+            self.pending_tail = false;
+        }
+    }
     pub fn insert(&mut self, id: u32, data: Bytes, now: Instant) {
+        self.reveal_tail(now);
+        self.expire(now);
+        self.pending_tail = true;
         self.entries.push_back(Stored {
             id: id.to_be_bytes(),
             data,
             born: now,
             last: None,
+            attempts: 0,
         });
         while self.entries.len() > 1024 {
             self.entries.pop_front();
@@ -29,14 +72,20 @@ impl Cache {
         if nack.len() != 4 {
             return None;
         }
+        self.expire(now);
         let p = self.entries.iter_mut().rev().find(|p| p.id == nack)?;
         // Drop when the predicted return is already outside the receiver's budget.
-        if now.saturating_duration_since(p.born) + rtt / 2 >= Duration::from_millis(DEADLINE)
+        if p.attempts >= 3
+            || now
+                .saturating_duration_since(p.born)
+                .saturating_add(rtt / 2)
+                >= Duration::from_millis(DEADLINE)
             || p.last
                 .is_some_and(|v| now.saturating_duration_since(v) < Duration::from_millis(5))
         {
             return None;
         }
+        p.attempts += 1;
         p.last = Some(now);
         Some(p.data.clone())
     }
@@ -260,4 +309,66 @@ fn video_reserves_priority_and_repair_bytes() {
     assert_eq!(video_rate(6000, 4500, 0, 224), 3762);
     assert_eq!(video_rate(6000, 4500, 1, 224), 3135);
     assert_eq!(video_rate(6000, 500, 2, 512), 0);
+}
+
+#[test]
+fn repair_storm_is_bounded_even_without_a_wire_budget() {
+    let mut cache = Cache::default();
+    let start = Instant::now();
+    cache.insert(7, Bytes::from_static(b"demo"), start);
+    let count = (0..35)
+        .filter(|ms| {
+            cache
+                .repair(
+                    &7u32.to_be_bytes(),
+                    start + Duration::from_millis(*ms),
+                    Duration::ZERO,
+                )
+                .is_some()
+        })
+        .count();
+    assert_eq!(count, 3);
+    assert!(
+        cache
+            .repair(
+                &7u32.to_be_bytes(),
+                start + Duration::from_millis(DEADLINE),
+                Duration::ZERO
+            )
+            .is_none()
+    );
+    assert!(cache.entries.is_empty());
+}
+
+#[test]
+fn frame_boundary_starts_repair_clock_only_once() {
+    let mut cache = Cache::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    cache.insert(5, Bytes::from_static(b"old"), at(0));
+    cache.insert(6, Bytes::from_static(b"tail"), at(1));
+    cache.insert(7, Bytes::from_static(b"next"), at(42));
+    // First parity makes the next packet observable, second must not extend it.
+    cache.reveal_tail(at(43));
+    cache.reveal_tail(at(59));
+    let mut request = |id: u32, ms| cache.repair(&id.to_be_bytes(), at(ms), Duration::ZERO);
+    assert!(request(5, 46).is_none());
+    assert_eq!(request(6, 46).unwrap(), Bytes::from_static(b"tail"));
+    assert!(request(6, 77).is_none());
+    assert!(request(7, 78).is_none());
+}
+
+#[test]
+fn idr_limit_is_per_encoder_and_measured_from_write_completion() {
+    let mut a = IdrLimit::default();
+    let b = IdrLimit::default();
+    let start = Instant::now();
+    assert!(a.allows(start));
+    let written = start + Duration::from_millis(40);
+    a.written(written);
+    assert!(b.allows(written));
+    for us in [0, 39_999, 40_000, 500_000, 539_999] {
+        assert!(!a.allows(start + Duration::from_micros(us)));
+    }
+    assert!(a.allows(start + Duration::from_millis(540)));
 }

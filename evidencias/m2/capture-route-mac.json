@@ -1,0 +1,14 @@
+{
+  "scope": "Testes C++ em macOS ARM64 com AddressSanitizer e UndefinedBehaviorSanitizer. Compilação cruzada MinGW com cabeçalhos FFmpeg 9.0.2. Sem execução da duplicação DXGI, conversão NV12 ou NVENC.",
+  "checks": [
+    "OK 130 frame rates, stall threshold, identity recheck and bounded retries",
+    "OK 1024 display routes, cursor, disconnection, replacement, ambiguity and limits",
+    "target/capture112.o: Intel amd64 COFF object file, no line number info, not stripped, 30 sections, symbol offset=0x580c, 188 symbols, 1st section name \".text\"",
+    "target/route112.exe: PE32+ executable (console) x86-64, for MS Windows"
+  ],
+  "sha256": {
+    "windows/capture.cpp": "8e43863a1c128f99c3d703a5b6358684dc2e68fbffe64534474909a1e707e150",
+    "windows/capture_route.h": "cb4817c43734d6a0f6b7162acbc06d5647a43d4187541cbc2410187a1b5a6894",
+    "windows/capture_route_test.cpp": "4b7f9e112d24110722b97d141b98e50e43487917eb4ef2b6b0e1ca88a8670417"
+  }
+}

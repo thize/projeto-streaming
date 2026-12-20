@@ -1,3 +1,5 @@
+#import <MetalKit/MetalKit.h>
+#include "VideoLayout.h"
 // Native SDR sink. Only compressed bytes travel through stdin.
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
@@ -5,20 +7,27 @@
 #include <arpa/inet.h>
 static uint32_t seqNo, posX, posY;
 static uint8_t keys;
+static CGSize videoSize;
+static void sendInput(MTKView *view, NSEvent *event=nullptr);
 static bool emitInput, mouse, pad, absolute, mic, muted;
 static bool enabledFlag(const char *name){const char *v=getenv(name);return v&&!strcmp(v,"1");}
+#include "DesktopInput.h"
 static void installInput(NSWindow *window){
+    desktopInput=enabledFlag("STREAM_DESKTOP_INPUT");
     const char *mode = getenv("STREAM_MOUSE");
     absolute=mode&&!strcmp(mode,"absolute");
     mouse=absolute||(mode&&!strcmp(mode,"relative"));
-    pad=enabledFlag("STREAM_PAD");mic=enabledFlag("STREAM_MIC_GRANTED");
+    pad=!desktopInput&&enabledFlag("STREAM_PAD");mic=enabledFlag("STREAM_MIC_GRANTED");
     emitInput=mouse||pad||mic;
     window.acceptsMouseMovedEvents=mouse;
     if(mic)window.title=@"Stream · Microfone ativo · F8 silencia";
-    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged)
+    if(desktopInput){inputTitle(window);commandMenu();}
+    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
       handler:^NSEvent *(NSEvent *e){
-        if(!window.isKeyWindow||e.window!=window)return e;
-        if(e.type==NSEventTypeKeyDown||e.type==NSEventTypeKeyUp){
+        if(!NSApp.active||!window.isKeyWindow||e.window!=window)return e;
+        if(e.type==NSEventTypeKeyDown||e.type==NSEventTypeKeyUp||e.type==NSEventTypeFlagsChanged){
+            if(desktopInput)return desktopKey(window,e)?nil:e;
+            if(e.type==NSEventTypeFlagsChanged)return e;
             bool down=e.type==NSEventTypeKeyDown;
             if(down&&e.keyCode==53){[window close];return nil;}
             if(mic&&down&&!e.isARepeat&&e.keyCode==100){
@@ -28,9 +37,16 @@ static void installInput(NSWindow *window){
             }
             const unsigned short codes[]={13,0,1,2,49,14,3};
             if(mouse)for(int i=0;i<7;i++)if(e.keyCode==codes[i]){
-                if(down)keys|=1<<i;else keys&=~(1<<i);
+                if(!down)keys&=~(1<<i);
+                else if(!e.isARepeat)keys|=1<<i;
                 return nil;
             }
+        }else if(paused){return e;}
+        else if(e.type==NSEventTypeScrollWheel){
+            if(desktopInput){sendInput((MTKView*)window.contentView);wheel(e);}
+        }else if(e.type==NSEventTypeOtherMouseDown||e.type==NSEventTypeOtherMouseUp||e.type==NSEventTypeLeftMouseDown||e.type==NSEventTypeLeftMouseUp||
+                 e.type==NSEventTypeRightMouseDown||e.type==NSEventTypeRightMouseUp){
+            if(mouse)sendInput((MTKView*)window.contentView,e);
         }else if(mouse&&!absolute){posX+=(int)round(e.deltaX);posY+=(int)round(e.deltaY);}
         return e;
     }];
@@ -75,37 +91,49 @@ static void extraInput(GCController *controller,uint8_t *packet,bool active){
     }
     posX+=(int)fx;posY+=(int)fy;fx-=trunc(fx);fy-=trunc(fy);
 }
-static void sendInput(MTKView *view){
+static void sendInput(MTKView *view,NSEvent *event){
     if(!emitInput)return;
     uint8_t packet[24]={};
-    bool active=view.window.isKeyWindow&&NSApp.active;
+    bool active=view.window.isKeyWindow&&NSApp.active&&!paused;
+    if(desktopInput&&!event){
+        keyReport(active?3:2);
+        padsInput(active);
+    }
     if(!active)keys=0;
     packet[4]=10;packet[5]=keys;packet[14]=active;packet[17]=muted;
     if(active&&mouse){
-        NSPoint pt=[view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
-        if(NSPointInRect(pt,view.bounds))packet[15]=NSEvent.pressedMouseButtons&3;
+        NSPoint pt=[view convertPoint:(event?event.locationInWindow:view.window.mouseLocationOutsideOfEventStream) fromView:nil];
+        NSRect image=view.bounds;
         if(absolute){
             packet[16]=1;
-            posX=fmin(65535,fmax(0,65535*pt.x/fmax(1,view.bounds.size.width)));
-            posY=fmin(65535,fmax(0,65535*((view.isFlipped?pt.y:view.bounds.size.height-pt.y)/fmax(1,view.bounds.size.height))));
+            image=videoRect(view.bounds,videoSize);
         }
+        if(grabbed||NSPointInRect(pt,image)){
+            unsigned buttons=NSEvent.pressedMouseButtons&31;
+            if(event&&event.buttonNumber>=0&&event.buttonNumber<5){
+                unsigned bit=1u<<event.buttonNumber;
+                if(event.type==NSEventTypeLeftMouseDown||event.type==NSEventTypeRightMouseDown||event.type==NSEventTypeOtherMouseDown)buttons|=bit;
+                else buttons&=~bit;
+            }
+            packet[15]=buttons&3;
+            if(desktopInput)packet[18]=buttons&28;
+            if(absolute){
+                posX=round(65535*(pt.x-NSMinX(image))/image.size.width);
+                CGFloat y=(pt.y-NSMinY(image))/image.size.height;
+                posY=round(65535*(view.isFlipped?y:1-y));
+            }
+        }else if(absolute){packet[14]=0;packet[5]=0;}
     }
-    if(pad)extraInput(GCController.controllers.firstObject,packet,active);
-    if(active&&pad){
-        GCExtendedGamepad *g=GCController.controllers.firstObject.extendedGamepad;
-        if(g){
-            float x=g.leftThumbstick.xAxis.value,y=g.leftThumbstick.yAxis.value;
-            packet[5]|=(y>.3)|((x<-.3)<<1)|((y<-.3)<<2)|((x>.3)<<3)|(g.buttonA.pressed<<4)|(g.buttonX.pressed<<5)|(g.buttonY.pressed<<6);
-            packet[15]|=g.rightTrigger.pressed|(g.leftTrigger.pressed<<1);
-            if(!absolute){posX+=(int)(g.rightThumbstick.xAxis.value*12);posY-=(int)(g.rightThumbstick.yAxis.value*12);}
-        }
+    if(pad){
+        GCController *controller=GCController.controllers.firstObject;
+        extraInput(controller,packet,active);
+        simplePad(active?controller.extendedGamepad:nil,packet);
     }
     uint32_t s=htonl(seqNo++),x=htonl(posX),y=htonl(posY);
     memcpy(packet,&s,4);memcpy(packet+6,&x,4);memcpy(packet+10,&y,4);
     if(write(STDOUT_FILENO,packet,sizeof packet)!=sizeof packet)emitInput=false;
 }
 #import <CoreImage/CoreImage.h>
-#import <MetalKit/MetalKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <atomic>
 #include <mutex>
@@ -117,15 +145,56 @@ extern "C" {
 }
 
 static std::mutex gate;
-static CVPixelBufferRef latest=nullptr;
+// Bound pending work to a single display interval. Keep one short burst pair
+// while the main thread is busy, never a growing queue of old frames.
+static CVPixelBufferRef latest=nullptr, prior=nullptr;
+static CFTimeInterval latestAt=0, priorAt=0;
+static std::atomic_bool drawPending=false;
+static bool drawingOnArrival=false;
+
+static void requestDraw(MTKView *view) {
+    if(drawPending.exchange(true))return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        drawPending=false;
+        {
+            std::lock_guard<std::mutex> guard(gate);
+            if(!latest)return;
+        }
+        drawingOnArrival=true;
+        [view draw];
+        drawingOnArrival=false;
+    });
+}
 static std::atomic_bool done=false;
 static std::atomic_int failure=0;
-static unsigned decoded=0, replaced=0, submitted=0;
+static unsigned decoded=0, replaced=0, submitted=0, unavailable=0;
+static std::atomic_uint completed{0}, gpuErrors{0};
+static bool closed=false;
+// Consumes the decoder's retained reference, even when close races delivery.
+static bool enqueueFrame(CVPixelBufferRef pixel){
+    std::lock_guard<std::mutex> guard(gate);
+    if(closed){CVPixelBufferRelease(pixel);return false;}
+    if(prior){CVPixelBufferRelease(prior);++replaced;}
+    prior=latest;priorAt=latestAt;
+    latest=pixel;latestAt=CACurrentMediaTime();++decoded;
+    return true;
+}
+static void closeFrames(){
+    std::lock_guard<std::mutex> guard(gate);
+    closed=true;
+    if(prior){CVPixelBufferRelease(prior);prior=nullptr;++replaced;}
+    if(latest){CVPixelBufferRelease(latest);latest=nullptr;++replaced;}
+}
+static unsigned redraws=0;
+static std::atomic_uint redrawn{0};
 static AVPixelFormat selectFormat(AVCodecContext *,const AVPixelFormat *list){
     for(;*list!=AV_PIX_FMT_NONE;++list)if(*list==AV_PIX_FMT_VIDEOTOOLBOX)return *list;
     return AV_PIX_FMT_NONE;
 }
-static void decode(bool mkv){
+static void decode(bool mkv, MTKView *view){
+    const bool reportFormat=enabledFlag("STREAM_VIDEO_FORMATS");
+    OSType lastFormat=0;
+    size_t lastWidth=0,lastHeight=0;
     AVFormatContext *container=nullptr;
     AVCodecContext *codec=nullptr;
     AVBufferRef *device=nullptr;
@@ -138,10 +207,15 @@ static void decode(bool mkv){
     int result=[&]()->int{
         if(!packet||!frame)return 1;
         if(avformat_open_input(&container,"pipe:0",av_find_input_format(mkv?"matroska":"mpegts"),&opts)<0)return 2;
-        if(avformat_find_stream_info(container,nullptr)<0)return 3;
+        // MPEG-TS PMT or Matroska headers usually identify the decoder already.
+        // Probe only when needed, so discovery does not buffer a burst at startup.
         const AVCodec *decoder=nullptr;
-        const int video=av_find_best_stream(container,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
-        if(video<0||!decoder)return 4;
+        int video=av_find_best_stream(container,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
+        if(video<0||!decoder){
+            if(avformat_find_stream_info(container,nullptr)<0)return 3;
+            video=av_find_best_stream(container,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
+            if(video<0||!decoder)return 4;
+        }
         auto params=container->streams[video]->codecpar;
         if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)return 5;
         if(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_VIDEOTOOLBOX,nullptr,nullptr,0)<0)return 6;
@@ -162,12 +236,27 @@ static void decode(bool mkv){
             if(rc<0)return 10;
             while((rc=avcodec_receive_frame(codec,frame))>=0){
                 if(frame->format!=AV_PIX_FMT_VIDEOTOOLBOX||!frame->data[3])return 11;
-                if(frame->color_trc==AVCOL_TRC_SMPTE2084||frame->color_trc==AVCOL_TRC_ARIB_STD_B67)return 12;
+                const bool hdr=frame->color_trc==AVCOL_TRC_SMPTE2084||frame->color_trc==AVCOL_TRC_ARIB_STD_B67;
+                if(hdr && !CVBufferHasAttachment((CVPixelBufferRef)frame->data[3],kCVImageBufferTransferFunctionKey)){
+                    CVBufferSetAttachment((CVPixelBufferRef)frame->data[3],kCVImageBufferTransferFunctionKey,
+                        frame->color_trc==AVCOL_TRC_SMPTE2084?kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ:kCVImageBufferTransferFunction_ITU_R_2100_HLG,kCVAttachmentMode_ShouldPropagate);
+                }
                 CVPixelBufferRef pixel=CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
+                if(reportFormat){
+                    const OSType format=CVPixelBufferGetPixelFormatType(pixel);
+                    const size_t width=CVPixelBufferGetWidth(pixel),height=CVPixelBufferGetHeight(pixel);
+                    if(format!=lastFormat||width!=lastWidth||height!=lastHeight){
+                        const bool chroma=CVPixelBufferGetPlaneCount(pixel)>1;
+                        fprintf(stderr,"Metal surface=%08x size=%zux%zu chroma=%zux%zu\n",
+                            unsigned(format),width,height,
+                            chroma?CVPixelBufferGetWidthOfPlane(pixel,1):size_t(0),
+                            chroma?CVPixelBufferGetHeightOfPlane(pixel,1):size_t(0));
+                        lastFormat=format;lastWidth=width;lastHeight=height;
+                    }
+                }
                 av_frame_unref(frame);
-                std::lock_guard<std::mutex> guard(gate);
-                if(latest){CVPixelBufferRelease(latest);++replaced;}
-                latest=pixel;++decoded;
+                if(!enqueueFrame(pixel))return 0;
+                requestDraw(view);
             }
             if(rc!=AVERROR(EAGAIN)&&rc!=AVERROR_EOF)return 13;
             if(status<0)return 0;
@@ -179,45 +268,80 @@ static void decode(bool mkv){
 }
 
 @interface Renderer : NSObject<MTKViewDelegate,NSWindowDelegate>
+@property(strong) CIImage *lastImage;
+@property BOOL needsRedraw;
 @property(strong) CIContext *context;
 @property(strong) id<MTLCommandQueue> queue;
 @end
 @implementation Renderer
--(void)windowWillClose:(NSNotification*)notification{stopMotion();[NSApp terminate:nil];}
--(void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size{}
+-(void)windowDidResignKey:(NSNotification*)notification{
+    keys=0;
+    if(pad){extraInput(nil,nullptr,false);simplePad(nil,nullptr);}
+    if(desktopInput){resetDesktop();padsInput(false);inputTitle(notification.object);}
+}
+-(void)windowWillClose:(NSNotification*)notification{closeFrames();self.lastImage=nil;if(desktopInput){resetDesktop();padsInput(false);}stopMotion();[NSApp terminate:nil];}
+-(void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size{
+    if(size.width>0 && size.height>0)self.needsRedraw=YES;
+}
 -(void)drawInMTKView:(MTKView*)view{
-    sendInput(view);
+    // Only display ticks drive mouse/gamepad polling. A decoder burst must not
+    // multiply relative motion or key heartbeats.
+    if(!drawingOnArrival)sendInput(view);
+    [self drawVideo:view offscreen:nil];
+}
+-(void)drawVideo:(MTKView*)view offscreen:(id<MTLTexture>)target{
+    if((submitted-completed.load())+(redraws-redrawn.load())>=2)return;
     CVPixelBufferRef frame=nullptr;
+    bool more=false;
     bool finished=done.load();
     {
         std::lock_guard<std::mutex> guard(gate);
-        frame=latest;latest=nullptr;
+        if(prior && CACurrentMediaTime()-priorAt>1.0/60){
+            CVPixelBufferRelease(prior);prior=nullptr;++replaced;
+        }
+        if(prior){frame=prior;prior=nullptr;more=true;}
+        else {frame=latest;latest=nullptr;}
     }
     if(!frame){
         if(finished){
-            fprintf(stderr,"VideoToolbox decoded=%u submitted=%u superseded=%u status=%d\n",decoded,submitted,replaced,failure.load());
-            if(failure||!submitted)exit(1);
+            // Keep pumping the run loop until the last pixel buffer is released.
+            if(completed.load()!=submitted||redrawn.load()!=redraws)return;
+            self.lastImage=nil;
+            fprintf(stderr,"VideoToolbox decoded=%u submitted=%u superseded=%u status=%d completed=%u unavailable=%u gpuErrors=%u\n",
+                decoded,submitted,replaced,failure.load(),completed.load(),unavailable,gpuErrors.load());
+            if(failure||!submitted||gpuErrors||decoded!=submitted+replaced+unavailable)exit(1);
             [NSApp terminate:nil];
+            return;
         }
+        if(!self.needsRedraw||!self.lastImage)return;
+    }
+    id<CAMetalDrawable> surface=target?nil:view.currentDrawable;
+    id<MTLTexture> texture=target?:surface.texture;
+    id<MTLCommandBuffer> commands=[self.queue commandBuffer];
+    if(!texture||!commands){
+        if(frame){++unavailable;CVPixelBufferRelease(frame);}
         return;
     }
-    id<CAMetalDrawable> surface=view.currentDrawable;
-    id<MTLCommandBuffer> commands=[self.queue commandBuffer];
-    if(!surface||!commands){CVPixelBufferRelease(frame);return;}
-    CIImage *source=[CIImage imageWithCVPixelBuffer:frame];
-    CGRect bounds=CGRectMake(0,0,view.drawableSize.width,view.drawableSize.height);
-    CGFloat scale=MIN(bounds.size.width/source.extent.size.width,bounds.size.height/source.extent.size.height);
-    CIImage *scaled=[source imageByApplyingTransform:CGAffineTransformMakeScale(scale,scale)];
-    CIImage *center=[scaled imageByApplyingTransform:CGAffineTransformMakeTranslation(
-        (bounds.size.width-scaled.extent.size.width)/2,(bounds.size.height-scaled.extent.size.height)/2)];
-    CIImage *out=[center imageByCompositingOverImage:[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0]]];
-    CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    [self.context render:out toMTLTexture:surface.texture commandBuffer:commands bounds:bounds colorSpace:space];
-    CGColorSpaceRelease(space);
-    [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer){CVPixelBufferRelease(frame);}];
-    [commands presentDrawable:surface];[commands commit];++submitted;
+    // A paused stream may have no new frame after a backing scale change.
+    if(frame)self.lastImage=[CIImage imageWithCVPixelBuffer:frame options:@{kCIImageToneMapHDRtoSDR:@YES}];
+    CIImage *source=self.lastImage;
+    self.needsRedraw=NO;
+    videoSize=source.extent.size;
+    static CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    renderVideo(self.context,source,texture,commands,space);
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer){
+        if(buffer.status!=MTLCommandBufferStatusCompleted)++gpuErrors;
+        (void)source; // Keep the cached image alive through GPU completion.
+        if(frame){CVPixelBufferRelease(frame);++completed;}
+        else ++redrawn;
+    }];
+    if(surface)[commands presentDrawable:surface];
+    if(frame)++submitted;else ++redraws;
+    [commands commit];
+    if(more)requestDraw(view);
 }
 @end
+#ifndef STREAM_METAL_TEST
 int main(){
     @autoreleasepool{
         [NSApplication sharedApplication];
@@ -238,8 +362,9 @@ int main(){
         view.delegate=renderer;window.delegate=renderer;window.contentView=view;
         window.title=@"Stream · Metal";installInput(window);[window center];[window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
-        std::thread(decode,getenv("STREAM_CONTAINER_MKV")!=nullptr).detach();
+        std::thread(decode,getenv("STREAM_CONTAINER_MKV")!=nullptr,view).detach();
         [NSApp run];
     }
 }
 
+#endif

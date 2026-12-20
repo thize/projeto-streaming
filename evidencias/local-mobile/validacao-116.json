@@ -1,0 +1,293 @@
+{
+  "rodada": 116,
+  "data": "2026-12-20T18:06:23-03:00",
+  "limites": "Mídia sintética em loopback, simulador e emulador. Sem captura de tela protegida, comandos físicos, medição de bateria física ou assinatura de distribuição. TV excluída.",
+  "mac": {
+    "sha256": "ba5f4272b91c85af9bb7420d41c1527416f45f490c6bbe5d3a4b5b3e113ee5a2",
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "signature": "ad hoc",
+    "tests": [
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing",
+      "OK removal timeout terminates only unresponsive child, replacement quits normally",
+      "OK room grant, release, observer refusal, removal pending, timeout and late events",
+      "OK simulated initial denial, live screen and input loss, grant and child exit races, view-only, demos and graceful quit",
+      "OK host stop terminates unresponsive service",
+      "OK failed refresh, stale confirmation, duplicate labels, malformed and renewed records",
+      "OK per-device view by default, explicit control, refusal, stale request, timeout, target loss and invalid codes"
+    ],
+    "room_panel": "Room panel validated",
+    "room_handoff": {
+      "failed_handoff_restored_ms": 1662,
+      "source_count": 1,
+      "observer_denied": true,
+      "revoked": true,
+      "restored": true,
+      "alpha": {
+        "delivered": 8874,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 10008932,
+        "nacks": 0
+      },
+      "viewer": {
+        "delivered": 7609,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 8582200,
+        "nacks": 0
+      }
+    },
+    "quick_session": true
+  },
+  "ios": {
+    "device": "iPhone SE simulator",
+    "home": [
+      "testBackgroundClearsManualPassword",
+      "testBackgroundClearsNextSessionLibrary",
+      "testCancelledRegistration",
+      "testManualAccess",
+      "testMissingRegistration",
+      "testPersonalization",
+      "testSavedPasswordAccess",
+      "testUnreadableRegistration"
+    ],
+    "release_arm64_unsigned": true,
+    "registration": [
+      "OK registration cancellation, in-flight write, duplicate, write failure and credential format"
+    ],
+    "iospair": [
+      "OK iOS H264 120 decoded, 93 Metal completions",
+      "OK approved, resumed and revoked"
+    ],
+    "iosguest": [
+      "OK iOS H264 150 decoded, 129 Metal completions",
+      "OK iOS H264 150 decoded, 122 Metal completions",
+      "OK reusable guest session"
+    ],
+    "iosrotate": [
+      "OK iOS H264 150 decoded, 125 Metal completions",
+      "OK denied session, zero video frames and Metal submissions",
+      "OK iOS H264 150 decoded, 127 Metal completions",
+      "OK guest rotation and replay refusal"
+    ],
+    "iosmultiple": [
+      "OK iOS H264 120 decoded, 103 Metal completions",
+      "OK first registration",
+      "OK iOS H264 120 decoded, 103 Metal completions",
+      "OK two registrations with distinct IDs",
+      "OK denied session, zero video frames and Metal submissions",
+      "OK revoked first identity rejected",
+      "OK iOS H264 120 decoded, 103 Metal completions",
+      "OK survivor resumed without approval, final revocation cleared host"
+    ],
+    "iosresume": [
+      "OK four sessions, reconnect, explicit exit, dismissal, temporary access"
+    ]
+  },
+  "android": {
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "44a5b0af49c340d0eba335b22789a6bc34b765da1b3dc387e26092bf1e6af121  app/build/outputs/apk/debug/app-debug.apk",
+      "7990c3569f82794730b82c4b04ae5edfb56061162c9c77c22a167878780644fb  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "8643708e41f8bdb34523de37ff930215214bf91196da0ac7094032b3061609be  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 86, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "access": [
+      "OK approval by IP, optional invitation, guest password, clearing after collapse, mode changes and cancel",
+      "OK background clears password, invitation, address, library, text and measurement"
+    ],
+    "energy": {
+      "platform": "android",
+      "profile": "auto",
+      "samples": 3,
+      "duration_s": 42.716,
+      "max_gap_s": 30.102,
+      "gaps_over_limit": 0,
+      "interruptions": 0,
+      "eight_hours_covered": false,
+      "duration_issues": [
+        "shorter_than_8h"
+      ],
+      "missing_samples": {
+        "battery": 0,
+        "thermal": 0,
+        "charging": 0,
+        "interruptions": 0,
+        "brightness": 0
+      },
+      "frames": 1260,
+      "fps": 29.49714392733402,
+      "sustained_window_s": 0,
+      "fps_after_30min": null,
+      "battery_start_pct": 100.0,
+      "battery_end_pct": 100.0,
+      "drain_pp_per_hour": null,
+      "battery_issues": [
+        "unknown_or_external_power"
+      ],
+      "brightness_range_pct": [
+        40.0,
+        40.0
+      ],
+      "thermal_peak": 0,
+      "thermal_samples_by_level": {
+        "0": 3,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0
+      }
+    },
+    "shutdown": "exit=0",
+    "h264": {
+      "video": [
+        {
+          "Video": "H.264",
+          "configureMs": 162,
+          "frames": 285,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 927,
+          "peak": 15,
+          "queueDrops": 15,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 507,
+          "waitingDrops": 3
+        }
+      ],
+      "audio": [
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 470160"
+      ]
+    },
+    "hevc": {
+      "video": [
+        {
+          "Video": "HEVC",
+          "configureMs": 266,
+          "frames": 300,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": -1,
+          "peak": 9,
+          "queueDrops": 0,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 280,
+          "waitingDrops": 0
+        }
+      ],
+      "audio": [
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 478320"
+      ]
+    },
+    "catalog-ui": [
+      "OK legacy catalog",
+      "OK running, ownership, pending, denied",
+      "OK warning, cancel, confirm, closed, exact request count"
+    ],
+    "resume-ui": [
+      "OK saved session, background, manual resume, exit, dismissal, host termination"
+    ],
+    "input-ui": [
+      "OK touchpad 1,0,2,0,0m,0,1,1m,0; local E+W+D, focus release, W+D, pause, resume, exit. Demo ignores remote commands."
+    ],
+    "panel": {
+      "elapsed_s": 14,
+      "fps": 29.8,
+      "queue_drops": 0,
+      "path": "android-116/metrics.png",
+      "csv": "android-116/session.csv"
+    },
+    "notes": "42 s com 1.260 quadros em sessão isolada. Outra sessão H.264 teve 15 descartes de 300, 3 à espera de quadro-chave. Emulador sem suporte ao modo de baixa latência solicitado. As cargas diferem entre as execuções."
+  },
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "candidates": [
+    "Stream-iOS-arm64-unsigned.zip: OK",
+    "Stream-Android-arm64-unsigned.apk: OK",
+    "Stream-Android-arm64-unsigned.aab: OK"
+  ],
+  "source": {
+    "offline_passed": 91,
+    "sha256": "1d4ba34e08f4817769c079d20ad4fb28091aa17bb28691ffd9c7322308d77df3",
+    "ignored": [
+      "quick_session executado em separado com a CLI instalada",
+      "sample_child iniciado pelo teste do processo filho"
+    ]
+  },
+  "soak_previous_build": {
+    "latest_sample": "14137868 ms RTT 1.482885ms Stats { delivered: 8353952, recovered: 0, lost: 0, late: 0, bytes: 9423257856, nacks: 0 }",
+    "status": "intermediário"
+  },
+  "scope": {
+    "M0": {
+      "total": 7,
+      "accepted": 7
+    },
+    "M1": {
+      "total": 6,
+      "accepted": 6
+    },
+    "M2": {
+      "total": 11,
+      "accepted": 2
+    },
+    "M3": {
+      "total": 8,
+      "accepted": 0
+    },
+    "M4": {
+      "total": 9,
+      "accepted": 0
+    },
+    "M5A": {
+      "total": 2,
+      "accepted": 0
+    },
+    "M7": {
+      "total": 6,
+      "accepted": 0
+    },
+    "M6A": {
+      "total": 6,
+      "accepted": 0
+    },
+    "M8": {
+      "total": 5,
+      "accepted": 0
+    },
+    "M5B": {
+      "total": 4,
+      "accepted": 0
+    },
+    "M6B": {
+      "total": 1,
+      "accepted": 0
+    },
+    "M9": {
+      "total": 5,
+      "accepted": 0
+    }
+  }
+}

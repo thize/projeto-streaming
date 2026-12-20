@@ -1,0 +1,197 @@
+{
+  "web": {
+    "chrome": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "firefox": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "webkit": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ]
+  },
+  "interop": {
+    "linux-host": {
+      "delivered": 2933,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3307484,
+      "nacks": 0
+    },
+    "mac-host": {
+      "delivered": 2983,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3363884,
+      "nacks": 0
+    }
+  },
+  "at": "2026-12-20T16:27:38.755910-03:00",
+  "scope": "Sem TV. Dados sintéticos em loopback, sem dispositivos físicos ou captura da tela do usuário.",
+  "packages": {
+    "Stream-Mac.zip": "ed1e0698c8ab9324ed994f285f00e2ce49a27f2c49fde6266daf927f8669d2bc",
+    "Stream-Simulator-arm64.zip": "9c0cc94ffd0a2830aa18a8f7a34b703207682e021468a71d1137ff219fd8234a",
+    "Stream-Android-arm64-debug.apk": "3eb719235d7f24894adb0896119dbcaf8c59fbe1861c9c32c61359ec7de55548",
+    "Stream-Sources.zip": "178a450af59736fc306c467537a7c199107766bca0a21db484438743c9eb1f6a",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "17600d2ac284fd4646dff1f1c005302c5d0729e5e3d9f46c1701826396e48521",
+    "Stream-Linux-arm64-cli.tar.gz": "4d7393a6ea70c4409ecec499eda2728b935a7ea74cd828e649da92366c0c4f8a",
+    "Stream-CLI-aarch64.AppImage": "e6ceaf753fd6497eefeaa84ae67f2bff6eea4cf2f2246186dfd48211deb34f21",
+    "Stream-Windows-x64-cli.zip": "49d8534ffad1428ede9a1b5c0f7c59ff2cd6e26162a561e4c786599d5f1bf2d0"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "73ab157b483f92ca52ab7566d00847c76866201a7acc40fda320fb35e6434eb2",
+    "Stream-Android-arm64-unsigned.apk": "d720eecfed5ab0ee9e1367b8f8d12f3a4b5f011d9162e9d48649e53f988df73f",
+    "Stream-Android-arm64-unsigned.aab": "7f6aed81520b0a6263c442be3f9944dcaa32dec7275f80885a528eeb394e99d5"
+  },
+  "tests": {
+    "rust110.log": {
+      "passed": 78,
+      "failed": 0,
+      "ignored": 2
+    },
+    "source110b.log": {
+      "passed": 78,
+      "failed": 0,
+      "ignored": 2
+    }
+  },
+  "quick": "executado separadamente",
+  "mac": {
+    "installed": "c91661af1ad81643d610e0cbe3644bd617f550c99a9e53752904434398425825",
+    "permissions": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "player": {
+      "delivered": 3162,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3566736,
+      "nacks": 0
+    },
+    "library": [
+      "OK revocation, stale callbacks, nonce reuse, pending close and renewal",
+      "OK fixture only, preexisting refused, new PID, reconnect, resume same PID, deny and normal close"
+    ],
+    "reconnect": [
+      "OK IPv6 QUIC reconnect Metal playback 1887 blocos enviados",
+      "OK IPv6 QUIC reconnect early exit 240 blocos enviados"
+    ]
+  },
+  "bridge": "bridge-termination-110.json",
+  "ios": {
+    "passed": {
+      "compact110-ui2": [
+        "testManualAccess",
+        "testPersonalization",
+        "testCatalog"
+      ],
+      "compact110-ui3": [
+        "testManualAccess",
+        "testSavedPasswordAccess"
+      ],
+      "ios110-catalog-final": [
+        "testLiveCatalog"
+      ],
+      "ios110-denied-final": [
+        "testLiveCatalog"
+      ],
+      "ios110-resume-final": [
+        "testSavedReconnect"
+      ]
+    },
+    "notes": "A segunda rodada de interface expôs um campo de convite no modo senha. O formulário foi corrigido e testado de novo na terceira rodada.",
+    "catalog": [
+      "Verified catalog events: ['catalog ready', 'catalog denied 1', 'catalog opened 0', 'catalog ready', 'catalog resumed 0', 'catalog closed 0']",
+      "Viewer stopped cleanly after [5546, 2459, 6595] blocks"
+    ]
+  },
+  "android": {
+    "unit": 58,
+    "quic": [
+      "Host: ready",
+      "Host: opened 0",
+      "H.264 frames: 410",
+      "Host: ready",
+      "Host: resumed 0",
+      "Host: denied 1",
+      "Host: closed 0",
+      "H.264 frames: 728",
+      "OK Android QUIC catalog across two sessions, cancellation, approval and refusal",
+      "H.264 frames: 102",
+      "OK unavailable catalog on non-desktop demo"
+    ],
+    "notes": "A interface travou no primeiro ensaio no emulador. A repetição recuperou duas leituras vazias. O teste repetido mede funcionalidade, sem comprovar fluidez."
+  },
+  "linux": {
+    "delivered": 1804,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 2034912,
+    "nacks": 0
+  },
+  "network": {
+    "repeatability": "../m3/repeatability.json",
+    "resume": "../m3/resume-mac.json"
+  },
+  "long_run": {
+    "note": "Parcial, iniciado com versão anterior.",
+    "sample": "8319536 ms RTT 1.342265ms Stats { delivered: 4929048, recovered: 0, lost: 0, late: 0, bytes: 5559966144, nacks: 0 }"
+  }
+}

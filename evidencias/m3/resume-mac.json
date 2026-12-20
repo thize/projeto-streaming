@@ -1,0 +1,40 @@
+{
+  "binary_sha256": "579f9effb9e67cf8e25e31734fd342966026ff654d3473e60e496d04ef0a2b1c",
+  "transport": "QUIC confiável IPv4 loopback, demo de 6 s por geração, perfil view",
+  "limits": "Cofre temporário. Processo sleep retomado via catálogo após a mídia. Sem entrada, troca de rota, sensor ou jogo real. Estatísticas da última geração.",
+  "relay": {
+    "blackout_s": 10,
+    "start_s": 2,
+    "client_ports": 2,
+    "dropped_up": 19,
+    "dropped_down": 49,
+    "large_before": 935,
+    "large_after": 3052,
+    "first_large_ms": 1424.02,
+    "forwarding_gap_s": 11.448700124994502
+  },
+  "host_generations": [
+    "0",
+    "1"
+  ],
+  "client_attempts": [
+    0,
+    1
+  ],
+  "stats": {
+    "delivered": 3793,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 4278316,
+    "nacks": 0
+  },
+  "criteria": {
+    "complete_cut": true,
+    "traffic": true,
+    "new_generation": true,
+    "verified": true,
+    "host_finished": true,
+    "single_process": true
+  }
+}

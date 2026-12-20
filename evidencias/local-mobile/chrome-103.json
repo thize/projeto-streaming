@@ -1,0 +1,22 @@
+{
+  "engine": "chrome",
+  "version": "159.0.8154.108",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "hidden guest pauses and mutes media and blocks input until explicit resume",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore"
+  ],
+  "errors": [],
+  "tracks": [
+    "audio",
+    "video"
+  ]
+}

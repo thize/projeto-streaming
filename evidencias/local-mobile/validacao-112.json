@@ -1,0 +1,336 @@
+{
+  "rodada": 112,
+  "escopo": "Mac Apple Silicon, simuladores e VM local. Sem TV. Sem validação em Windows físico, Android físico ou iOS físico.",
+  "rust": 91,
+  "offline": 91,
+  "quick": [
+    "quick::quick_session ... ok"
+  ],
+  "permissoes": {
+    "accessibility": false,
+    "screenCapture": false
+  },
+  "mac": {
+    "StreamClient": "493f5415394b7194431316c041db0add940cad8531b6feb0264563cc993e3ca9",
+    "game-input": "8f4627cfd00e86d97d4a4d7ddfa7c6a5b84268e0265ad0f8f2b37e1b4fa0056a",
+    "metal-player": "a008c6552ad1b91e0a61b92a83b2cfe0fef4922e5d4067216578a47d37d4f909",
+    "peer-vault": "de7853074312efb4159939751913270dc521e5bb7485b160b15639d0e4ea44d1",
+    "screen-host": "b2ae76556283facda91cca7c20dae6f3a5242cce7c668ce2cbc33161dd3ad3fd",
+    "stream": "af95464d5c98f6cfdb1a8b254402ff41d6840cf76761ea80dc56ce56bbf15412"
+  },
+  "recovery": {
+    "sha256": "af95464d5c98f6cfdb1a8b254402ff41d6840cf76761ea80dc56ce56bbf15412",
+    "transport": "QUIC/RTP loopback",
+    "trials": [
+      {
+        "fec": 0,
+        "skipped": 0,
+        "stats": {
+          "delivered": 2416,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2724496,
+          "nacks": 0
+        }
+      },
+      {
+        "fec": 0,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2408,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2715284,
+          "nacks": 48
+        }
+      },
+      {
+        "fec": 1,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2411,
+          "recovered": 43,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2719420,
+          "nacks": 3
+        }
+      },
+      {
+        "fec": 2,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2416,
+          "recovered": 44,
+          "lost": 0,
+          "late": 1,
+          "bytes": 2725248,
+          "nacks": 4
+        }
+      }
+    ],
+    "passed": true
+  },
+  "bridge": [
+    "normal",
+    "cancel",
+    "cancel_offline",
+    "invalid_invite",
+    "loss"
+  ],
+  "metal": [
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 76,
+      "superseded": 14,
+      "status": 0,
+      "completed": 76,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 74,
+      "superseded": 16,
+      "status": 0,
+      "completed": 74,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 78,
+      "superseded": 12,
+      "status": 0,
+      "completed": 78,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 75,
+      "superseded": 15,
+      "status": 0,
+      "completed": 75,
+      "unavailable": 0,
+      "gpuErrors": 0
+    }
+  ],
+  "metalSobCarga": {
+    "decoded": 90,
+    "submitted": 53,
+    "superseded": 37,
+    "status": 0,
+    "completed": 53,
+    "unavailable": 0,
+    "gpuErrors": 0
+  },
+  "metalMinimo": 63,
+  "macChecks": {
+    "reconnect": [
+      "OK IPv6 QUIC reconnect Metal playback 1896 blocos enviados",
+      "OK IPv6 QUIC reconnect early exit 242 blocos enviados"
+    ],
+    "refusal": [
+      "OK reconnect refuses unenrolled host, replaced certificate and absent credential; matching pin reaches TLS",
+      "127.0.0.1 comparison matched, refusal preserved empty permissions",
+      "::1 comparison matched, refusal preserved empty permissions"
+    ],
+    "room": [
+      "OK simulated initial denial, live screen and input loss, grant and child exit races, view-only, demos and graceful quit"
+    ],
+    "library": [
+      "OK revocation, stale callbacks, nonce reuse, pending close and renewal",
+      "OK fixture only, preexisting refused, new PID, reconnect, resume same PID, deny and normal close"
+    ],
+    "update": [
+      "OK SIGKILL before and after atomic exchange, backup recovery",
+      "OK signature, tampering, rollback, upgrade, backup, interrupted swap and binary preferences",
+      "OK signed beta upgrade, key, channel, bundle build, expiration, tampering, replay and recovery",
+      "OK 15 injected failures, profile bytes, mode 0600 and post-upgrade edits preserved"
+    ],
+    "route": [
+      "OK 130 frame rates, stall threshold, identity recheck and bounded retries",
+      "OK 1024 display routes, cursor, disconnection, replacement, ambiguity and limits"
+    ],
+    "web": [
+      "OK scope, progress, task selection, reset and filters 360",
+      "OK scope, progress, task selection, reset and filters 1280"
+    ]
+  },
+  "player": {
+    "delivered": 3189,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 3596816,
+    "nacks": 0
+  },
+  "ipad": {
+    "home": [
+      "testManualAccess",
+      "testPersonalization",
+      "testSavedPasswordAccess"
+    ],
+    "gestures": [
+      "testVideoControls"
+    ],
+    "smoke": [
+      "h264 H264 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 185 185 0 21",
+      "Metal display limit 30",
+      "Decoded, scheduled and non-silent PCM 384000 352560 352560",
+      "Local pause, interruption, unplug and manual resume passed"
+    ],
+    "hevc": [
+      "hevc HEVC 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 343 343 0 107",
+      "Metal display limit 60",
+      "Decoded, scheduled and non-silent PCM 384000 364680 364680",
+      "Local pause, interruption, unplug and manual resume passed"
+    ]
+  },
+  "interop": {
+    "linux-host": {
+      "delivered": 2971,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3350348,
+      "nacks": 0
+    },
+    "mac-host": {
+      "delivered": 2980,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3361252,
+      "nacks": 0
+    }
+  },
+  "web": {
+    "chrome": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "firefox": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "webkit": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ]
+  },
+  "android": {
+    "tests": 68,
+    "touchpad": [
+      "ready",
+      "cleared",
+      "restored",
+      "paused",
+      "resumed",
+      "OK touchpad 1,0,2,0,0m,0,1,1m,0; local E+W+D, focus release, W+D, pause, resume, exit. Demo ignores remote commands."
+    ],
+    "health": [
+      "ACTIVITY MANAGER LAST ANR (dumpsys activity lastanr)",
+      "  <no ANR has occurred since boot>"
+    ],
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "debug 40fb3ae1c2ed95a4d97488e43a92781349bedd79c89c3411e7bdfeb85005ae47",
+      "DEX test markers ['catalog-loopback', '10.0.2.2:56821', 'normalDecoder', 'getBooleanExtra', 'readLocalFixture']",
+      "No bundled credentials matched, no test APK classes",
+      "release c8026bc2f1793fa1fbd5b56268c9c934f3aff6cfbdc435e07a9f6992abeb8be8",
+      "DEX test markers []",
+      "No bundled credentials matched, no test APK classes",
+      "bundle 74cbe0dd5f52759f54a37c94fe442504870cff6fe8a779627f35acc0c7988e53",
+      "DEX test markers []",
+      "No bundled credentials matched, no test APK classes",
+      "Debug {'tests': 68, 'errors': 0, 'failures': 0, 'skipped': 0}",
+      "debug symbols",
+      "00000000001d983c T Java_local_stream_Worker_revokeCapture",
+      "00000000001f9e0c T stream_revoke_capture",
+      "release symbols",
+      "00000000001d68d8 T Java_local_stream_Worker_revokeCapture",
+      "00000000001f61e0 T stream_revoke_capture"
+    ]
+  },
+  "windows": "CLI compilada para x64. Sem execução nativa.",
+  "distribuicao": {
+    "local": [
+      "87f5741b1dc9adbe7efe0b9e952ee8ae2f01797471db44bed5f112422b951b18  Stream-Mac.zip",
+      "3be57b72f5736b522257f5fd41d67cd1e40d646ca631ca108a18d21e181947b9  Stream-Simulator-arm64.zip",
+      "40fb3ae1c2ed95a4d97488e43a92781349bedd79c89c3411e7bdfeb85005ae47  Stream-Android-arm64-debug.apk",
+      "5ca1f040c05367159e3ce436b9179b51fae3f45851dd9318ca9c83ef5dcf56b8  Stream-Sources.zip",
+      "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+      "1cb50053fa8ce515a56950096486d41a08409bac208ec6382605dd931a57a1d3  GUIA.md",
+      "fbcebe62c57299823d24191dedd815336bea397cbf1fa0beec213b37345a73a6  Stream-Linux-arm64-cli.tar.gz",
+      "e4ff65bb8bc175bfdf81a6998f3169ac2fc9d39bf3d1f1027ff2e712f9e1c3e3  Stream-CLI-aarch64.AppImage",
+      "9ad838aa39db1ba573f92bb8a08775b9da43d56bfdb924a8edc44dec311bf980  Stream-Windows-x64-cli.zip"
+    ],
+    "mobile": [
+      "1e6bc3f26bd361711dec803176b65c9603af4337e3d9e3a6616c77efe05fd6c9  Stream-iOS-arm64-unsigned.zip",
+      "c8026bc2f1793fa1fbd5b56268c9c934f3aff6cfbdc435e07a9f6992abeb8be8  Stream-Android-arm64-unsigned.apk",
+      "74cbe0dd5f52759f54a37c94fe442504870cff6fe8a779627f35acc0c7988e53  Stream-Android-arm64-unsigned.aab"
+    ]
+  }
+}

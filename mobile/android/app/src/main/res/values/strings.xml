@@ -1,0 +1,24 @@
+<resources>
+    <string name="gyro">Giroscópio</string>
+    <string name="gyro_stop">Parar giro</string>
+    <string name="text_draft">Digite ou cole para revisar</string>
+    <string name="text_action">Texto</string>
+    <string name="text_inbox">Ver texto</string>
+    <string name="local_address">IPv4 ou IPv6 local</string>
+    <string name="password_access">Entrar com senha</string>
+    <string name="invitation_access">Já tenho um convite</string>
+    <string name="session_invitation">Convite de sessão</string>
+    <string name="approval_help">No primeiro acesso, confirme o código no computador e escolha as permissões. O registro vale até ser removido.</string>
+    <string name="password_help">Use a senha permanente ou temporária do computador. O acesso é só para visualização e a senha não fica salva.</string>
+    <string name="password_rules">Use de 12 a 128 letras sem acentos, números ou símbolos ASCII, sem espaços.</string>
+    <string name="invitation_help">O convite vale para esta sessão e não registra o aparelho.</string>
+    <string name="invitation_invalid">Confira o convite. Para usar uma senha, selecione Entrar com senha.</string>
+    <string name="view_password">Senha de visualização</string>
+    <string name="searching">Buscando na rede local…</string>
+    <string name="compare">Compare no computador · %1$s</string>
+    <string name="observer">Observador</string>
+    <string name="metrics">%1$s · %2$s ms%3$s%4$s</string>
+    <string name="video_control">Vídeo remoto. Clique na posição atual do cursor.</string>
+    <string name="favorite_computer">Computador favorito</string>
+    <string name="touchpad_control">Touchpad remoto. Toque para clicar. Toque com dois dedos para o botão direito. Segure e deslize para arrastar.</string>
+</resources>

@@ -1,0 +1,441 @@
+{
+  "rodada": 119,
+  "data": "2026-12-20T19:03:35-03:00",
+  "limites": "Mídia sintética e mensagens de teste. Sem acesso à área de transferência real, sem captura protegida ou homologação física. demo-text restrito a depuração e loopback. Ensaio de duração de uma versão anterior.",
+  "mac": {
+    "sha256": {
+      "stream": "587ece603747cb8e09fdc9d10a0d43118a098c896ed633da29a20e734a69fd6f",
+      "StreamClient": "23ba003426e6aba25c3e6543f85ea7fa9f20c7c23eea425bb57422283524e6c0",
+      "metal-player": "6265ef9b575d8e0644819cbe70abbdbf97da00b4c1dc6fc5d05d4321e712ba42"
+    },
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "signature": "ad hoc",
+    "text": [
+      "OK text permissions, invalid payloads, refusal, channel replacement, queued revocation, one confirmed send/copy"
+    ],
+    "fixture": [
+      "Error: fonte indisponível"
+    ],
+    "player": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 75,
+        "superseded": 15,
+        "status": 0,
+        "completed": 75,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 82,
+        "superseded": 8,
+        "status": 0,
+        "completed": 82,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "matroska",
+        "decoded": 90,
+        "submitted": 82,
+        "superseded": 8,
+        "status": 0,
+        "completed": 82,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "quick": "test quick::quick_session ... ok"
+  },
+  "bridge": {
+    "before": {
+      "sha256": {
+        "stream": "cde0cccf8bd9b0e33fc2a0378881051a5ccd6b34374314fad8337e9bc4b64872",
+        "libstream_mobile.a": "ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765"
+      },
+      "limits": {
+        "invalid_rejected": 8,
+        "valid_queued": 3,
+        "max_bytes": 16384
+      },
+      "trials": [
+        {
+          "mode": "disabled",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [],
+          "passed": true
+        },
+        {
+          "mode": "refused",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "8": 1
+          },
+          "host_exit": 1,
+          "byte_counts_mobile_host": [],
+          "passed": false
+        }
+      ]
+    },
+    "early_eof": {
+      "mode": "accepted",
+      "events": {
+        "10": 1,
+        "21": 1,
+        "12": 1,
+        "15": 1,
+        "13": 1,
+        "4": 1,
+        "24": 1,
+        "7": 5,
+        "6": 583,
+        "5": 175,
+        "14": 3,
+        "20": 4,
+        "8": 1
+      },
+      "host_exit": 1,
+      "byte_counts_mobile_host": [
+        [
+          1,
+          1
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          16384,
+          16384
+        ]
+      ],
+      "passed": false,
+      "host_timeout": "video",
+      "client_errors": [
+        "early_eof"
+      ]
+    },
+    "debug": {
+      "sha256": {
+        "stream": "fdd1182a9d88cd1360a1500176daaafd58ea7ef9eb4cc8bd492e0c32916fac18",
+        "libstream_mobile.a": "ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765"
+      },
+      "limits": {
+        "invalid_rejected": 8,
+        "valid_queued": 3,
+        "max_bytes": 16384
+      },
+      "trials": [
+        {
+          "mode": "disabled",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [],
+          "passed": true,
+          "host_timeout": null,
+          "client_errors": []
+        },
+        {
+          "mode": "refused",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "13": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [],
+          "passed": true,
+          "host_timeout": null,
+          "client_errors": []
+        },
+        {
+          "mode": "accepted",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "13": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "14": 3,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [
+            [
+              1,
+              1
+            ],
+            [
+              9,
+              10
+            ],
+            [
+              16384,
+              16384
+            ]
+          ],
+          "passed": true,
+          "host_timeout": null,
+          "client_errors": []
+        }
+      ]
+    },
+    "release": {
+      "sha256": {
+        "stream": "6efb4939eb560a416d70b77fcef7ee9ce7db87ec3a3e0099751b96aa8890625c",
+        "libstream_mobile.a": "ab5bca8d3f52ac5b24c8bc8f67fcc0876c16f0b791a12314f26dccabc1605765"
+      },
+      "limits": {
+        "invalid_rejected": 8,
+        "valid_queued": 3,
+        "max_bytes": 16384
+      },
+      "trials": [
+        {
+          "mode": "disabled",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [],
+          "passed": true,
+          "host_timeout": null,
+          "client_errors": []
+        },
+        {
+          "mode": "refused",
+          "events": {
+            "10": 1,
+            "21": 1,
+            "12": 1,
+            "15": 1,
+            "13": 1,
+            "4": 1,
+            "24": 1,
+            "7": 4,
+            "6": 601,
+            "5": 180,
+            "20": 3
+          },
+          "host_exit": 0,
+          "byte_counts_mobile_host": [],
+          "passed": true,
+          "host_timeout": null,
+          "client_errors": []
+        }
+      ]
+    }
+  },
+  "ios": {
+    "mailbox": [
+      "OK UTF-8, NUL, repeated contents, review, suspend, refusal and local disable"
+    ],
+    "denied": [
+      "Test Case '-[StreamUITests.SessionTests testTextExchange]' passed (31.209 seconds).",
+      "OK text ['video']"
+    ],
+    "allowed": [
+      "Test Case '-[StreamUITests.SessionTests testTextExchange]' passed (59.499 seconds).",
+      "OK text ['allowed', 'answered', 'video']"
+    ]
+  },
+  "android": {
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "11a6b8f5b5ac4a3f997ce5b5819ebeaabbc0dd9e36947ed81b40958bd025fa18  app/build/outputs/apk/debug/app-debug.apk",
+      "a21fcc665b008fb1bdcfecc35075324e527f0bc64e2d4b2159d6503f19bde689  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "c13a724b875457873a32c6062dc46b88b5d3759010ac6c060392c4f58fb7864b  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 109, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "trials": {
+      "combined.log": [
+        "OK one-shot text-only EXT1 session",
+        "OK receive, invalidate stale preview, review and discard",
+        "AssertionError: Missing UI element: rascunho",
+        "Oboe frames=450600 queueDrops=27840 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0",
+        "Video metrics {\"Video\": \"H.264\", \"configureMs\": 410, \"frames\": 300, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": -1, \"peak\": 15, \"queueDrops\": 0, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 471, \"waitingDrops\": 0}",
+        "Session bitrate targets [('5200', 'initial')]",
+        "Silent PCM frames accepted by Oboe 450600",
+        "Oboe frames=466320 queueDrops=13680 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0",
+        "Video metrics {\"Video\": \"HEVC\", \"configureMs\": 670, \"frames\": 277, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": 805, \"peak\": 25, \"queueDrops\": 23, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 758, \"waitingDrops\": 1}",
+        "Session bitrate targets [('7000', 'initial')]",
+        "Silent PCM frames accepted by Oboe 466320",
+        "Oboe frames=0 queueDrops=27360 shortWrites=4448 AudioTrack frames=443512 recovered=17120 invalidated=0",
+        "Video metrics {\"Video\": \"H.264\", \"configureMs\": 589, \"frames\": 276, \"limit\": 0, \"limited\": 0, \"mode\": \"unsupported\", \"overflowMs\": 764, \"peak\": 15, \"queueDrops\": 24, \"requested\": \"true\", \"rescuedKeys\": 0, \"resumed\": 0, \"switches\": 0, \"waitMs\": 671, \"waitingDrops\": 14}",
+        "Session bitrate targets [('5200', 'initial')]",
+        "Silent PCM frames accepted by AudioTrack 443512",
+        "exit=1"
+      ],
+      "text-only.log": [
+        "OK one-shot text-only EXT1 session",
+        "OK receive, invalidate stale preview, review and discard",
+        "OK draft length 8",
+        "OK draft length 10",
+        "OK draft cleared on close and explicit send reached host",
+        "OK local revocation, exit, no saved registration, no app ANR or crash",
+        "exit=0"
+      ]
+    }
+  },
+  "rust": {
+    "passed": 95,
+    "same_names_in_clean_build": true,
+    "source_changes_after_offline": [
+      "stream/docs/28-validacao-local.md",
+      "stream/mobile/android/text-quic.py",
+      "stream/planejamento.json",
+      "stream/roadmap.html"
+    ],
+    "ignored": [
+      "test quick::quick_session ... ignored",
+      "test agent::tests::sample_child ... ignored"
+    ]
+  },
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "distribution": [
+    "bdf9da413f4cd68b627ffee99ba5e0e05c9e28d358bfa10b95d45cbb03deccc3  Stream-Mac.zip",
+    "9b7bf2de9606902eb0a76d936d33efdcb598983bcb3646c20dd94bdb6ac24b46  Stream-Simulator-arm64.zip",
+    "11a6b8f5b5ac4a3f997ce5b5819ebeaabbc0dd9e36947ed81b40958bd025fa18  Stream-Android-arm64-debug.apk",
+    "67b2522672fb9b8ea5f45115fa804afbb47bf93692cf7650a946b0ec6e646e38  Stream-Sources.zip",
+    "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+    "981a98d1d6f8fc9da07742f340dd3a67d2006f7d43e06570f6728c19340c2380  GUIA.md",
+    "66796407ba9c149cbb22b0347b224af7bead2d32200a8fd41e2cdd12f4e28c7a  Stream-Linux-arm64-cli.tar.gz",
+    "cb152af6b3c702e558f0ebbde33a76376cf8235dadeb6099a79011fa34903bb5  Stream-CLI-aarch64.AppImage",
+    "048ed64dae5336e98c9dbc044c3ab6b69989398149969cc3b9a6e7b512fca455  Stream-Windows-x64-cli.zip",
+    "b50f7e864595f6433160dd9e31fe4c905a734c846914de7f005c3f9898b73148  Stream-iOS-arm64-unsigned.zip",
+    "a21fcc665b008fb1bdcfecc35075324e527f0bc64e2d4b2159d6503f19bde689  Stream-Android-arm64-unsigned.apk",
+    "c13a724b875457873a32c6062dc46b88b5d3759010ac6c060392c4f58fb7864b  Stream-Android-arm64-unsigned.aab"
+  ],
+  "soak": {
+    "status": "partial",
+    "target_s": 86400,
+    "configured_fps": 30,
+    "sha256": null,
+    "terminal_sha256": null,
+    "elapsed_s": null,
+    "last_observed_s": 17569.75,
+    "progress_pct": 20.3354,
+    "memory": {
+      "samples": 1685,
+      "last_s": 17569.75,
+      "gaps": {
+        "period_s": 10,
+        "max_s": 76.92,
+        "over_twice_period": 18
+      },
+      "load_1m": {
+        "min": 1.48,
+        "max": 499.69,
+        "p50": 19.47,
+        "p95": 282.37,
+        "p99": 432.73
+      },
+      "rss_bytes": {
+        "min": 13271040,
+        "max": 84410368,
+        "p50": 59719680,
+        "p95": 69877760,
+        "p99": 83034112
+      },
+      "first_bytes": 13271040,
+      "last_bytes": 57573376,
+      "delta_bytes": 44302336,
+      "baseline_after_60s_bytes": 79003648,
+      "delta_after_60s_bytes": -21430272,
+      "tail_gap_s": 0
+    },
+    "transport": {
+      "samples": 17495,
+      "last_s": 17569.741,
+      "gaps": {
+        "period_s": 1,
+        "max_s": 2.167,
+        "over_twice_period": 1
+      },
+      "rtt_ms": {
+        "min": 0.415218,
+        "max": 484.70532,
+        "p50": 1.910554,
+        "p95": 14.307064,
+        "p99": 82.292357
+      },
+      "counters": {
+        "delivered": 10368603,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 11695784184,
+        "nacks": 0
+      },
+      "loss_pct": 0.0,
+      "counters_source": "verify",
+      "tail_gap_s": 0.009
+    },
+    "failure": null
+  }
+}

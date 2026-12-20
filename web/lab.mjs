@@ -7,7 +7,7 @@ import {resolve} from "node:path"
 assert.match(process.env.STREAM_TURN||"",/^turn:127\.0\.0\.1:\d+\?transport=udp$/)
 const clip=resolve("target/rtc-synthetic.mp4")
 execFileSync("ffmpeg",["-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=640x360:rate=30","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","25","-pix_fmt","yuv420p","-c:v","libx264","-preset","veryfast","-crf","15","-movflags","+faststart",clip])
-const server=spawn("target/distribution/stream.exe",["web","127.0.0.1:0"],{windowsHide:true,stdio:["ignore","pipe","inherit"]})
+const server=spawn(resolve("target",process.env.PROFILE||"distribution",process.platform==="win32"?"stream.exe":"stream"),["web","127.0.0.1:0"],{windowsHide:true,stdio:["ignore","pipe","inherit"]})
 let browser
 try{
     const [url]=await once(createInterface({input:server.stdout}),"line")

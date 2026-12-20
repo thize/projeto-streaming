@@ -2,7 +2,7 @@
 import os,subprocess,re,sys,time,json
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-exe=root/'target'/os.getenv('PROFILE','distribution')/'stream.exe'
+exe=root/'target'/os.getenv('PROFILE','distribution')/('stream.exe' if os.name=='nt' else 'stream')
 env={k:v for k,v in os.environ.items() if not k.startswith('STREAM_')}
 env.update(STREAM_SECONDS='18',STREAM_RELIABLE='1')
 procs=[]

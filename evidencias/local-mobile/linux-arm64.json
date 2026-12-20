@@ -1,0 +1,42 @@
+{
+  "kernel": "Linux (none) 6.12.117+deb13-cloud-arm64 #1 SMP Debian 6.12.117-1 (2026-11-12) aarch64 GNU/Linux",
+  "test_count": 60,
+  "linux": [
+    {
+      "delivered": 2976,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3356740,
+      "nacks": 0
+    },
+    {
+      "delivered": 2970,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3349596,
+      "nacks": 0
+    }
+  ],
+  "linux_to_mac": {
+    "delivered": 2963,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 3341512,
+    "nacks": 0
+  },
+  "mac_to_linux": {
+    "delivered": 2965,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 3343580,
+    "nacks": 0
+  },
+  "linux_sha256": "3cd3d80a362b38d58c118dfe5ddc0c03696d66a665d2d7df82c5c6ba580adbda",
+  "mac_sha256": "b3ca00ca86a8c5848629f4676e04d9447ce287a43fa57078d1b8801dbd11bf68",
+  "transport": "private virtio port and loopback UDP",
+  "capture_portal_unavailable": true
+}

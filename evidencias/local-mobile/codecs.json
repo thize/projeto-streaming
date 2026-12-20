@@ -1,0 +1,56 @@
+{
+  "phone": {
+    "hevc": {
+      "codec": "HEVC",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 372720
+    },
+    "h264": {
+      "codec": "H264",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 375840
+    },
+    "fallback": {
+      "codec": "H264",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 372600
+    }
+  },
+  "pad": {
+    "hevc": {
+      "codec": "HEVC",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 357240
+    },
+    "h264": {
+      "codec": "H264",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 373920
+    },
+    "fallback": {
+      "codec": "H264",
+      "frames": 480,
+      "pcm": 384000,
+      "accepted": 358920
+    }
+  },
+  "android": {
+    "hevc": {
+      "codec": "HEVC",
+      "frames": 300,
+      "pcm": 480000,
+      "accepted": 473760
+    },
+    "h264": {
+      "codec": "H.264",
+      "frames": 300,
+      "pcm": 480000,
+      "accepted": 480000
+    }
+  }
+}

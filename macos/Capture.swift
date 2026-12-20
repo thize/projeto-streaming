@@ -4,25 +4,35 @@ import AVFoundation
 import VideoToolbox
 import CoreGraphics
 
-enum CaptureError: Error { case permission, display, encoder(OSStatus) }
+enum CaptureError: Error { case permission, display, application, encoder(OSStatus) }
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
+    let hevc = ProcessInfo.processInfo.environment["STREAM_MAC_CODEC"] == "hevc"
+    let ten = ProcessInfo.processInfo.environment["STREAM_MAC_TEN"] == "1"
     private var encoder: VTCompressionSession?
     private let prefix = Data([0,0,0,1])
     private let output = FileHandle.standardOutput
     func configure(_ width: Int, _ height: Int, _ fps: Int, _ kbps: Int) throws {
         let options = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-            codecType: kCMVideoCodecType_H264, encoderSpecification: options, imageBufferAttributes: nil,
+            codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264, encoderSpecification: options, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &encoder)
         guard status == noErr, let encoder else { throw CaptureError.encoder(status) }
-        let properties: [CFString:Any] = [
+        var properties: [CFString:Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,
             kVTCompressionPropertyKey_AverageBitRate: kbps * 1000
         ]
+        if hevc {
+            properties[kVTCompressionPropertyKey_ProfileLevel] = ten ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel
+        }
+        if hevc && ten && ProcessInfo.processInfo.environment["STREAM_MAC_HDR"] == "1" {
+            properties[kVTCompressionPropertyKey_ColorPrimaries] = kCVImageBufferColorPrimaries_ITU_R_2020
+            properties[kVTCompressionPropertyKey_TransferFunction] = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+            properties[kVTCompressionPropertyKey_YCbCrMatrix] = kCVImageBufferYCbCrMatrix_ITU_R_2020
+        }
         let code = VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary)
         guard code == noErr else { throw CaptureError.encoder(code) }
     }
@@ -56,26 +66,52 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         if type == .audio { audio(sample); return }
-        guard type == .screen, sample.isValid, let image = sample.imageBuffer, let encoder else { return }
+        guard type == .screen, sample.isValid, let image = sample.imageBuffer else { return }
+        encode(image, timestamp: sample.presentationTimeStamp)
+    }
+    func encode(_ image: CVPixelBuffer, timestamp: CMTime) {
+        guard let encoder else { return }
         let result = VTCompressionSessionEncodeFrame(encoder, imageBuffer: image,
-            presentationTimeStamp: sample.presentationTimeStamp, duration: .invalid,
+            presentationTimeStamp: timestamp, duration: .invalid,
             frameProperties: nil, infoFlagsOut: nil) { [weak self] error, _, frame in
                 if error != noErr { exit(1) }
                 if let frame { self?.write(frame) }
             }
         if result != noErr { exit(1) }
     }
+    // The parent's Unix socket carries stereo PCM out and network budget updates in.
+    func updateBudget(maximum: Int) throws {
+        var word: UInt32 = 0
+        let available = recv(0, &word, 4, MSG_PEEK | MSG_DONTWAIT)
+        if available < 4 { return }
+        guard recv(0, &word, 4, MSG_DONTWAIT) == 4, let encoder else { throw CaptureError.display }
+        let kbps = Int(UInt32(bigEndian: word))
+        guard (500...maximum).contains(kbps) else { return }
+        let result = VTSessionSetProperty(encoder, key:kVTCompressionPropertyKey_AverageBitRate, value:NSNumber(value:kbps*1000))
+        if result != noErr { throw CaptureError.encoder(result) }
+        FileHandle.standardError.write(Data("video_kbps=\(kbps)\n".utf8))
+    }
+    func finish() throws {
+        guard let encoder else { return }
+        let status = VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(encoder)
+        if status != noErr { throw CaptureError.encoder(status) }
+    }
     private func write(_ frame: CMSampleBuffer) {
         guard let fmt = frame.formatDescription, let block = frame.dataBuffer else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(frame, createIfNecessary: false) as? [[CFString:Any]]
         let key = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true
         var header: Int32 = 0
-        for i in 0..<2 {
+        for i in 0..<(hevc ? 3 : 2) {
             var parameter: UnsafePointer<UInt8>?
             var size = 0
-            guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: i,
+            let result = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, parameterSetIndex:i,
+                parameterSetPointerOut:&parameter, parameterSetSizeOut:&size,
+                parameterSetCountOut:nil, nalUnitHeaderLengthOut:&header) :
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: i,
                 parameterSetPointerOut: &parameter, parameterSetSizeOut: &size,
-                parameterSetCountOut: nil, nalUnitHeaderLengthOut: &header) == noErr, let parameter else { return }
+                parameterSetCountOut: nil, nalUnitHeaderLengthOut: &header)
+            guard result == noErr, let parameter else { return }
             if key { output.write(prefix); output.write(Data(bytes: parameter, count: size)) }
         }
         guard header == 4 else { exit(1) }
@@ -95,22 +131,71 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
+#if STREAM_ENCODER_TEST
+extension Capture {
+    func encoderBitrate() throws -> Int {
+        guard let encoder else { throw CaptureError.display }
+        var value: Unmanaged<CFTypeRef>?
+        let status = VTSessionCopyProperty(encoder, key:kVTCompressionPropertyKey_AverageBitRate,
+                                           allocator:nil, valueOut:&value)
+        guard status == noErr, let number = value?.takeRetainedValue() as? NSNumber else { throw CaptureError.encoder(status) }
+        return number.intValue
+    }
+}
+#endif
+
+#if !STREAM_ENCODER_TEST
 @main struct ScreenHost {
-    static func main() async throws {
+    static func main() async {
+        do { try await run() }
+        catch {
+            FileHandle.standardError.write(Data("Captura indisponível: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+
+    static func run() async throws {
         guard CommandLine.arguments.count == 4, let id = Int(CommandLine.arguments[1]),
               let fps = Int(CommandLine.arguments[2]), let rate = Int(CommandLine.arguments[3]),
               (15...144).contains(fps), (500...100000).contains(rate) else { throw CaptureError.display }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { throw CaptureError.permission }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let displays = content.displays.sorted { $0.displayID < $1.displayID }
         guard displays.indices.contains(id) else { throw CaptureError.display }
-        let display = displays[id]
+        let environment = ProcessInfo.processInfo.environment
+        let display: SCDisplay
+        if let value = environment["STREAM_MAC_DISPLAY"] {
+            guard let number = UInt32(value), let chosen = displays.first(where: { $0.displayID == number }) else { throw CaptureError.display }
+            display = chosen
+        } else { display = displays[id] }
+        let filter: SCContentFilter
+        if let value = environment["STREAM_MAC_APP"] {
+            guard let pid = Int32(value), pid > 1,
+                  let app = content.applications.first(where: { $0.processID == pid }) else { throw CaptureError.application }
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        } else {
+            filter = SCContentFilter(display: display, excludingWindows: [])
+        }
         let capture = Capture()
-        let config = SCStreamConfiguration()
+        let hdr = capture.hevc && capture.ten && environment["STREAM_MAC_HDR"] == "1"
+        let config: SCStreamConfiguration
+        if hdr {
+            guard #available(macOS 15.0, *) else { throw CaptureError.display }
+            config = SCStreamConfiguration(preset: .captureHDRStreamCanonicalDisplay)
+            config.colorSpaceName = CGColorSpace.itur_2100_PQ
+            config.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        } else { config = SCStreamConfiguration() }
         let mode = CGDisplayCopyDisplayMode(display.displayID)
         config.width = (mode?.pixelWidth ?? display.width) & ~1
         config.height = (mode?.pixelHeight ?? display.height) & ~1
-        config.capturesAudio = ProcessInfo.processInfo.environment["STREAM_LOOPBACK"] == "1"
+        if let raw = environment["STREAM_MAX_HEIGHT"] {
+            guard let height = Int(raw), (360...4320).contains(height) else { throw CaptureError.display }
+            if config.height > height {
+                config.width = max(2, (config.width * height / config.height) & ~1)
+                config.height = height & ~1
+            }
+        }
+        config.capturesAudio = environment["STREAM_MAC_APP"] == nil && environment["STREAM_LOOPBACK"] == "1"
         if config.capturesAudio {
             config.sampleRate = 48000
             config.channelCount = 2
@@ -118,18 +203,28 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
         config.queueDepth = 3
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        if !hdr { config.pixelFormat = capture.ten ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange }
         try capture.configure(config.width, config.height, fps, rate)
-        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
+        let stream = SCStream(filter: filter,
                               configuration: config, delegate: capture)
         try stream.addStreamOutput(capture, type: .screen, sampleHandlerQueue: DispatchQueue(label: "screen"))
         if config.capturesAudio {
             try stream.addStreamOutput(capture, type: .audio, sampleHandlerQueue: DispatchQueue(label:"audio"))
         }
+        var deadline = Double.infinity
+        if let raw = ProcessInfo.processInfo.environment["STREAM_LIMIT"] {
+            guard let seconds = Int(raw), (1...86400).contains(seconds) else { throw CaptureError.display }
+            deadline = Double(seconds)
+        }
         try await stream.startCapture()
-        while CGPreflightScreenCaptureAccess() { try await Task.sleep(nanoseconds: 500_000_000) }
+        let start = ProcessInfo.processInfo.systemUptime
+        while CGPreflightScreenCaptureAccess() && ProcessInfo.processInfo.systemUptime - start < deadline {
+            if environment["STREAM_ADAPT"] == "1" { try capture.updateBudget(maximum: rate) }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
         try await stream.stopCapture()
-        throw CaptureError.permission
+        try capture.finish()
+        guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permission }
     }
 }
-
+#endif

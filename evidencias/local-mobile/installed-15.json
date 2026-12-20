@@ -1,0 +1,16 @@
+{
+  "sha256": "b3ca00ca86a8c5848629f4676e04d9447ce287a43fa57078d1b8801dbd11bf68",
+  "seconds": 15,
+  "fps": 30,
+  "elapsed": 16.54,
+  "peak_rss_bytes": 76038144,
+  "samples": 16,
+  "stats": {
+    "delivered": 8999,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 10150872,
+    "nacks": 0
+  }
+}

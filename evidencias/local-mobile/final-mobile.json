@@ -1,0 +1,102 @@
+{
+  "android55": {
+    "codec": "HEVC",
+    "sent": 300,
+    "frames": 300,
+    "dropped": 0,
+    "pcm": 480000,
+    "oboe": 475200,
+    "screenshots": true
+  },
+  "androidh55": {
+    "codec": "H.264",
+    "sent": 300,
+    "frames": 271,
+    "dropped": 29,
+    "pcm": 480000,
+    "oboe": 471360,
+    "screenshots": true
+  },
+  "androidh56": {
+    "codec": "H.264",
+    "sent": 300,
+    "frames": 271,
+    "dropped": 29,
+    "pcm": 480000,
+    "oboe": 462000,
+    "screenshots": false
+  },
+  "android56": {
+    "codec": "HEVC",
+    "sent": 300,
+    "frames": 300,
+    "dropped": 0,
+    "pcm": 480000,
+    "oboe": 477120,
+    "screenshots": false
+  },
+  "apkSHA256": "818fda760f1b9fcb68b6901b38203f34cfb133d8164bfac51ae6de4c425837a9",
+  "iphone": [
+    "hevc HEVC 480 frames decoded",
+    "Decoded, scheduled and non-silent PCM 384000 363720 363720",
+    "Interruption, unplug and manual resume passed"
+  ],
+  "linux": {
+    "media": [
+      {
+        "delivered": 2978,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3359184,
+        "nacks": 0
+      },
+      {
+        "delivered": 2971,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3350348,
+        "nacks": 0
+      }
+    ],
+    "linux-host": [
+      {
+        "delivered": 2978,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3359184,
+        "nacks": 0
+      }
+    ],
+    "mac-host": [
+      {
+        "delivered": 2966,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3345648,
+        "nacks": 0
+      }
+    ]
+  },
+  "mac": [
+    {
+      "delivered": 3148,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3550004,
+      "nacks": 0
+    },
+    {
+      "delivered": 3155,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3558464,
+      "nacks": 0
+    }
+  ]
+}

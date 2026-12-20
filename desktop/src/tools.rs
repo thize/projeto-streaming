@@ -1,30 +1,6 @@
-use anyhow::{Result, ensure};
-use std::{net::UdpSocket, process::Command, time::Instant};
-fn magic(mac: &str) -> Result<[u8; 102]> {
-    let bytes = mac
-        .split([':', '-'])
-        .map(|s| {
-            ensure!(s.len() == 2);
-            Ok(u8::from_str_radix(s, 16)?)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        bytes.len() == 6 && bytes[0] & 1 == 0 && bytes.iter().any(|b| *b != 0),
-        "endereço MAC inválido"
-    );
-    let mut packet = [255; 102];
-    for c in packet[6..].as_chunks_mut::<6>().0 {
-        c.copy_from_slice(&bytes)
-    }
-    Ok(packet)
-}
-pub fn wake(mac: &str) -> Result<()> {
-    let packet = magic(mac)?;
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    socket.set_broadcast(true)?;
-    socket.send_to(&packet, "255.255.255.255:9")?;
-    Ok(())
-}
+use anyhow::Result;
+use std::{process::Command, time::Instant};
+pub use stream_access::wake;
 pub fn probe() -> Result<()> {
     let mut rows = Vec::new();
     let mut encoders = vec!["libx264"];
@@ -75,11 +51,4 @@ pub fn probe() -> Result<()> {
     }
     println!("{}", serde_json::to_string_pretty(&rows)?);
     Ok(())
-}
-#[test]
-fn packet() {
-    let p = magic("02:01:02:03:04:05").unwrap();
-    assert_eq!(p[..6], [255; 6]);
-    assert_eq!(p[96..], [2, 1, 2, 3, 4, 5]);
-    assert!(magic("invalid").is_err());
 }

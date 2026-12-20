@@ -1,0 +1,54 @@
+{
+  "engine": "webkit",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered",
+    "video playback and audio track",
+    "replay rejected",
+    "keyboard control of demo",
+    "text and SHA-256 verified file",
+    "transfer cancellation and size limit",
+    "revoked sharing",
+    "decoded video during transfer",
+    "handoff, revoke, restore",
+    "relay accounting and quota shutdown"
+  ],
+  "errors": [],
+  "version": "26.0",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "tracks": [
+    "audio",
+    "video"
+  ],
+  "transfer": {
+    "bytes": 3145729,
+    "decoded": 105,
+    "ms": 3537
+  },
+  "metrics": "Relay · relay/relay/udp · 3 ms RTT · video/H264 · 29 fps · 142 quadros",
+  "media": [
+    {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "received": 249,
+      "lost": 0,
+      "jitterMs": 1
+    },
+    {
+      "kind": "video",
+      "codec": "video/H264",
+      "received": 162,
+      "lost": 0,
+      "frames": 145,
+      "dropped": 0,
+      "jitterMs": 0
+    }
+  ],
+  "usage": "3.62 MB · R$ 0.009",
+  "passed": true
+}

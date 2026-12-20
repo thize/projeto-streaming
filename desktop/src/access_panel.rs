@@ -126,6 +126,8 @@ impl Panel {
         let profile = match who.map(|p| p.profile.as_str()) {
             Some("Voice") => "Visualização, controle e microfone",
             Some("Play") => "Visualização e controle",
+            Some("Desktop") => "Tela, teclado, atalhos, mouse e controles de jogo",
+            Some("Mouse") => "Tela inteira e mouse enquanto o launcher estiver aberto",
             Some("View") => "Somente visualização",
             _ => "—",
         };

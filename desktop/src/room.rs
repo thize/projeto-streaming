@@ -1,11 +1,13 @@
 //! One H.264 source for a closed set of paired observers. Control grants are
 //! ordered on a separate QUIC stream and fenced by a new random value per switch.
+#[cfg(target_os = "macos")]
+pub mod isolated;
 use crate::{
     audio::{Audio, Route},
     media,
     pair::{Grants, Vault},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use bytes::Bytes;
 use quinn::{Connection, Endpoint};
 use std::{
@@ -13,6 +15,8 @@ use std::{
     net::SocketAddr,
     sync::{Arc, RwLock},
 };
+mod listener;
+use listener::{Listener, Reservations};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::AsyncReadExt,
@@ -87,19 +91,14 @@ enum Event {
     Leave,
 }
 type Events = mpsc::Sender<(usize, Event)>;
-async fn attendee(slot: usize, ep: Endpoint, key: [u8; 32], events: Events) -> Result<()> {
-    let c = timeout(Duration::from_secs(120), ep.accept())
-        .await?
-        .context("porta encerrada")?
-        .await?;
-    let (mut send, mut recv) = timeout(AUTH, c.accept_bi()).await??;
-    let mut buf = [0; 36];
-    timeout(AUTH, recv.read_exact(&mut buf)).await??;
+async fn attendee(slot: usize, mut ep: Listener, key: [u8; 32], events: Events) -> Result<()> {
+    let listener::Hello {
+        link: c,
+        mut send,
+        mut recv,
+        header: buf,
+    } = ep.accept(&key).await?;
     let caps = &buf[..3] == b"CP1";
-    ensure!(
-        (caps || matches!(&buf[..4], b"STR2" | b"MIC1")) && bool::from(key.ct_eq(&buf[4..])),
-        "autenticação recusada"
-    );
     send.write_all(b"OBS1").await?;
     if &buf[..4] == b"MIC1" || caps && buf[3] & 8 != 0 {
         send.write_all(&[0]).await?
@@ -266,18 +265,25 @@ struct Feed {
     display: crate::display::Session,
 }
 impl Feed {
-    fn open(mode: &str, route: Route) -> Result<Self> {
+    fn open(mode: &str, route: Route, rate: u32) -> Result<Self> {
         let (encoder, _) = media::selection(mode, 0);
         ensure!(
             encoder.starts_with("h264_") || encoder == "libx264",
             "sala requer H.264"
         );
-        let rate = std::env::var("STREAM_KBPS").map_or(Ok(6000), |s| s.parse::<u32>())?;
-        ensure!((500..=100000).contains(&rate));
         #[cfg(windows)]
         let display = crate::display::Session::begin(mode)?;
         let audio = Audio::start(route.clone(), true, mode != "demo", false, false)?;
-        let (mut child, capture) = media::source(mode, encoder, false, false, &route, rate)?;
+        let (mut child, capture) = media::source(
+            mode,
+            encoder,
+            false,
+            false,
+            &route,
+            rate,
+            #[cfg(target_os = "macos")]
+            media::MacSource::Shared,
+        )?;
         let video = child.stdout.take().unwrap();
         println!("source-ready");
         Ok(Self {
@@ -290,6 +296,33 @@ impl Feed {
         })
     }
 }
+// Reserve headroom for control, audio and transport on every admitted connection.
+fn admission(slots: usize, video: u32, limit: u32) -> Result<usize> {
+    ensure!((500..=100000).contains(&video));
+    if limit == 0 {
+        return Ok(slots);
+    }
+    let per_peer = (video + 224) * 100;
+    let capacity = (u64::from(limit) * 88 / u64::from(per_peer)) as usize;
+    ensure!(capacity >= 1, "orçamento insuficiente para uma conexão");
+    Ok(capacity.min(slots))
+}
+
+#[test]
+fn room_budget_preserves_existing_streams() {
+    assert_eq!(admission(4, 6000, 0).unwrap(), 4);
+    assert_eq!(admission(4, 6000, 15000).unwrap(), 2);
+    assert_eq!(admission(3, 6000, 100000).unwrap(), 3);
+    assert!(admission(4, 6000, 500).is_err());
+    assert!(admission(4, u32::MAX, 100000).is_err());
+}
+
+fn can_control(grant: Grants, mode: &str) -> bool {
+    grant.input()
+        || (cfg!(target_os = "macos")
+            && grant == Grants::Desktop
+            && (mode == "demo" || std::env::var("STREAM_INPUT").as_deref() == Ok("1")))
+}
 pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
     ensure!(
         (2..=4).contains(&ids.len()) && matches!(mode, "demo" | "desktop" | "window"),
@@ -297,12 +330,17 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
     );
     ensure!(
         std::env::var("STREAM_MAX_KBPS").unwrap_or_else(|_| "0".into()) == "0",
-        "sala usa STREAM_KBPS por cliente, sem teto agregado"
+        "sala usa STREAM_KBPS por cliente, use STREAM_ROOM_KBPS para admissão"
     );
+    let video = std::env::var("STREAM_KBPS").map_or(Ok(6000), |s| s.parse::<u32>())?;
+    let limit = std::env::var("STREAM_ROOM_KBPS").map_or(Ok(0), |s| s.parse::<u32>())?;
+    let capacity = admission(ids.len(), video, limit)?;
     let vault = Vault::local()?;
     let (tx, mut rx) = mpsc::channel(256);
     let (commands, mut lines) = mpsc::channel(8);
     let mut jobs = JoinSet::new();
+    let mut reservations = Reservations::default();
+    let mut listeners = Vec::new();
     let mut allowed = Vec::<(Grants, [u8; 32])>::new();
     for (slot, id) in ids.iter().enumerate() {
         ensure!(
@@ -311,16 +349,13 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
         );
         let identity = vault.host(id)?;
         allowed.push((identity.grants, identity.key));
-        let mut address = addr;
-        if addr.port() != 0 {
-            address.set_port(
-                addr.port()
-                    .checked_add(slot as u16)
-                    .context("porta inválida")?,
-            )
-        }
-        let (ep, _, key) = crate::net::server_with(address, identity)?;
-        println!("slot {id} {}", ep.local_addr()?);
+        let key = identity.key;
+        let ep = reservations.bind(addr, slot, identity)?;
+        listeners.push((ep, key));
+    }
+    let lan = reservations.start(addr).await?;
+    for (slot, (ep, key)) in listeners.into_iter().enumerate() {
+        println!("slot {} {}", ids[slot], ep.address()?);
         let sender = tx.clone();
         jobs.spawn(async move {
             let result = attendee(slot, ep, key, sender.clone()).await;
@@ -351,13 +386,13 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
         let mut switch = None;
         tokio::select! {
             cmd=lines.recv()=>{
-                let Some(cmd)=cmd else{break};
+                let Some(cmd)=cmd else{jobs.abort_all();break};
                 match cmd.split_whitespace().collect::<Vec<_>>().as_slice(){
-                    ["quit"]=>break,
+                    ["quit"]=>{jobs.abort_all();break},
                     ["release"]=>switch=Some(None),
                     ["grant",name]=>{
                         if let Some(slot)=ids.iter().position(|id|id.eq_ignore_ascii_case(name))
-                            && allowed[slot].0.input()&&peers[slot].is_some()&&!banned[slot]{
+                            && can_control(allowed[slot].0,mode)&&peers[slot].is_some()&&!banned[slot]{
                             switch=Some(Some(slot));
                         }else{println!("denied");}
                     }
@@ -378,10 +413,15 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
                         if banned[i]||!matches!(vault.host(&ids[i]),Ok(record) if record.key==allowed[i].1&&record.grants==allowed[i].0){
                             peer.link.close(0u32.into(),b"revoked");continue
                         }
+                        if peers.iter().flatten().count()>=capacity {
+                            peer.link.close(2u32.into(),b"room capacity");
+                            println!("capacity {}",ids[i]);
+                            continue;
+                        }
                         peers[i]=Some(peer);
                         println!("joined {}",ids[i]);
                         if feed.is_none(){
-                            feed=Some(Feed::open(mode,Route::Group(group.clone()))?);
+                            feed=Some(Feed::open(mode,Route::Group(group.clone()),video)?);
                         }
                     }
                     Event::Ack(token)=>{
@@ -445,13 +485,13 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
             switch = Some(seat.previous.filter(|i| peers[*i].is_some()));
         }
         if let Some(next) = switch {
-            if let Some(old) = control.take() {
-                #[cfg(target_os = "macos")]
-                if let Some(mac) = old.mac {
-                    mac.release().await?;
-                }
-                #[cfg(not(target_os = "macos"))]
-                drop(old);
+            #[cfg(target_os = "macos")]
+            if let Some(mac) = control.take().and_then(|old| old.mac) {
+                mac.release().await?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                control = None;
             }
             seat.change(next, &peers);
         }
@@ -460,10 +500,12 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
             break;
         }
     }
+    #[cfg(any(windows, target_os = "macos"))]
     drop(control);
     drop(feed);
     drop(peers);
     drop(rx);
+    drop(lan);
     let _ = timeout(Duration::from_secs(9), async {
         while let Some(result) = jobs.join_next().await {
             if let Err(e) = result? {

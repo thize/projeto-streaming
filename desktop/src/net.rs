@@ -10,7 +10,46 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::{Duration, Instant, interval, timeout},
 };
-pub static REFRESH: tokio::sync::Notify = tokio::sync::Notify::const_new();
+// The local agent addresses one direct RAW1 encoder. A fresh channel per
+// session prevents a queued request surviving teardown or authentication.
+#[derive(Default)]
+pub(crate) struct Refresh {
+    active: std::sync::Mutex<Option<tokio::sync::watch::Sender<Instant>>>,
+}
+
+pub(crate) static REFRESH: Refresh = Refresh {
+    active: std::sync::Mutex::new(None),
+};
+
+impl Refresh {
+    pub(crate) fn notify_one(&self) {
+        if let Some(tx) = self.active.lock().unwrap().as_ref() {
+            let _ = tx.send(Instant::now());
+        }
+    }
+
+    fn subscribe(&self) -> Option<tokio::sync::watch::Receiver<Instant>> {
+        let mut slot = self.active.lock().unwrap();
+        if slot.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::watch::channel(Instant::now());
+        *slot = Some(tx);
+        Some(rx)
+    }
+}
+
+async fn request_idr(
+    command: &mut (impl tokio::io::AsyncWrite + Unpin),
+    limit: &mut crate::policy::IdrLimit,
+    requested: Instant,
+) -> Result<()> {
+    if limit.allows(requested) {
+        command.write_all(b"I").await?;
+        limit.written(Instant::now());
+    }
+    Ok(())
+}
 fn resume_enabled() -> bool {
     std::env::var("STREAM_RESUME").as_deref() == Ok("1")
 }
@@ -46,24 +85,110 @@ pub(crate) fn server_with(
 async fn send(c: Connection, secret: [u8; 32], mode: &str) -> Result<u32> {
     send_allowed(c, secret, mode, crate::pair::Grants::Voice).await
 }
-async fn send_allowed(
+pub(crate) async fn send_allowed(
     c: Connection,
     secret: [u8; 32],
     mode: &str,
     grants: crate::pair::Grants,
 ) -> Result<u32> {
+    send_session(c, &[(secret, grants)], mode, None).await
+}
+fn authenticate(
+    hello: &[u8; 36],
+    records: &[([u8; 32], crate::pair::Grants)],
+) -> Result<crate::pair::Grants> {
+    ensure!(
+        &hello[..4] == VERSION || &hello[..4] == b"MIC1" || &hello[..3] == b"CP1",
+        "convite inválido"
+    );
+    let mut grant = None;
+    for (key, profile) in records {
+        if bool::from(key.ct_eq(&hello[4..])) {
+            ensure!(grant.is_none(), "credencial ambígua");
+            grant = Some(*profile);
+        }
+    }
+    grant.context("convite inválido")
+}
+
+#[test]
+fn separate_device_permissions() {
+    use crate::pair::Grants::{Desktop, View};
+    let keys = [([1; 32], View), ([2; 32], Desktop)];
+    let mut hello = [1; 36];
+    hello[..3].copy_from_slice(b"CP1");
+    assert!(authenticate(&hello, &keys).unwrap() == View);
+    assert!(authenticate(&hello, &keys[1..]).is_err());
+    hello[4..].fill(2);
+    assert!(authenticate(&hello, &keys[1..]).unwrap() == Desktop);
+    assert!(authenticate(&hello, &[keys[1], keys[1]]).is_err());
+    hello[0] = 0;
+    assert!(authenticate(&hello, &keys).is_err());
+}
+
+pub(crate) async fn send_session(
+    c: Connection,
+    records: &[([u8; 32], crate::pair::Grants)],
+    mode: &str,
+    commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
+) -> Result<u32> {
+    session_inner(
+        c,
+        records,
+        mode,
+        commands,
+        #[cfg(debug_assertions)]
+        None,
+    )
+    .await
+}
+
+#[cfg(debug_assertions)]
+enum DemoChannel<'a> {
+    Catalog(&'a mut crate::extras::DemoCatalog),
+    Text,
+}
+
+async fn session_inner(
+    c: Connection,
+    records: &[([u8; 32], crate::pair::Grants)],
+    mode: &str,
+    commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
+    #[cfg(debug_assertions)] demo: Option<DemoChannel<'_>>,
+) -> Result<u32> {
+    #[cfg(debug_assertions)]
+    let demo_mask = match &demo {
+        Some(DemoChannel::Catalog(_)) => crate::extras::LIBRARY,
+        Some(DemoChannel::Text) => crate::extras::TEXT,
+        None => 0,
+    };
+    #[cfg(not(debug_assertions))]
+    let demo_mask = 0;
+    let fixture = demo_mask != 0;
     let (mut ctrl, mut auth) = timeout(AUTH, c.accept_bi()).await??;
     let mut hello = [0; 36];
     timeout(AUTH, auth.read_exact(&mut hello)).await??;
-    ensure!(
-        (&hello[..4] == VERSION || &hello[..4] == b"MIC1" || &hello[..3] == b"CP1")
-            && bool::from(secret.ct_eq(&hello[4..])),
-        "convite inválido"
-    );
+    let grants = authenticate(&hello, records)?;
     ensure!(c.max_datagram_size().unwrap_or(0) >= SIZE + 11);
 
+    let desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop;
+    let view_only = grants == crate::pair::Grants::View;
+    ensure!(
+        !fixture
+            || (mode == "demo"
+                && view_only
+                && commands.is_none()
+                && c.remote_address().ip().is_loopback())
+    );
+    // DTP1 is required by the mobile catalog. In the fixture only the wire
+    // handshake changes. Desktop input devices remain disabled.
+    let ordered_protocol = desktop || demo_mask == crate::extras::LIBRARY;
     #[cfg(windows)]
-    let mut game = crate::controls::Game::new(mode != "demo" && grants.input());
+    let mut game = if desktop || (mode == "desktop" && grants == crate::pair::Grants::Mouse) {
+        crate::controls::Game::desktop()?
+    } else {
+        crate::controls::Game::new(mode != "demo" && grants.input())
+    };
     #[cfg(windows)]
     let touch = &hello[..3] == b"CP1"
         && hello[3] & 128 != 0
@@ -81,8 +206,13 @@ async fn send_allowed(
             .unwrap_or(0),
         mode != "demo" && grants.input(),
     );
+    #[cfg(windows)]
+    if desktop {
+        pads.enable_desktop();
+    }
     #[cfg(target_os = "macos")]
-    let mut mac_input = crate::apple::Input::new(mode != "demo" && grants.input())?;
+    let mut mac_input =
+        crate::apple::Input::session(mode != "demo" && (grants.input() || desktop)).await?;
     let mut watchdog = interval(Duration::from_millis(20));
 
     let caps = &hello[..3] == b"CP1";
@@ -118,9 +248,19 @@ async fn send_allowed(
         (false, true) => b"MKV1",
         _ => VERSION,
     };
+    if ordered_protocol {
+        c.set_max_concurrent_uni_streams(1u8.into());
+        ctrl.write_all(b"DTP1").await?;
+    }
     ctrl.write_all(header).await?;
+    #[cfg(windows)]
+    if commands.is_some() && crate::extras::flags() & crate::extras::SCREEN != 0 {
+        ensure!(std::env::var_os("STREAM_DISPLAY_KEY").is_some());
+        crate::display::capture_target().inspect_err(|_| println!("screen-unavailable"))?;
+    }
     let microphone = wants_mic
-        && grants.microphone()
+        && !view_only
+        && (grants.microphone() || commands.is_some())
         && mode != "demo"
         && std::env::var_os("STREAM_MIC_RETURN").is_some();
     if wants_mic {
@@ -128,14 +268,67 @@ async fn send_allowed(
     }
     let mut ready = [0; 1];
     timeout(AUTH, auth.read_exact(&mut ready)).await??;
-    ensure!(ready == [2], "player não confirmou a sessão");
+    // An optional channel refused by a host without a command pipe must
+    // not prevent authentication and playback of the base session.
+    let extras = if ready == [3] {
+        let mut request = [0];
+        timeout(AUTH, auth.read_exact(&mut request)).await??;
+        let accepted = crate::extras::negotiate(
+            request[0],
+            if fixture {
+                demo_mask
+            } else if view_only || commands.is_none() {
+                0
+            } else {
+                crate::extras::flags()
+            },
+        )?;
+        if accepted
+            & (crate::extras::TEXT
+                | crate::extras::CAMERA
+                | crate::extras::VIRTUAL
+                | crate::extras::LIBRARY)
+            != 0
+        {
+            c.set_max_concurrent_bi_streams(2u8.into());
+        }
+        ctrl.write_all(&[accepted]).await?;
+        accepted
+    } else {
+        ensure!(ready == [2], "player não confirmou a sessão");
+        0
+    };
+    let mut ordered = if ordered_protocol {
+        Some(timeout(AUTH, c.accept_uni()).await??)
+    } else {
+        None
+    };
+    let mut packet = [0u8; 24];
+    let mut input_used = 0;
+    if desktop {
+        println!("streaming-desktop {}", c.remote_address().ip());
+    }
+    if view_only && commands.is_some() {
+        println!("viewing {}", c.remote_address().ip());
+    }
+    if grants == crate::pair::Grants::Mouse {
+        println!("streaming {}", c.remote_address().ip());
+    }
     let mut audio = crate::audio::Audio::start(
         crate::audio::Route::Direct(c.clone()),
         true,
-        mode != "demo",
+        mode != "demo" && !(cfg!(target_os = "linux") && mode == "portal"),
         microphone,
         caps && hello[3] & 16 != 0,
-    )?;
+    )
+    .inspect_err(|_| {
+        if commands.is_some() {
+            println!("audio-unavailable");
+        }
+    })?;
+    if commands.is_some() && microphone {
+        println!("voice-ready");
+    }
     #[cfg(windows)]
     let mut display = crate::display::Session::begin(mode)?;
     let budget = std::env::var("STREAM_MAX_KBPS").map_or(Ok(0), |v| v.parse::<u32>())?;
@@ -172,6 +365,13 @@ async fn send_allowed(
     if target != requested {
         eprintln!("encoder_kbps={target} motivo=orçamento de rede");
     }
+    // Status is scoped to this connection. Old TS viewers ignore unknown datagrams.
+    let report_quality = reliable && caps && hello[3] & 64 != 0;
+    let mut report_seq = 0u32;
+    let (_quality_tx, quality_rx) = tokio::sync::watch::channel(stream_access::quality::Target {
+        kbps: target,
+        reason: stream_access::quality::Reason::Initial,
+    });
     let (mut child, _capture) = media::source(
         mode,
         encoder,
@@ -179,6 +379,8 @@ async fn send_allowed(
         raw,
         &crate::audio::Route::Direct(c.clone()),
         target,
+        #[cfg(target_os = "macos")]
+        media::MacSource::Direct(_quality_tx),
     )?;
     let mut pipe = child.stdout.take().unwrap();
     let mut stream = if reliable {
@@ -216,21 +418,38 @@ async fn send_allowed(
     let adaptive = direct && std::env::var("STREAM_ADAPT").as_deref() == Ok("1");
     let mut rate = crate::adaptive::Rate::new(target)?;
     let mut command = child.stdin.take();
-    let mut last_idr = None;
+    let mut idr = crate::policy::IdrLimit::default();
+    let mut refresh = if direct && command.is_some() {
+        REFRESH.subscribe()
+    } else {
+        None
+    };
     let (requests, mut nacks) = tokio::sync::mpsc::channel::<bytes::Bytes>(64);
     let priority = async {
         loop {
             tokio::select! {
+                size=async{ordered.as_mut().unwrap().read(&mut packet[input_used..]).await},if ordered.is_some()=>{
+                    input_used+=size?.context("entrada encerrada")?;
+                    if input_used==packet.len(){
+                        if fixture { input_used=0; continue; }
+                        #[cfg(windows)] game.ordered(&packet);
+                        #[cfg(target_os="macos")]
+                        if let Some(input)=mac_input.as_mut(){input.deliver(&packet).await?;}
+                        input_used=0;
+                    }
+                }
                 _=watchdog.tick()=>{
                     #[cfg(windows)] display.check()?;
                     #[cfg(windows)] game.expire();
                     #[cfg(windows)] pads.tick(&c,None)?;
                 }
-                _=REFRESH.notified(),if direct=>{
-                    if last_idr.is_none_or(|v:Instant|v.elapsed()>=Duration::from_millis(500))
-                        && let Some(ch)=command.as_mut(){
-                        ch.write_all(b"I").await?;
-                        last_idr=Some(Instant::now());
+                Some(requested)=async {
+                    let rx = refresh.as_mut()?;
+                    rx.changed().await.ok()?;
+                    Some(*rx.borrow_and_update())
+                },if refresh.is_some()=>{
+                    if let Some(ch)=command.as_mut(){
+                        request_idr(ch, &mut idr, requested).await?;
                     }
                 }
                 data=c.read_datagram()=>{
@@ -239,14 +458,16 @@ async fn send_allowed(
                     if d.len()==17 && d[4]==12 {
                         if let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive && let Some(ch)=command.as_mut(){
                             ch.write_all(format!("B{kbps:06}\n").as_bytes()).await?;
+                            let why = crate::adaptive::description(why);
                             eprintln!("adapt_kbps={kbps} motivo={why}");
                         }
                         continue
                     }
+                    if fixture {continue}
                     audio.receive(&d);
                     #[cfg(target_os="macos")]
-                    if let Some(input)=mac_input.as_mut(){input.deliver(&d).await?;}
-                    #[cfg(windows)] if d.get(4)!=Some(&15)||touch{game.receive(if d.len()==24 && d[4]==10 && !ink{&d[..18]}else{&d});}
+                    if !desktop && let Some(input)=mac_input.as_mut(){input.deliver(&d).await?;}
+                    #[cfg(windows)] if !desktop && (d.get(4)!=Some(&15)||touch){game.receive(if d.len()==24 && d[4]==10 && !ink{&d[..18]}else{&d});}
                     #[cfg(windows)] pads.receive(&d)?;
                 }
             }
@@ -261,6 +482,14 @@ async fn send_allowed(
         loop {
             tokio::select! {
                 _ = policy_tick.tick() => {
+                    if report_quality {
+                        let status = (*quality_rx.borrow()).packet(report_seq);
+                        // Never evict queued audio or hold up the media path for status.
+                        if c.datagram_send_buffer_space() >= status.len() {
+                            let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&status));
+                        }
+                        report_seq = report_seq.wrapping_add(1);
+                    }
                     if policy=="auto" && feedback.elapsed()>=Duration::from_secs(1){
                         let lost=c.stats().path.lost_packets;
                         let requests=feedback_state.requests;
@@ -284,7 +513,7 @@ async fn send_allowed(
                         ensure!(tx.count<u32::MAX-10,"limite da geração de vídeo");
                         if let Some(s)=stream.as_mut(){
                             pacer.wait(filled,&c).await;
-                            timeout(Duration::from_secs(2),s.write_all(&buf[..filled])).await??;
+                            timeout(Duration::from_secs(2),s.write_all(&buf[..filled])).await.context("prazo de envio do vídeo")??;
                             sent_bytes+=filled as u64;
                             tx.count=u32::try_from(sent_bytes.div_ceil(SIZE as u64))?;
                             filled=0;
@@ -297,6 +526,7 @@ async fn send_allowed(
                             let bytes:bytes::Bytes=if rtp_enabled{rtp.wrap(&p,epoch.elapsed().as_micros() as u64).into()}else{p.into()};
                             pacer.wait(bytes.len(),&c).await;
                             if data {cache.insert(id,bytes.clone(),Instant::now());}
+                            else {cache.reveal_tail(Instant::now());}
                             if !(induce && id % 53 == 3 && data) {
                                 timeout(Duration::from_millis(500), c.send_datagram_wait(bytes)).await??;
                             }
@@ -309,7 +539,36 @@ async fn send_allowed(
         }
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=media=>r?,r=priority=>r?}
+    let side_channel = async {
+        #[cfg(debug_assertions)]
+        if let Some(DemoChannel::Catalog(catalog)) = demo {
+            return catalog.channel(&c, extras).await;
+        }
+        crate::extras::channel(&c, true, extras, commands).await
+    };
+    // Keep EXT1 alive through the video FIN and its acknowledgement. Dropping
+    // its streams here would race the final access unit in the mobile viewer.
+    tokio::pin!(side_channel);
+    let result = tokio::select! {
+        r=media=>r, r=priority=>r,
+        r=&mut side_channel=>r,
+    };
+    drop(refresh);
+    #[cfg(target_os = "macos")]
+    if let Some(input) = mac_input {
+        input.release().await?;
+    }
+    if result.is_err()
+        && tx.count > 0
+        && matches!(c.close_reason(),Some(quinn::ConnectionError::ApplicationClosed(ref close))
+            if close.error_code == 0u32.into() && close.reason.as_ref() == b"viewer left")
+    {
+        // A user-initiated viewer departure ends capture immediately. There
+        // is no receiver left for the normal end-of-stream acknowledgement.
+        child.kill().await?;
+        return Ok(tx.count);
+    }
+    result?;
     #[cfg(windows)]
     drop(game);
     #[cfg(windows)]
@@ -320,8 +579,11 @@ async fn send_allowed(
     );
     if let Some(mut s) = stream {
         s.finish()?;
-        timeout(AUTH, s.stopped()).await??;
+        timeout(AUTH, s.stopped())
+            .await
+            .context("prazo de confirmação do fluxo de vídeo")??;
     }
+    cache.reveal_tail(Instant::now());
     ctrl.write_all(&tx.count.to_be_bytes()).await?;
     ctrl.finish()?;
     let mut ack = [0];
@@ -339,7 +601,7 @@ async fn send_allowed(
             }
         }
         Ok::<_,anyhow::Error>(())
-    }).await??;
+    }).await.context("prazo de confirmação final do player")??;
     if budget != 0 {
         let kbps =
             crate::policy::Pacer::wire(&c) * 8 / budget_epoch.elapsed().as_millis().max(1) as u64;
@@ -361,9 +623,17 @@ fn interrupted(e: &anyhow::Error) -> bool {
     })
 }
 pub async fn resume(addr: SocketAddr, key: &str, verify: bool) -> Result<Stats> {
+    resume_with_status(addr, key, verify, |_| {}).await
+}
+pub async fn resume_with_status(
+    addr: SocketAddr,
+    key: &str,
+    verify: bool,
+    status: impl Fn(&str),
+) -> Result<Stats> {
     for generation in 0..4 {
         eprintln!("client_generation={generation}");
-        match client(addr, key, verify).await {
+        match client_with_status(addr, key, verify, false, &status).await {
             Err(e) if resume_enabled() && generation < 3 && interrupted(&e) => {
                 tokio::time::sleep(Duration::from_millis(350)).await
             }
@@ -405,7 +675,71 @@ pub async fn paired_host(addr: SocketAddr, mode: &str, id: &str) -> Result<()> {
         }
     }
 }
+#[cfg(debug_assertions)]
+async fn demo_catalog(addr: SocketAddr) -> Result<()> {
+    ensure!(addr.ip().is_loopback(), "demo-catalog exige loopback");
+    let sessions = std::env::var("STREAM_DEMO_SESSIONS").map_or(Ok(1), |v| v.parse::<u8>())?;
+    ensure!((1..=3).contains(&sessions), "use de uma a três sessões");
+    let view = crate::pair::Grants::View;
+    let (ep, invite, key) = server_with(addr, crate::pair::Identity::generate(view)?)?;
+    println!(
+        "Host {} / demo-catalog. Convite local para {sessions} sessão(ões):\n{invite}",
+        ep.local_addr()?
+    );
+    let mut catalog = crate::extras::DemoCatalog::default();
+    for _ in 0..sessions {
+        let incoming = timeout(Duration::from_secs(120), ep.accept())
+            .await?
+            .context("host encerrado")?;
+        ensure!(incoming.remote_address().ip().is_loopback());
+        let c = timeout(AUTH, incoming).await??;
+        let count = session_inner(
+            c,
+            &[(key, view)],
+            "demo",
+            None,
+            Some(DemoChannel::Catalog(&mut catalog)),
+        )
+        .await?;
+        println!("{count} blocos enviados");
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+async fn demo_text(addr: SocketAddr) -> Result<()> {
+    ensure!(addr.ip().is_loopback(), "demo-text exige loopback");
+    let view = crate::pair::Grants::View;
+    let (ep, invite, key) = server_with(addr, crate::pair::Identity::generate(view)?)?;
+    println!(
+        "Host {} / demo-text. Convite local de uso único:\n{invite}",
+        ep.local_addr()?
+    );
+    let incoming = timeout(Duration::from_secs(120), ep.accept())
+        .await?
+        .context("host encerrado")?;
+    ensure!(incoming.remote_address().ip().is_loopback());
+    let c = timeout(AUTH, incoming).await??;
+    let count = session_inner(c, &[(key, view)], "demo", None, Some(DemoChannel::Text)).await?;
+    println!("{count} blocos enviados");
+    Ok(())
+}
+
 pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
+    #[cfg(debug_assertions)]
+    if mode == "demo-text" {
+        return demo_text(addr).await;
+    }
+    #[cfg(debug_assertions)]
+    if mode == "demo-catalog" {
+        return demo_catalog(addr).await;
+    }
+    // Reject unknown sources before binding a socket or issuing an invitation.
+    ensure!(
+        matches!(mode, "demo" | "desktop" | "window")
+            || (cfg!(target_os = "linux") && mode == "portal"),
+        "fonte indisponível"
+    );
     let (ep, invite, key) = server(addr)?;
     println!(
         "Host {} / {}. Convite privado válido por 120 s, uso único:\n{}",
@@ -417,7 +751,9 @@ pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
         .await?
         .context("host encerrado")?
         .await?;
-    let count = if std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
+    let count = if (cfg!(target_os = "linux") && mode == "portal")
+        || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1")
+    {
         println!("connecting");
         send_allowed(c, key, mode, crate::pair::Grants::View).await?
     } else {
@@ -427,13 +763,30 @@ pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
     Ok(())
 }
 pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<Stats> {
+    client_with_status(addr, invite, headless, false, |_| {}).await
+}
+pub(crate) async fn client_with_status(
+    addr: SocketAddr,
+    invite: &str,
+    headless: bool,
+    nearby: bool,
+    status: impl Fn(&str),
+) -> Result<Stats> {
+    status("code");
+    ensure!(invite.len() <= 4096);
     use crate::health::{Session, Stage};
     let mut health = Session::start("client", Stage::Authenticate);
-    let (cert, key) = invite.trim().split_once('.').context("convite inválido")?;
-    let key = B64.decode(key)?;
-    ensure!(key.len() == 32);
+    let password = invite.trim().strip_prefix("pw:");
+    let (cert, mut key) = if password.is_some() {
+        (crate::nearby::lookup(addr).await?.1, Vec::new())
+    } else {
+        let (cert, key) = invite.trim().split_once('.').context("convite inválido")?;
+        let key = B64.decode(key)?;
+        ensure!(key.len() == 32);
+        (B64.decode(cert)?, key)
+    };
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from(B64.decode(cert)?))?;
+    roots.add(CertificateDer::from(cert))?;
     let mut ep = Endpoint::client(
         if addr.is_ipv4() {
             "0.0.0.0:0"
@@ -443,9 +796,27 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
         .parse()?,
     )?;
     ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
-    let c = timeout(AUTH, ep.connect(addr, "stream.local")?).await??;
+    status("connecting");
+    let connection = timeout(AUTH, ep.connect(addr, "stream.local")?).await?;
+    if let Err(quinn::ConnectionError::TransportError(error)) = &connection {
+        use rustls::AlertDescription::{
+            BadCertificate, CertificateExpired, DecryptError, UnknownCA,
+        };
+        if [BadCertificate, UnknownCA, DecryptError, CertificateExpired]
+            .into_iter()
+            .any(|alert| error.code == quinn::TransportErrorCode::crypto(alert.into()))
+        {
+            status("certificate");
+        }
+    }
+    let c = connection?;
+    status("auth");
+    if let Some(pass) = password {
+        key = stream_access::guest(&c, pass, false).await?.to_vec();
+    }
     let (mut auth, mut ctrl) = c.open_bi().await?;
-    let want_mic = !headless && std::env::var("STREAM_MIC").as_deref() == Ok("1");
+    let want_mic =
+        password.is_none() && !headless && std::env::var("STREAM_MIC").as_deref() == Ok("1");
     let magic = media::capabilities()
         .map(|m| [67, 80, 49, m | (u8::from(want_mic) << 3)])
         .unwrap_or(if want_mic { *b"MIC1" } else { *b"STR2" });
@@ -453,11 +824,29 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     auth.write_all(&key).await?;
     let mut ok = [0; 4];
     timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+    let desktop = &ok == b"DTP1";
+    if desktop {
+        ensure!(
+            nearby && !headless,
+            "controle completo requer acesso pareado pelo launcher"
+        );
+        timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+        status("desktop");
+    }
     let shared = &ok == b"OBS1";
+    ensure!(!desktop || !shared);
+    if shared && nearby && !headless && crate::extras::flags() & crate::extras::SCREEN != 0 {
+        status("negotiating");
+        anyhow::bail!("sala compartilhada não confirma a tela selecionada");
+    }
+    if nearby && !desktop && !shared {
+        status("mouse-only");
+    }
     let reliable = matches!(&ok, b"OBS1" | b"RTS1" | b"RMK1" | b"RAU1" | b"RAW1");
     let mut rtp = engine::rtp::Receiver::default();
     let rtp_enabled = &ok == b"RTP1";
     ensure!(rtp_enabled || reliable || ok == VERSION || &ok == b"MKV1");
+    status("authenticated");
     let mut permission = [0];
     if want_mic {
         timeout(AUTH, ctrl.read_exact(&mut permission)).await??;
@@ -475,12 +864,24 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
         false,
     )?;
     health.stage(Stage::Player);
+    #[cfg(target_os = "macos")]
+    let (feedback, output) =
+        if desktop && !headless && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0") {
+            let (a, b) = std::os::unix::net::UnixDatagram::pair()?;
+            a.set_nonblocking(true)?;
+            (Some(a), Some(b))
+        } else {
+            (None, None)
+        };
     let mut player = media::sink(
         headless,
         matches!(&ok, b"MKV1" | b"RMK1"),
         &ok == b"RAU1",
         &ok == b"RAW1",
         microphone,
+        desktop,
+        #[cfg(target_os = "macos")]
+        output,
     )?;
     #[cfg(windows)]
     if !headless
@@ -491,6 +892,9 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
         let mut signal = [0u8];
         timeout(AUTH, readiness.read_exact(&mut signal)).await??;
         ensure!(signal == *b"R", "GPU não confirmou a inicialização");
+    }
+    if want_mic {
+        status(if microphone { "mic-on" } else { "mic-denied" });
     }
     let _presence = if headless {
         None
@@ -503,6 +907,10 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     let mut pad = crate::controls::Controller::new(player.id().unwrap_or(0), !headless);
     #[cfg(windows)]
     let mut pads = crate::gamepads::Pads::new(true, player.id().unwrap_or(0), !headless);
+    #[cfg(windows)]
+    if desktop && !headless {
+        pads.enable_desktop();
+    }
     let mut controls = player.stdout.take();
     let mut state = [0u8; 24];
     let mut have = 0;
@@ -520,13 +928,46 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     let mut tick = interval(Duration::from_millis(3));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut r = Receiver::default();
-    auth.write_all(&[2]).await?;
+    let requested = if nearby
+        && !headless
+        && !shared
+        && std::env::var("STREAM_NEARBY_EXTRAS").as_deref() == Ok("1")
+    {
+        crate::extras::flags()
+    } else {
+        0
+    };
+    let extras = if requested != 0 {
+        status("negotiating");
+        auth.write_all(&[3, requested]).await?;
+        let mut response = [0];
+        timeout(AUTH, ctrl.read_exact(&mut response)).await??;
+        ensure!(response[0] & !requested == 0 && requested & 4 == response[0] & 4);
+        status(&format!("accepted {}", response[0]));
+        response[0]
+    } else {
+        auth.write_all(&[2]).await?;
+        0
+    };
+    let channel = crate::extras::channel(&c, false, extras, None);
+    tokio::pin!(channel);
+    let mut ordered = if desktop {
+        let mut stream = timeout(AUTH, c.open_uni()).await??;
+        stream.write_all(&[0; 24]).await?;
+        Some(stream)
+    } else {
+        None
+    };
+    status("connected");
     let mut role = if shared {
         let (mut reply, mut roles) = timeout(AUTH, c.accept_bi()).await??;
         let mut first = [0u8; 16];
         timeout(AUTH, roles.read_exact(&mut first)).await??;
         ensure!(first == [0; 16], "sala exige entrada como observador");
         reply.write_all(&first).await?;
+        if nearby && !headless {
+            status("room-observer");
+        }
         Some((reply, roles))
     } else {
         None
@@ -544,6 +985,7 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     health.stage(Stage::Receive);
     let mut report = 1000;
     let mut sequence = 0u32;
+    let mut heard = false;
     let done = async {
         let mut count = [0; 4];
         ctrl.read_exact(&mut count).await.map(|_| count)
@@ -551,19 +993,50 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     tokio::pin!(done);
     loop {
         tokio::select! {
+            exit=player.wait()=>{
+                let exit=exit?;
+                if nearby && exit.success(){
+                    // The endpoint must outlive the close packet on short-lived runtimes.
+                    status("player-closed");
+                    ep.close(0u32.into(),b"viewer left");
+                    let _=timeout(Duration::from_millis(350),ep.wait_idle()).await;
+                    health.success();
+                    return Ok(r.stats);
+                }
+                anyhow::bail!("player encerrado {exit}")
+            }
+            result=&mut channel=>{result?; anyhow::bail!("canal encerrado")},
             grant=async{role.as_mut().unwrap().1.read(&mut incoming[received..]).await},if role.is_some()=>{
-                let Some(n)=grant? else{role=None;ticket=Some([0;16]);continue};
+                let Some(n)=grant? else{
+                    role=None;ticket=Some([0;16]);
+                    if nearby && !headless {status("room-observer");}
+                    continue
+                };
                 received+=n;
                 if received==16{
-                    if ticket!=Some(incoming){eprintln!("controle_ativo={}",incoming!=[0;16]);}
+                    if ticket!=Some(incoming){
+                        eprintln!("controle_ativo={}",incoming!=[0;16]);
+                        if nearby && !headless {status(if incoming==[0;16] {"room-observer"}else{"room-control"});}
+                    }
                     ticket=Some(incoming);received=0;
                     role.as_mut().unwrap().0.write_all(&incoming).await?;
                 }
             }
             d = c.read_datagram() => {
                 let d = d?;
+                #[cfg(target_os="macos")]
+                if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
+                    if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
+                    continue
+                }
                 #[cfg(windows)] if d.get(4)==Some(&8){pads.receive(&d)?;continue}
-                if matches!(d.get(4),Some(2|13|14)) { audio.receive(&d) }
+                if matches!(d.get(4),Some(2|13|14)) {
+                    if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
+                        status("sound-received");
+                        heard = true;
+                    }
+                    audio.receive(&d)
+                }
                 else if rtp_enabled {if let Some(shard)=rtp.unwrap(&d){r.push(shard)}}
                 else if !reliable {r.push(&d)}
             }
@@ -572,9 +1045,18 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
                 if n==0{controls=None}else{
                     have+=n;
                     if have==state.len(){
-                        ensure!(matches!(state[4],10|15),"evento local inválido");
-                        audio.mute(state[17]!=0);
-                        crate::room::input(&c,ticket,&state)?;
+                        if state[4]==10 {audio.mute(state[17]!=0);}
+                        if let Some(channel)=ordered.as_mut(){
+                            match state[4] {
+                                7=>c.send_datagram(bytes::Bytes::copy_from_slice(&state[..19]))?,
+                                10|16|17=>timeout(Duration::from_millis(500),channel.write_all(&state)).await??,
+                                15=>{},
+                                _=>anyhow::bail!("evento de desktop inválido"),
+                            }
+                        }else{
+                            ensure!(matches!(state[4],10|15),"evento local inválido");
+                            crate::room::input(&c,ticket,&state)?;
+                        }
                         have=0;
                     }
                 }
@@ -597,7 +1079,6 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
                 pads.tick(&c,ticket)?;
                 #[cfg(windows)]
                 if let Some(packet) = pad.poll() { crate::room::input(&c,ticket,&packet)?; }
-                if let Some(status) = player.try_wait()? { anyhow::bail!("player encerrado {status}") }
             }
         }
         let now = start.elapsed().as_millis() as u64;
@@ -639,7 +1120,10 @@ pub async fn client(addr: SocketAddr, invite: &str, headless: bool) -> Result<St
     drop(frames);
     writer.await??;
     ensure!(
-        timeout(AUTH, player.wait()).await??.success(),
+        timeout(AUTH, player.wait())
+            .await
+            .context("prazo para drenar o player")??
+            .success(),
         "decodificação falhou"
     );
     auth.write_all(&[1]).await?;
@@ -670,4 +1154,99 @@ async fn wrong_invite_is_rejected_before_capture() {
     let (a, b) = tokio::join!(server, client(addr, &invite, true));
     assert_eq!(a.unwrap_err().to_string(), "convite inválido");
     assert!(b.is_err());
+}
+
+#[tokio::test]
+async fn invitation_cannot_enable_desktop_input() -> Result<()> {
+    let (ep, invite, _) = server("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    let host = async {
+        let c = ep.accept().await.unwrap().await?;
+        let (mut tx, mut rx) = c.accept_bi().await?;
+        rx.read_exact(&mut [0; 36]).await?;
+        tx.write_all(b"DTP1STR2").await?;
+        c.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (sent, result) = timeout(AUTH, async {
+        tokio::join!(host, client(addr, &invite, false))
+    })
+    .await?;
+    sent?;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("requer acesso pareado")
+    );
+    Ok(())
+}
+
+#[cfg(all(test, debug_assertions))]
+#[tokio::test]
+async fn demo_catalog_is_loopback_only() -> Result<()> {
+    for ip in ["0.0.0.0:0", "[::]:0", "192.0.2.1:0"] {
+        assert_eq!(
+            demo_text(ip.parse()?).await.unwrap_err().to_string(),
+            "demo-text exige loopback"
+        );
+        let error = demo_catalog(ip.parse()?).await.unwrap_err();
+        assert_eq!(error.to_string(), "demo-catalog exige loopback");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn idr_burst_and_reconnect_do_not_replay_commands() -> Result<()> {
+    let source = Refresh::default();
+    source.notify_one();
+    let mut first = source.subscribe().unwrap();
+    assert!(!first.has_changed()?);
+    assert!(source.subscribe().is_none());
+    for _ in 0..1000 {
+        source.notify_one();
+    }
+    assert!(first.has_changed()?);
+    let requested = *first.borrow_and_update();
+    assert!(!first.has_changed()?);
+    let mut limit = crate::policy::IdrLimit::default();
+    let mut encoder = Vec::new();
+    request_idr(&mut encoder, &mut limit, requested).await?;
+    for _ in 0..1000 {
+        request_idr(&mut encoder, &mut limit, requested).await?;
+    }
+    assert_eq!(encoder, b"I");
+    source.notify_one();
+    assert!(first.has_changed()?);
+    drop(first);
+    source.notify_one();
+    let mut next = source.subscribe().unwrap();
+    assert!(!next.has_changed()?);
+    source.notify_one();
+    assert!(next.has_changed()?);
+    let requested = *next.borrow_and_update();
+    let mut next_encoder = Vec::new();
+    request_idr(
+        &mut next_encoder,
+        &mut crate::policy::IdrLimit::default(),
+        requested,
+    )
+    .await?;
+    assert_eq!(next_encoder, b"I");
+    Ok(())
+}
+
+#[tokio::test]
+async fn idr_failed_pipe_does_not_count_as_written() -> Result<()> {
+    let (mut writer, reader) = tokio::io::duplex(1);
+    drop(reader);
+    let mut limit = crate::policy::IdrLimit::default();
+    let now = Instant::now();
+    assert!(request_idr(&mut writer, &mut limit, now).await.is_err());
+    assert!(limit.allows(now));
+    let mut encoder = Vec::new();
+    request_idr(&mut encoder, &mut limit, now).await?;
+    assert_eq!(encoder, b"I");
+    assert!(!limit.allows(now));
+    Ok(())
 }

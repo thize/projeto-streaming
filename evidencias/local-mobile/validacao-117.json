@@ -1,0 +1,413 @@
+{
+  "rodada": 117,
+  "data": "2026-12-20T18:29:14-03:00",
+  "limites": "Vídeo e áudio sintéticos. Simulador iOS e emulador Android. Sem captura de tela, controle físico, homologação de aparelhos ou assinatura de distribuição. Ensaio de 24 h parcial de uma versão anterior.",
+  "mac": {
+    "sha256": {
+      "stream": "1cd36d459c3272a5b574a24e845a3d27fb77348977cee8964d996119942bfbd6",
+      "StreamClient": "1dce89d0af30814359fda3c44fbacf67479fb28105ab55fcabff6ed995b1b629",
+      "screen-host": "488dcda09ec0d7b3dcadd72e5d3f8a1a66c2e314854dddaa82335125eb49c440"
+    },
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "signature": "ad hoc",
+    "encoder": [
+      {
+        "codec_name": "h264",
+        "width": 640,
+        "height": 360,
+        "nb_read_frames": "75",
+        "accepted_kbps": [
+          6400,
+          7200,
+          8000
+        ],
+        "rejected_kbps": 9000,
+        "readback_bps": [
+          8000000,
+          8000000,
+          6400000,
+          6400000,
+          7200000,
+          8000000
+        ],
+        "frames_source": "synthetic NV12"
+      },
+      {
+        "codec_name": "hevc",
+        "width": 640,
+        "height": 360,
+        "nb_read_frames": "75",
+        "accepted_kbps": [
+          6400,
+          7200,
+          8000
+        ],
+        "rejected_kbps": 9000,
+        "readback_bps": [
+          8000000,
+          8000000,
+          6400000,
+          6400000,
+          7200000,
+          8000000
+        ],
+        "frames_source": "synthetic NV12"
+      }
+    ],
+    "tests": [
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing",
+      "OK host stop terminates unresponsive service",
+      "OK failed refresh, stale confirmation, duplicate labels, malformed and renewed records",
+      "OK per-device view by default, explicit control, refusal, stale request, timeout, target loss and invalid codes",
+      "OK removal timeout terminates only unresponsive child, replacement quits normally",
+      "OK room grant, release, observer refusal, removal pending, timeout and late events",
+      "OK simulated initial denial, live screen and input loss, grant and child exit races, view-only, demos and graceful quit",
+      "OK adaptive targets, causes, layout, stale messages, fixed profiles, guests and session reset",
+      "Room panel validated",
+      "OK guest rotation and view-only synthetic video",
+      "test quick::quick_session ... ok"
+    ]
+  },
+  "ios": {
+    "ipad": [
+      "Test Case '-[StreamUITests.SessionTests testVideoControls]' failed (38.652 seconds).",
+      "Test Case '-[StreamUITests.SessionTests testVideoControls]' passed (128.702 seconds).",
+      "Viewer stopped cleanly after [48325] blocks"
+    ],
+    "controls": [
+      "Test Case '-[StreamUITests.SessionTests testVideoControls]' passed (49.947 seconds).",
+      "Viewer stopped cleanly after [19727] blocks"
+    ],
+    "target_kbps": 5600,
+    "received_snapshot_kbps": 5251,
+    "ipv6": [
+      "h264 H264 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 367 367 0 100",
+      "Decoded, scheduled and non-silent PCM 384000 376080 376080",
+      "Local pause, interruption, unplug and manual resume passed"
+    ],
+    "pairing": [
+      "OK iOS H264 120 decoded, 105 Metal completions",
+      "OK first registration",
+      "OK iOS H264 120 decoded, 95 Metal completions",
+      "OK two registrations with distinct IDs",
+      "OK denied session, zero video frames and Metal submissions",
+      "OK revoked first identity rejected",
+      "OK iOS H264 120 decoded, 99 Metal completions",
+      "OK survivor resumed without approval, final revocation cleared host"
+    ]
+  },
+  "android": {
+    "variants": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "c8766ae5c8472eb5365f543a4cd071ec9ac7a0d51ae7f3a85faff9f065cbdc00  app/build/outputs/apk/debug/app-debug.apk",
+      "87220d4fa3e5869541436db8f6a59bee756e5aa2b438049fc240f5c97fe29a41  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "d46d549f781d313ef300a1de293dfda209ca4973994a7b9b287b2093df5074dc  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 94, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "before": {
+      "metrics": [
+        {
+          "Video": "H.264",
+          "configureMs": 599,
+          "frames": 272,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 603,
+          "peak": 16,
+          "queueDrops": 28,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 635,
+          "waitingDrops": 13
+        },
+        {
+          "Video": "HEVC",
+          "configureMs": 580,
+          "frames": 272,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 615,
+          "peak": 18,
+          "queueDrops": 28,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 550,
+          "waitingDrops": 11
+        }
+      ],
+      "targets": [
+        "Session bitrate targets [('5200', 'initial')]",
+        "Session bitrate targets [('7000', 'initial')]"
+      ],
+      "errors": [],
+      "audio": [
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 470520",
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 465960"
+      ],
+      "shutdown": "exit=0"
+    },
+    "under_load": {
+      "metrics": [
+        {
+          "Video": "H.264",
+          "configureMs": 476,
+          "frames": 264,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 3245,
+          "peak": 18,
+          "queueDrops": 36,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 940,
+          "waitingDrops": 11
+        },
+        {
+          "Video": "HEVC",
+          "configureMs": 792,
+          "frames": 210,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 900,
+          "peak": 29,
+          "queueDrops": 89,
+          "requested": "true",
+          "rescuedKeys": 1,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 861,
+          "waitingDrops": 37
+        }
+      ],
+      "targets": [
+        "Session bitrate targets [('5200', 'initial')]",
+        "Session bitrate targets [('7000', 'initial')]"
+      ],
+      "errors": [
+        "AssertionError",
+        "AssertionError"
+      ],
+      "audio": [],
+      "shutdown": "exit=1"
+    },
+    "cold_start": {
+      "metrics": [
+        {
+          "Video": "H.264",
+          "configureMs": 338,
+          "frames": 300,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": -1,
+          "peak": 17,
+          "queueDrops": 0,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 358,
+          "waitingDrops": 0
+        },
+        {
+          "Video": "HEVC",
+          "configureMs": 166,
+          "frames": 251,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": 4409,
+          "peak": 9,
+          "queueDrops": 49,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 265,
+          "waitingDrops": 24
+        }
+      ],
+      "targets": [
+        "Session bitrate targets [('5200', 'initial')]",
+        "Session bitrate targets [('7000', 'initial')]"
+      ],
+      "errors": [
+        "AssertionError: Insufficient PCM accepted by Oboe: ['402120']",
+        "AssertionError"
+      ],
+      "audio": [
+        "Decoded PCM and signal ('480000', '480000')"
+      ],
+      "shutdown": "exit=1"
+    },
+    "after": {
+      "metrics": [
+        {
+          "Video": "H.264",
+          "configureMs": 591,
+          "frames": 300,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": -1,
+          "peak": 18,
+          "queueDrops": 0,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 574,
+          "waitingDrops": 0
+        },
+        {
+          "Video": "HEVC",
+          "configureMs": 195,
+          "frames": 300,
+          "limit": 0,
+          "limited": 0,
+          "mode": "unsupported",
+          "overflowMs": -1,
+          "peak": 7,
+          "queueDrops": 0,
+          "requested": "true",
+          "rescuedKeys": 0,
+          "resumed": 0,
+          "switches": 0,
+          "waitMs": 206,
+          "waitingDrops": 0
+        }
+      ],
+      "targets": [
+        "Session bitrate targets [('5200', 'initial')]",
+        "Session bitrate targets [('7000', 'initial')]"
+      ],
+      "errors": [],
+      "audio": [
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 456120",
+        "Decoded PCM and signal ('480000', '480000')",
+        "Silent PCM frames accepted by Oboe 472560"
+      ],
+      "shutdown": "exit=0"
+    }
+  },
+  "archive": {
+    "files": 313,
+    "sha256": "c99225920e78315aed9f1da3e1371039216132e6e55051037e19d19e17afa9a7",
+    "changed_since_tests": [],
+    "hashes": [
+      "577a73e505d683f02b1726c9d32f30e5a3f06e2d1e52711287a3d269998856e1  Stream-Mac.zip",
+      "c3e5a28705314cc9e1ea97677e8da086a5ab3bd1e52a26fac4e966c90ddbacdd  Stream-Simulator-arm64.zip",
+      "c8766ae5c8472eb5365f543a4cd071ec9ac7a0d51ae7f3a85faff9f065cbdc00  Stream-Android-arm64-debug.apk",
+      "c99225920e78315aed9f1da3e1371039216132e6e55051037e19d19e17afa9a7  Stream-Sources.zip",
+      "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+      "72295fc1c9c47e4b5dcd90aef4b3296ce0a1d320f7dd79233fd0fb10d5aaa234  GUIA.md",
+      "bc8660db886fff93563ae11a372498dfb49011f538775798c6efe7e83139b612  Stream-Linux-arm64-cli.tar.gz",
+      "659243809db448827bde04bc639fd648e61e66d4ffa6ea77191e421c922bcb34  Stream-CLI-aarch64.AppImage",
+      "d5a107fbe8d8db4e9915e112c6bc86b629ed3a21d168ab917997105e0ca39933  Stream-Windows-x64-cli.zip",
+      "e843e82f81329d32929a883130b94fbdb2384636143ac47f86d253249522fa78  Stream-iOS-arm64-unsigned.zip",
+      "87220d4fa3e5869541436db8f6a59bee756e5aa2b438049fc240f5c97fe29a41  Stream-Android-arm64-unsigned.apk",
+      "d46d549f781d313ef300a1de293dfda209ca4973994a7b9b287b2093df5074dc  Stream-Android-arm64-unsigned.aab"
+    ]
+  },
+  "rust": {
+    "passed": 95,
+    "failed": 0,
+    "ignored": 2
+  },
+  "offline": {
+    "passed": 95,
+    "failed": 0,
+    "ignored": 2
+  },
+  "web": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "soak": {
+    "status": "partial",
+    "target_s": 86400,
+    "configured_fps": 30,
+    "sha256": null,
+    "terminal_sha256": null,
+    "elapsed_s": null,
+    "last_observed_s": 15508.244,
+    "progress_pct": 17.9494,
+    "memory": {
+      "samples": 1488,
+      "last_s": 15500.22,
+      "gaps": {
+        "period_s": 10,
+        "max_s": 63.56,
+        "over_twice_period": 17
+      },
+      "load_1m": {
+        "min": 1.48,
+        "max": 471.93,
+        "p50": 18.49,
+        "p95": 250.51,
+        "p99": 352.9
+      },
+      "rss_bytes": {
+        "min": 13271040,
+        "max": 84410368,
+        "p50": 59834368,
+        "p95": 69910528,
+        "p99": 83034112
+      },
+      "first_bytes": 13271040,
+      "last_bytes": 60342272,
+      "delta_bytes": 47071232,
+      "baseline_after_60s_bytes": 79003648,
+      "delta_after_60s_bytes": -18661376,
+      "tail_gap_s": 8.024
+    },
+    "transport": {
+      "samples": 15444,
+      "last_s": 15508.244,
+      "gaps": {
+        "period_s": 1,
+        "max_s": 2.167,
+        "over_twice_period": 1
+      },
+      "rtt_ms": {
+        "min": 0.415218,
+        "max": 484.70532,
+        "p50": 1.903047,
+        "p95": 14.040176,
+        "p99": 82.314301
+      },
+      "counters": {
+        "delivered": 9157857,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 10330062696,
+        "nacks": 0
+      },
+      "loss_pct": 0.0,
+      "counters_source": "verify",
+      "tail_gap_s": 0
+    },
+    "failure": null
+  }
+}

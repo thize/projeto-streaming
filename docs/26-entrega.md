@@ -1,5 +1,7 @@
 # Entrega de desenvolvimento · M1 a M5A e M7
 
+Este relatório registra a entrega anterior. Para os builds locais posteriores consulte [validação no Mac](28-validacao-local.md) e [clientes móveis](27-mobile.md).
+
 [Windows x64](../dist/stream-0.2.0-desktop-windows-x64.zip) · [Fontes para Apple Silicon](../dist/stream-0.2.0-macos-source.zip) · [SHA-256](../dist/desktop.sha256) · [Painel](../roadmap.html)
 
 Das 42 tarefas solicitadas, oito têm aceite formal. As 34 abertas incluem testes de campo e tarefas que dependem deles. Com M0 são 15 aceites em 49 tarefas. A próxima verificação na ordem do painel é C03, recuperar a duplicação DXGI durante uma troca real de modo com cursor e cores corretos.

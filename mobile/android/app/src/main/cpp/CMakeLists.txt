@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(stream C CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(oboe REQUIRED CONFIG)
+add_library(stream SHARED bridge.c playback.cpp)
+set(MOBILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../..")
+target_include_directories(stream PRIVATE "${MOBILE}")
+target_link_libraries(stream PRIVATE "${MOBILE}/../target/aarch64-linux-android/release/libstream_mobile.a" oboe::oboe log android m dl)

@@ -1,0 +1,111 @@
+// Synthetic events only. No OS injection or access to a paired computer.
+#import <Cocoa/Cocoa.h>
+#import <GameController/GameController.h>
+#include <arpa/inet.h>
+#include <cassert>
+#include <fcntl.h>
+#include <unistd.h>
+static bool emitInput=true,absolute=true,mic=false,muted=false;
+static uint32_t posX,posY;
+static bool enabledFlag(const char*){return false;}
+#include "DesktopInput.h"
+int main(){
+    @autoreleasepool {
+        int channel[2];assert(pipe(channel)==0);
+        assert(fcntl(channel[0],F_SETFL,O_NONBLOCK)==0);
+        assert(dup2(channel[1],STDOUT_FILENO)!=-1);
+        auto check=[&](int action,int code){
+            uint8_t p[24];assert(read(channel[0],p,24)==24);
+            assert(p[4]==16&&p[5]==action&&p[6]==code);
+        };
+        auto key=[](NSEventType type,int code,NSEventModifierFlags flags=0,bool repeat=false){
+            NSEvent *e=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags
+                timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@""
+                isARepeat:repeat keyCode:code];
+            return desktopKey(nil,e);
+        };
+        assert(key(NSEventTypeFlagsChanged,55,NSEventModifierFlagCommand|8));check(1,0xdb);
+        assert(key(NSEventTypeKeyDown,2));check(1,0x20);
+        assert(key(NSEventTypeKeyUp,2));check(0,0x20);
+        assert(key(NSEventTypeFlagsChanged,55));check(0,0xdb);
+        assert(key(NSEventTypeKeyDown,53));check(1,1);
+        assert(key(NSEventTypeKeyDown,123));check(1,0xcb);
+        assert(key(NSEventTypeKeyDown,122));check(1,0x3b);
+        resetDesktop();check(2,0);
+        assert(key(NSEventTypeKeyDown,123,0,true));
+        assert(key(NSEventTypeKeyUp,123));
+        assert(key(NSEventTypeKeyDown,24));check(1,0x0d);
+        assert(key(NSEventTypeKeyDown,81));
+        assert(key(NSEventTypeKeyUp,24));
+        assert(key(NSEventTypeKeyUp,81));check(0,0x0d);
+        assert(key(NSEventTypeKeyDown,0));check(1,0x1e);
+        assert(key(NSEventTypeKeyDown,2));check(1,0x20);
+        assert(key(NSEventTypeKeyUp,0));check(0,0x1e);
+        assert(key(NSEventTypeKeyDown,2,0,true));check(1,0x20);
+        auto shortcut=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
+        assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
+        assert(paused&&!key(NSEventTypeKeyDown,12));
+        assert(key(NSEventTypeKeyDown,6,shortcut,true)&&paused);
+        assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
+        assert(!paused&&key(NSEventTypeKeyDown,2,0,true));
+        assert(key(NSEventTypeKeyUp,2));
+        auto pad=[&](unsigned slot,unsigned sequence,bool present,unsigned buttons=0,unsigned left=0){
+            uint8_t p[24];assert(read(channel[0],p,24)==24);
+            uint32_t seq;memcpy(&seq,p,4);
+            assert(ntohl(seq)==sequence&&p[4]==7&&p[5]==slot&&p[6]==present);
+            assert((p[7]<<8|p[8])==buttons);
+            assert(p[9]==left);
+            if(!present)for(int i=7;i<24;i++)assert(!p[i]);
+        };
+        GCController *a=[GCController controllerWithExtendedGamepad];
+        GCController *b=[GCController controllerWithExtendedGamepad];
+        GCController *c=[GCController controllerWithExtendedGamepad];
+        [a.extendedGamepad.buttonA setValue:1];
+        [a.extendedGamepad.buttonB setValue:1];
+        updatePads(@[a,b],true);pad(0,1,true,0x3000);pad(1,1,true);
+        updatePads(@[b,a],true);pad(0,2,true,0x3000);pad(1,2,true);
+        [c.extendedGamepad.buttonY setValue:1];
+        updatePads(@[b,c],true);pad(0,3,false);pad(0,4,true);pad(1,3,true);
+        updatePads(@[b,c],false);pad(0,5,false);pad(1,4,false);
+        updatePads(@[b,c],false);
+        updatePads(@[b],true);pad(1,5,true);
+        updatePads(@[],true);pad(1,6,false);
+        updatePads(@[a],true);pad(0,6,true);
+        [a.extendedGamepad.buttonA setValue:0];
+        [a.extendedGamepad.buttonB setValue:0];
+        updatePads(@[a],true);pad(0,7,true);
+        [a.extendedGamepad.buttonA setValue:1];
+        [a.extendedGamepad.buttonB setValue:1];
+        [a.extendedGamepad.leftTrigger setValue:1];
+        updatePads(@[a],true);pad(0,8,true,0x3000,255);
+        updatePads(@[a],false);pad(0,9,false);
+        updatePads(@[a],true);pad(0,10,true);
+        [a.extendedGamepad.buttonA setValue:0];
+        updatePads(@[a],true);pad(0,11,true);
+        [a.extendedGamepad.buttonA setValue:1];
+        updatePads(@[a],true);pad(0,12,true,0x1000);
+        [a.extendedGamepad.leftTrigger setValue:0];
+        updatePads(@[a],true);pad(0,13,true,0x1000);
+        [a.extendedGamepad.leftTrigger setValue:1];
+        updatePads(@[a],true);pad(0,14,true,0x1000,255);
+        auto simple=[](GCController *controller,int keys,int buttons){
+            uint8_t packet[24]={};
+            packet[5]=1;packet[15]=1; // Independent physical W and mouse button.
+            simplePad(controller.extendedGamepad,packet);
+            assert(packet[5]==keys&&packet[15]==buttons);
+        };
+        [a.extendedGamepad.buttonX setValue:1];
+        simple(a,49,3);
+        simplePad(nil,nullptr);
+        simple(a,1,1);
+        [a.extendedGamepad.buttonX setValue:0];simple(a,1,1);
+        [a.extendedGamepad.buttonX setValue:1];simple(a,33,1);
+        [a.extendedGamepad.leftTrigger setValue:0];simple(a,33,1);
+        [a.extendedGamepad.leftTrigger setValue:1];simple(a,33,3);
+        simple(c,1,1);
+        [c.extendedGamepad.buttonY setValue:0];simple(c,1,1);
+        [c.extendedGamepad.buttonY setValue:1];simple(c,65,1);
+        close(channel[1]);close(STDOUT_FILENO);
+        uint8_t leftover;assert(read(channel[0],&leftover,1)==0);
+    }
+}

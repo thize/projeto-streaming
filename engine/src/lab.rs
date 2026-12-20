@@ -1,5 +1,5 @@
-use crate::packet::{Receiver, SIZE, Sender, Stats};
-use std::collections::BTreeMap;
+use crate::packet::{DEADLINE, Receiver, SIZE, Sender, Stats};
+use std::collections::{BTreeMap, VecDeque};
 #[derive(serde::Serialize, Debug)]
 pub struct Report {
     pub mode: &'static str,
@@ -19,16 +19,27 @@ pub fn simulate(fec: bool, rtx: bool, rtt: u64, jitter: u64, drop_pct: u32) -> R
     let mut rx = Receiver::default();
     let mut wire_bytes = 0;
     let mut parity = None;
-    let mut retries = BTreeMap::new();
+    let mut retries = VecDeque::<(u64, u32)>::new();
     let mut rng = 42u32;
     let mut created = Vec::<u64>::new();
     let mut arrived = vec![None; 1000];
     let mut cache: Vec<Vec<u8>> = Vec::new();
     for now in 0..1300 {
         if now < 1000 {
+            // A parity slot defers a request. At actual transmission time
+            // apply the host's age + predicted return path deadline.
+            while retries.front().is_some_and(|&(due, id)| {
+                due <= now
+                    && now
+                        .saturating_sub(created[id as usize])
+                        .saturating_add(rtt / 2)
+                        >= DEADLINE
+            }) {
+                retries.pop_front();
+            }
             let p = if let Some(f) = parity.take() {
                 f
-            } else if let Some(id) = retries.remove(&now) {
+            } else if let Some((_, id)) = retries.pop_front_if(|(due, _)| *due <= now) {
                 cache[id as usize].clone()
             } else {
                 let mut data = [0; SIZE];
@@ -59,7 +70,7 @@ pub fn simulate(fec: bool, rtx: bool, rtt: u64, jitter: u64, drop_pct: u32) -> R
             arrived[id] = Some(now);
         }
         if rtx && let Some(id) = nack {
-            retries.insert(now + 1 + rtt / 2, id);
+            retries.push_back((now + 1 + rtt / 2, id));
         }
     }
     rx.finish(tx.count);
@@ -67,7 +78,7 @@ pub fn simulate(fec: bool, rtx: bool, rtt: u64, jitter: u64, drop_pct: u32) -> R
     // Ten consecutive blocks approximate a frame. A group counts only when
     // every block is delivered before the same display deadline.
     let groups_sent = created.len() / 10;
-    let group_deadline_ms = rtt / 2 + 35;
+    let group_deadline_ms = rtt / 2 + DEADLINE;
     let useful_groups = (0..groups_sent)
         .filter(|g| {
             let i = 10 * g;
@@ -129,4 +140,22 @@ fn deterministic_router() {
     assert_eq!(clean.useful_groups, 100);
     let degraded = simulate(false, false, 80, 15, 5);
     assert!(degraded.useful_groups < degraded.groups_sent);
+}
+
+#[test]
+fn retries_only_take_useful_slots() {
+    for fec in [false, true] {
+        let baseline = simulate(fec, false, 80, 15, 5);
+        let late = simulate(fec, true, 80, 15, 5);
+        assert!(late.stats.nacks > 0);
+        assert_eq!(late.groups_sent, baseline.groups_sent);
+        assert_eq!(late.stats.delivered, baseline.stats.delivered);
+        assert_eq!(late.useful_groups, baseline.useful_groups);
+        assert_eq!(late.wire_bytes, baseline.wire_bytes);
+    }
+    let baseline = simulate(false, false, 2, 0, 5);
+    let early = simulate(false, true, 2, 0, 5);
+    assert!(early.stats.lost < baseline.stats.lost);
+    assert!(early.useful_groups > baseline.useful_groups);
+    assert_eq!(early.wire_bytes, baseline.wire_bytes);
 }

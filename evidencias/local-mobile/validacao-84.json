@@ -1,0 +1,103 @@
+{
+  "stream-0.2.0": {
+    "Stream-Mac.zip": "e9587482ed84a49db2af40d3070d581f0c1995c80c3c9e34938420f98aa32c2c",
+    "Stream-Simulator-arm64.zip": "01785f40441fc37d13b11b51094bc509fb028e0adbd406d00ef44db3003ce3a1",
+    "Stream-Android-arm64-debug.apk": "99450dcd0e9d1ef4d729e01907ad3637450695b6dc9a0a07681429ac0df3aa6f",
+    "Stream-Sources.zip": "b9a1fa333a2bc9a7377330c59146f012c525843a0e2fcf8f3febfd999d80fefd",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "59d60618ca099e99e51a901e3f641dd64f55e2b9d6c3c3c4d88c631191c7e549",
+    "Stream-Linux-arm64-cli.tar.gz": "34cb2d665d267622cd3408e0bd92452bee150f46ce4208c701853489dde133c2",
+    "Stream-Windows-x64-cli.zip": "ede3ed38b97258e857b6097ee859f68ebf5fd80031d606580418a5e1375f4eab"
+  },
+  "stream-0.2.0-unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "b47b6a174f92067935715381be57eae496dff5ff7b135d6e766eb50a1ea71884",
+    "Stream-Android-arm64-unsigned.apk": "b8ff21bd35a80b2a2d1c4a1098af5475e18af52c8890e5349c304a47087d27db",
+    "Stream-Android-arm64-unsigned.aab": "1fead6d0b57505b11b5ed6619fd7362e496738fe40cd7e8fa27fbd38570df548"
+  },
+  "rust_offline_passed": 70,
+  "mac_install": {
+    "sha256": "ade4285522d367f80c556f41677b493a85aef50cefb929e1701a573521a18348",
+    "seconds": 120,
+    "fps": 30,
+    "elapsed": 120.67,
+    "peak_rss_bytes": 78462976,
+    "samples": 116,
+    "stats": {
+      "delivered": 72546,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 81831324,
+      "nacks": 0
+    },
+    "client_sha256": "912539905e1e7d672461ca1d99aef4a83851f9e95092e505ed9e4bfb7483a8af"
+  },
+  "mac_player": {
+    "delivered": 3154,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 3556772,
+    "nacks": 0,
+    "metal": {
+      "decoded": 300,
+      "submitted": 238,
+      "superseded": 62,
+      "status": 0
+    }
+  },
+  "mobile": {
+    "phone70": [
+      "hevc HEVC 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 362 362 0 86",
+      "Decoded, scheduled and non-silent PCM 384000 368280 368280"
+    ],
+    "pad70": [
+      "h264 H264 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 292 292 0 62",
+      "Decoded, scheduled and non-silent PCM 384000 361680 361680"
+    ],
+    "economy79": [
+      "hevc HEVC 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 229 229 0 15",
+      "Metal display limit 30",
+      "Decoded, scheduled and non-silent PCM 384000 360600 360600"
+    ],
+    "zip84": [
+      "hevc HEVC 480 frames decoded",
+      "Metal submitted, completed, errors, repeats skipped 445 445 0 32",
+      "Metal display limit 60",
+      "Decoded, scheduled and non-silent PCM 384000 362760 362760"
+    ],
+    "ui71pad": [
+      "HomeTests testManualAccess",
+      "HomeTests testPersonalization"
+    ],
+    "ui74": [
+      "HomeTests testManualAccess",
+      "HomeTests testPersonalization"
+    ],
+    "session79": [
+      "SessionTests testVideoControls"
+    ],
+    "android_unit_tests": {
+      "local.stream.VideoQueueTest": 8,
+      "local.stream.HeldKeysTest": 3,
+      "local.stream.ParameterSetsTest": 8
+    },
+    "android_ui": "OK manual IP, guest password length, cancellation and clearing"
+  },
+  "android_detail": "android-78.json",
+  "linux_arm64_passed": 64,
+  "soak_previous": {
+    "outcome": "timeout",
+    "last_sample_s": 6703,
+    "blocks": 4029824
+  },
+  "soak_current": {
+    "started_local": "2026-12-20T14:08:58-03:00",
+    "directory": "runs/mac/soak-86400-30",
+    "required_s": 86400,
+    "acceptance": "pending"
+  }
+}

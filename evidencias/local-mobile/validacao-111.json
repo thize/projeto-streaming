@@ -1,0 +1,452 @@
+{
+  "quick": "executado separadamente",
+  "interop": {
+    "linux-host": {
+      "delivered": 2962,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3340948,
+      "nacks": 0
+    },
+    "mac-host": {
+      "delivered": 2968,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3347904,
+      "nacks": 0
+    }
+  },
+  "web": {
+    "chrome": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "firefox": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ],
+    "webkit": [
+      "unauthenticated request rejected",
+      "temporary link and QR rendered",
+      "video playback and audio track",
+      "replay rejected",
+      "keyboard control of demo",
+      "hidden guest pauses and mutes media and blocks input until explicit resume",
+      "text and SHA-256 verified file",
+      "cancel after saving clears the download",
+      "transfer cancellation and size limit",
+      "reserved name and empty file rejected",
+      "in-flight cancellation clears both peers",
+      "pending clipboard read discarded after reauthorization",
+      "in-flight revocation and reauthorization reject stale transfer frames",
+      "corrupt payload rejected before download or confirmation",
+      "host-to-guest verified download after reauthorization",
+      "revoked sharing",
+      "decoded video during transfer",
+      "handoff, revoke, restore"
+    ]
+  },
+  "wire": [
+    {
+      "seconds": 5.465,
+      "transport": "reliable",
+      "kbps": 3765,
+      "budget": 4500,
+      "stats": {
+        "delivered": 2071,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 2335336,
+        "nacks": 0
+      }
+    },
+    {
+      "seconds": 6.496,
+      "transport": "rtp",
+      "kbps": 3174,
+      "budget": 4500,
+      "stats": {
+        "delivered": 1755,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 1978888,
+        "nacks": 0
+      }
+    }
+  ],
+  "cadence": {
+    "source": "Synthetic QUIC/RTP loopback, H.264 requested cadence, every 53rd data block omitted",
+    "sha256": "579f9effb9e67cf8e25e31734fd342966026ff654d3473e60e496d04ef0a2b1c",
+    "results": [
+      {
+        "fps": 24,
+        "fec": 0,
+        "code": 0,
+        "stats": {
+          "delivered": 2373,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2675804,
+          "nacks": 45
+        }
+      },
+      {
+        "fps": 24,
+        "fec": 1,
+        "code": 0,
+        "stats": {
+          "delivered": 2402,
+          "recovered": 45,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2709080,
+          "nacks": 1
+        }
+      },
+      {
+        "fps": 24,
+        "fec": 2,
+        "code": 0,
+        "stats": {
+          "delivered": 2390,
+          "recovered": 41,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2695168,
+          "nacks": 5
+        }
+      },
+      {
+        "fps": 30,
+        "fec": 0,
+        "code": 0,
+        "stats": {
+          "delivered": 2373,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2676556,
+          "nacks": 45
+        }
+      },
+      {
+        "fps": 30,
+        "fec": 1,
+        "code": 0,
+        "stats": {
+          "delivered": 2356,
+          "recovered": 44,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2656628,
+          "nacks": 1
+        }
+      },
+      {
+        "fps": 30,
+        "fec": 2,
+        "code": 0,
+        "stats": {
+          "delivered": 2367,
+          "recovered": 44,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2669788,
+          "nacks": 1
+        }
+      },
+      {
+        "fps": 60,
+        "fec": 0,
+        "code": 0,
+        "stats": {
+          "delivered": 2390,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2695168,
+          "nacks": 46
+        }
+      },
+      {
+        "fps": 60,
+        "fec": 1,
+        "code": 0,
+        "stats": {
+          "delivered": 2386,
+          "recovered": 40,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2691408,
+          "nacks": 5
+        }
+      },
+      {
+        "fps": 60,
+        "fec": 2,
+        "code": 0,
+        "stats": {
+          "delivered": 2402,
+          "recovered": 43,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2709456,
+          "nacks": 3
+        }
+      }
+    ]
+  },
+  "resume": {
+    "binary_sha256": "579f9effb9e67cf8e25e31734fd342966026ff654d3473e60e496d04ef0a2b1c",
+    "transport": "QUIC confiável IPv4 loopback, demo de 6 s por geração, perfil view",
+    "limits": "Cofre temporário. Processo sleep retomado via catálogo após a mídia. Sem entrada, troca de rota, sensor ou jogo real. Estatísticas da última geração.",
+    "relay": {
+      "blackout_s": 10,
+      "start_s": 2,
+      "client_ports": 2,
+      "dropped_up": 19,
+      "dropped_down": 49,
+      "large_before": 935,
+      "large_after": 3052,
+      "first_large_ms": 1424.02,
+      "forwarding_gap_s": 11.448700124994502
+    },
+    "host_generations": [
+      "0",
+      "1"
+    ],
+    "client_attempts": [
+      0,
+      1
+    ],
+    "stats": {
+      "delivered": 3793,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 4278316,
+      "nacks": 0
+    },
+    "criteria": {
+      "complete_cut": true,
+      "traffic": true,
+      "new_generation": true,
+      "verified": true,
+      "host_finished": true,
+      "single_process": true
+    }
+  },
+  "at": "2026-12-20T16:43:26.236131-03:00",
+  "scope": "Demonstrações sintéticas locais sem captura do usuário. TV excluída.",
+  "packages": {
+    "Stream-Mac.zip": "1181ea15d3f3423349a67ec8b587201fb58612c81b535a779cdc35431d189060",
+    "Stream-Simulator-arm64.zip": "2c53407b5025916c8b0a4368713ebcd7e8aa3e99dc7688861f451c3485b4697e",
+    "Stream-Android-arm64-debug.apk": "3eb719235d7f24894adb0896119dbcaf8c59fbe1861c9c32c61359ec7de55548",
+    "Stream-Sources.zip": "5260cf37e01dd9dd6506dfc0b872b94966a8ddebe754c61bf0bba168c256d522",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "9505f52ba7e17eaf3c43498537fc69ba806db97f851ae0388370de425c385fdf",
+    "Stream-Linux-arm64-cli.tar.gz": "75665bc0a4e304069df36a337010a2fac76c49ee15f0f5cb03cf9d9f4147e2d2",
+    "Stream-CLI-aarch64.AppImage": "d8f97c07bda63ace5c9941214a842b7f51d35e7701786b1f96d416816dde62bd",
+    "Stream-Windows-x64-cli.zip": "e18d21627c20b13a181b6bb4d99cc55108ced44362dddc6ad8c46d348396cd95"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "7787ec7cb04d73ced35afef56b8ca562b3f0d9426ceeba90a1e15bc6fed1d28f",
+    "Stream-Android-arm64-unsigned.apk": "d720eecfed5ab0ee9e1367b8f8d12f3a4b5f011d9162e9d48649e53f988df73f",
+    "Stream-Android-arm64-unsigned.aab": "7f6aed81520b0a6263c442be3f9944dcaa32dec7275f80885a528eeb394e99d5"
+  },
+  "tests": {
+    "rust111-repair.log": {
+      "passed": 86,
+      "failed": 0,
+      "ignored": 2
+    },
+    "source111b.log": {
+      "passed": 86,
+      "failed": 0,
+      "ignored": 2
+    }
+  },
+  "mac": {
+    "permissions": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "room": [
+      "OK simulated initial denial, live screen and input loss, grant and child exit races, view-only, demos and graceful quit"
+    ],
+    "library": [
+      "OK revocation, stale callbacks, nonce reuse, pending close and renewal",
+      "OK fixture only, preexisting refused, new PID, reconnect, resume same PID, deny and normal close"
+    ],
+    "update": [
+      "OK signature, tampering, rollback, upgrade, backup and profile sentinel",
+      "OK signed beta upgrade, key, channel, bundle build, expiration, tampering, replay and recovery"
+    ],
+    "refusal": [
+      "OK reconnect refuses unenrolled host, replaced certificate and absent credential; matching pin reaches TLS"
+    ],
+    "reconnect": [
+      "OK IPv6 QUIC reconnect Metal playback 1918 blocos enviados",
+      "OK IPv6 QUIC reconnect early exit 245 blocos enviados"
+    ],
+    "metal": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "decoded": 90,
+        "submitted": 68,
+        "superseded": 22,
+        "status": 0,
+        "completed": 68,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "decoded": 90,
+        "submitted": 71,
+        "superseded": 19,
+        "status": 0,
+        "completed": 71,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "player": {
+      "delivered": 3179,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3585160,
+      "nacks": 0
+    },
+    "bridge": "bridge-termination-111.json"
+  },
+  "network": {
+    "sha256": "579f9effb9e67cf8e25e31734fd342966026ff654d3473e60e496d04ef0a2b1c",
+    "transport": "QUIC/RTP loopback",
+    "trials": [
+      {
+        "fec": 0,
+        "skipped": 0,
+        "stats": {
+          "delivered": 2414,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2722616,
+          "nacks": 0
+        }
+      },
+      {
+        "fec": 0,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2418,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2727128,
+          "nacks": 46
+        }
+      },
+      {
+        "fec": 1,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2415,
+          "recovered": 40,
+          "lost": 0,
+          "late": 0,
+          "bytes": 2723556,
+          "nacks": 6
+        }
+      },
+      {
+        "fec": 2,
+        "skipped": 46,
+        "stats": {
+          "delivered": 2418,
+          "recovered": 45,
+          "lost": 0,
+          "late": 1,
+          "bytes": 2727316,
+          "nacks": 2
+        }
+      }
+    ],
+    "passed": true
+  },
+  "ios": {
+    "test": "testVideoControls",
+    "result": "Viewer stopped cleanly after [17585] blocks",
+    "scope": "Eventos locais de touchpad, controles, pausa e rotação em iPhone SE simulado. Primeiro convite expirou durante o boot."
+  },
+  "android": {
+    "sessions": [
+      "Host: ready",
+      "Host: opened 0",
+      "H.264 frames: 375",
+      "Host: ready",
+      "Host: resumed 0",
+      "Host: denied 1",
+      "Host: closed 0",
+      "H.264 frames: 692",
+      "OK Android QUIC catalog across two sessions, cancellation, approval and refusal",
+      "H.264 frames: 139",
+      "OK unavailable catalog on non-desktop demo",
+      "OK no Stream am_anr or am_crash events"
+    ],
+    "notes": "A falha reproduzida era do processo UiAutomator. O app seguiu em primeiro plano. A causa da primeira interrupção da rodada 110 é incerta."
+  },
+  "linux": {
+    "delivered": 1788,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 2016488,
+    "nacks": 0
+  },
+  "soak": {
+    "note": "Parcial, binário de rodada anterior",
+    "sample": "9266962 ms RTT 1.438766ms Stats { delivered: 5478667, recovered: 0, lost: 0, late: 0, bytes: 6179936376, nacks: 0 }"
+  }
+}

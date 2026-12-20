@@ -1,0 +1,19 @@
+{
+  "rust_tests": 65,
+  "phone": {
+    "decoded": 384000,
+    "scheduled": 376800,
+    "signal": 376800,
+    "interruption_probe": true
+  },
+  "pad": {
+    "decoded": 384000,
+    "scheduled": 376800,
+    "signal": 376800,
+    "interruption_probe": true
+  },
+  "android": {
+    "decoded": 480000,
+    "accepted": 476880
+  }
+}

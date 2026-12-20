@@ -1,0 +1,78 @@
+{
+  "cargo_passed": 62,
+  "screen_and_player": [
+    {
+      "delivered": 5526,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 6232388,
+      "nacks": 0
+    },
+    {
+      "delivered": 3165,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3569932,
+      "nacks": 0
+    }
+  ],
+  "player": "VideoToolbox decoded=300 submitted=208 superseded=92 status=0",
+  "codec_runs": [
+    {
+      "delivered": 6555,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 7393664,
+      "nacks": 0
+    },
+    {
+      "delivered": 3015,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3400544,
+      "nacks": 0
+    },
+    {
+      "delivered": 5375,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 6063000,
+      "nacks": 0
+    },
+    {
+      "delivered": 3157,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3560344,
+      "nacks": 0
+    }
+  ],
+  "filtered_frames": 95,
+  "android_cold": true,
+  "rollback": "OK signature, tampering, rollback, upgrade, backup and profile sentinel",
+  "android_lint": {
+    "errors": 0,
+    "warnings": 35
+  },
+  "android_unit": {
+    "passed": 5,
+    "failed": 0
+  },
+  "android_audio": {
+    "input": 24000,
+    "silent": true,
+    "accepted": 24000,
+    "system_ui_alert": true
+  },
+  "android_repeat": {
+    "foreground": true,
+    "silent_pcm_frames": 24000,
+    "system_ui_alert": false
+  }
+}

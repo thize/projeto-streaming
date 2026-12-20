@@ -1,0 +1,691 @@
+{
+  "rodada": 120,
+  "data": "2026-12-20T19:23:35-03:00",
+  "limites": "Mídia sintética. Testes locais sem permissão real para captura ou acessibilidade. Windows compilado sem execução. WebKit não comprova Safari físico. Ensaio prolongado em versão anterior. O áudio do emulador usa PCM silenciado após a verificação do sinal.",
+  "mac": {
+    "sha256": {
+      "StreamClient": "0d9ce70ad407af461f054fb7b7c526986b8bd68aa49f9f7637864a9afcf29504",
+      "stream": "d0ef8545b7c4f59a8d99840ccc8b9f1adbebfef02c1aa4e536313174c70bf1dd",
+      "metal-player": "6265ef9b575d8e0644819cbe70abbdbf97da00b4c1dc6fc5d05d4321e712ba42",
+      "game-input": "20aea75aae85808a9b49ac60a122309bf3fa1fa47820f2af4e12665b8c626816"
+    },
+    "permissoes": {
+      "accessibility": false,
+      "screenCapture": false
+    },
+    "testes": [
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing",
+      "OK permanent lease revocation on lost accessibility, display or process",
+      "OK focus, held inputs, independent rearming and delayed watchdog",
+      "OK text permissions, invalid payloads, refusal, channel replacement, queued revocation, one confirmed send/copy"
+    ],
+    "metal": [
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 74,
+        "superseded": 16,
+        "status": 0,
+        "completed": 74,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "hevc_videotoolbox",
+        "size": "540x960",
+        "container": "mpegts",
+        "decoded": 90,
+        "submitted": 84,
+        "superseded": 6,
+        "status": 0,
+        "completed": 84,
+        "unavailable": 0,
+        "gpuErrors": 0
+      },
+      {
+        "codec": "libx264",
+        "size": "960x540",
+        "container": "matroska",
+        "decoded": 90,
+        "submitted": 78,
+        "superseded": 12,
+        "status": 0,
+        "completed": 78,
+        "unavailable": 0,
+        "gpuErrors": 0
+      }
+    ],
+    "quick": "test quick::quick_session ... ok"
+  },
+  "ios": {
+    "input": [
+      "OK direct touch, letterbox, pillarbox, edge release and cancelled drag",
+      "OK touchpad drag, fractional motion, cancellation and release",
+      "OK stable selection, replacement, overlapping inputs and reconnect",
+      "OK directions, dead zones, independent release and focus recovery"
+    ],
+    "first": "Host expirou durante a inicialização do simulador",
+    "direct": [
+      "Test Case '-[StreamUITests.SessionTests testDirectTouch]' passed (29.665 seconds).",
+      "Viewer stopped cleanly after [6963] blocks"
+    ],
+    "release": true
+  },
+  "android": {
+    "beforeAudio": [
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 1044,
+            "frames": 271,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 989,
+            "peak": 17,
+            "queueDrops": 29,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 340,
+            "waitingDrops": 12
+          }
+        ],
+        "audio": null,
+        "summary": [
+          "Oboe frames=378360 queueDrops=92160 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0",
+          "Hidden video=0 pausedPCM=9480 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "AssertionError: Insufficient PCM accepted by Oboe: ['378360']"
+        ],
+        "passed": false
+      },
+      {
+        "video": [
+          {
+            "Video": "HEVC",
+            "configureMs": 1415,
+            "frames": 185,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 1039,
+            "peak": 18,
+            "queueDrops": 115,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 617,
+            "waitingDrops": 58
+          }
+        ],
+        "audio": null,
+        "summary": [
+          "Oboe frames=376200 queueDrops=103560 shortWrites=240 AudioTrack frames=0 recovered=0 invalidated=0",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "AssertionError"
+        ],
+        "passed": false
+      },
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 894,
+            "frames": 163,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 959,
+            "peak": 24,
+            "queueDrops": 137,
+            "requested": "true",
+            "rescuedKeys": 1,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 645,
+            "waitingDrops": 55
+          }
+        ],
+        "audio": null,
+        "summary": [
+          "Oboe frames=0 queueDrops=176640 shortWrites=16632 AudioTrack frames=286728 recovered=14880 invalidated=0",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "AssertionError"
+        ],
+        "passed": false
+      }
+    ],
+    "build": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "e2128cb98bd4e9459a78e2bb1fdd6acfaa9e406ac3a85d75cbaa4aecc56c5ce5  app/build/outputs/apk/debug/app-debug.apk",
+      "8a33acfd26fc78a36542bb1ab14bf4b8b286c2bd5d73cb6b7598e396dbd27c4b  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "fae491b5b6adf37ff20950d62deb39919003e3f32823652aa03be5bd896d7957  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 114, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "Release {'tests': 109, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "accounting": [
+      "...",
+      "----------------------------------------------------------------------",
+      "Ran 3 tests in 0.000s",
+      "",
+      "OK"
+    ],
+    "isolated": [
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 621,
+            "frames": 273,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 908,
+            "peak": 26,
+            "queueDrops": 27,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 765,
+            "waitingDrops": 1
+          }
+        ],
+        "audio": {
+          "oboe": 403800,
+          "track": 0,
+          "queueDrops": 69840,
+          "shortWrites": 0,
+          "invalidated": 0,
+          "recovered": 0,
+          "dropsBeforeWrite": 26160,
+          "dropsAfterWrite": 43680,
+          "focusMs": 253,
+          "openedMs": 463,
+          "firstWriteMs": 867,
+          "pausedPCM": 6360,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=403800 queueDrops=69840 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0 audioPriority=true focusMs=253 openedMs=463 firstWriteMs=867 dropsBeforeWrite=26160 dropsAfterWrite=43680",
+          "Hidden video=0 pausedPCM=6360 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "AssertionError: Insufficient PCM accepted by Oboe: ['403800']"
+        ],
+        "passed": false
+      },
+      {
+        "video": [
+          {
+            "Video": "HEVC",
+            "configureMs": 408,
+            "frames": 277,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 621,
+            "peak": 22,
+            "queueDrops": 23,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 553,
+            "waitingDrops": 4
+          }
+        ],
+        "audio": {
+          "oboe": 463200,
+          "track": 0,
+          "queueDrops": 16800,
+          "shortWrites": 0,
+          "invalidated": 0,
+          "recovered": 0,
+          "dropsBeforeWrite": 12000,
+          "dropsAfterWrite": 4800,
+          "focusMs": 327,
+          "openedMs": 468,
+          "firstWriteMs": 641,
+          "pausedPCM": 0,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=463200 queueDrops=16800 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0 audioPriority=true focusMs=327 openedMs=468 firstWriteMs=641 dropsBeforeWrite=12000 dropsAfterWrite=4800",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by Oboe 463200"
+        ],
+        "passed": true
+      },
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 499,
+            "frames": 282,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": 647,
+            "peak": 18,
+            "queueDrops": 18,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 702,
+            "waitingDrops": 10
+          }
+        ],
+        "audio": {
+          "oboe": 0,
+          "track": 441256,
+          "queueDrops": 16320,
+          "shortWrites": 5024,
+          "invalidated": 0,
+          "recovered": 12240,
+          "dropsBeforeWrite": 2400,
+          "dropsAfterWrite": 13920,
+          "focusMs": 456,
+          "openedMs": 585,
+          "firstWriteMs": 585,
+          "pausedPCM": 17400,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=0 queueDrops=16320 shortWrites=5024 AudioTrack frames=441256 recovered=12240 invalidated=0 audioPriority=true focusMs=456 openedMs=585 firstWriteMs=585 dropsBeforeWrite=2400 dropsAfterWrite=13920",
+          "Hidden video=0 pausedPCM=17400 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by AudioTrack 441256"
+        ],
+        "passed": true
+      }
+    ],
+    "warm": [
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 407,
+            "frames": 300,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": -1,
+            "peak": 13,
+            "queueDrops": 0,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 390,
+            "waitingDrops": 0
+          }
+        ],
+        "audio": {
+          "oboe": 464880,
+          "track": 0,
+          "queueDrops": 15120,
+          "shortWrites": 0,
+          "invalidated": 0,
+          "recovered": 0,
+          "dropsBeforeWrite": 15120,
+          "dropsAfterWrite": 0,
+          "focusMs": 88,
+          "openedMs": 355,
+          "firstWriteMs": 472,
+          "pausedPCM": 0,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=464880 queueDrops=15120 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0 audioPriority=true focusMs=88 openedMs=355 firstWriteMs=472 dropsBeforeWrite=15120 dropsAfterWrite=0",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by Oboe 464880"
+        ],
+        "passed": true
+      },
+      {
+        "video": [
+          {
+            "Video": "HEVC",
+            "configureMs": 122,
+            "frames": 300,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": -1,
+            "peak": 4,
+            "queueDrops": 0,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 113,
+            "waitingDrops": 0
+          }
+        ],
+        "audio": {
+          "oboe": 475680,
+          "track": 0,
+          "queueDrops": 4320,
+          "shortWrites": 0,
+          "invalidated": 0,
+          "recovered": 0,
+          "dropsBeforeWrite": 0,
+          "dropsAfterWrite": 4320,
+          "focusMs": 6,
+          "openedMs": 27,
+          "firstWriteMs": 254,
+          "pausedPCM": 0,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=475680 queueDrops=4320 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0 audioPriority=true focusMs=6 openedMs=27 firstWriteMs=254 dropsBeforeWrite=0 dropsAfterWrite=4320",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by Oboe 475680"
+        ],
+        "passed": true
+      },
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 98,
+            "frames": 300,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": -1,
+            "peak": 2,
+            "queueDrops": 0,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 53,
+            "waitingDrops": 0
+          }
+        ],
+        "audio": {
+          "oboe": 0,
+          "track": 478136,
+          "queueDrops": 0,
+          "shortWrites": 1864,
+          "invalidated": 0,
+          "recovered": 25968,
+          "dropsBeforeWrite": 0,
+          "dropsAfterWrite": 0,
+          "focusMs": 57,
+          "openedMs": 95,
+          "firstWriteMs": 95,
+          "pausedPCM": 0,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=0 queueDrops=0 shortWrites=1864 AudioTrack frames=478136 recovered=25968 invalidated=0 audioPriority=true focusMs=57 openedMs=95 firstWriteMs=95 dropsBeforeWrite=0 dropsAfterWrite=0",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by AudioTrack 478136"
+        ],
+        "passed": true
+      },
+      {
+        "video": [
+          {
+            "Video": "H.264",
+            "configureMs": 198,
+            "frames": 300,
+            "limit": 0,
+            "limited": 0,
+            "mode": "unsupported",
+            "overflowMs": -1,
+            "peak": 6,
+            "queueDrops": 0,
+            "requested": "true",
+            "rescuedKeys": 0,
+            "resumed": 0,
+            "switches": 0,
+            "waitMs": 159,
+            "waitingDrops": 0
+          }
+        ],
+        "audio": {
+          "oboe": 480000,
+          "track": 0,
+          "queueDrops": 0,
+          "shortWrites": 0,
+          "invalidated": 0,
+          "recovered": 0,
+          "dropsBeforeWrite": 0,
+          "dropsAfterWrite": 0,
+          "focusMs": 15,
+          "openedMs": 77,
+          "firstWriteMs": 85,
+          "pausedPCM": 0,
+          "received": 480000
+        },
+        "summary": [
+          "Oboe frames=480000 queueDrops=0 shortWrites=0 AudioTrack frames=0 recovered=0 invalidated=0 audioPriority=true focusMs=15 openedMs=77 firstWriteMs=85 dropsBeforeWrite=0 dropsAfterWrite=0",
+          "Hidden video=0 pausedPCM=0 resumedPCM=0",
+          "Received PCM=480000 signal=480000",
+          "Silent PCM frames accepted by Oboe 480000"
+        ],
+        "passed": true
+      }
+    ]
+  },
+  "browsers": {
+    "chrome": {
+      "input": [
+        "chrome late picker track stopped",
+        "chrome letterbox, primary drag, secondary touch and remote cursor",
+        "chrome pointercancel clears active gesture",
+        "chrome lostpointercapture clears active gesture",
+        "chrome blur clears active gesture",
+        "chrome revoke clears active gesture",
+        "chrome control channel failure isolated; no page errors"
+      ],
+      "suite": [
+        "unauthenticated request rejected",
+        "temporary link and QR rendered",
+        "video playback and audio track",
+        "replay rejected",
+        "keyboard control of demo",
+        "hidden guest pauses and mutes media and blocks input until explicit resume",
+        "text and SHA-256 verified file",
+        "cancel after saving clears the download",
+        "transfer cancellation and size limit",
+        "reserved name and empty file rejected",
+        "in-flight cancellation clears both peers",
+        "pending clipboard read discarded after reauthorization",
+        "in-flight revocation and reauthorization reject stale transfer frames",
+        "corrupt payload rejected before download or confirmation",
+        "host-to-guest verified download after reauthorization",
+        "revoked sharing",
+        "decoded video during transfer",
+        "handoff, revoke, restore"
+      ],
+      "passed": true
+    },
+    "firefox": {
+      "input": [
+        "firefox late picker track stopped",
+        "firefox letterbox, primary drag, secondary touch and remote cursor",
+        "firefox pointercancel clears active gesture",
+        "firefox lostpointercapture clears active gesture",
+        "firefox blur clears active gesture",
+        "firefox revoke clears active gesture",
+        "firefox control channel failure isolated; no page errors"
+      ],
+      "suite": [
+        "unauthenticated request rejected",
+        "temporary link and QR rendered",
+        "video playback and audio track",
+        "replay rejected",
+        "keyboard control of demo",
+        "hidden guest pauses and mutes media and blocks input until explicit resume",
+        "text and SHA-256 verified file",
+        "cancel after saving clears the download",
+        "transfer cancellation and size limit",
+        "reserved name and empty file rejected",
+        "in-flight cancellation clears both peers",
+        "pending clipboard read discarded after reauthorization",
+        "in-flight revocation and reauthorization reject stale transfer frames",
+        "corrupt payload rejected before download or confirmation",
+        "host-to-guest verified download after reauthorization",
+        "revoked sharing",
+        "decoded video during transfer",
+        "handoff, revoke, restore"
+      ],
+      "passed": true
+    },
+    "webkit": {
+      "input": [
+        "webkit late picker track stopped",
+        "webkit letterbox, primary drag, secondary touch and remote cursor",
+        "webkit pointercancel clears active gesture",
+        "webkit lostpointercapture clears active gesture",
+        "webkit blur clears active gesture",
+        "webkit revoke clears active gesture",
+        "webkit control channel failure isolated; no page errors"
+      ],
+      "suite": [
+        "unauthenticated request rejected",
+        "temporary link and QR rendered",
+        "video playback and audio track",
+        "replay rejected",
+        "keyboard control of demo",
+        "hidden guest pauses and mutes media and blocks input until explicit resume",
+        "text and SHA-256 verified file",
+        "cancel after saving clears the download",
+        "transfer cancellation and size limit",
+        "reserved name and empty file rejected",
+        "in-flight cancellation clears both peers",
+        "pending clipboard read discarded after reauthorization",
+        "in-flight revocation and reauthorization reject stale transfer frames",
+        "corrupt payload rejected before download or confirmation",
+        "host-to-guest verified download after reauthorization",
+        "revoked sharing",
+        "decoded video during transfer",
+        "handoff, revoke, restore"
+      ],
+      "passed": true
+    }
+  },
+  "rust": {
+    "passed": 95,
+    "changesAfterOffline": [
+      "stream/docs/28-validacao-local.md",
+      "stream/mobile/android/audio_metrics.py",
+      "stream/mobile/android/smoke.py",
+      "stream/mobile/android/test_audio_metrics.py",
+      "stream/mobile/validate.sh",
+      "stream/planejamento.json",
+      "stream/roadmap.html",
+      "stream/source-files.txt"
+    ]
+  },
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "linux": "'delivered': 1791, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 2020248, 'nacks': 0",
+  "web": [
+    "3b4bcbbd2039d92add5e2f21d0fcc8921d537ec88f72a5ceb73bb2a778384b36  web/index.html",
+    "a197b96fadead03e43e92a8d37c2080f525287878207a006b0bf355944016be8  web/built/app.js"
+  ],
+  "soak": {
+    "status": "partial",
+    "target_s": 86400,
+    "configured_fps": 30,
+    "sha256": null,
+    "terminal_sha256": null,
+    "elapsed_s": null,
+    "last_observed_s": 18768.973,
+    "progress_pct": 21.7233,
+    "memory": {
+      "samples": 1801,
+      "last_s": 18766.99,
+      "gaps": {
+        "period_s": 10,
+        "max_s": 76.92,
+        "over_twice_period": 18
+      },
+      "load_1m": {
+        "min": 1.48,
+        "max": 499.69,
+        "p50": 19.9,
+        "p95": 292.28,
+        "p99": 429.25
+      },
+      "rss_bytes": {
+        "min": 13271040,
+        "max": 84410368,
+        "p50": 59637760,
+        "p95": 69877760,
+        "p99": 83017728
+      },
+      "first_bytes": 13271040,
+      "last_bytes": 54050816,
+      "delta_bytes": 40779776,
+      "baseline_after_60s_bytes": 79003648,
+      "delta_after_60s_bytes": -24952832,
+      "tail_gap_s": 1.983
+    },
+    "transport": {
+      "samples": 18688,
+      "last_s": 18768.973,
+      "gaps": {
+        "period_s": 1,
+        "max_s": 2.167,
+        "over_twice_period": 1
+      },
+      "rtt_ms": {
+        "min": 0.415218,
+        "max": 484.70532,
+        "p50": 1.919604,
+        "p95": 14.897769,
+        "p99": 88.44462
+      },
+      "counters": {
+        "delivered": 11060364,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 12476090592,
+        "nacks": 0
+      },
+      "loss_pct": 0.0,
+      "counters_source": "verify",
+      "tail_gap_s": 0
+    },
+    "failure": null
+  },
+  "distribution": [
+    "46049f3198de5a64405afc5b7017c85d99799d8e2b240254f7966269f1ab257e  Stream-Mac.zip",
+    "0a0da6008be0b02825cb8a628c200e832b2a33d53418a8fd0b00f695be4a34e9  Stream-Simulator-arm64.zip",
+    "e2128cb98bd4e9459a78e2bb1fdd6acfaa9e406ac3a85d75cbaa4aecc56c5ce5  Stream-Android-arm64-debug.apk",
+    "9ea495210fd42e6bf8fb838111702af62087426866a981f9fe2af5d1c64fb84c  Stream-Sources.zip",
+    "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07  DEPENDENCIES.json",
+    "675168450bd30dee774d2bf97d3ca62e7d0295ef60d33f467470dbf8536ba3b2  GUIA.md",
+    "8f014a591e84abcaf61162a3c3ac95965d4dc77502fa70d7a02971ffc7551933  Stream-Linux-arm64-cli.tar.gz",
+    "5c3c20faa7c949daad86e7a1990fd393e5d0a156f4be3b2fef210a68449bbe27  Stream-CLI-aarch64.AppImage",
+    "64a00577f036f445d2d986784994bb0836ca00bea12329a348b5eaf4334f5f79  Stream-Windows-x64-cli.zip",
+    "9a3934d989777a2fe78f1a1b35f03a1aaae7147d0058f83adfcf4cae8d089b1e  Stream-iOS-arm64-unsigned.zip",
+    "8a33acfd26fc78a36542bb1ab14bf4b8b286c2bd5d73cb6b7598e396dbd27c4b  Stream-Android-arm64-unsigned.apk",
+    "fae491b5b6adf37ff20950d62deb39919003e3f32823652aa03be5bd896d7957  Stream-Android-arm64-unsigned.aab"
+  ]
+}

@@ -1,4 +1,4 @@
-//! Perfil restrito a um jogo local em primeiro plano. Sem teclas arbitrárias.
+//! Game profiles stay foreground-bound. Full input requires the separate Desktop grant.
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::POINT,
@@ -83,8 +83,164 @@ pub struct Game {
     touch: crate::touch::Touch,
     buttons: u8,
     absolute: Option<(i32, i32)>,
+    desktop: Option<crate::display::DesktopTarget>,
+    scan_codes: std::collections::BTreeSet<u8>,
+    keyboard_at: Option<Instant>,
+    relative: bool,
 }
 impl Game {
+    pub fn desktop() -> anyhow::Result<Self> {
+        let mut game = Self::default();
+        game.desktop = Some(crate::display::DesktopTarget::selected()?);
+        Ok(game)
+    }
+    fn scan(&mut self, code: u8, down: bool) {
+        // Low seven bits are Set 1 make codes. The top bit represents E0.
+        let scan = code & 127;
+        if scan == 0 || scan > 0x70 || (!down && !self.scan_codes.contains(&code)) {
+            return;
+        }
+        let ki = KEYBDINPUT {
+            wScan: u16::from(scan),
+            dwFlags: KEYEVENTF_SCANCODE
+                | if code & 128 != 0 {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    0
+                }
+                | if down { 0 } else { KEYEVENTF_KEYUP },
+            ..Default::default()
+        };
+        if Self::emit(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki },
+        }) {
+            if down {
+                self.scan_codes.insert(code);
+            } else {
+                self.scan_codes.remove(&code);
+            }
+        }
+    }
+    fn release_keyboard(&mut self) {
+        for code in self.scan_codes.clone() {
+            self.scan(code, false)
+        }
+        self.keyboard_at = None;
+    }
+    fn current_bounds(&mut self) -> Option<crate::display::Bounds> {
+        let bounds = self.desktop.as_ref()?.bounds();
+        if bounds.is_none() {
+            // Keep the original target and packet sequence. Never fall back to
+            // another screen, even when the OS reuses the same GDI name.
+            self.rx.expire(Instant::now(), false);
+            self.release_keyboard();
+            self.clear_pointer();
+        }
+        bounds
+    }
+    pub fn ordered(&mut self, p: &[u8; 24]) {
+        let Some(bounds) = self.current_bounds() else {
+            return;
+        };
+        match p[4] {
+            10 => self.desktop_input(p, bounds, true),
+            16 => match p[5] {
+                0 | 1 => {
+                    self.keyboard_at = Some(Instant::now());
+                    self.scan(p[6], p[5] == 1)
+                }
+                2 => {
+                    self.release_keyboard();
+                    self.clear_pointer();
+                }
+                3 => self.keyboard_at = Some(Instant::now()),
+                _ => {}
+            },
+            17 if self.rx.pointer_active() => {
+                for (offset, flags) in [(5, MOUSEEVENTF_WHEEL), (7, MOUSEEVENTF_HWHEEL)] {
+                    let motion = i16::from_be_bytes([p[offset], p[offset + 1]]).clamp(-2400, 2400);
+                    if motion != 0 {
+                        let mi = MOUSEINPUT {
+                            dwFlags: flags,
+                            mouseData: i32::from(motion) as u32,
+                            ..Default::default()
+                        };
+                        Self::emit(INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 { mi },
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn desktop_input(
+        &mut self,
+        p: &[u8],
+        (left, top, width, height): (i32, i32, u32, u32),
+        full: bool,
+    ) {
+        if !matches!(p.len(), 18 | 24) || p[4] != 10 {
+            return;
+        }
+        if full && self.relative != (p[16] == 0) {
+            self.relative = p[16] == 0;
+            self.rx = Default::default();
+            self.clear_pointer();
+        }
+        let Some(event) = self.rx.receive(p, true, Instant::now()) else {
+            return;
+        };
+        let buttons = event.buttons | if full { p[18] & 28 } else { 0 };
+        if event.focused && full && !event.absolute {
+            if event.motion.dx != 0 || event.motion.dy != 0 {
+                let mi = MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    dx: event.motion.dx,
+                    dy: event.motion.dy,
+                    ..Default::default()
+                };
+                Self::emit(INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 { mi },
+                });
+            }
+            self.set_buttons(buttons);
+            return;
+        }
+        if !event.focused || !event.absolute {
+            self.clear_pointer();
+            return;
+        }
+        let project = |start: i32, len: u32, q: i32| {
+            start + ((i64::from(len - 1) * i64::from(q) + 32767) / 65535) as i32
+        };
+        let pt = (
+            project(left, width, event.motion.dx),
+            project(top, height, event.motion.dy),
+        );
+        // Avoid fighting the local cursor between movements. Reposition on every press.
+        if self.absolute != Some(pt) || buttons & !self.buttons != 0 {
+            if !Self::place(pt) {
+                self.clear_pointer();
+                return;
+            }
+            self.absolute = Some(pt);
+        }
+        self.set_buttons(buttons);
+    }
+    #[cfg(not(test))]
+    fn place((x, y): (i32, i32)) -> bool {
+        // SAFETY: normalized coordinates were validated by Sources and mapped to the captured output.
+        unsafe { SetPhysicalCursorPos(x, y) != 0 }
+    }
+    #[cfg(test)]
+    fn place(_: (i32, i32)) -> bool {
+        true
+    }
+
     pub fn new(allow: bool) -> Self {
         let pid = if allow {
             std::env::var("STREAM_GAME_PID")
@@ -108,6 +264,10 @@ impl Game {
             pointer: allow && std::env::var("STREAM_INPUT").as_deref() == Ok("1"),
             buttons: 0,
             absolute: None,
+            desktop: None,
+            scan_codes: Default::default(),
+            keyboard_at: None,
+            relative: false,
         }
     }
     #[cfg(test)]
@@ -143,10 +303,14 @@ impl Game {
         for (bit, down, up) in [
             (1, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             (2, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            (4, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            (8, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP),
+            (16, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP),
         ] {
             if (self.buttons ^ next) & bit != 0 {
                 let mi = MOUSEINPUT {
                     dwFlags: if next & bit != 0 { down } else { up },
+                    mouseData: u32::from(bit >> 3),
                     ..Default::default()
                 };
                 if Self::emit(INPUT {
@@ -193,6 +357,14 @@ impl Game {
         }
     }
     pub fn receive(&mut self, p: &[u8]) {
+        if self.desktop.is_some() {
+            if p.get(4) == Some(&10)
+                && let Some(bounds) = self.current_bounds()
+            {
+                self.desktop_input(p, bounds, false);
+            }
+            return;
+        }
         if self.pid == 0 {
             return;
         }
@@ -261,9 +433,25 @@ impl Game {
         self.set_buttons(0);
     }
     pub fn expire(&mut self) {
+        if self.desktop.is_some()
+            && (!self.scan_codes.is_empty() || self.buttons != 0 || self.rx.active())
+            && self.current_bounds().is_none()
+        {
+            return;
+        }
+        if !self.scan_codes.is_empty()
+            && self
+                .keyboard_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(350))
+        {
+            self.release_keyboard();
+        }
         self.touch.expire(self.pid);
         if self.rx.active() {
-            self.rx.expire(Instant::now(), foreground(self.pid));
+            self.rx.expire(
+                Instant::now(),
+                self.desktop.is_some() || foreground(self.pid),
+            );
         }
         if !self.rx.pointer_active() {
             self.clear_pointer();
@@ -274,6 +462,7 @@ impl Game {
 }
 impl Drop for Game {
     fn drop(&mut self) {
+        self.release_keyboard();
         self.set_buttons(0);
         self.set(0)
     }
@@ -304,4 +493,103 @@ fn watchdog_retries_release_without_injecting_into_os() {
     assert_eq!((game.held, game.buttons), (1, 0));
     game.expire();
     assert_eq!((game.held, game.buttons), (0, 0));
+}
+
+#[test]
+fn desktop_only_accepts_focused_absolute_mouse() {
+    let mut game = Game::default();
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        -1920, 100, 1920, 1080,
+    ))));
+    let mut p = [0u8; 24];
+    p[4] = 10;
+    p[5] = 127;
+    p[14] = 1;
+    p[15] = 3;
+    p[16] = 1;
+    p[10..14].copy_from_slice(&65535i32.to_be_bytes());
+    game.receive(&p);
+    assert_eq!(game.absolute, Some((-1920, 1179)));
+    assert_eq!((game.held, game.buttons), (0, 3));
+    p[3] = 1;
+    p[14] = 0;
+    game.receive(&p);
+    assert_eq!((game.absolute, game.buttons), (None, 0));
+    p[3] = 2;
+    p[14] = 1;
+    p[16] = 0;
+    game.receive(&p);
+    assert_eq!((game.absolute, game.buttons), (None, 0));
+}
+
+#[test]
+fn full_input_is_separate_and_releases_on_blur_or_timeout() {
+    let mut game = Game::default();
+    let mut key = [0; 24];
+    key[4] = 16;
+    key[5] = 1;
+    key[6] = 0xdb;
+    game.ordered(&key);
+    assert!(game.scan_codes.is_empty());
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        0, 0, 1920, 1080,
+    ))));
+    game.receive(&key);
+    assert!(game.scan_codes.is_empty());
+    game.ordered(&key);
+    assert!(game.scan_codes.contains(&0xdb));
+    let mut mouse = [0; 24];
+    mouse[4] = 10;
+    mouse[14] = 1;
+    mouse[18] = 28;
+    game.ordered(&mouse);
+    assert_eq!(game.buttons, 28);
+    key[5] = 2;
+    game.ordered(&key);
+    assert_eq!(game.buttons, 0);
+    assert!(game.scan_codes.is_empty());
+    key[5] = 1;
+    game.ordered(&key);
+    game.keyboard_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+    game.expire();
+    assert!(game.scan_codes.is_empty());
+}
+
+#[test]
+fn desktop_resize_reprojects_and_target_loss_releases_input() {
+    use crate::display::DesktopTarget::Simulated;
+    let mut game = Game::default();
+    game.desktop = Some(Simulated(Some((0, 0, 1920, 1080))));
+    let mut mouse = [0; 24];
+    mouse[4] = 10;
+    mouse[6..10].copy_from_slice(&65535i32.to_be_bytes());
+    mouse[10..14].copy_from_slice(&65535i32.to_be_bytes());
+    mouse[14..17].copy_from_slice(&[1, 1, 1]);
+    game.ordered(&mouse);
+    assert_eq!(game.absolute, Some((1919, 1079)));
+    game.desktop = Some(Simulated(Some((-1280, 40, 1280, 720))));
+    mouse[3] = 1;
+    game.ordered(&mouse);
+    assert_eq!(game.absolute, Some((-1, 759)));
+    let mut key = [0; 24];
+    key[4..7].copy_from_slice(&[16, 1, 17]);
+    game.ordered(&key);
+    assert!(game.scan_codes.contains(&17));
+    assert_eq!(game.buttons, 1);
+    game.desktop = Some(Simulated(None));
+    FAIL_EVENT.with(|f| f.set(true));
+    game.expire();
+    assert_eq!((game.absolute, game.buttons), (None, 0));
+    assert!(game.scan_codes.contains(&17));
+    game.expire();
+    assert!(game.scan_codes.is_empty());
+    game.ordered(&key);
+    game.ordered(&mouse);
+    assert!(game.scan_codes.is_empty() && game.absolute.is_none() && game.buttons == 0);
+    game.desktop = Some(Simulated(Some((0, 0, 1280, 720))));
+    game.ordered(&mouse);
+    assert_eq!(game.buttons, 0);
+    mouse[3] = 2;
+    game.ordered(&mouse);
+    assert_eq!(game.absolute, Some((1279, 719)));
 }

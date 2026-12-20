@@ -1,0 +1,103 @@
+package local.stream
+
+/** UI thread only. One playback profile per session, with no history on disk. */
+internal class SessionDiagnostics(private val economy: Boolean) {
+    val bitrate = SessionBitrate()
+    var rtt: String? = null
+    private var start: Long? = null
+    private var pauseStart: Long? = null
+    private var pausedMs = 0L
+    private var interruptions = 0
+    private var nextSample = 0L
+    private var lastSample: Long? = null
+    private val csv = StringBuilder("platform,profile,elapsed_s,frames,battery_pct,thermal,charging,interruptions,brightness_pct\n")
+    var recording = false
+        private set
+    fun beginRecording() {
+        check(start == null)
+        recording = true
+    }
+    private var rowStart = csv.length
+    private var initial: Int? = null
+    private var current: Int? = null
+    private var chargingObserved = false
+    private var heat: Int? = null
+    private var peak: Int? = null
+    private var saver = false
+    val limit get() = FrameBudget.limit(economy, saver, heat ?: 0)
+
+    fun power(now: Long, thermal: Int, saving: Boolean) {
+        if (start == null) start = now
+        saver = saving
+        heat = thermal.takeIf { it in 0..6 }
+        heat?.let { peak = maxOf(peak ?: it, it) }
+    }
+
+    fun sampleDue(now: Long) = now >= nextSample
+
+    fun sample(now: Long, frames: Int, percent: Int, charging: Boolean?, brightness: Int?) {
+        val origin = start ?: return
+        if (now < (lastSample ?: origin)) return
+        current = percent.takeIf { it in 0..100 }
+        if (lastSample == null) initial = current
+        chargingObserved = chargingObserved || charging == true
+        val elapsed = now - origin
+        nextSample = origin + (elapsed / 30_000 + 1) * 30_000
+        if (now == lastSample) csv.setLength(rowStart)
+        lastSample = now
+        if (!recording) return
+        rowStart = csv.length
+        csv.append("android,").append(if (economy) "economy," else "auto,")
+            .append(elapsed/1000).append('.').append((elapsed%1000).toString().padStart(3,'0'))
+            .append(',').append(frames).append(',').append(current ?: "")
+            .append(',').append(heat ?: "").append(',').append(when(charging) {
+                true -> "1"
+                false -> "0"
+                null -> ""
+            }).append(',').append(interruptions).append(',')
+            .append(brightness?.takeIf { it in 0..100 } ?: "").append('\n')
+    }
+
+    fun export() = if (recording && lastSample != null) csv.toString() else null
+
+    fun pause(now: Long, value: Boolean) {
+        if (start == null) return
+        if (value) {
+            if (pauseStart == null) {
+                pauseStart = now
+                interruptions++
+            }
+        } else {
+            pauseStart?.let { pausedMs += now - it }
+            pauseStart = null
+        }
+    }
+
+    private fun duration(ms: Long) = "%d:%02d:%02d".format(ms/3600000, ms/60000%60, ms/1000%60)
+    private fun level(value: Int?) = when (value) {
+        0 -> "normal"
+        1 -> "leve"
+        2 -> "moderado"
+        3 -> "severo"
+        4 -> "crítico"
+        5 -> "emergência"
+        6 -> "desligamento"
+        else -> "—"
+    }
+
+    fun report(now: Long, rendered: Int, limited: Int, dropped: Int): String = buildString {
+        val origin = start ?: now
+        val active = ((pauseStart ?: now) - origin - pausedMs).coerceAtLeast(0)
+        append(if (economy) "Econômico" else "Automático")
+        if (saver) append(" · economia do sistema")
+        if (limit > 0) append(" · limite $limit fps")
+        append(bitrate.details())
+        append("\nSessão ${duration(now-origin)} · ativa ${duration(active)}")
+        append("\nBateria ${initial?.let { "$it%" } ?: "—"} → ${current?.let { "$it%" } ?: "—"}")
+        if (chargingObserved) append(" · recarga detectada")
+        append("\nTérmico ${level(heat)} · pico ${level(peak)}")
+        append(if (rendered == 0) "\nAguardando vídeo" else
+            "\n%.1f fps enviados à tela".format(rendered * 1000.0 / active.coerceAtLeast(1000L)))
+        append("\nOmitidos pelo limite $limited · descartes na fila $dropped")
+    }
+}

@@ -1,0 +1,2 @@
+OK signature, tampering, rollback, upgrade, backup and profile sentinel
+OK signed beta upgrade, key, channel, bundle build, expiration, tampering, replay and recovery

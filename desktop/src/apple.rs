@@ -20,10 +20,48 @@ pub fn vault(op: &str, account: &str, data: &[u8]) -> Result<Vec<u8>> {
     );
     Ok(out.stdout)
 }
-pub fn audio(c: crate::audio::Route) -> Result<Stdio> {
+pub fn capture_pipe(
+    c: crate::audio::Route,
+    maximum: u32,
+    quality: Option<tokio::sync::watch::Sender<stream_access::quality::Target>>,
+) -> Result<Stdio> {
     let (read, write) = std::os::unix::net::UnixStream::pair()?;
     read.set_nonblocking(true)?;
-    let mut source = tokio::net::UnixStream::from_std(read)?;
+    let (mut source, mut control) = tokio::net::UnixStream::from_std(read)?.into_split();
+    if std::env::var("STREAM_ADAPT").as_deref() == Ok("1")
+        && let crate::audio::Route::Direct(connection) = c.clone()
+    {
+        let mut rate = crate::adaptive::Rate::new(maximum)?;
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut index = 0u32;
+            loop {
+                tokio::select! {
+                    _=connection.closed()=>break,
+                    _=ticks.tick()=>{
+                        let stats=connection.stats();
+                        let sample=engine::packet::Stats {
+                            bytes:stats.udp_tx.bytes.saturating_sub(stats.path.lost_bytes),
+                            lost:stats.path.lost_packets.min(u32::MAX as u64) as u32,
+                            ..Default::default()
+                        };
+                        let packet=crate::adaptive::feedback(index,&sample);
+                        index=index.wrapping_add(1);
+                        if let Some((kbps,why))=rate.observe(&packet,connection.rtt(),tokio::time::Instant::now()){
+                            if control.write_all(&kbps.to_be_bytes()).await.is_err(){break;}
+                            if let Some(tx) = quality.as_ref() {
+                                tx.send_replace(stream_access::quality::Target { kbps, reason: why });
+                            }
+                            let why = crate::adaptive::description(why);
+                            eprintln!("adapt_kbps={kbps} motivo={why}");
+                            if std::env::var("STREAM_PANEL").as_deref()==Ok("1"){println!("quality {kbps} {why}");}
+                        }
+                    }
+                }
+            }
+        });
+    }
     let mut enc = opus::Encoder::new(48000, opus::Channels::Stereo, opus::Application::LowDelay)?;
     tokio::spawn(async move {
         let mut bytes = [0u8; 1920];
@@ -36,42 +74,136 @@ pub fn audio(c: crate::audio::Route) -> Result<Stdio> {
             let mut packet = [0; 1100];
             packet[..4].copy_from_slice(&seq.to_be_bytes());
             packet[4] = 2;
-            if let Ok(n) = enc.encode_float(&pcm, &mut packet[5..]) {
-                if c.send_datagram(bytes::Bytes::copy_from_slice(&packet[..5 + n]))
+            if let Ok(n) = enc.encode_float(&pcm, &mut packet[5..])
+                && c.send_datagram(bytes::Bytes::copy_from_slice(&packet[..5 + n]))
                     .is_err()
-                {
-                    break;
-                }
+            {
+                break;
             }
             seq = seq.wrapping_add(1);
         }
     });
     Ok(Stdio::from(OwnedFd::from(write)))
 }
+// Use the per-user directory supplied by macOS, independent of TMPDIR.
+fn input_lock_path(pid: i32) -> Result<std::path::PathBuf> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: confstr writes at most buf.len() bytes, including the final NUL.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    ensure!(n > 1 && n <= buf.len(), "diretório temporário indisponível");
+    let dir = std::path::Path::new(std::ffi::OsStr::from_bytes(&buf[..n - 1]));
+    let meta = dir.symlink_metadata()?;
+    // SAFETY: geteuid takes no arguments.
+    ensure!(
+        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        "diretório de controle não privado"
+    );
+    Ok(dir.join(format!("stream-game-input-{pid}.lock")))
+}
+
+// The helper inherits the lock on a separate file descriptor. Even when
+// a session future is dropped, the next helper must wait until the previous
+// one processes EOF, posts its key-up events and exits. Never unlink a live lock.
+fn input_lock(pid: i32) -> Result<Option<std::fs::File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(input_lock_path(pid)?)?;
+    let meta = lock.metadata()?;
+    // SAFETY: geteuid takes no arguments.
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.mode() & 0o077 == 0,
+        "arquivo de controle não privado"
+    );
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 pub struct Input {
     child: tokio::process::Child,
     pipe: tokio::process::ChildStdin,
     rx: engine::control::Sources,
 }
 impl Input {
-    pub fn new(allow: bool) -> Result<Option<Self>> {
+    fn target(allow: bool) -> Result<Option<i32>> {
         if !allow || std::env::var("STREAM_INPUT").as_deref() != Ok("1") {
             return Ok(None);
         }
         let pid = std::env::var("STREAM_GAME_PID")?.parse::<i32>()?;
         ensure!(pid > 1);
-        let mut child =
-            tokio::process::Command::new(std::env::current_exe()?.with_file_name("game-input"))
-                .arg(pid.to_string())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()?;
+        Ok(Some(pid))
+    }
+    pub fn new(allow: bool) -> Result<Option<Self>> {
+        let Some(pid) = Self::target(allow)? else {
+            return Ok(None);
+        };
+        let lock = input_lock(pid)?.context("controle ocupado")?;
+        Self::open(pid, lock).map(Some)
+    }
+    pub async fn session(allow: bool) -> Result<Option<Self>> {
+        let Some(pid) = Self::target(allow)? else {
+            return Ok(None);
+        };
+        Self::open(pid, Self::acquire(pid).await?).map(Some)
+    }
+    async fn acquire(pid: i32) -> Result<std::fs::File> {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                if let Some(lock) = input_lock(pid)? {
+                    return Ok(lock);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("controle anterior ainda ativo")?
+    }
+    fn open(pid: i32, lock: std::fs::File) -> Result<Self> {
+        let mut command =
+            tokio::process::Command::new(std::env::current_exe()?.with_file_name("game-input"));
+        command.arg(pid.to_string());
+        Self::spawn(command, lock)
+    }
+    fn spawn(mut command: tokio::process::Command, lock: std::fs::File) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        ensure!(lock.as_raw_fd() > libc::STDERR_FILENO);
+        // SAFETY: only the child clears close-on-exec. fcntl is async-signal-safe
+        // and the closure owns the file until spawn returns. No stdio is reused.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(lock.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
         let pipe = child.stdin.take().context("pipe de controle")?;
-        Ok(Some(Self {
+        Ok(Self {
             child,
             pipe,
             rx: Default::default(),
-        }))
+        })
     }
     pub async fn release(mut self) -> Result<()> {
         drop(self.pipe);
@@ -100,6 +232,60 @@ impl Input {
             );
             self.pipe.write_all(cmd.as_bytes()).await?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn lease_rejects_links() -> Result<()> {
+        let pid = -((std::process::id() as i32) + 1);
+        let path = input_lock_path(pid)?;
+        let target = path.with_extension("target");
+        std::fs::File::create_new(&target)?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert!(input_lock(pid).is_err());
+        std::fs::remove_file(&path)?;
+        std::fs::hard_link(&target, &path)?;
+        assert!(input_lock(pid).is_err());
+        assert_eq!(std::fs::metadata(&target)?.len(), 0);
+        std::fs::remove_file(path)?;
+        std::fs::remove_file(target)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_session_keeps_lease_until_helper_finishes() -> Result<()> {
+        let pid = -(std::process::id() as i32);
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "read line || :; sleep 0.15; printf released"]);
+        let input = Input::spawn(command, Input::acquire(pid).await?)?;
+        let start = std::time::Instant::now();
+        assert!(input_lock(pid)?.is_none());
+        drop(input);
+        assert!(input_lock(pid)?.is_none());
+        let next = Input::acquire(pid).await?;
+        let path = input_lock_path(pid)?;
+        assert!(start.elapsed() >= std::time::Duration::from_millis(140));
+        assert!(std::fs::read(&path)?.is_empty());
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"read line && test "$line" = "1 2 0 0 0" && ! read rest"#,
+        ]);
+        let mut next_input = Input::spawn(command, next)?;
+        let mut packet = [0u8; 24];
+        packet[4] = 10;
+        packet[5] = 1;
+        packet[14] = 1;
+        packet[15] = 2;
+        next_input.deliver(&packet).await?;
+        next_input.release().await?;
+        assert!(input_lock(pid)?.is_some());
+        std::fs::remove_file(path)?;
         Ok(())
     }
 }

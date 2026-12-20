@@ -1,0 +1,86 @@
+{
+  "iphone": {
+    "simulator": true,
+    "loopback": "::1",
+    "codec": "HEVC",
+    "decoded": 480,
+    "pcmDecoded": 384000,
+    "pcmScheduled": 367080,
+    "pcmSignal": 367080,
+    "resume": true,
+    "controlGrants": 0
+  },
+  "ipad": {
+    "simulator": true,
+    "loopback": "::1",
+    "codec": "H264",
+    "decoded": 480,
+    "pcmDecoded": 384000,
+    "pcmScheduled": 369120,
+    "pcmSignal": 369120,
+    "resume": true,
+    "controlGrants": 2
+  },
+  "android": {
+    "emulator": true,
+    "loopback": "10.0.2.2",
+    "codec": "HEVC",
+    "decoded": 271,
+    "sent": 300,
+    "pcmDecoded": 480000,
+    "oboe": 473760
+  },
+  "linux": {
+    "media": [
+      {
+        "delivered": 2980,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3360876,
+        "nacks": 0
+      },
+      {
+        "delivered": 2981,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3361628,
+        "nacks": 0
+      }
+    ],
+    "linux-host": [
+      {
+        "delivered": 2928,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3302596,
+        "nacks": 0
+      }
+    ],
+    "mac-host": [
+      {
+        "delivered": 2974,
+        "recovered": 0,
+        "lost": 0,
+        "late": 0,
+        "bytes": 3354108,
+        "nacks": 0
+      }
+    ]
+  },
+  "refusal": [
+    "127.0.0.1 comparison matched, refusal preserved empty permissions",
+    "::1 comparison matched, refusal preserved empty permissions"
+  ],
+  "appkitIPv6": true,
+  "mac": {
+    "passed": 69,
+    "ignored": 2
+  },
+  "linuxVM": {
+    "passed": 63,
+    "ignored": 1
+  }
+}

@@ -1,6 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>local.stream.desktop</string>
-<key>CFBundleName</key><string>Stream</string>
-<key>NSMicrophoneUsageDescription</key><string>Enviar voz durante a sessão quando autorizado por você e pelo host.</string>
-</dict></plist>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIconFile</key><string>Stream</string>
+	<key>CFBundleExecutable</key>
+	<string>StreamClient</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.stream.desktop</string>
+	<key>CFBundleName</key>
+	<string>Stream</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.2.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>NSBonjourServices</key>
+	<array><string>_stream-lan._udp</string></array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Encontrar computadores e compartilhar a tela na rede local.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Enviar vídeo ao PC autorizado para prévia ou uso em aplicativos, conforme sua escolha.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Enviar voz durante a sessão quando autorizado por você e pelo host.</string>
+</dict>
+</plist>

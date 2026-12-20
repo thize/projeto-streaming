@@ -1,0 +1,12 @@
+Stream-Mac.zip: OK
+Stream-Simulator-arm64.zip: OK
+Stream-Android-arm64-debug.apk: OK
+Stream-Sources.zip: OK
+DEPENDENCIES.json: OK
+GUIA.md: OK
+Stream-Linux-arm64-cli.tar.gz: OK
+Stream-Windows-x64-cli.zip: OK
+Mac and simulator archives verified after extraction. Rebuilt source ZIP byte-identical.
+hevc HEVC 480 frames decoded
+Decoded, scheduled and non-silent PCM 384000 353880 353880
+Interruption, unplug and manual resume passed

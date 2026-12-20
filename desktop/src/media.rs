@@ -55,7 +55,7 @@ pub fn capabilities() -> Option<u8> {
 }
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
     let enc = env::var("STREAM_ENCODER").unwrap_or_else(|_| {
-        if mode == "demo" {
+        if mode == "demo" || cfg!(target_os = "linux") {
             "libx264"
         } else if cfg!(target_os = "macos") {
             "h264_videotoolbox"
@@ -75,7 +75,7 @@ fn select(mut enc: String, accept: u8, want10: bool) -> (String, bool) {
     let ten = want10
         && accept & 4 != 0
         && (enc.starts_with("hevc_") || enc.starts_with("av1_"))
-        && enc.ends_with("_nvenc");
+        && (enc.ends_with("_nvenc") || enc == "hevc_videotoolbox");
     if want10 && !ten {
         eprintln!("perfil de dez bits incompatível, usando SDR de oito bits");
     }
@@ -92,7 +92,20 @@ fn negotiated_fallback() {
         ("av1_nvenc".into(), false)
     );
     assert!(select("hevc_nvenc".into(), 5, true).1);
+    assert!(select("hevc_videotoolbox".into(), 5, true).1);
+    assert_eq!(
+        select("hevc_videotoolbox".into(), 64, true),
+        ("h264_videotoolbox".into(), false)
+    );
+    assert!(!select("hevc_videotoolbox".into(), 1, true).1);
 }
+#[cfg(target_os = "macos")]
+pub enum MacSource {
+    Direct(tokio::sync::watch::Sender<stream_access::quality::Target>),
+    Shared,
+    Isolated(u32),
+}
+
 pub fn source(
     mode: &str,
     enc: String,
@@ -100,16 +113,24 @@ pub fn source(
     raw: bool,
     _connection: &crate::audio::Route,
     rate: u32,
+    #[cfg(target_os = "macos")] source: MacSource,
 ) -> Result<(Child, Option<Child>)> {
+    #[cfg(target_os = "macos")]
+    let (isolated, quality) = match source {
+        MacSource::Direct(tx) => (None, Some(tx)),
+        MacSource::Shared => (None, None),
+        MacSource::Isolated(selector) => (Some(selector), None),
+    };
     let fps = number("STREAM_FPS", 60, 15, 144)?;
 
     let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
     ensure!(
         matches!(codec, "h264" | "hevc" | "av1" | "libx264")
-            && matches!(
-                backend,
-                "nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "cpu"
-            ),
+            && (cfg!(target_os = "linux") && backend == "vaapi"
+                || matches!(
+                    backend,
+                    "nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "cpu"
+                )),
         "encoder inválido"
     );
     ensure!((backend == "cpu") == (enc == "libx264"));
@@ -180,8 +201,22 @@ pub fn source(
         .stdin(Stdio::null())
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     let mut audio = false;
+    #[cfg(target_os = "linux")]
+    let mut portal = None;
     match mode {
         "demo" => {
+            let pattern = format!("testsrc2=size=640x360:rate={fps}");
+            let tone = "sine=frequency=440:sample_rate=48000".to_owned();
+            #[cfg(target_os = "macos")]
+            let (pattern, tone) = if let Some(slot) = isolated {
+                ensure!(slot < 4);
+                (
+                    format!("testsrc2=size={}x360:rate={fps}", 640 + slot * 64),
+                    format!("sine=frequency={}:sample_rate=48000", 440 + slot * 110),
+                )
+            } else {
+                (pattern, tone)
+            };
             c.args([
                 "-re",
                 // FFmpeg treats zero as the default 500 ms initial burst.
@@ -192,13 +227,13 @@ pub fn source(
                 "-f",
                 "lavfi",
                 "-i",
-                &format!("testsrc2=size=640x360:rate={fps}"),
+                &pattern,
                 "-f",
                 "lavfi",
                 "-i",
-                "sine=frequency=440:sample_rate=48000",
+                &tone,
                 "-t",
-                &number("STREAM_SECONDS", 5, 1, 3600)?.to_string(),
+                &number("STREAM_SECONDS", 5, 1, 259200)?.to_string(),
             ]);
             audio = true;
         }
@@ -261,16 +296,30 @@ pub fn source(
         #[cfg(target_os = "macos")]
         "desktop" => {
             ensure!(
-                enc == "h264_videotoolbox",
-                "ScreenCaptureKit requer H.264 VideoToolbox"
+                matches!(enc.as_str(), "h264_videotoolbox" | "hevc_videotoolbox"),
+                "ScreenCaptureKit requer H.264 ou HEVC VideoToolbox"
             );
             let path = env::current_exe()?.with_file_name("screen-host");
-            let mut capture = Command::new(path)
-                .stdin(if env::var("STREAM_LOOPBACK").as_deref() == Ok("1") {
-                    crate::apple::audio(_connection.clone())?
-                } else {
-                    Stdio::null()
-                })
+            let mut command = Command::new(path);
+            if let Some(pid) = isolated {
+                ensure!(pid > 1 && pid <= i32::MAX as u32);
+                command
+                    .env("STREAM_MAC_APP", pid.to_string())
+                    .env_remove("STREAM_LOOPBACK")
+                    .env_remove("STREAM_ADAPT");
+            }
+            let mut capture = command
+                .env("STREAM_MAC_CODEC", codec)
+                .env("STREAM_MAC_TEN", if ten { "1" } else { "0" })
+                .stdin(
+                    if env::var("STREAM_LOOPBACK").as_deref() == Ok("1")
+                        || env::var("STREAM_ADAPT").as_deref() == Ok("1")
+                    {
+                        crate::apple::capture_pipe(_connection.clone(), rate, quality)?
+                    } else {
+                        Stdio::null()
+                    },
+                )
                 .args([
                     number("STREAM_MONITOR", 0, 0, 31)?.to_string(),
                     fps.to_string(),
@@ -285,10 +334,14 @@ pub fn source(
                 .args([
                     "-fflags",
                     "+genpts",
+                    "-probesize",
+                    "32768",
+                    "-analyzeduration",
+                    "1",
                     "-r",
                     &fps.to_string(),
                     "-f",
-                    "h264",
+                    codec,
                     "-i",
                     "pipe:0",
                     "-c:v",
@@ -301,6 +354,20 @@ pub fn source(
                 ])
                 .spawn()?;
             return Ok((mux, Some(capture)));
+        }
+        #[cfg(target_os = "linux")]
+        "portal" => {
+            ensure!(matches!(backend, "cpu" | "vaapi" | "nvenc"));
+            portal = Some(crate::linux::connect(&mut c, fps, backend == "vaapi")?);
+        }
+        #[cfg(target_os = "linux")]
+        "desktop" => {
+            ensure!(matches!(backend, "cpu" | "vaapi" | "nvenc"));
+            c.args(crate::linux::capture(
+                &env::var("DISPLAY")?,
+                fps,
+                backend == "vaapi",
+            )?);
         }
         _ => bail!("fonte indisponível"),
     }
@@ -347,6 +414,10 @@ pub fn source(
                 "1",
             ]);
         }
+        #[cfg(target_os = "linux")]
+        "vaapi" => {
+            c.args(["-async_depth", "1"]);
+        }
         "amf" => {
             c.args(["-usage", "ultralowlatency"]);
         }
@@ -382,15 +453,25 @@ pub fn source(
         }
         c.args(["-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts"]);
     }
-    Ok((c.arg("pipe:1").spawn()?, None))
+    #[cfg(not(target_os = "linux"))]
+    let portal = None;
+    Ok((c.arg("pipe:1").spawn()?, portal))
 }
-pub fn sink(headless: bool, mkv: bool, direct: bool, raw: bool, mic: bool) -> Result<Child> {
+pub fn sink(
+    headless: bool,
+    mkv: bool,
+    direct: bool,
+    raw: bool,
+    mic: bool,
+    desktop: bool,
+    #[cfg(target_os = "macos")] feedback: Option<std::os::unix::net::UnixDatagram>,
+) -> Result<Child> {
     ensure!(
         !raw || cfg!(windows) && !headless && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
         "RAW1 exige player nativo Windows"
     );
     #[cfg(not(windows))]
-    let _ = (direct, mic);
+    let _ = (direct, mic, desktop);
     #[cfg(windows)]
     if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
         let mut proc = Command::new(env::current_exe()?);
@@ -402,6 +483,13 @@ pub fn sink(headless: bool, mkv: bool, direct: bool, raw: bool, mic: bool) -> Re
         proc.env_remove("STREAM_RAW_INPUT");
         proc.env_remove("STREAM_READY_PIPE")
             .env_remove("STREAM_MIC_GRANTED");
+        proc.env("STREAM_DESKTOP_INPUT", if desktop { "1" } else { "0" });
+        if desktop && env::var_os("STREAM_VIRTUAL_PAD").is_none() {
+            proc.env("STREAM_VIRTUAL_PAD", "1");
+        }
+        if desktop {
+            proc.env("STREAM_MOUSE", "absolute").stdout(Stdio::piped());
+        }
         if mic {
             proc.env("STREAM_MIC_GRANTED", "1");
         }
@@ -427,7 +515,30 @@ pub fn sink(headless: bool, mkv: bool, direct: bool, raw: bool, mic: bool) -> Re
     #[cfg(target_os = "macos")]
     if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
         let mut proc = Command::new(env::current_exe()?.with_file_name("metal-player"));
+        proc.env_remove("STREAM_RUMBLE_FD");
+        if let Some(socket) = feedback.as_ref() {
+            use std::os::fd::AsRawFd;
+            let fd = socket.as_raw_fd();
+            proc.env("STREAM_RUMBLE_FD", fd.to_string());
+            // SAFETY: only async-signal-safe fcntl between fork and exec. Clear
+            // CLOEXEC on this single private socket in the player child only.
+            unsafe {
+                proc.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         proc.env_remove("STREAM_MIC_GRANTED");
+        proc.env("STREAM_DESKTOP_INPUT", if desktop { "1" } else { "0" });
+        if desktop && env::var_os("STREAM_VIRTUAL_PAD").is_none() {
+            proc.env("STREAM_VIRTUAL_PAD", "1");
+        }
+        if desktop {
+            proc.env("STREAM_MOUSE", "absolute").stdout(Stdio::piped());
+        }
         if mic {
             proc.env("STREAM_MIC_GRANTED", "1");
         }
@@ -459,6 +570,12 @@ pub fn sink(headless: bool, mkv: bool, direct: bool, raw: bool, mic: bool) -> Re
     if env::var("STREAM_HW").as_deref() == Ok("1") {
         let api = if cfg!(windows) {
             "d3d11va"
+        } else if cfg!(target_os = "linux") {
+            if env::var("STREAM_HW_API").as_deref() == Ok("cuda") {
+                "cuda"
+            } else {
+                "vaapi"
+            }
         } else {
             "videotoolbox"
         };

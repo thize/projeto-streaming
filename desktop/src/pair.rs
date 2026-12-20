@@ -8,6 +8,8 @@ pub enum Grants {
     View,
     Play,
     Voice,
+    Mouse,
+    Desktop,
 }
 impl Grants {
     pub fn parse(s: &str) -> Result<Self> {
@@ -19,13 +21,13 @@ impl Grants {
         }
     }
     pub fn input(self) -> bool {
-        self != Self::View
+        matches!(self, Self::Play | Self::Voice)
     }
     pub fn microphone(self) -> bool {
         self == Self::Voice
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub cert: Vec<u8>,
@@ -92,7 +94,15 @@ pub(crate) fn seal(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
         Ok(result)
     }
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub(crate) fn seal(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
+    if protect {
+        crate::linux::store(bytes)
+    } else {
+        crate::linux::load(bytes)
+    }
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn seal(_: &[u8], _: bool) -> Result<Vec<u8>> {
     anyhow::bail!("cofre indisponível neste sistema")
 }
@@ -102,7 +112,7 @@ impl Vault {
     pub fn local() -> Result<Self> {
         Ok(Self(
             PathBuf::from(
-                std::env::var_os(if cfg!(target_os = "macos") {
+                std::env::var_os(if !cfg!(windows) {
                     "HOME"
                 } else {
                     "LOCALAPPDATA"
@@ -135,12 +145,19 @@ impl Vault {
     fn store(&self, id: &str, host: bool, data: &[u8]) -> Result<()> {
         use std::io::Write;
         let path = self.path(id, host)?;
-        let encrypted = seal(data, true)?;
         std::fs::create_dir_all(&self.0)?;
         let mut file =
-            std::fs::File::create_new(path).context("ID existente ou cofre inacessível")?;
-        file.write_all(&encrypted)?;
-        file.sync_all()?;
+            std::fs::File::create_new(&path).context("ID existente ou cofre inacessível")?;
+        let encrypted = seal(data, true).inspect_err(|_| {
+            let _ = std::fs::remove_file(&path);
+        })?;
+        if let Err(error) = file.write_all(&encrypted).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            #[cfg(target_os = "linux")]
+            let _ = crate::linux::delete(&encrypted);
+            return Err(error.into());
+        }
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -223,6 +240,10 @@ impl Vault {
         self.store(id, true, &serde_json::to_vec(&identity)?)?;
         Ok(identity.invitation())
     }
+    pub fn save_host(&self, id: &str, identity: &Identity) -> Result<()> {
+        let _lock = self.writer()?;
+        self.store(id, true, &serde_json::to_vec(identity)?)
+    }
     pub fn host(&self, id: &str) -> Result<Identity> {
         Ok(serde_json::from_slice(&self.load(id, true)?)?)
     }
@@ -251,6 +272,8 @@ impl Vault {
     fn delete(&self, id: &str, host: bool) -> Result<()> {
         let path = self.path(id, host)?;
         if path.try_exists()? {
+            #[cfg(target_os = "linux")]
+            crate::linux::delete(&std::fs::read(&path)?)?;
             std::fs::remove_file(path)?
         }
         Ok(())

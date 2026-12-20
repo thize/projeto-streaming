@@ -1,0 +1,147 @@
+{
+  "rodada": 121,
+  "mac": {
+    "client": [
+      "OK temporary grants cleared on address, selection, mode, invitation and explicit reset; delayed authorization ignored",
+      "OK nearby reconnect eligibility, address binding and temporary permissions",
+      "OK local, manual and guest access, password boundaries and credential clearing"
+    ],
+    "preflight": {
+      "accessibility": false,
+      "screenCapture": false
+    }
+  },
+  "ios": {
+    "discovery": [
+      "Manual LAN destination and port tests passed",
+      "Bonjour address tests passed"
+    ],
+    "tests": {
+      "review": [
+        "Test Case '-[StreamUITests.HomeTests testBackgroundClearsNextSessionLibrary]' passed (25.663 seconds).",
+        "Test Case '-[StreamUITests.HomeTests testReviewDestinationAndClearAccess]' passed (21.540 seconds)."
+      ],
+      "manual": [
+        "Test Case '-[StreamUITests.HomeTests testManualAccess]' passed (36.332 seconds).",
+        "Test Case '-[StreamUITests.HomeTests testReviewDestinationAndClearAccess]' passed (20.170 seconds)."
+      ],
+      "retest": [
+        "Test Case '-[StreamUITests.HomeTests testManualReviewExpiresOnBackground]' passed (23.291 seconds).",
+        "Test Case '-[StreamUITests.HomeTests testReviewDestinationAndClearAccess]' passed (16.560 seconds)."
+      ],
+      "catalog": [
+        "Test Case '-[StreamUITests.SessionTests testLiveCatalog]' passed (50.685 seconds).",
+        "Verified catalog events: ['catalog ready', 'catalog denied 1', 'catalog opened 0', 'catalog ready', 'catalog resumed 0', 'catalog closed 0']",
+        "Viewer stopped cleanly after [4824, 2257, 4953] blocks"
+      ],
+      "catalog-denied": [
+        "Test Case '-[StreamUITests.SessionTests testLiveCatalog]' passed (22.066 seconds).",
+        "Viewer stopped cleanly after [1659] blocks"
+      ]
+    },
+    "correction": "O alerta antigo persistiu depois do segundo plano no primeiro ensaio manual. A tela de revisão passou no reteste."
+  },
+  "android": {
+    "build": [
+      "4 identical ARM64 libraries with 16 KiB segment alignment",
+      "ccd62b04d99c865b3a22b615e71328b0ff8e0db7929363a24623bfc7b4ed31e7  app/build/outputs/apk/debug/app-debug.apk",
+      "e3b47ca1661f5fd069068fd3d3e14abd0fa29f8e9443214c9e78047063ea8289  app/build/outputs/apk/release/app-release-unsigned.apk",
+      "09b2621d0596d409cd8a355314caceae6c8e842fcff3c473ccc13ea297241c1d  app/build/outputs/bundle/release/app-release.aab",
+      "{'tests': 121, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "Release {'tests': 116, 'failures': 0, 'errors': 0, 'skipped': 0}",
+      "app/build/reports/lint-results-release.xml 18 issues 0 errors",
+      "app/build/reports/lint-results-debug.xml 18 issues 0 errors"
+    ],
+    "ui": [
+      "OK approval by IP, optional invitation, guest password, clearing after collapse, mode changes and cancel",
+      "OK optional access summary and reset without changing diagnostic choice",
+      "OK explicit destination and resources, cancel keeps choices, background discards review",
+      "OK background clears password, invitation, address, library, text and measurement",
+      "exit=0"
+    ]
+  },
+  "unsigned": [
+    "No errors detected in compressed data of mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk.",
+    "No errors detected in compressed data of mobile/android/app/build/outputs/bundle/release/app-release.aab.",
+    "4 identical ARM64 libraries with 16 KiB segment alignment",
+    "Stream-iOS-arm64-unsigned.zip: OK",
+    "Stream-Android-arm64-unsigned.apk: OK",
+    "Stream-Android-arm64-unsigned.aab: OK"
+  ],
+  "roadmap": [
+    "OK scope, progress, task selection, reset and filters 360",
+    "OK scope, progress, task selection, reset and filters 1280"
+  ],
+  "soak": {
+    "status": "Interrompido a pedido do usuário, versão anterior, sem aceite de 24 h",
+    "elapsed": 19817.07,
+    "binary": "ade4285522d367f80c556f41677b493a85aef50cefb929e1701a573521a18348",
+    "before_stop": {
+      "status": "partial",
+      "target_s": 86400,
+      "configured_fps": 30,
+      "sha256": null,
+      "terminal_sha256": null,
+      "elapsed_s": null,
+      "last_observed_s": 19816.715,
+      "progress_pct": 22.936,
+      "memory": {
+        "samples": 1905,
+        "last_s": 19814.11,
+        "gaps": {
+          "period_s": 10,
+          "max_s": 76.92,
+          "over_twice_period": 18
+        },
+        "load_1m": {
+          "min": 1.31,
+          "max": 499.69,
+          "p50": 18.6,
+          "p95": 288.1,
+          "p99": 425.91
+        },
+        "rss_bytes": {
+          "min": 13271040,
+          "max": 84410368,
+          "p50": 59490304,
+          "p95": 69877760,
+          "p99": 83017728
+        },
+        "first_bytes": 13271040,
+        "last_bytes": 56786944,
+        "delta_bytes": 43515904,
+        "baseline_after_60s_bytes": 79003648,
+        "delta_after_60s_bytes": -22216704,
+        "tail_gap_s": 2.605
+      },
+      "transport": {
+        "samples": 19734,
+        "last_s": 19816.715,
+        "gaps": {
+          "period_s": 1,
+          "max_s": 2.167,
+          "over_twice_period": 1
+        },
+        "rtt_ms": {
+          "min": 0.415218,
+          "max": 484.70532,
+          "p50": 1.881797,
+          "p95": 14.131373,
+          "p99": 84.420028
+        },
+        "counters": {
+          "delivered": 11694443,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0,
+          "bytes": 13191331704,
+          "nacks": 0
+        },
+        "loss_pct": 0.0,
+        "counters_source": "verify",
+        "tail_gap_s": 0
+      },
+      "failure": null
+    }
+  }
+}

@@ -16,10 +16,26 @@ article p{margin:4px 0;font-size:14px;color:#405a5d}article small{font-size:13px
 .mark{background:#d6f5eb;border-radius:5px;padding:2px 6px;color:#125845;font-size:12px;display:inline-block;margin-top:5px}h3{font-size:16px;margin:0;font-weight:600}footer{padding-bottom:48px}
 @media(max-width:760px){article{grid-template-columns:1fr;gap:6px}summary span{float:none;display:block}#metrics{gap:18px}label{flex:1 1 42%}label:first-child{flex:1 1 100%}}
 @media print{nav,form,button,footer{display:none}details,article{overflow:visible}article{break-inside:avoid}}
+#scope{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+#scope h2{font-size:21px;margin:0}#scope label{display:flex;align-items:center;gap:9px}
+#scope input{height:19px;width:19px;accent-color:#145d54}
+#progress{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:9px;margin:16px 0 24px}
+#progress button{background:white;color:#142a30;text-align:left;height:auto;display:grid;gap:7px;padding:13px;border:1px solid #c8d9d7;border-radius:10px}
+#progress button:hover,#progress button[aria-pressed=true]{border-color:#107d6b;background:#eafff7}
+#progress b{font-size:14px}#progress small{font-size:13px;color:#35565b}
+#progress .checked{font-weight:600;color:#13598a}
+#progress strong{float:right;margin-left:8px;color:#145d54}
+#progress .bar{height:6px;border-radius:4px;background:#dfe8e7;overflow:hidden}
+.bar i{display:block;height:100%;background:#117669}
+#scopeNote{font-size:14px;color:#425d62}
+article{overflow-wrap:anywhere}
+@media(max-width:760px){select,input{min-width:0;width:100%}#metrics>div{min-width:42%}}
 </style>
-<header><div class="wrap"><div class="tag">PROJETO DE STREAMING &nbsp; / &nbsp; ENGENHARIA</div><h1>Roadmap de implementação</h1><p>Do primeiro player local à distribuição multiplataforma.</p><div id="metrics"></div></div></header>
+<header><div class="wrap"><div class="tag">PROJETO DE STREAMING &nbsp; / &nbsp; ENGENHARIA</div><h1>Roadmap de implementação</h1><p>Acompanhe o aceite por etapa e abra cada uma para ver o que falta.</p><div id="metrics"></div></div></header>
 <main>
-<nav><a href="docs/26-entrega.md">Entrega</a><a href="docs/20-player.md">Player</a><a href="docs/21-lan.md">LAN</a><a href="docs/22-rede.md">Rede</a><a href="docs/23-windows.md">Windows</a><a href="docs/24-macos.md">macOS</a><a href="docs/25-web.md">WebRTC</a><a href="README.md">Índice</a><a href="docs/02-arquitetura.md">Arquitetura</a><a href="docs/06-validacao.md">Validação</a><a href="docs/07-roadmap.md">Estimativas</a><a href="docs/08-backlog.md">Backlog</a></nav>
+<nav><a href="docs/30-guia-rapido.md">Guia rápido</a><a href="docs/28-validacao-local.md">Resultados dos testes</a><a href="docs/26-entrega.md">Entrega</a><a href="docs/20-player.md">Player</a><a href="docs/21-lan.md">LAN</a><a href="docs/22-rede.md">Rede</a><a href="docs/23-windows.md">Windows</a><a href="docs/24-macos.md">macOS</a><a href="docs/25-web.md">WebRTC</a><a href="README.md">Índice</a><a href="docs/02-arquitetura.md">Arquitetura</a><a href="docs/06-validacao.md">Validação</a><a href="docs/07-roadmap.md">Estimativas</a><a href="docs/08-backlog.md">Backlog</a></nav>
+<div id="scope"><h2>Progresso por etapa</h2><label><input type="checkbox" id="tv">Incluir TV</label></div>
+<p id="scopeNote"></p><div id="progress"></div>
 <form id="filters" onsubmit="return false">
 <label>Buscar tarefa ou ID<input id="q" type="search" placeholder="Ex. microfone, DXGI, A01"></label>
 <label>Marco<select id="phase"><option value="">Todos</option></select></label>
@@ -35,18 +51,51 @@ const all=roadmap.flatMap(m=>m.tasks),ids=new Map(all.map(t=>[t.id,t]));
 const $=id=>document.getElementById(id);
 const ready=t=>['pendente','em andamento'].includes(t.status)&&t.deps.every(d=>ids.get(d).status==='concluída');
 function el(parent,tag,text,cls=''){const e=document.createElement(tag);if(text)e.textContent=text;e.className=cls;parent.append(e);return e}
-for(const [v,t] of [[roadmap.length,'Marcos'],[all.length,'Tarefas'],[all.filter(t=>t.priority==='P0').length,'Primeira partida'],[all.filter(ready).length,'Podem avançar'],[all.filter(t=>t.status==='concluída').length,'Concluídas']]){
- const m=el($('metrics'),'div');el(m,'b',String(v));el(m,'span',t)
+const done=t=>t.status==='concluída';
+const underway=t=>t.status==='em andamento';
+const pct=(count,total)=>(100*count/total).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+let stages=[],scope=[];
+function progress(){
+ const tv=$('tv').checked;
+ stages=roadmap.map(m=>({...m,title:!tv&&m.id==='M6B'?'iPadOS':m.title,tasks:m.tasks.filter(t=>tv||t.area!=='TV')})).filter(m=>m.tasks.length);
+ scope=stages.flatMap(m=>m.tasks);
+ const n=scope.filter(done).length;
+ $('metrics').replaceChildren();
+ for(const [v,t] of [[pct(n,scope.length),'Aceite completo'],[n+' / '+scope.length,'Tarefas concluídas'],[scope.filter(underway).length,'Em andamento'],[scope.filter(t=>t.status==='pendente').length,'Pendentes'],[scope.filter(ready).length,'Podem avançar']]){
+  const m=el($('metrics'),'div');el(m,'b',String(v));el(m,'span',t)
+ }
+ $('scopeNote').textContent=(tv?'Roadmap completo. ':'Meta sem TV. ')+
+ 'Cada tarefa tem o mesmo peso. Só conta como concluída após cumprir todos os critérios. Uma etapa com 0% pode ter recursos funcionando em teste.';
+ $('progress').replaceChildren();
+ for(const m of stages){
+  const tasks=m.tasks,n=tasks.filter(done).length;
+  const card=el($('progress'),'button');card.dataset.phase=m.id;
+  const title=el(card,'b');el(title,'strong',pct(n,tasks.length)+' de aceite');el(title,'span',m.title);
+  const bar=el(card,'span','','bar');el(bar,'i').style.width=100*n/tasks.length+'%';
+  el(card,'small',n+' de '+tasks.length+' concluídas · '+tasks.filter(underway).length+' em andamento');
+  const checks=tasks.filter(t=>t.localCheck).length;
+  if(checks)el(card,'small',checks+' de '+tasks.length+' com teste local documentado','checked');
+  card.onclick=()=>{
+   const selected=$('phase').value===m.id;
+   $('filters').reset();$('phase').value=selected?'':m.id;show();
+   $('filters').scrollIntoView({block:'start'});
+  }
+ }
+ for(const [id,values] of [['phase',stages.map(m=>m.id)],['area',[...new Set(scope.map(t=>t.area))].sort((a,b)=>a.localeCompare(b,'pt'))]]){
+  const select=$(id),old=select.value;select.options.length=1;
+  for(const value of values)select.add(new Option(value,value));
+  if(values.includes(old))select.value=old;
+ }
 }
-for(const m of roadmap)$('phase').add(new Option(m.id,m.id));
-for(const a of [...new Set(all.map(t=>t.area))].sort((a,b)=>a.localeCompare(b,'pt')))$('area').add(new Option(a,a));
+$('tv').onchange=()=>{progress();show()};progress();
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 function show(){
  const [q,phase,area,priority,status]=['q','phase','area','priority','status'].map(k=>$(k).value.trim());
+ for(const card of $('progress').children)card.setAttribute('aria-pressed',String(card.dataset.phase===phase));
  $('list').replaceChildren();let found=0;
- for(const m of roadmap){
+ for(const m of stages){
  if(phase&&phase!==m.id)continue;
- const items=m.tasks.filter(t=>(!area||area===t.area)&&(!priority||priority===t.priority)&&(!status||(status==='ready'?ready(t):status===t.status))&&norm([m.id,t.id,t.area,t.title,t.accept,...t.deps].join(' ')).includes(norm(q)));
+ const items=m.tasks.filter(t=>(!area||area===t.area)&&(!priority||priority===t.priority)&&(!status||(status==='ready'?ready(t):status===t.status))&&(ids.has(q.toUpperCase())?t.id===q.toUpperCase():norm([m.id,t.id,t.area,t.title,t.accept,t.localCheck,t.fieldTest,...t.deps].join(' ')).includes(norm(q))));
  if(!items.length)continue;
  const box=el($('list'),'details');box.open=!!(q||phase||area||priority||status||!found);found+=items.length;
  const summary=el(box,'summary',m.id+'  ·  '+m.title);
@@ -57,11 +106,15 @@ function show(){
  el(side,'code',t.id+'  /  '+t.priority);el(side,'p',t.area);el(side,'small',ready(t)?t.status+' · liberada':t.status,ready(t)?'mark':'');
  el(content,'h3',t.title);el(content,'p','Aceite — '+t.accept);
  el(content,'small','Depende de '+(t.deps.join(', ')||'nenhuma tarefa'));
+ if(t.localCheck){
+  const proof=el(content,'p','','local-check');
+  el(proof,'b','Teste local · ');el(proof,'span',t.localCheck);
+ }
  if(t.implementation)el(content,'p','Implementação — '+t.implementation);
  if(t.fieldTest)el(content,'p','Validação externa — '+t.fieldTest);
  if(t.reason)el(content,'p',t.reason);if(t.evidence)el(content,'p',t.evidence);
  }}
- $('count').textContent=found?found+' de '+all.length+' tarefas. Abra um marco para consultar os critérios.':'Nenhuma tarefa corresponde a esses filtros.';
+ $('count').textContent=found?found+' de '+scope.length+' tarefas. Abra um marco para consultar os critérios.':'Nenhuma tarefa corresponde a esses filtros.';
 }
 $('filters').addEventListener('input',show);$('filters').addEventListener('reset',()=>setTimeout(show));show()
 </script></html>

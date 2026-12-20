@@ -1,0 +1,64 @@
+{
+  "packages": {
+    "Stream-Mac.zip": "0000b54bd9d6dcf792711a8a3a2ed5ae55d4e1acf0d10304435cbf66821dd50f",
+    "Stream-Simulator-arm64.zip": "b29fe97313c46b6a071cdc011f9497f41058c2d978ccdcd6765c764806b8c136",
+    "Stream-Android-arm64-debug.apk": "93919f4937a5121ca00b5ee8962ab901a701b9760f83dad8905e00c162393656",
+    "Stream-Sources.zip": "20c91e8ea97a4dfceab77d369e08743b9055ca5f2ee494eda16485f49a4b997c",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "bfe8f54c9c6041d5c8499deca635609d45e3fe53038cb7ecc3e04ab758b7405d",
+    "Stream-Linux-arm64-cli.tar.gz": "9635100c3c4513e606cf0e91469524d6aefe1c17cf0c8f0dfe45647ee9975939",
+    "Stream-Windows-x64-cli.zip": "f016b6b602dcf44424fa2cbca01d9f17bfaf4a5d75cdd023b6bce7db283c9ad7"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "a43d26693a8811c3663625edc39907916205bca0fa6154f1c3329edc72de5eb3",
+    "Stream-Android-arm64-unsigned.apk": "853deb97be19871f199db9ab2e835cbb82e257fa6bcffed2d87d0695b30ad6bd",
+    "Stream-Android-arm64-unsigned.aab": "814224a11c7f218cfeb93d03d2b6b3e292ad61075351ce3a1723ae667bd4b1be"
+  },
+  "rust_offline": {
+    "passed": 74,
+    "failed": 0,
+    "ignored": 2,
+    "separate": [
+      "test quick::quick_session ... ok",
+      "test agent::tests::sample_child ... ok"
+    ]
+  },
+  "android_tests": 47,
+  "android_ui": "OK local E+W+D, focus release, W+D, pause, resume, exit. Demo ignores remote commands.",
+  "ios_ui": [
+    "Test Case '-[StreamUITests.SessionTests testVideoControls]' passed (29.596 seconds).",
+    "Viewer stopped cleanly after 13231 blocks"
+  ],
+  "mac_metal": [
+    "VideoToolbox decoded=300 submitted=223 superseded=77 status=0 completed=223 unavailable=0 gpuErrors=0",
+    "{\"delivered\": 3173, \"recovered\": 0, \"lost\": 0, \"late\": 0, \"bytes\": 3578580, \"nacks\": 0}"
+  ],
+  "mac_reconnect": [
+    "VideoToolbox decoded=180 submitted=97 superseded=83 status=0 completed=97 unavailable=0 gpuErrors=0",
+    "OK IPv6 reconnect, isolated credential, QUIC and Metal demo: 1900 blocos enviados"
+  ],
+  "mac_access": [
+    "Error: connection lost",
+    "",
+    "Caused by:",
+    "    closed by peer: 0",
+    "Error: connection lost",
+    "",
+    "Caused by:",
+    "    closed by peer: 0",
+    "OK reconnect refuses unenrolled host, replaced certificate and absent credential; matching pin reaches TLS",
+    "127.0.0.1 comparison matched, refusal preserved empty permissions",
+    "::1 comparison matched, refusal preserved empty permissions"
+  ],
+  "mac_credential_ui": [
+    "OK nearby reconnect eligibility, address binding and temporary permissions",
+    "OK local, manual and guest access, password boundaries and credential clearing"
+  ],
+  "mac_permissions": {
+    "accessibility": false,
+    "screenCapture": false
+  },
+  "mac_cli_sha256": "00a6697ebb7327755556b8227d223ed3505e21df53282a8f02ca9b4e51734644",
+  "transport": "bridge-termination-107.json",
+  "scope": "Transmissões em loopback com cena sintética. Estado de entrada local verificado no emulador Android. Periféricos simulados e testes de interface no simulador iOS. Sem jogo em primeiro plano, TCC, TV ou hardware móvel físico."
+}

@@ -1,0 +1,145 @@
+{
+  "player_sha256": "1cefafe6484984338acbdf0c4db0bb73c096fe5aeb40aa849b4db36d46ae9450",
+  "layouts": 18,
+  "invalid_rejected": true,
+  "reopen": [
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 82,
+      "superseded": 8,
+      "status": 0,
+      "completed": 82,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 78,
+      "superseded": 12,
+      "status": 0,
+      "completed": 78,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 77,
+      "superseded": 13,
+      "status": 0,
+      "completed": 77,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 77,
+      "superseded": 13,
+      "status": 0,
+      "completed": 77,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 80,
+      "superseded": 10,
+      "status": 0,
+      "completed": 80,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 75,
+      "superseded": 15,
+      "status": 0,
+      "completed": 75,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 80,
+      "superseded": 10,
+      "status": 0,
+      "completed": 80,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 76,
+      "superseded": 14,
+      "status": 0,
+      "completed": 76,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "libx264",
+      "size": "960x540",
+      "decoded": 90,
+      "submitted": 75,
+      "superseded": 15,
+      "status": 0,
+      "completed": 75,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    {
+      "codec": "hevc_videotoolbox",
+      "size": "540x960",
+      "decoded": 90,
+      "submitted": 66,
+      "superseded": 24,
+      "status": 0,
+      "completed": 66,
+      "unavailable": 0,
+      "gpuErrors": 0
+    }
+  ],
+  "total": {
+    "decoded": 900,
+    "submitted": 766,
+    "superseded": 134,
+    "status": 0,
+    "completed": 766,
+    "unavailable": 0,
+    "gpuErrors": 0
+  },
+  "loopback": {
+    "gpu": {
+      "decoded": 300,
+      "submitted": 244,
+      "superseded": 56,
+      "status": 0,
+      "completed": 244,
+      "unavailable": 0,
+      "gpuErrors": 0
+    },
+    "transport": {
+      "delivered": 3148,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 3550380,
+      "nacks": 0
+    }
+  }
+}

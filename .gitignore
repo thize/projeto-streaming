@@ -21,3 +21,9 @@ field-client-*/
 /dist/*.zip
 !/dist/stream-0.2.0-desktop-windows-x64.zip
 !/dist/stream-0.2.0-macos-source.zip
+/mobile/ios/Stream.xcodeproj/
+/mobile/android/.gradle/
+/mobile/android/.kotlin/
+/mobile/android/local.properties
+/mobile/android/**/build/
+/mobile/android/**/.cxx/

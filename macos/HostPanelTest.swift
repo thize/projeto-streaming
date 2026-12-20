@@ -1,0 +1,96 @@
+import Cocoa
+
+@main struct HostPanelTest {
+    static func testLibrary() {
+        var apps = HostPanel.AppLibrary()
+        let start = Date(timeIntervalSince1970:1000)
+        let existing = HostPanel.AppInstance(pid:100,launched:start.addingTimeInterval(-1))
+        let created = HostPanel.AppInstance(pid:101,launched:start.addingTimeInterval(1))
+        let replaced = HostPanel.AppInstance(pid:101,launched:start.addingTimeInterval(2))
+        var running = [0:existing]
+        precondition(apps.request(0,count:24,running:running) == nil)
+        apps.nonce = "123"
+        for byte in 0...255 {
+            let request = apps.request(byte,count:24,running:running)
+            precondition((request != nil) == (byte < 24 || (32...55).contains(byte)))
+            if let request {
+                precondition(request.index == byte % 32 && request.close == (byte >= 32))
+                precondition(!apps.permits(request,confirmed:false,running:running))
+            }
+        }
+        precondition(apps.request(34,count:2,running:running) == nil)
+        let resume = apps.request(0,count:2,running:running)!
+        precondition(apps.permits(resume,confirmed:true,running:running))
+        precondition(!apps.recordLaunch(existing,at:0,started:start))
+        let foreign = apps.request(32,count:2,running:running)!
+        precondition(!apps.permits(foreign,confirmed:true,running:running))
+        let open = apps.request(1,count:2,running:running)!
+        precondition(apps.permits(open,confirmed:true,running:running))
+        running[1] = created
+        precondition(!apps.permits(open,confirmed:true,running:running))
+        precondition(apps.recordLaunch(created,at:1,started:start))
+        let close = apps.request(33,count:2,running:running)!
+        precondition(apps.permits(close,confirmed:true,running:running))
+        precondition(!apps.permits(close,confirmed:false,running:running))
+        apps.nonce = nil
+        precondition(!apps.permits(close,confirmed:true,running:running))
+        apps.nonce = "456"
+        precondition(!apps.permits(close,confirmed:true,running:running))
+        let retry = apps.request(33,count:2,running:running)!
+        precondition(apps.permits(retry,confirmed:true,running:running))
+        let state = apps.snapshot(running)
+        let data = try! JSONEncoder().encode(state)
+        let json = try! JSONSerialization.jsonObject(with:data) as! [String:Any]
+        precondition(json["v"] as? Int == 1 && json["result"] as? String == "state")
+        precondition(json["running"] as? [Int] == [0,1] && json["owned"] as? [Int] == [1])
+        precondition(json["index"] as? Int == -1)
+        running[1] = replaced
+        precondition(!apps.permits(retry,confirmed:true,running:running))
+        precondition(apps.snapshot(running).owned.isEmpty)
+        running[1] = nil
+        let closed = apps.snapshot(running,result:"closed",index:1)
+        precondition(closed.running == [0] && closed.owned.isEmpty && closed.result == "closed")
+        print("OK library requests, local consent, ownership, nonce, PID reuse and JSON")
+    }
+    static func main() {
+        testLibrary()
+        for video in [false,true] {
+            for control in [false,true] {
+                let text = HostPanel.permissionReport(capture:video,input:control)
+                precondition(text.contains("Gravação de Tela disponível") == video)
+                precondition(text.contains("Acessibilidade disponível") == control)
+                precondition(text.contains("Somente visualizar") == !control)
+            }
+        }
+        for control in [false, true] {
+            var watch = HostPanel.PermissionWatch(control: control)
+            precondition(watch.check(capture: false, input: false) == nil)
+            precondition(watch.check(capture: true, input: true) == nil)
+            precondition(watch.check(capture: true, input: false) == (control ? "Acessibilidade" : nil))
+            precondition(watch.check(capture: false, input: false) == "Gravação de Tela")
+        }
+        _ = NSApplication.shared
+        let host = HostPanel()
+        let content = host.window.contentView!
+        let limited = HostPanel.profiles[4]
+        precondition(limited.fps == 30 && limited.kbps == 1500 && limited.height == 720)
+        let menu = content.subviews.compactMap { $0 as? NSPopUpButton }.first {
+            $0.itemTitles.contains("Rede limitada · 720p · 30 fps · 1,5 Mbps")
+        }!
+        precondition(menu.indexOfSelectedItem == 0 && menu.numberOfItems == 5)
+        menu.selectItem(at: 4)
+        precondition(menu.titleOfSelectedItem == limited.title)
+        let header = content.subviews.filter { $0.frame.minY == 596 }
+        precondition(header.count == 3)
+        for view in header {
+            precondition(content.bounds.contains(view.frame))
+            precondition(view.fittingSize.width <= view.frame.width)
+            for neighbor in header where neighbor !== view {
+                precondition(!view.frame.intersects(neighbor.frame))
+            }
+        }
+        let button = header.compactMap { $0 as? NSButton }.first { $0.title == "Permissões…" }
+        precondition(button?.target === host && button?.action != nil)
+        print("OK host layout and all four permission combinations and permission loss")
+    }
+}

@@ -2,8 +2,8 @@
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
 root=Path(__file__).resolve().parents[1]
-files=['Cargo.toml','Cargo.lock','rust-toolchain.toml','docs/21-lan.md','docs/24-macos.md','docs/25-web.md','web/app.ts','web/index.html','web/tsconfig.json','web/package.json','web/package-lock.json','web/browser-test.mjs']
-for folder in ('desktop','engine','macos','web/built'):
+files=['linux/stream.svg','mobile/Cargo.toml','Cargo.toml','Cargo.lock','rust-toolchain.toml','docs/21-lan.md','docs/24-macos.md','docs/25-web.md','web/app.ts','web/index.html','web/tsconfig.json','web/package.json','web/package-lock.json','web/browser-test.mjs']
+for folder in ('access','desktop','engine','macos','mobile/src','web/built'):
     files.extend(str(p.relative_to(root)) for p in (root/folder).rglob('*') if p.is_file() and p.suffix in {'.h','.toml','.rs','.swift','.mm','.sh','.plist','.js'})
 path=root/'dist'/'stream-0.2.0-macos-source.zip'
 path.parent.mkdir(exist_ok=True)

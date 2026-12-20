@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>C03 · F11 para entrar ou sair da tela cheia</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; cursor: default; }
+  body { display: grid; grid-template-columns: repeat(7, 1fr); grid-template-rows: 100%; }
+  /* Keep desktop duplication active without touching the sampled strip. */
+  body::after {
+    content: ""; position: fixed; left: 0; bottom: 0; width: 2vw; height: 1vh;
+    background: black; animation: sweep 3s linear infinite alternate;
+  }
+  @keyframes sweep { to { transform: translateX(98vw); } }
+</style>
+<body>
+<div style="background:#ffffff"></div>
+<div style="background:#ffff00"></div>
+<div style="background:#00ffff"></div>
+<div style="background:#00ff00"></div>
+<div style="background:#ff00ff"></div>
+<div style="background:#ff0000"></div>
+<div style="background:#0000ff"></div>
+</body>
+</html>

@@ -1,5 +1,48 @@
 # M4 · Windows
 
+## Conectar ao Windows com o mouse
+
+Use o launcher e o cliente atualizados juntos. O ZIP 0.2.0 original usa convites de visualização.
+
+1. Abra `launcher.exe` no Windows e deixe-o aberto. No Mac, abra `Stream.app`. Se o PC não aparecer na rede local, digite o IPv4 do Windows no Mac. No Windows, **Trocar rede** alterna o endereço anunciado.
+2. Clique em **Conectar**. Na primeira conexão, confira os seis números nas duas telas e, se coincidirem, escolha **Autorizar controle completo** no PC. **Tela e mouse** limita o acesso ao ponteiro e aos botões esquerdo e direito. **Só visualizar** gera um convite temporário separado.
+3. Se já tinha pareado para usar só o mouse, abra **Gerenciar acessos** no Windows, revogue `desktop-mouse` e conecte outra vez para escolher a nova permissão. O acesso salvo continua válido nas próximas conexões. O launcher aceita um cliente pareado por vez. **Pausar acesso** encerra a sessão e bloqueia a conexão até reativar ou reabrir o launcher.
+
+### Controle completo
+
+Com a janela do player em foco, use o teclado físico, as setas, as teclas de função, o teclado numérico e modificadores. O Windows aplica o layout configurado nele. No Mac, Option equivale a Alt e Command equivale à tecla Windows. Para copiar e colar no PC, use Ctrl+C e Ctrl+V. Esc vai para a aplicação remota. No perfil restrito, Esc continua fechando o player.
+
+| Ação | Atalho local |
+| --- | --- |
+| Encerrar o player | Ctrl+Alt+Shift+Q |
+| Alternar entre ponteiro absoluto e movimento relativo para jogos | Ctrl+Alt+Shift+M |
+| Minimizar | Ctrl+Alt+Shift+D |
+| Silenciar ou reativar o microfone autorizado | Ctrl+Alt+Shift+F8 |
+| Tela cheia no Mac | Ctrl+Alt+Shift+F |
+| Pausar ou retomar teclado, mouse e controles no Mac | Ctrl+Alt+Shift+Z |
+
+No Mac, o menu **Enviar ao Windows** inclui Iniciar, Alt+Tab, Win+Tab, Win+D, Win+R, Gerenciador de Tarefas e outros atalhos. No cliente Windows, use Ctrl+Alt+Shift com 1 a 6 para essas primeiras seis ações na mesma ordem. Alguns atalhos ficam reservados pelo sistema local. Ctrl+Alt+Del, a área de trabalho segura e janelas elevadas não têm suporte garantido.
+
+O mouse inclui arrasto, botão central, dois botões laterais e rolagem vertical e horizontal. O player solta os comandos ao perder o foco. No Mac, clique dentro da imagem, fora das faixas pretas.
+
+Para até quatro controles do tipo Xbox, conecte-os ao cliente e use um host com ViGEmBus já instalado. No pacote de periféricos, use Preparar.cmd para instalar o barramento opcional. O cliente Mac oferece controles e vibração nas opções de conexão. Os botões, direcionais, gatilhos e analógicos são enviados como controle Xbox 360 virtual. A vibração depende do hardware. No Mac, os motores são aproximados por intensidade e textura tátil.
+
+A descoberta usa broadcast IPv4 e UDP 4344. A sessão usa UDP 4343. Confira a permissão de rede local. No Windows, mantenha o FFmpeg no PATH e os auxiliares na pasta native. O host rápido usa H.264 NVENC. O cliente Windows exige as DLLs do FFmpeg indicadas no GUIA.md.
+
+### Configurar dispositivos
+
+Para preparar o Windows x64, siga [o guia de instalação e testes](../windows/setup/CONTINUAR.md).
+
+No Windows, abra **Configurar dispositivos** antes de conectar. Isso pausa o acesso. Use **Aplicar e ativar acesso** depois de escolher as permissões. No Mac, habilite somente as opções que pretende usar na próxima conexão.
+
+| Opção | Comportamento |
+| --- | --- |
+| Texto | Copia novas alterações de texto simples em ambos os sentidos, até 16 KiB por vez. O conteúdo substitui o texto local e pode incluir senhas. |
+| Som do PC | Ative o envio no Windows e a reprodução no Mac. |
+| Microfone | Escolha a saída de reprodução no Windows. Para receber a voz em outro aplicativo como entrada, use um cabo de áudio virtual já configurado. |
+| Webcam | Escolha a prévia no launcher (160 × 90) ou a publicação via OBS Virtual Camera (640 × 360). Autorize o mesmo modo no Windows e no Mac. |
+| Tela | Selecione uma saída física ou virtual já instalada e ativa. No Mac, a opção de exigir seleção evita conectar sem uma escolha explícita no PC. |
+
 ## Vídeo e tela
 
 Escolha o encoder com STREAM_ENCODER. Use ferramentas/auto-encoder.py --size 1920x1080 --fps 60 --codec h264 --refresh na árvore de desenvolvimento. O teste mede o tempo de codificação em material sintético, armazena a configuração e rejeita o backend que excede o orçamento de P99. O arquivo evidencias/m4/matrix.json contém cada percentil.
@@ -14,11 +57,11 @@ A RTX 4070 SUPER passou em 12 de 18 casos. Não se mediram tela física em alta 
 
 No cliente defina STREAM_ACCEPT=hevc,av1,10bit conforme suporte. No host STREAM_10BIT=1 solicita P010. Converter uma origem SDR de oito bits para P010 não recupera precisão. Para uma origem de fato PQ use STREAM_SOURCE_PQ=1 na captura desktop. A conversão para SDR envolve memória do sistema e CPU.
 
-Liste saídas existentes com stream displays. Para uma sessão real use STREAM_DISPLAY_KEY e STREAM_DISPLAY_MODE (por exemplo 3440x1440@144) somente se o modo estiver disponível. Teste restauração ao sair e mudanças manuais durante a sessão. Após falha abrupta use stream restore-display CHAVE. STREAM_PRIVATE_WINDOW=1 restringe a captura à janela escolhida. A tela física permanece visível. A aplicação não instala driver de monitor virtual.
+Liste saídas existentes com stream displays. Para uma sessão real use STREAM_DISPLAY_KEY e STREAM_DISPLAY_MODE (por exemplo 3440x1440@144) somente se o modo estiver disponível. Teste restauração ao sair e mudanças manuais durante a sessão. Após falha abrupta use stream restore-display CHAVE. STREAM_PRIVATE_WINDOW=1 restringe a captura à janela escolhida. A tela física permanece visível. O assistente Preparar.cmd oferece a instalação do monitor virtual MttVDD.
 
 ## Periféricos
 
-dispositivos.ps1 faz inventário e valida assinatura e SHA-256 com -Package e -ExpectedSha256. A instalação e remoção de drivers são externas. Use teclado e mouse se não houver barramento de controle. Com STREAM_PEN=1 nas duas pontas, STREAM_MOUSE=absolute no cliente e autorização de entrada no host, a sessão pode transportar pressão e inclinação. O touchpad comum continua funcionando como mouse. O modo de dois contatos e os sensores de controle são opcionais e dependem do dispositivo.
+dispositivos.ps1 faz inventário e valida assinatura e SHA-256 com -Package e -ExpectedSha256. Para instalação e remoção consulte [o guia de periféricos](../windows/setup/CONTINUAR.md). Use teclado e mouse se não houver barramento de controle. Com STREAM_PEN=1 nas duas pontas, STREAM_MOUSE=absolute no cliente e autorização de entrada no host, a sessão pode transportar pressão e inclinação. O touchpad comum continua funcionando como mouse. O modo de dois contatos e os sensores de controle são opcionais e dependem do dispositivo.
 
 Entradas e saídas Float32 de 16 a 192 kHz usam conversão linear quando necessário. A via de 48 kHz com canais idênticos evita a conversão. Para uso de alta fidelidade prefira 48 kHz. STREAM_SURROUND=1 solicita áudio multicanal. Confira 5.1 e 7.1 por canal, saída estéreo, Bluetooth e troca de dispositivo. No cliente há opções STREAM_AEC=1, STREAM_ECHO_DELAY_MS, STREAM_MIC_GAIN e STREAM_NOISE_GATE. Ajuste eco no ambiente real antes de habilitar por padrão.
 

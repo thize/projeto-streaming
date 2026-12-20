@@ -1,0 +1,50 @@
+{
+  "packages": {
+    "Stream-Mac.zip": "7b5662a9cdd281ca3e7f64d47e1987f75642f1b7b75e412be9d94482998e1cab",
+    "Stream-Simulator-arm64.zip": "2f1f635623978963e873f1221ae8ea34fcd47898829e6c548f9efe188544d974",
+    "Stream-Android-arm64-debug.apk": "e0307726f49914919793d2ad17983c4d98e21970b5c9f5a3ba4db961b120860a",
+    "Stream-Sources.zip": "ff55f3fb34dd9df66214ae2bae2d57a1a694084999f7cbee4e767347c388bf5f",
+    "DEPENDENCIES.json": "4c2c8f48f545be901080a6b1f920583f2a54448d7186923f5be008bbd4185a07",
+    "GUIA.md": "8424f5295dc917ba5d8503014bc79204689a15ca275592204dab4e0951ee1a6f",
+    "Stream-Linux-arm64-cli.tar.gz": "18da226e116f159777f546483a32c7bc8c1309f0c709b60e4f10daece00e75c7",
+    "Stream-Windows-x64-cli.zip": "3451c6ffc756d3e329999c0864ff0332f92cbd7e369e090b4e8d3b7ce53b38f9"
+  },
+  "unsigned": {
+    "Stream-iOS-arm64-unsigned.zip": "c48bd28aa365700aa15f3055cd2a91ec1eb1d0a3df01d95d99fd52a64e5bd10b",
+    "Stream-Android-arm64-unsigned.apk": "8dcb0e6db9d0d335c4f1ba1fa6113267ddb3c02d58b2f9bea741981580bf06f7",
+    "Stream-Android-arm64-unsigned.aab": "fa63e75d0788a941d55e665071266bc1ae636540f62a5b0b8008ac98145de7b5"
+  },
+  "installed": {
+    "StreamClient": "4f4654568584fa2276786a7c26a1104bd9875622897adbd14c168bcde57d2a4a",
+    "stream": "f5ae76f1ab700d4481ab1a595c3020139b77df42fa32a43a2c57ab279365494e",
+    "metal-player": "1cefafe6484984338acbdf0c4db0bb73c096fe5aeb40aa849b4db36d46ae9450"
+  },
+  "mac_loopback": [
+    "VideoToolbox decoded=300 submitted=272 superseded=28 status=0 completed=272 unavailable=0 gpuErrors=0",
+    "{\"delivered\": 3162, \"recovered\": 0, \"lost\": 0, \"late\": 0, \"bytes\": 3566360, \"nacks\": 0}"
+  ],
+  "resume": "evidencias/m3/resume-mac.json",
+  "android_tests": 36,
+  "android_transfer": "OK STREAM1 import, restart, invalid code, isolated settings",
+  "android_video": [
+    "Video=H.264 frames=277 queueDrops=23 peak=14 waitMs=437 overflowMs=730 configureMs=329 mode=unsupported requested=true switches=0 resumed=0 limit=0 limited=0",
+    "MediaCodec decoded frames [('H.264', '277')]",
+    "Video queue drops ['23']",
+    "Decoded PCM and signal ('480000', '480000')",
+    "Silent PCM frames accepted by Oboe 474480"
+  ],
+  "ios_ui": [
+    "Test Case '-[StreamUITests.SessionTests testOfflineTransfer]' passed (56.431 seconds).",
+    "Test Case '-[StreamUITests.HomeTests testManualAccess]' passed (29.613 seconds).",
+    "Test Case '-[StreamUITests.HomeTests testPersonalization]' passed (24.694 seconds)."
+  ],
+  "ios_video": [
+    "hevc HEVC 480 frames decoded",
+    "Metal submitted, completed, errors, repeats skipped 233 233 0 15",
+    "Metal display limit 30",
+    "Decoded, scheduled and non-silent PCM 384000 367800 367800",
+    "Local pause, interruption, unplug and manual resume passed"
+  ],
+  "interop": "evidencias/local-mobile/j06-interop.json",
+  "rust_offline": 70
+}

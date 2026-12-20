@@ -17,11 +17,24 @@ input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input
 #qr{width:145px;display:block;margin:12px auto}#qr:not([src]){display:none}
 #status{padding:7px 13px;background:#21343a;color:var(--green);border-radius:30px}
 #session{margin-top:12px}.peer{padding:12px 0;border-top:1px solid #364551}a{color:var(--green)}[hidden]{display:none!important}
+#exchange section{margin-top:16px;padding-top:14px;border-top:1px solid #364551}
+#exchange h3{margin:0;font-size:14px;font-weight:600}
+#exchange .row{justify-content:flex-start;gap:8px}
+#exchange progress{display:block;width:100%;height:12px;margin-top:12px;accent-color:var(--green)}
+#exchange [role=status],#incoming,#download{overflow-wrap:anywhere;unicode-bidi:plaintext;white-space:pre-wrap}
+#exchange [role=status]{color:#e9f2f5;margin:0}
+#exchange [role=status]:not(:empty),#incoming:not(:empty){margin:8px 0}
+#incoming{margin:0;max-height:12em;overflow:auto}
+#download{display:block;margin-top:8px;padding:10px 0;line-height:1.45}
+#exchange button,#exchange input{min-height:44px}
+#exchange :focus-visible{outline:2px solid var(--green);outline-offset:3px}
+@media(max-width:420px){#exchange .row button{flex:1 1 auto}}
 @media(max-width:840px){main{grid-template-columns:1fr}}
 </style></head><body>
 <header><div><strong>STREAM / WEB</strong><h1 id="title">Sala privada</h1></div><output id="status" role="status">Aguardando convite</output></header>
 <main><section>
 <video id="screen" autoplay playsinline muted tabindex="0" aria-label="Vídeo da sessão"></video>
+<button id="resume" class="primary" hidden>Retomar vídeo</button>
 <div class="row" id="session"><output id="metrics">Sem transmissão</output><div class="row"><button id="sound" hidden>Ouvir áudio</button><button id="full">Tela cheia</button><button id="leave">Sair</button></div></div>
 <p id="message" role="status"></p>
 <canvas id="scene" width="960" height="540" hidden></canvas>
@@ -33,14 +46,36 @@ input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input
 <button id="invite" disabled>Criar convite de 2 minutos</button>
 <img id="qr" alt="Convite por QR"><input id="url" readonly hidden aria-label="Link de acesso">
 <div id="peers"></div>
+<details id="relay" hidden>
+<summary>Consumo de TURN</summary>
+<p>O limite encerra apenas conexões por relay. A estimativa usa os dados enviados e recebidos pelo navegador e pode diferir da cobrança do provedor.</p>
+<label>Limite da sessão em MB<input type="number" id="quota" min="1" max="1000000" step="1" placeholder="Sem limite"></label>
+<label>Preço por GB em reais<input type="number" id="price" min="0" max="100000" step="0.01" placeholder="Opcional"></label>
+<output id="usage">0 MB</output>
+</details>
 </article>
-<article id="guest" hidden><h2>Participação</h2><p id="rights">Observador</p><p>Com controle, toque no vídeo ou use as setas na cena de teste.</p></article>
-<article id="exchange" hidden>
-<h2>Compartilhar</h2>
-<small>Somente com permissão. O envio de cada arquivo é limitado a 4 MiB.</small>
+<article id="guest" hidden><h2>Participação</h2><p id="rights">Observador</p><p>Com controle, toque ou arraste no vídeo ou use as setas na cena de teste.</p></article>
+<article id="exchange" aria-labelledby="exchangeTitle" hidden>
+<h2 id="exchangeTitle">Compartilhar</h2>
+<small>A troca de texto e arquivos exige autorização de quem criou a sala.</small>
+<section aria-labelledby="exchangeText">
+<h3 id="exchangeText">Texto</h3>
 <textarea rows="2" id="text" maxlength="2048" placeholder="Texto para enviar" aria-label="Texto para enviar"></textarea>
 <div class="row"><button id="paste">Colar</button><button id="send">Enviar texto</button></div>
-<input id="file" type="file" aria-label="Arquivo"><div class="row"><button id="upload">Enviar arquivo</button><button id="cancel">Cancelar</button></div>
-<p id="incoming"></p><button id="copy" hidden>Copiar texto recebido</button><a id="download" hidden>Salvar arquivo</a>
+<p id="incoming" dir="auto" aria-label="Texto recebido"></p>
+<button id="copy" hidden>Copiar texto recebido</button>
+</section>
+<section aria-labelledby="exchangeFiles">
+<h3 id="exchangeFiles">Arquivos</h3>
+<small id="fileLimit">Até 4 MiB por arquivo.</small>
+<input id="file" type="file" aria-label="Arquivo para enviar" aria-describedby="fileLimit">
+<div class="row"><button id="upload">Enviar arquivo</button><button id="cancel" aria-label="Cancelar transferências de arquivos">Cancelar</button></div>
+<progress id="sendProgress" max="100" value="0" hidden aria-label="Progresso do envio" aria-describedby="sendStatus"></progress>
+<p id="sendStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+<progress id="receiveProgress" max="100" value="0" hidden aria-label="Progresso do recebimento" aria-describedby="receiveStatus"></progress>
+<p id="receiveStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+<a id="download" hidden>Salvar arquivo</a>
+<p>O link para salvar aparece após a verificação de integridade do arquivo recebido.</p>
+</section>
 </article>
 </aside></main><script type="module" src="/app.js"></script></body></html>

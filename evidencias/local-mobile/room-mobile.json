@@ -1,0 +1,16 @@
+{
+  "ios": {
+    "grants": 2,
+    "releases": 2,
+    "frames": 480,
+    "decoded_pcm": 384000,
+    "accepted_pcm": 376800
+  },
+  "android": {
+    "grants": 2,
+    "releases": 2,
+    "frames": 300,
+    "decoded_pcm": 480000,
+    "accepted_pcm": 480000
+  }
+}

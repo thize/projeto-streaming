@@ -1,0 +1,17 @@
+{
+  "engine": "firefox",
+  "steps": [
+    "unauthenticated request rejected",
+    "temporary link and QR rendered"
+  ],
+  "errors": [],
+  "version": "144.0.2",
+  "capabilities": {
+    "rtc": true,
+    "canvas": true,
+    "share": true,
+    "crypto": true
+  },
+  "passed": false,
+  "failure": "TimeoutError page.waitForFunction: Timeout 18000ms exceeded."
+}
