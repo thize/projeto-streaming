@@ -49,6 +49,10 @@ fn default_mouse_mode() -> String {
     "absolute".to_owned()
 }
 
+fn default_capture_system_shortcuts() -> String {
+    "fullscreen".to_owned()
+}
+
 fn default_session_mode() -> String {
     "desktop".to_owned()
 }
@@ -98,6 +102,8 @@ pub struct ClientSettings {
     pub match_host_display: bool,
     #[serde(default = "default_mouse_mode")]
     pub mouse_mode: String,
+    #[serde(default = "default_capture_system_shortcuts")]
+    pub capture_system_shortcuts: String,
     #[serde(default = "default_true")]
     pub audio: bool,
     pub overlay: bool,
@@ -129,6 +135,7 @@ impl Default for ClientSettings {
             webcam_mode: default_webcam_mode(),
             match_host_display: false,
             mouse_mode: default_mouse_mode(),
+            capture_system_shortcuts: default_capture_system_shortcuts(),
             audio: true,
             overlay: false,
             microphone: false,
@@ -317,6 +324,12 @@ impl AppSettings {
         if !matches!(parsed.client.mouse_mode.as_str(), "absolute" | "relative") {
             parsed.client.mouse_mode = default_mouse_mode();
         }
+        if !matches!(
+            parsed.client.capture_system_shortcuts.as_str(),
+            "never" | "fullscreen" | "always"
+        ) {
+            parsed.client.capture_system_shortcuts = default_capture_system_shortcuts();
+        }
         if !matches!(parsed.client.session_mode.as_str(), "desktop" | "game") {
             parsed.client.session_mode = default_session_mode();
         }
@@ -398,6 +411,7 @@ mod tests {
         assert!(!s.client.hdr);
         assert!(!s.client.match_host_display);
         assert_eq!(s.client.mouse_mode, "absolute");
+        assert_eq!(s.client.capture_system_shortcuts, "fullscreen");
         assert!(s.client.audio);
 
         assert!(s.host.auto_listen);
@@ -426,6 +440,7 @@ mod tests {
         s.client.audio_channels = "5.1".into();
         s.client.webcam_mode = "obs".into();
         s.client.mouse_mode = "relative".into();
+        s.client.capture_system_shortcuts = "always".into();
         s.client.overlay = true;
         s.client.clipboard = true;
         s.host.send_audio = false;
@@ -462,6 +477,7 @@ mod tests {
         assert_eq!(partial.client.custom_width, 640);
         assert_eq!(partial.client.resolution_scale, 200);
         assert_eq!(partial.client.fps, 60);
+        assert_eq!(partial.client.capture_system_shortcuts, "fullscreen");
         assert_eq!(partial.host.webcam_mode, "obs");
         assert!(partial.host.camera_obs && !partial.host.camera_preview);
         assert!(
@@ -470,6 +486,15 @@ mod tests {
                 && partial.host.allow_client_display_mode
                 && partial.host.allow_virtual_display
         );
+
+        // Invalid capture_system_shortcuts falls back to default "fullscreen".
+        std::fs::write(
+            &path,
+            br#"{"client":{"capture_system_shortcuts":"invalid_mode"}}"#,
+        )
+        .unwrap();
+        let invalid_sc = AppSettings::load_from(path.clone());
+        assert_eq!(invalid_sc.client.capture_system_shortcuts, "fullscreen");
 
         // Corrupt JSON gracefully falls back to defaults.
         std::fs::write(&path, b"{broken").unwrap();

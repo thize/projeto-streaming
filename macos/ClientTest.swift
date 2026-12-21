@@ -49,6 +49,7 @@ enum ClientTest {
         client.useHostPassword.state = .off
 
         // Persistent settings, display targets, scaling, unified webcam & mode switching.
+        client.accessibilityGranted = { true }
         client.loadPersistedClientSettings()
         client.sessionModeControl.selectedSegment = 0
         client.sessionModeChanged()
@@ -61,6 +62,7 @@ enum ClientTest {
         precondition(desktopEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
         precondition(desktopEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "0")
         precondition(desktopEnv["STREAM_SESSION_MODE"] == "desktop")
+        precondition(desktopEnv["STREAM_CAPTURE_SYS_KEYS"] == "fullscreen")
 
         // Switch to virtual display + custom resolution + scale + OBS webcam + fullscreen + 5.1 audio + frame pacing.
         client.displayTargetControl.selectedSegment = 2 // virtual
@@ -76,6 +78,7 @@ enum ClientTest {
         }
         client.fpsPopup.selectItem(at: 3) // 120 fps
         client.autoBitrateOption.state = .on
+        client.shortcutCaptureControl.selectedSegment = 2 // always
         client.sessionModeControl.selectedSegment = 1
         client.sessionModeChanged()
         client.savePersistedClientSettings()
@@ -96,6 +99,11 @@ enum ClientTest {
         precondition(vEnv["STREAM_CLIENT_YUV444"] == "0")
         precondition(vEnv["STREAM_CLIENT_GAME_MODE"] == "1")
         precondition(vEnv["STREAM_MOUSE"] == "relative")
+        precondition(vEnv["STREAM_CAPTURE_SYS_KEYS"] == "always")
+        client.loadPersistedClientSettings()
+        precondition(client.selectedShortcutCaptureKey() == "always")
+        client.shortcutCaptureControl.selectedSegment = 0 // never
+        precondition(client.sessionEnvironment()["STREAM_CAPTURE_SYS_KEYS"] == "never")
         precondition(client.clientVideoSummary().contains("Monitor Virtual"))
         precondition(client.clientVideoSummary().contains("2560×1440 (16:9)"))
 

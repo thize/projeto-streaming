@@ -1,4 +1,5 @@
 #import <MetalKit/MetalKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #include "VideoLayout.h"
 // Native low-latency player. RAW1/RFD1 uses direct VideoToolbox + Metal YUV shader;
 // legacy MPEG-TS/MKV keeps the libavformat path untouched.
@@ -329,8 +330,144 @@ static void sendInputCoalesced(MTKView *view, NSEvent *event) {
     });
 }
 
+static CFMachPortRef gSysKeyTap = nullptr;
+static CFRunLoopSourceRef gSysKeyTapSource = nullptr;
+static __weak NSWindow *gPlayerWindow = nil;
+static bool gSysKeyTapWanted = false;
+static bool gSysKeyTapAttempted = false;
+static bool gTapSwallowed[128];
+static bool gTapSwallowedMod[9];
+
+static CGEventRef sysKeyTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+    (void)proxy;
+    (void)refcon;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (gSysKeyTap && gSysKeyTapWanted) {
+            CGEventTapEnable(gSysKeyTap, true);
+        }
+        return event;
+    }
+    if (type != kCGEventKeyDown && type != kCGEventKeyUp && type != kCGEventFlagsChanged) {
+        return event;
+    }
+    unsigned k = (unsigned)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (k >= 128) return event;
+    uint64_t flags = (uint64_t)CGEventGetFlags(event);
+    bool isRepeat = (type == kCGEventKeyDown) &&
+                    CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+    NSWindow *w = gPlayerWindow;
+    bool active = desktopInput && w && NSApp.active && w.isKeyWindow && !paused &&
+                  shouldCaptureSysShortcuts(w);
+
+    if (type == kCGEventKeyUp) {
+        if (!gTapSwallowed[k]) return event;
+        gTapSwallowed[k] = false;
+        if (active) desktopKeyRaw(w, DesktopKeyKind::KeyUp, k, flags, false, true);
+        return nullptr;
+    }
+    if (type == kCGEventFlagsChanged && k >= 54 && k <= 62 && k != 57) {
+        const unsigned idx = k - 54;
+        const bool down = modifierFlagIsDown(k, flags);
+        if (!down) {
+            if (!gTapSwallowedMod[idx]) return event;
+            gTapSwallowedMod[idx] = false;
+            if (active) desktopKeyRaw(w, DesktopKeyKind::FlagsChanged, k, flags, false, true);
+            return nullptr;
+        }
+        if (!active) return event;
+        gTapSwallowedMod[idx] = true;
+        desktopKeyRaw(w, DesktopKeyKind::FlagsChanged, k, flags, false, true);
+        return nullptr;
+    }
+    if (type == kCGEventFlagsChanged && k == 57) {
+        if (!active) return event;
+        desktopKeyRaw(w, DesktopKeyKind::FlagsChanged, k, flags, false, true);
+        return nullptr;
+    }
+    if (!active) return event;
+    if (desktopKeyRaw(w, DesktopKeyKind::KeyDown, k, flags, isRepeat, true)) {
+        gTapSwallowed[k] = true;
+        return nullptr;
+    }
+    return event;
+}
+
+static void ensureSysKeyTap() {
+    if (gSysKeyTap || gSysKeyTapAttempted) return;
+    gSysKeyTapAttempted = true;
+    const CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) |
+                             CGEventMaskBit(kCGEventKeyUp) |
+                             CGEventMaskBit(kCGEventFlagsChanged);
+    gSysKeyTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap,
+                                  kCGEventTapOptionDefault, mask, sysKeyTapCallback, nullptr);
+    const char *kind = "hid";
+    if (!gSysKeyTap) {
+        gSysKeyTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                      kCGEventTapOptionDefault, mask, sysKeyTapCallback, nullptr);
+        kind = "session";
+    }
+    if (!gSysKeyTap) {
+        fprintf(stderr, "sys_keys_tap=unavailable\n");
+        fflush(stderr);
+        return;
+    }
+    gSysKeyTapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gSysKeyTap, 0);
+    if (!gSysKeyTapSource) {
+        CFRelease(gSysKeyTap);
+        gSysKeyTap = nullptr;
+        fprintf(stderr, "sys_keys_tap=unavailable\n");
+        fflush(stderr);
+        return;
+    }
+    CFRunLoopAddSource(CFRunLoopGetMain(), gSysKeyTapSource, kCFRunLoopCommonModes);
+    CGEventTapEnable(gSysKeyTap, false);
+    fprintf(stderr, "sys_keys_tap=%s\n", kind);
+    fflush(stderr);
+}
+
+static void syncSysKeyTap(NSWindow *window) {
+    syncSysShortcutMenu(window);
+    const bool want = desktopInput && window && NSApp.active && window.isKeyWindow &&
+                      !paused && shouldCaptureSysShortcuts(window);
+    if (want) ensureSysKeyTap();
+    if (!gSysKeyTap) {
+        gSysKeyTapWanted = false;
+        memset(gTapSwallowed, 0, sizeof gTapSwallowed);
+        memset(gTapSwallowedMod, 0, sizeof gTapSwallowedMod);
+        return;
+    }
+    if (gSysKeyTapWanted != want) {
+        gSysKeyTapWanted = want;
+        CGEventTapEnable(gSysKeyTap, want);
+        if (!want) {
+            memset(gTapSwallowed, 0, sizeof gTapSwallowed);
+            memset(gTapSwallowedMod, 0, sizeof gTapSwallowedMod);
+        }
+    }
+}
+
+static void teardownSysKeyTap() {
+    gSysKeyTapWanted = false;
+    memset(gTapSwallowed, 0, sizeof gTapSwallowed);
+    memset(gTapSwallowedMod, 0, sizeof gTapSwallowedMod);
+    if (gSysKeyTap) CGEventTapEnable(gSysKeyTap, false);
+    if (gSysKeyTapSource) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), gSysKeyTapSource, kCFRunLoopCommonModes);
+        CFRelease(gSysKeyTapSource);
+        gSysKeyTapSource = nullptr;
+    }
+    if (gSysKeyTap) {
+        CFMachPortInvalidate(gSysKeyTap);
+        CFRelease(gSysKeyTap);
+        gSysKeyTap = nullptr;
+    }
+}
+
 static void installInput(NSWindow *window) {
     desktopInput = enabledFlag("STREAM_DESKTOP_INPUT");
+    sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
+    onSysShortcutStateChanged = syncSysKeyTap;
+    gPlayerWindow = window;
     const char *mode = getenv("STREAM_MOUSE");
     absolute = mode && !strcmp(mode, "absolute");
     initialRelative = mode && !strcmp(mode, "relative");
@@ -341,10 +478,18 @@ static void installInput(NSWindow *window) {
     window.acceptsMouseMovedEvents = mouse;
     onCursorStateChanged = handleCursorStateChanged;
     if (mic) window.title = @"Stream · Microfone ativo · F8 silencia";
-    if (desktopInput) { inputTitle(window); commandMenu(); }
+    if (desktopInput) { inputTitle(window); commandMenu(); syncSysKeyTap(window); }
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        if (desktopInput) { syncSysKeyTap(window); inputTitle(window); }
+    }];
+    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        if (desktopInput) { resetDesktop(); padsInput(false); syncSysKeyTap(window); inputTitle(window); }
+    }];
     [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
       handler:^NSEvent *(NSEvent *e) {
-        if (!NSApp.active || !window.isKeyWindow || e.window != window) return e;
+        bool isKeyEvent = (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp || e.type == NSEventTypeFlagsChanged);
+        if (!NSApp.active || !window.isKeyWindow || (isKeyEvent ? (e.window != nil && e.window != window) : (e.window != window))) return e;
         if (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp || e.type == NSEventTypeFlagsChanged) {
             if (desktopInput) return desktopKey(window, e) ? nil : e;
             if (e.type == NSEventTypeFlagsChanged) return e;
@@ -1279,18 +1424,19 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 -(void)windowDidBecomeKey:(NSNotification *)notification {
     if (desktopInput && initialRelative && !paused && !grabbed) {
         grabMouse(true);
-        inputTitle(notification.object);
     }
+    if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     handleCursorStateChanged();
 }
 -(void)windowDidResignKey:(NSNotification *)notification {
     keys = 0;
     if (pad) { extraInput(nil, nullptr, false); simplePad(nil, nullptr); }
-    if (desktopInput) { resetDesktop(); padsInput(false); inputTitle(notification.object); }
+    if (desktopInput) { resetDesktop(); padsInput(false); syncSysKeyTap(notification.object); inputTitle(notification.object); }
     handleCursorStateChanged();
 }
 -(void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    teardownSysKeyTap();
     closeFrames();
     if (gRenderThread.joinable()) gRenderThread.join();
     [self clearLastFrame];
@@ -1311,7 +1457,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     }
 }
 -(void)windowDidEnterFullScreen:(NSNotification *)notification {
-    (void)notification;
+    if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     self.needsRedraw = YES;
     renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;
@@ -1322,7 +1468,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     }
 }
 -(void)windowDidExitFullScreen:(NSNotification *)notification {
-    (void)notification;
+    if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     self.needsRedraw = YES;
     renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;

@@ -226,7 +226,8 @@ As suítes locais verificadas somam **165** testes Rust no Windows / **151** no 
 | Encerrar o player | `Ctrl+Alt+Shift+Q` |
 | Minimizar o player | `Ctrl+Alt+Shift+D` |
 | Silenciar / reativar microfone do cliente | `Ctrl+Alt+Shift+F8` (ou `F8`) |
-| Pausar / retomar captura de entrada (macOS) | `Ctrl+Alt+Shift+Z` |
+| Alternar passagem de atalhos do sistema ao host (estilo Artemis: `Nunca` / `Tela cheia` / `Sempre`) | `Ctrl+Alt+Shift+K` |
+| Pausar / retomar captura de entrada e atalhos (Windows e macOS) | `Ctrl+Alt+Shift+Z` |
 | Enviar atalhos do sistema ao Windows | `Ctrl+Alt+Shift+1..6` (Windows) / menu **Enviar ao Windows** (macOS) |
 | Fechar cortina de privacidade e encerrar sessão (Windows) | `Ctrl+Alt+Shift+F10` |
 

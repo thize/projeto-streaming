@@ -67,6 +67,75 @@ int main(){
         assert(fullscreenToggles==2);
         assert(key(NSEventTypeKeyDown,3,shortcut,true)&&fullscreenToggles==2);
         onFullscreenToggle=nullptr;
+
+        // System shortcut capture mode parsing and matrix.
+        assert(parseSysShortcutMode(nullptr)==SysShortcutMode::Fullscreen);
+        assert(parseSysShortcutMode("never")==SysShortcutMode::Never);
+        assert(parseSysShortcutMode("0")==SysShortcutMode::Never);
+        assert(parseSysShortcutMode("off")==SysShortcutMode::Never);
+        assert(parseSysShortcutMode("fullscreen")==SysShortcutMode::Fullscreen);
+        assert(parseSysShortcutMode("always")==SysShortcutMode::Always);
+        assert(parseSysShortcutMode("1")==SysShortcutMode::Always);
+        assert(parseSysShortcutMode("on")==SysShortcutMode::Always);
+        assert(parseSysShortcutMode("bogus")==SysShortcutMode::Fullscreen);
+
+        static bool fakeFullscreen=false;
+        isWindowFullscreenFn=[](NSWindow *){return fakeFullscreen;};
+        sysShortcutOverrideActive=false;
+        sysShortcutMode=SysShortcutMode::Never;
+        fakeFullscreen=false;assert(!shouldCaptureSysShortcuts(nil));
+        fakeFullscreen=true;assert(!shouldCaptureSysShortcuts(nil));
+        sysShortcutMode=SysShortcutMode::Fullscreen;
+        fakeFullscreen=false;assert(!shouldCaptureSysShortcuts(nil));
+        fakeFullscreen=true;assert(shouldCaptureSysShortcuts(nil));
+        sysShortcutMode=SysShortcutMode::Always;
+        fakeFullscreen=false;assert(shouldCaptureSysShortcuts(nil));
+        paused=true;assert(!shouldCaptureSysShortcuts(nil));
+        paused=false;assert(shouldCaptureSysShortcuts(nil));
+
+        // Ctrl+Option+Shift+K toggles system shortcut capture live and emits reset.
+        assert(key(NSEventTypeKeyDown,40,shortcut));check(2,0);
+        assert(sysShortcutOverrideActive&&!sysShortcutOverrideValue&&!shouldCaptureSysShortcuts(nil));
+        assert(key(NSEventTypeKeyDown,40,shortcut,true)); // repeat suppressed
+        assert(key(NSEventTypeKeyDown,40,shortcut));check(2,0);
+        assert(sysShortcutOverrideActive&&sysShortcutOverrideValue&&shouldCaptureSysShortcuts(nil));
+
+        // System combos delivered through CGEventTap path (fromTap=true).
+        // Cmd+Tab
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,NSEventModifierFlagCommand|8,false,true));check(1,0xdb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,48,NSEventModifierFlagCommand|8,false,true));check(1,0x0f);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,48,NSEventModifierFlagCommand|8,false,true));check(0,0x0f);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,true));check(0,0xdb);
+        // Cmd+Space
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,NSEventModifierFlagCommand|8,false,true));check(1,0xdb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,49,NSEventModifierFlagCommand|8,false,true));check(1,0x39);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,49,NSEventModifierFlagCommand|8,false,true));check(0,0x39);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,true));check(0,0xdb);
+        // Ctrl+LeftArrow
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,59,NSEventModifierFlagControl|1,false,true));check(1,0x1d);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,123,NSEventModifierFlagControl|1,false,true));check(1,0xcb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,123,NSEventModifierFlagControl|1,false,true));check(0,0xcb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,59,0,false,true));check(0,0x1d);
+        // Option+Tab
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,58,NSEventModifierFlagOption|0x20,false,true));check(1,0x38);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,48,NSEventModifierFlagOption|0x20,false,true));check(1,0x0f);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,48,NSEventModifierFlagOption|0x20,false,true));check(0,0x0f);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,58,0,false,true));check(0,0x38);
+        // ABNT2 '/' (k=94 -> 0x73) and ABNT2 Numpad '.' (k=95 -> 0x7e)
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,94,0,false,true));check(1,0x73);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,94,0,false,true));check(0,0x73);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,95,0,false,true));check(1,0x7e);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyUp,95,0,false,true));check(0,0x7e);
+
+        // Local-monitor fallback releases stuck D (0x20) when Command is released without KeyUp.
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,NSEventModifierFlagCommand|8,false,false));check(1,0xdb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::KeyDown,2,NSEventModifierFlagCommand|8,false,false));check(1,0x20);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,false));check(0,0x20);check(0,0xdb);
+
+        // Generic modifier flag fallback (Bluetooth/virtual keyboard without device-specific 0x08 bit).
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,NSEventModifierFlagCommand,false,false));check(1,0xdb);
+        assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,false));check(0,0xdb);
+        isWindowFullscreenFn=nullptr;
         auto pad=[&](unsigned slot,unsigned sequence,bool present,unsigned buttons=0,unsigned left=0){
             uint8_t p[24];assert(read(channel[0],p,24)==24);
             uint32_t seq;memcpy(&seq,p,4);

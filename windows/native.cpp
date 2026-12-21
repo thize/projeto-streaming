@@ -139,6 +139,7 @@ struct Input {
 struct Mailbox {
     std::mutex lock;
     std::condition_variable wake;
+    HANDLE frameEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     unsigned firstSecondDrops=0;
     Clock::time_point origin=Clock::now();
     AVFrame* latest=nullptr;
@@ -150,13 +151,26 @@ struct Mailbox {
         std::lock_guard guard(lock);
         if(latest){av_frame_free(&latest);++drops;if(Clock::now()-origin<std::chrono::seconds(1))++firstSecondDrops;}
         latest=f;ready=Clock::now();++decoded;wake.notify_one();
+        if(frameEvent)SetEvent(frameEvent);
+    }
+    void finish(){
+        std::lock_guard guard(lock);
+        done=true;wake.notify_one();
+        if(frameEvent)SetEvent(frameEvent);
+    }
+    AVFrame* tryTake(Clock::time_point& time){
+        std::lock_guard guard(lock);
+        auto f=latest;latest=nullptr;time=ready;return f;
     }
     AVFrame* take(Clock::time_point& time){
         std::unique_lock guard(lock);
         wake.wait_for(guard,std::chrono::milliseconds(15),[&]{return latest||done.load();});
         auto f=latest;latest=nullptr;time=ready;return f;
     }
-    ~Mailbox(){av_frame_free(&latest);}
+    ~Mailbox(){
+        av_frame_free(&latest);
+        if(frameEvent)CloseHandle(frameEvent);
+    }
 };
 
 static void decode(Input& input,Mailbox& box){
@@ -192,7 +206,7 @@ static void decode(Input& input,Mailbox& box){
             if(eof)break;
         }
     }catch(const std::exception& ex){fprintf(stderr,"decode: %s\n",ex.what());box.failed=true;}
-    box.done=true;box.wake.notify_one();
+    box.finish();
 }
 static void resizeActiveOutput();
 static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -209,6 +223,15 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
     }
     if(msg==WM_CTLCOLORSTATIC){
         if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
+    }
+    if(msg==WM_APP_DRAIN_KEYS){
+        controls.drainHookKeys();
+        return 0;
+    }
+    if(msg==WM_APP_LOCAL_ACTION){
+        controls.drainHookKeys();
+        controls.handleLocalAction(h,w);
+        return 0;
     }
     if(!controls.desktop&&(msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&!(l&(1L<<30))&&
        (GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&(GetKeyState(VK_MENU)&0x8000)){
@@ -318,6 +341,7 @@ struct Output{
                 SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
             fullscreen=false;
         }
+        controls.setFullscreen(hwnd,fullscreen);
         resizeToClient();
     }
     void init(AVBufferRef *device,AVFrame* frame,int codecId){
@@ -386,6 +410,7 @@ struct Output{
         ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
         metrics.setVideo(codecId,width,height);
         metrics.init(hwnd,adapter.Get());
+        controls.setFullscreen(hwnd,fullscreen);
         controls.init(hwnd);
         D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
         RECT client{};GetClientRect(hwnd,&client);
@@ -456,22 +481,32 @@ extern "C" __declspec(dllexport) int stream_play(){
         for(;;){
             MSG msg{};
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
-                if(msg.message==WM_QUIT)ExitProcess(0);
+                if(msg.message==WM_QUIT){controls.shutdownHook();ExitProcess(0);}
                 TranslateMessage(&msg);DispatchMessageW(&msg);
             }
+            controls.drainHookKeys();
             controls.send(output.hwnd);
             if(output.wait&&waitForSlot&&!ownsSlot){
                 auto start=Clock::now();
-                DWORD rc=WaitForSingleObject(output.wait,50);
+                DWORD rc=MsgWaitForMultipleObjects(1,&output.wait,FALSE,50,QS_ALLINPUT);
                 if(metrics.enabled)metrics.wait.add(start);
+                if(rc==WAIT_OBJECT_0+1)continue;
                 if(rc==WAIT_TIMEOUT)++metrics.timeouts;
                 if(rc==WAIT_FAILED)throw std::runtime_error("DXGI wait");
                 if(rc==WAIT_TIMEOUT&&!box.done)continue;
                 ownsSlot=true;
             }
             Clock::time_point t;bool last=box.done;
-            AVFrame* f=box.take(t);
-            if(!f){if(last)break;continue;}
+            AVFrame* f=box.tryTake(t);
+            if(!f){
+                if(last)break;
+                if(box.frameEvent){
+                    MsgWaitForMultipleObjects(1,&box.frameEvent,FALSE,15,QS_ALLINPUT);
+                    continue;
+                }
+                f=box.take(t);
+                if(!f){if(box.done)break;continue;}
+            }
             if(metrics.enabled)metrics.queue.add(t);
             if(!output.hwnd)output.init(input.device,f,input.codecId.load(std::memory_order_relaxed));
 #ifdef STREAM_DXGI_LAB

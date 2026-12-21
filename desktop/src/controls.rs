@@ -101,10 +101,13 @@ impl Game {
         game.desktop = Some(crate::display::DesktopTarget::selected_for(key_override)?);
         Ok(game)
     }
+    fn is_modifier_scan(code: u8) -> bool {
+        matches!(code, 0x1d | 0x9d | 0x2a | 0x36 | 0x38 | 0xb8 | 0xdb | 0xdc)
+    }
     fn scan(&mut self, code: u8, down: bool) {
-        // Low seven bits are Set 1 make codes. The top bit represents E0.
+        // Low seven bits are Set 1 make codes (up to 0x7e for JIS/ABNT2). The top bit represents E0.
         let scan = code & 127;
-        if scan == 0 || scan > 0x70 || (!down && !self.scan_codes.contains(&code)) {
+        if scan == 0 || scan > 0x7e || (!down && !self.scan_codes.contains(&code)) {
             return;
         }
         let ki = KEYBDINPUT {
@@ -130,8 +133,16 @@ impl Game {
         }
     }
     fn release_keyboard(&mut self) {
-        for code in self.scan_codes.clone() {
-            self.scan(code, false)
+        let (mods, keys): (Vec<u8>, Vec<u8>) = self
+            .scan_codes
+            .iter()
+            .copied()
+            .partition(|&code| Self::is_modifier_scan(code));
+        for code in keys {
+            self.scan(code, false);
+        }
+        for code in mods {
+            self.scan(code, false);
         }
         self.keyboard_at = None;
     }
@@ -342,8 +353,25 @@ impl Game {
         }
     }
     #[cfg(test)]
-    fn emit(_e: INPUT) -> bool {
-        !FAIL_EVENT.with(|v| v.replace(false))
+    fn emit(e: INPUT) -> bool {
+        if FAIL_EVENT.with(|v| v.replace(false)) {
+            return false;
+        }
+        // SAFETY: only keyboard INPUTs are read when r#type == INPUT_KEYBOARD.
+        unsafe {
+            if e.r#type == INPUT_KEYBOARD {
+                let ki = e.Anonymous.ki;
+                let code = (ki.wScan as u8)
+                    | if ki.dwFlags & KEYEVENTF_EXTENDEDKEY != 0 {
+                        0x80
+                    } else {
+                        0
+                    };
+                let down = ki.dwFlags & KEYEVENTF_KEYUP == 0;
+                KEY_LOG.with(|log| log.borrow_mut().push((code, down)));
+            }
+        }
+        true
     }
     #[cfg(not(test))]
     fn emit(e: INPUT) -> bool {
@@ -551,7 +579,10 @@ fn disabled_has_no_effect() {
 }
 
 #[cfg(test)]
-thread_local! {static FAIL_EVENT:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+thread_local! {
+    static FAIL_EVENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEY_LOG: std::cell::RefCell<Vec<(u8, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 #[test]
 fn watchdog_retries_release_without_injecting_into_os() {
     let mut game = Game::default();
@@ -667,4 +698,49 @@ fn desktop_resize_reprojects_and_target_loss_releases_input() {
     mouse[3] = 2;
     game.ordered(&mouse);
     assert_eq!(game.absolute, Some((1279, 719)));
+}
+
+#[test]
+fn abnt2_scancodes_and_release_order() {
+    let mut game = Game::default();
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        0, 0, 1920, 1080,
+    ))));
+    // Accept ABNT2 '/' (0x73) and Numpad '.' (0x7e), reject 0x00 and 0x7f.
+    for code in [0x00u8, 0x7f, 0x73, 0x7e] {
+        let mut p = [0u8; 24];
+        p[4..7].copy_from_slice(&[16, 1, code]);
+        game.ordered(&p);
+    }
+    assert!(!game.scan_codes.contains(&0x00));
+    assert!(!game.scan_codes.contains(&0x7f));
+    assert!(game.scan_codes.contains(&0x73));
+    assert!(game.scan_codes.contains(&0x7e));
+    game.release_keyboard();
+    assert!(game.scan_codes.is_empty());
+
+    // Hold modifiers + regular keys, then release: non-modifiers MUST release before modifiers.
+    KEY_LOG.with(|log| log.borrow_mut().clear());
+    for code in [0xdbu8, 0x38, 0x1d, 0x20, 0x0f] {
+        let mut p = [0u8; 24];
+        p[4..7].copy_from_slice(&[16, 1, code]);
+        game.ordered(&p);
+    }
+    KEY_LOG.with(|log| log.borrow_mut().clear());
+    game.release_keyboard();
+    assert!(game.scan_codes.is_empty());
+    KEY_LOG.with(|log| {
+        let events = log.borrow();
+        assert_eq!(events.len(), 5);
+        assert!(events.iter().all(|&(_, down)| !down));
+        let last_non_mod = events
+            .iter()
+            .rposition(|&(code, _)| !Game::is_modifier_scan(code))
+            .unwrap();
+        let first_mod = events
+            .iter()
+            .position(|&(code, _)| Game::is_modifier_scan(code))
+            .unwrap();
+        assert!(last_non_mod < first_mod);
+    });
 }

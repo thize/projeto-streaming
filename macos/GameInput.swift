@@ -14,7 +14,7 @@ let pcScan: [UInt8] = [
     0x16,0x1a,0x17,0x19,0x1c,0x26,0x24,0x28,0x25,0x27,0x2b,0x33,0x35,0x31,0x32,0x34,
     0x0f,0x39,0x29,0x0e,0,0x01,0xdc,0xdb,0x2a,0x3a,0x38,0x1d,0x36,0xb8,0x9d,0,
     0x68,0x53,0,0x37,0,0x4e,0,0x45,0xb0,0xae,0xa0,0xb5,0x9c,0,0x4a,0x69,
-    0x6a,0x0d,0x52,0x4f,0x50,0x51,0x4b,0x4c,0x4d,0x47,0x6b,0x48,0x49,0,0,0,
+    0x6a,0x0d,0x52,0x4f,0x50,0x51,0x4b,0x4c,0x4d,0x47,0x6b,0x48,0x49,0x7d,0x73,0x7e,
     0x3f,0x40,0x41,0x3d,0x42,0x43,0,0x57,0,0x64,0x67,0x65,0,0x44,0xdd,0x58,
     0,0x66,0xd2,0xc7,0xc9,0xd3,0x3e,0xcf,0x3c,0xd1,0x3b,0xcb,0xcd,0xd0,0xc8,0
 ]
@@ -24,17 +24,27 @@ for (idx, sc) in pcScan.enumerated() where sc != 0 && scanToMacKey[sc] == nil {
 }
 var held = 0, buttons = 0
 var heldScans = Set<UInt8>()
+var lastDesktopKeyAt: Double? = nil
 var modFlags: CGEventFlags = []
 var gate = GameInputGate()
 
-func modFlag(for scan: UInt8) -> CGEventFlags? {
+func isModifierScan(_ scan: UInt8) -> Bool {
     switch scan {
-    case 0x2a, 0x36: return .maskShift
-    case 0x1d, 0x9d: return .maskControl
-    case 0x38, 0xb8: return .maskAlternate
-    case 0xdb, 0xdc: return .maskCommand
-    default: return nil
+    case 0x2a, 0x36, 0x1d, 0x9d, 0x38, 0xb8, 0xdb, 0xdc: return true
+    default: return false
     }
+}
+func recomputeModFlags() -> CGEventFlags {
+    var flags: UInt64 = 0
+    if heldScans.contains(0x1d) { flags |= CGEventFlags.maskControl.rawValue | 0x00000001 }
+    if heldScans.contains(0x9d) { flags |= CGEventFlags.maskControl.rawValue | 0x00002000 }
+    if heldScans.contains(0x2a) { flags |= CGEventFlags.maskShift.rawValue | 0x00000002 }
+    if heldScans.contains(0x36) { flags |= CGEventFlags.maskShift.rawValue | 0x00000004 }
+    if heldScans.contains(0x38) { flags |= CGEventFlags.maskAlternate.rawValue | 0x00000020 }
+    if heldScans.contains(0xb8) { flags |= CGEventFlags.maskAlternate.rawValue | 0x00000040 }
+    if heldScans.contains(0xdb) { flags |= CGEventFlags.maskCommand.rawValue | 0x00000008 }
+    if heldScans.contains(0xdc) { flags |= CGEventFlags.maskCommand.rawValue | 0x00000010 }
+    return CGEventFlags(rawValue: flags)
 }
 func postEvent(_ event: CGEvent?) {
     guard let event else { return }
@@ -46,26 +56,38 @@ func applyDesktopKey(_ action: Int, _ scan: UInt8) {
         releaseAllKeys()
         return
     }
-    guard let keyCode = scanToMacKey[scan] else { return }
-    let down = (action == 1)
-    if let flag = modFlag(for: scan) {
-        if down { modFlags.insert(flag) } else { modFlags.remove(flag) }
+    if action == 3 {
+        lastDesktopKeyAt = ProcessInfo.processInfo.systemUptime
+        return
     }
+    guard let keyCode = scanToMacKey[scan] else { return }
+    lastDesktopKeyAt = ProcessInfo.processInfo.systemUptime
+    let down = (action == 1)
     if down { heldScans.insert(scan) } else { heldScans.remove(scan) }
+    modFlags = recomputeModFlags()
     if let ev = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: down) {
+        if isModifierScan(scan) { ev.type = .flagsChanged }
         ev.flags = modFlags
         postEvent(ev)
     }
 }
 func releaseAllKeys() {
-    for sc in Array(heldScans) {
+    let all = Array(heldScans)
+    let nonMods = all.filter { !isModifierScan($0) }
+    let mods = all.filter { isModifierScan($0) }
+    for sc in nonMods + mods {
+        heldScans.remove(sc)
+        modFlags = recomputeModFlags()
         if let keyCode = scanToMacKey[sc],
            let ev = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
+            if isModifierScan(sc) { ev.type = .flagsChanged }
+            ev.flags = modFlags
             postEvent(ev)
         }
     }
     heldScans.removeAll()
     modFlags = []
+    lastDesktopKeyAt = nil
 }
 func applyScroll(_ dy: Int, _ dx: Int) {
     let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
@@ -116,7 +138,18 @@ func checkAccess() -> Bool {
 let timer = DispatchSource.makeTimerSource(queue:.main)
 timer.schedule(deadline:.now(),repeating:.milliseconds(30))
 timer.setEventHandler {
-    if checkAccess(), gate.needsRelease(active:true, now:ProcessInfo.processInfo.systemUptime) { releaseAll() }
+    guard checkAccess() else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if desktopMode {
+        if gate.needsRelease(active:true, now:now) {
+            if held != 0 || buttons != 0 { apply(0,0,0,0,false) }
+        }
+        if !heldScans.isEmpty, let at = lastDesktopKeyAt, now - at >= 0.500 {
+            releaseAllKeys()
+        }
+    } else if gate.needsRelease(active:true, now:now) {
+        releaseAll()
+    }
 }
 timer.resume()
 DispatchQueue.global().async {
