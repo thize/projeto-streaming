@@ -54,6 +54,7 @@ enum ClientField {
     None,
     Ip,
     Password,
+    DiscoveredPassword,
     CustomWidth,
     CustomHeight,
     CustomFps,
@@ -160,6 +161,31 @@ fn format_pin(pin: &str) -> String {
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn append_password_chars(buf: &mut String, raw: &str) {
+    for ch in raw.chars() {
+        if !ch.is_control() && buf.len() + ch.len_utf8() <= 128 {
+            buf.push(ch);
+        }
+    }
+}
+
+fn sanitize_password_paste(raw: &str) -> String {
+    let mut out = String::new();
+    append_password_chars(&mut out, raw.trim());
+    out
+}
+
+fn should_clear_lan_password_prompt(
+    target: SocketAddr,
+    saved: &[SocketAddr],
+    discovered: &[quick::DiscoveredHost],
+) -> bool {
+    saved.contains(&target)
+        || discovered
+            .iter()
+            .any(|h| h.address == target && !h.has_password)
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -308,6 +334,10 @@ struct Lobby {
     use_password: bool,
     client_password: String,
     show_client_password: bool,
+    lan_pw_addr: Option<SocketAddr>,
+    lan_pw_input: String,
+    show_lan_pw: bool,
+    lan_pw_error: Option<String>,
     custom_width_input: String,
     custom_height_input: String,
     custom_fps_input: String,
@@ -575,6 +605,7 @@ impl Lobby {
         self.connecting_cert = None;
         self.connecting_name = None;
         self.client_catalog.clear();
+        self.cancel_lan_password_prompt();
         self.last_stage = "cancelled".into();
         self.status = "Conexão encerrada.".into();
     }
@@ -697,6 +728,7 @@ impl Lobby {
             self.status = "Sessão já aberta.".into();
             return;
         }
+        self.cancel_lan_password_prompt();
         let mut target = self.library.hosts[0].clone();
         target.address = addr;
         target.paired = None;
@@ -732,6 +764,66 @@ impl Lobby {
             }
             Err(_) => self.status = "Não foi possível iniciar o cliente.".into(),
         }
+    }
+
+    fn open_lan_password_prompt(&mut self, addr: SocketAddr, cx: &mut Context<Self>) {
+        if self.result.is_some() {
+            return;
+        }
+        if self.lan_pw_addr != Some(addr) {
+            self.lan_pw_addr = Some(addr);
+            self.lan_pw_input.clear();
+            self.show_lan_pw = false;
+            self.lan_pw_error = None;
+        }
+        self.focus_field = ClientField::DiscoveredPassword;
+        cx.notify();
+    }
+
+    fn cancel_lan_password_prompt(&mut self) {
+        self.lan_pw_addr = None;
+        self.lan_pw_input.clear();
+        self.show_lan_pw = false;
+        self.lan_pw_error = None;
+        if self.focus_field == ClientField::DiscoveredPassword {
+            self.focus_field = ClientField::None;
+        }
+    }
+
+    fn reconcile_lan_password_prompt(&mut self) {
+        if let Some(addr) = self.lan_pw_addr {
+            let saved: Vec<SocketAddr> =
+                self.saved_devices.devices.iter().map(|d| d.address).collect();
+            if should_clear_lan_password_prompt(addr, &saved, &self.discovered) {
+                self.cancel_lan_password_prompt();
+            }
+        }
+    }
+
+    fn submit_lan_password(&mut self, cx: &mut Context<Self>) {
+        if self.result.is_some() {
+            return;
+        }
+        let Some(addr) = self.lan_pw_addr else {
+            return;
+        };
+        let pw = self.lan_pw_input.trim().to_owned();
+        if !stream_access::valid_host_password(&pw) {
+            let msg = "Digite a senha permanente do host (4 a 128 caracteres).";
+            self.lan_pw_error = Some(msg.into());
+            self.status = msg.into();
+            cx.notify();
+            return;
+        }
+        self.cancel_lan_password_prompt();
+        self.start_client_connection(
+            addr,
+            LaunchMode::HostPassword {
+                password: pw,
+                client_name: local_client_name(),
+            },
+        );
+        cx.notify();
     }
 
     fn join(&mut self, addr: SocketAddr, cx: &mut Context<Self>) {
@@ -784,6 +876,7 @@ impl Lobby {
                     }
                 }
                 s.discovered = list;
+                s.reconcile_lan_password_prompt();
                 cx.notify();
             });
         })
@@ -1104,6 +1197,54 @@ impl Lobby {
                     }
                     return;
                 }
+                ClientField::DiscoveredPassword if !self.settings_open => {
+                    match key {
+                        "escape" => {
+                            self.cancel_lan_password_prompt();
+                            cx.notify();
+                            return;
+                        }
+                        "enter" => {
+                            self.submit_lan_password(cx);
+                            return;
+                        }
+                        "backspace" => {
+                            if self.lan_pw_input.pop().is_some() {
+                                self.lan_pw_error = None;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        "v" if cmd_mod => {
+                            let pasted = cx
+                                .read_from_clipboard()
+                                .and_then(|i| i.text())
+                                .unwrap_or_default();
+                            self.lan_pw_input = sanitize_password_paste(&pasted);
+                            self.lan_pw_error = None;
+                            cx.notify();
+                            return;
+                        }
+                        _ => {}
+                    }
+                    if cmd_mod || event.keystroke.modifiers.alt {
+                        return;
+                    }
+                    if let Some(raw) = event
+                        .keystroke
+                        .key_char
+                        .as_deref()
+                        .or((key.len() == 1).then_some(key))
+                    {
+                        let before = self.lan_pw_input.len();
+                        append_password_chars(&mut self.lan_pw_input, raw);
+                        if self.lan_pw_input.len() != before {
+                            self.lan_pw_error = None;
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 ClientField::CustomWidth | ClientField::CustomHeight | ClientField::CustomFps
                     if self.settings_open =>
                 {
@@ -1218,6 +1359,7 @@ impl Lobby {
                 self.tab = ViewTab::Client;
             }
             "tab-host" => {
+                self.cancel_lan_password_prompt();
                 self.settings_open = false;
                 self.focus_field = ClientField::None;
                 self.host_focus = if self.pin_request.is_some() {
@@ -1229,6 +1371,7 @@ impl Lobby {
                 self.refresh_host_peers(cx);
             }
             "toggle-settings" => {
+                self.cancel_lan_password_prompt();
                 if !self.settings_open {
                     self.settings_tab = self.tab;
                 }
@@ -1250,6 +1393,21 @@ impl Lobby {
             }
             "focus-ip" => self.focus_field = ClientField::Ip,
             "focus-client-pw" => self.focus_field = ClientField::Password,
+            "focus-lan-pw" if self.result.is_none() && self.lan_pw_addr.is_some() => {
+                self.focus_field = ClientField::DiscoveredPassword;
+            }
+            "paste-lan-pw" if self.result.is_none() && self.lan_pw_addr.is_some() => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                self.lan_pw_input = sanitize_password_paste(&text);
+                self.lan_pw_error = None;
+                self.focus_field = ClientField::DiscoveredPassword;
+            }
+            "toggle-show-lan-pw" => self.show_lan_pw = !self.show_lan_pw,
+            "submit-lan-pw" => return self.submit_lan_password(cx),
+            "cancel-lan-pw" => self.cancel_lan_password_prompt(),
             "focus-custom-w" => self.focus_field = ClientField::CustomWidth,
             "focus-custom-h" => self.focus_field = ClientField::CustomHeight,
             "focus-custom-fps" => self.focus_field = ClientField::CustomFps,
@@ -3588,50 +3746,234 @@ impl Lobby {
                                     meta.push("senha disponível".into());
                                 }
                                 let subtitle = meta.join(" · ");
+                                let prompt_open =
+                                    self.lan_pw_addr == Some(addr) && host.has_password;
+                                let lan_pw_display = if prompt_open {
+                                    if self.lan_pw_input.is_empty() {
+                                        "Senha permanente do host".to_owned()
+                                    } else {
+                                        let shown = if self.show_lan_pw {
+                                            self.lan_pw_input.clone()
+                                        } else {
+                                            "•".repeat(self.lan_pw_input.chars().count())
+                                        };
+                                        if self.focus_field == ClientField::DiscoveredPassword {
+                                            format!("{shown}|")
+                                        } else {
+                                            shown
+                                        }
+                                    }
+                                } else {
+                                    String::new()
+                                };
+                                let lan_pw_error = if prompt_open {
+                                    self.lan_pw_error.clone()
+                                } else {
+                                    None
+                                };
                                 div()
                                     .id(("lan-host", i))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
+                                    .flex_col()
+                                    .gap_2()
                                     .rounded_md()
                                     .px_3()
                                     .py_2()
                                     .bg(rgb(theme.soft))
                                     .border_1()
-                                    .border_color(rgb(theme.line))
+                                    .border_color(rgb(if prompt_open {
+                                        theme.blue
+                                    } else {
+                                        theme.line
+                                    }))
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_col()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
                                             .child(
                                                 div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(host.name.clone()),
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(host.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(theme.dim))
+                                                            .child(subtitle),
+                                                    ),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme.dim))
-                                                    .child(subtitle),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .when(host.has_password, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(("lan-pw", i))
+                                                                .cursor_pointer()
+                                                                .rounded_md()
+                                                                .px_3()
+                                                                .py_1()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .bg(rgb(theme.accent_soft))
+                                                                .border_1()
+                                                                .border_color(rgb(theme.blue))
+                                                                .text_color(rgb(theme.link))
+                                                                .child("Entrar com senha")
+                                                                .on_click(cx.listener(
+                                                                    move |s, _, _, cx| {
+                                                                        s.open_lan_password_prompt(
+                                                                            addr, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .id(("lan-pair", i))
+                                                            .cursor_pointer()
+                                                            .rounded_md()
+                                                            .px_3()
+                                                            .py_1()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .bg(rgb(theme.blue))
+                                                            .text_color(rgb(theme.on_blue))
+                                                            .child("Parear →")
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    s.join(addr, cx);
+                                                                },
+                                                            )),
+                                                    ),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .id(("lan-pair", i))
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(theme.blue))
-                                            .text_color(rgb(theme.on_blue))
-                                            .child("Parear →")
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.join(addr, cx);
-                                            })),
-                                    )
+                                    .when(prompt_open && !busy, |card| {
+                                        card.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .id(("lan-pw-input", i))
+                                                        .flex_1()
+                                                        .cursor_text()
+                                                        .rounded_md()
+                                                        .bg(rgb(theme.card))
+                                                        .border_1()
+                                                        .border_color(rgb(
+                                                            if self.focus_field
+                                                                == ClientField::DiscoveredPassword
+                                                            {
+                                                                theme.blue
+                                                            } else {
+                                                                theme.line
+                                                            },
+                                                        ))
+                                                        .px_3()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .text_color(rgb(
+                                                            if self.lan_pw_input.is_empty() {
+                                                                theme.dim
+                                                            } else {
+                                                                theme.text
+                                                            },
+                                                        ))
+                                                        .child(lan_pw_display)
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.act("focus-lan-pw", cx)
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("lan-pw-paste", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .bg(rgb(theme.card))
+                                                        .border_1()
+                                                        .border_color(rgb(theme.line))
+                                                        .child("Colar")
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.act("paste-lan-pw", cx)
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("lan-pw-show", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .bg(rgb(theme.card))
+                                                        .border_1()
+                                                        .border_color(rgb(theme.line))
+                                                        .child(if self.show_lan_pw {
+                                                            "Ocultar"
+                                                        } else {
+                                                            "Mostrar"
+                                                        })
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.act("toggle-show-lan-pw", cx)
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("lan-pw-submit", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_3()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .bg(rgb(theme.blue))
+                                                        .text_color(rgb(theme.on_blue))
+                                                        .child("Conectar")
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.act("submit-lan-pw", cx)
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("lan-pw-cancel", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .bg(rgb(theme.card))
+                                                        .border_1()
+                                                        .border_color(rgb(theme.line))
+                                                        .child("×")
+                                                        .on_click(cx.listener(|s, _, _, cx| {
+                                                            s.act("cancel-lan-pw", cx)
+                                                        })),
+                                                ),
+                                        )
+                                        .when_some(lan_pw_error, |d, err| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.danger))
+                                                    .child(err),
+                                            )
+                                        })
+                                    })
                             },
                         )),
                 )
@@ -5097,6 +5439,7 @@ fn main() -> anyhow::Result<()> {
                                                 s.client_ip = list[0].address.ip().to_string();
                                             }
                                             s.discovered = list;
+                                            s.reconcile_lan_password_prompt();
                                             changed = true;
                                         }
                                         for p in probes {
@@ -5177,6 +5520,10 @@ fn main() -> anyhow::Result<()> {
                         use_password: false,
                         client_password: String::new(),
                         show_client_password: false,
+                        lan_pw_addr: None,
+                        lan_pw_input: String::new(),
+                        show_lan_pw: false,
+                        lan_pw_error: None,
                         custom_width_input,
                         custom_height_input,
                         custom_fps_input,
@@ -5234,6 +5581,63 @@ mod tests {
     fn pin_formatting_and_filtering() {
         assert_eq!(filter_pin_chars("4a8-2 99"), "4829");
         assert_eq!(format_pin("4829"), "4 8 2 9");
+    }
+
+    #[test]
+    fn password_input_helpers_enforce_utf8_byte_limit_and_strip_controls() {
+        let mut buf = String::new();
+        append_password_chars(&mut buf, "ab\ncd\t");
+        assert_eq!(buf, "abcd");
+
+        // Each 'é' is 2 UTF-8 bytes; 65 * 2 = 130 bytes, so cap at 64 chars (128 bytes).
+        let mut utf8_buf = String::new();
+        append_password_chars(&mut utf8_buf, &"é".repeat(65));
+        assert_eq!(utf8_buf.len(), 128);
+        assert_eq!(utf8_buf.chars().count(), 64);
+
+        let pasted = sanitize_password_paste(&format!("  minha\r\nsenha {}  ", "x".repeat(130)));
+        assert!(pasted.starts_with("minhasenha "));
+        assert!(pasted.len() <= 128);
+        assert!(!pasted.chars().any(|c| c.is_control()));
+    }
+
+    #[test]
+    fn lan_password_prompt_reconciliation_handles_saved_disabled_and_transient_miss() {
+        let target: SocketAddr = "100.110.60.42:4343".parse().unwrap();
+        let other: SocketAddr = "192.168.1.55:4343".parse().unwrap();
+        let host_with_pw = quick::DiscoveredHost {
+            address: target,
+            name: "DESKTOP-UBL9KTP".into(),
+            has_password: true,
+            busy: false,
+            virtual_display: true,
+            via_tailscale: true,
+        };
+        let host_without_pw = quick::DiscoveredHost {
+            has_password: false,
+            ..host_with_pw.clone()
+        };
+
+        // Transient single-cycle UDP miss should not clear the prompt.
+        assert!(!should_clear_lan_password_prompt(target, &[], &[]));
+        // Host still advertising password keeps the prompt open.
+        assert!(!should_clear_lan_password_prompt(
+            target,
+            &[other],
+            std::slice::from_ref(&host_with_pw)
+        ));
+        // Becoming saved clears the prompt.
+        assert!(should_clear_lan_password_prompt(
+            target,
+            &[target],
+            std::slice::from_ref(&host_with_pw)
+        ));
+        // Explicitly reporting has_password == false clears the prompt.
+        assert!(should_clear_lan_password_prompt(
+            target,
+            &[],
+            &[host_without_pw]
+        ));
     }
 
     #[test]

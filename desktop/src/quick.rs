@@ -365,6 +365,32 @@ fn stream_bin() -> anyhow::Result<std::path::PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)))
 }
 
+pub(crate) fn parse_nearby_info_line(line: &str, own: &[SocketAddr]) -> Option<DiscoveredHost> {
+    let mut parts = line.splitn(6, '\t');
+    let ip = parts.next()?.trim();
+    let addr: SocketAddr = format!("{ip}:4343").parse().ok()?;
+    if own.contains(&addr) {
+        return None;
+    }
+    let name = parts.next().unwrap_or("").trim().to_owned();
+    let has_password = parts.next().unwrap_or("0").trim() == "1";
+    let busy = parts.next().unwrap_or("0").trim() == "1";
+    let virtual_display = parts.next().unwrap_or("0").trim() == "1";
+    let via_tailscale = parts.next().unwrap_or("lan").trim() == "tailscale";
+    Some(DiscoveredHost {
+        address: addr,
+        name: if name.is_empty() {
+            format!("PC {ip}")
+        } else {
+            name
+        },
+        has_password,
+        busy,
+        virtual_display,
+        via_tailscale,
+    })
+}
+
 pub fn scan_info() -> Vec<DiscoveredHost> {
     let Ok(exe) = stream_bin() else {
         return vec![];
@@ -377,31 +403,7 @@ pub fn scan_info() -> Vec<DiscoveredHost> {
     let own = routes();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(6, '\t');
-            let ip = parts.next()?.trim();
-            let addr: SocketAddr = format!("{ip}:4343").parse().ok()?;
-            if own.contains(&addr) {
-                return None;
-            }
-            let name = parts.next().unwrap_or("").trim().to_owned();
-            let has_password = parts.next().unwrap_or("0").trim() == "1";
-            let busy = parts.next().unwrap_or("0").trim() == "1";
-            let virtual_display = parts.next().unwrap_or("0").trim() == "1";
-            let via_tailscale = parts.next().unwrap_or("lan").trim() == "tailscale";
-            Some(DiscoveredHost {
-                address: addr,
-                name: if name.is_empty() {
-                    format!("PC {ip}")
-                } else {
-                    name
-                },
-                has_password,
-                busy,
-                virtual_display,
-                via_tailscale,
-            })
-        })
+        .filter_map(|line| parse_nearby_info_line(line, &own))
         .collect()
 }
 
@@ -502,4 +504,29 @@ pub fn set_host_peer_perms(id: &str, revision: &str, mask: u32) -> anyhow::Resul
 #[allow(dead_code)]
 pub fn scan() -> Vec<SocketAddr> {
     scan_info().into_iter().map(|h| h.address).collect()
+}
+
+#[test]
+fn parse_nearby_info_line_reads_password_and_tailscale_flags() {
+    let own: Vec<SocketAddr> = vec!["192.168.1.10:4343".parse().unwrap()];
+    let with_pw =
+        parse_nearby_info_line("100.110.60.42\tDESKTOP-UBL9KTP\t1\t0\t1\ttailscale", &own)
+            .expect("host with password");
+    assert_eq!(with_pw.address, "100.110.60.42:4343".parse().unwrap());
+    assert_eq!(with_pw.name, "DESKTOP-UBL9KTP");
+    assert!(with_pw.has_password);
+    assert!(!with_pw.busy);
+    assert!(with_pw.virtual_display);
+    assert!(with_pw.via_tailscale);
+
+    let without_pw =
+        parse_nearby_info_line("192.168.1.55\t\t0\t1\t0\tlan", &own).expect("host without password");
+    assert_eq!(without_pw.address, "192.168.1.55:4343".parse().unwrap());
+    assert_eq!(without_pw.name, "PC 192.168.1.55");
+    assert!(!without_pw.has_password);
+    assert!(without_pw.busy);
+    assert!(!without_pw.virtual_display);
+    assert!(!without_pw.via_tailscale);
+
+    assert!(parse_nearby_info_line("192.168.1.10\tSELF\t1\t0\t0\tlan", &own).is_none());
 }
