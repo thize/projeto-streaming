@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Rust-1.98.1%20(2024)-orange.svg" alt="Rust: 1.98.1 (2024)" />
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android%20%7C%20Web-4c1.svg" alt="Platforms" />
-  <img src="https://img.shields.io/badge/Version-0.2.0--dev-lightgrey.svg" alt="Version: 0.2.0-dev" />
+  <img src="https://img.shields.io/badge/Version-0.2.1-lightgrey.svg" alt="Version: 0.2.1" />
 </p>
 
 <p align="center">

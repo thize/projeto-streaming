@@ -31,7 +31,7 @@ $dest = 'dist/local'
 $sdk = if ($env:STREAM_SDK) { $env:STREAM_SDK } else { 'target/ffmpeg-sdk/ffmpeg-9.1-full_build-shared' }
 $stage = 'target/zip-v2'
 $verifyDir = 'target/zip-verify-fresh'
-$archive = 'dist/stream-0.2.0-windows-x64.zip'
+$archive = 'dist/stream-0.2.1-windows-x64.zip'
 
 if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
