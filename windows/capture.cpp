@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <cmath>
 #include <algorithm>
 #include <vector>
 #include <dxgi1_2.h>
