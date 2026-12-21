@@ -479,6 +479,7 @@ mod win32 {
 }
 
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub use win32::{apply_rich_bin, read_rich_bin};
 
 #[cfg(not(windows))]

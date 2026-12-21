@@ -1,127 +1,283 @@
-# Projeto de streaming de jogos e desktop remoto
+<p align="center"><img src="linux/stream.svg" width="84" alt="Stream logo" /></p>
 
-[Continuar no Windows · contexto, comandos e prompt](CONTINUAR-WINDOWS.md)
+<h1 align="center">Stream</h1>
 
-**Protótipo 0.2.0 · Windows, macOS, CLI Linux ARM64 e clientes móveis · homologação pendente**
+<p align="center">
+  Low-latency, self-hosted game streaming and remote desktop built from scratch in Rust, C++ (DXGI/D3D11/NVENC), Swift/Metal, Kotlin, and TypeScript/WebRTC — no cloud accounts, no telemetry, built for LAN and Tailscale/VPN.
+</p>
 
-[Guia de uso no Mac, iPhone, iPad e Android](docs/27-mobile.md) · [Resultados no Mac](docs/28-validacao-local.md) · [Resultados no Windows](docs/31-validacao-windows.md) · [Evidências](evidencias/local-mobile)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/Rust-1.98.1%20(2024)-orange.svg" alt="Rust: 1.98.1 (2024)" />
+  <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android%20%7C%20Web-4c1.svg" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Version-0.2.0--dev-lightgrey.svg" alt="Version: 0.2.0-dev" />
+</p>
 
-No Mac abra `target/Stream.app` após compilar. Para receber a tela no celular, clique em **Compartilhar este Mac**, selecione o endereço privado e confirme o pedido após comparar o código. A transmissão começa desativada. O perfil padrão permite apenas ver a tela.
+<p align="center">
+  <strong>English</strong> · <a href="README.pt-BR.md">Português (Brasil)</a>
+</p>
 
-[Painel de tarefas](roadmap.html) · [Player](docs/20-player.md) · [LAN](docs/21-lan.md) · [Rede](docs/22-rede.md) · [Windows](docs/23-windows.md) · [macOS](docs/24-macos.md) · [WebRTC](docs/25-web.md)
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#live-benchmarks">Benchmarks</a> ·
+  <a href="#platform-support">Platforms</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#roadmap--status">Roadmap</a> ·
+  <a href="#license">License</a>
+</p>
 
-[Linux ARM64 e testes no Mac](docs/29-linux.md) · [Entrega e limitações](docs/26-entrega.md) · [Fontes para macOS](dist/stream-0.2.0-macos-source.zip) · [Pacote Windows x64](dist/stream-0.2.0-desktop-windows-x64.zip) · [Medições anteriores de 60 Hz](docs/19-estado.md)
+> **Note:** *Stream* is the current working name and may be renamed before the first tagged public release. The transport and pairing protocol are designed from scratch in this monorepo — it is not a fork of Moonlight, Sunshine, Artemis, or Apollo.
 
-O pacote contém os binários próprios, os guias e os scripts de campo. Para o player nativo e a captura instale as dependências do FFmpeg descritas no guia. Confira binarios.json na pasta extraída. A coluna de implementação no painel distingue o código entregue dos ensaios de campo pendentes.
+---
 
-[Ordem de implementação](docs/07-roadmap.md) — M0 → M1 → M2 → M3 → M4 → M5A → M7 → M6A → M8 → M5B → M6B. M9 permanece opcional.
+## Features
 
-O produto conecta um computador que executa jogos ou aplicativos a um cliente desktop, celular, tablet, TV ou navegador. A prioridade é preservar a resposta aos comandos durante uma sessão longa, com poucos travamentos e baixo consumo de CPU, GPU, memória e energia. Uma sessão local deve funcionar sem conta central e sem acesso à internet.
+### Always-On Host & Artemis/Apollo-Inspired Pairing
 
-Esta pasta é o ponto de partida de um monorepo independente. O nome é provisório. A implementação começa do zero, sem dependências de caminho para Artemis, Apollo ou a PoC. Os marcos organizam a verificação de uma arquitetura completa. Não são etapas de migração dos forks antigos.
+- **Compact 2-tab desktop app (`Client` | `Host`)** on Windows (GPUI) and macOS (native AppKit/SwiftUI).
+- **Zero-config dual-stack listening:** Host starts listening automatically on UDP `4343` (session) and `4344` (discovery/info) across `0.0.0.0` and `[::]` (`IPV6_V6ONLY`), reachable over any LAN or Tailscale interface without manually picking an IP.
+- **Flexible pairing & access control:** 4-digit PIN pairing (`PIN1`/SPAKE2), permanent host password (`PWP1`/SPAKE2), view-only guest mode, one-time expiring invites (2 min), granular per-client permissions, instant revocation (`REV0`), and automatic re-pairing.
+- **Saved devices & Wake-on-LAN:** Persistent device list with automatic LAN + Tailscale online status detection and Wake-on-LAN support.
 
-## Conectar ao Windows com o mouse
+### Ultra-Low-Latency Video Pipeline
 
-Use o launcher e o cliente atualizados juntos. O ZIP 0.2.0 original usa convites de visualização.
+- **Client-driven `CP2` negotiation:** Clients negotiate resolution, framerate (`10–500 fps`), bitrate (`Auto` or `0.5–500 Mbps`), codec (`Auto`, `H.264`, `HEVC`, `AV1`), `HDR / 10-bit` (Main10/PQ), `YUV 4:4:4`, host display match, Game vs. Normal/Desktop mode, and mouse mode.
+- **Windows Host (`windows/capture.cpp`, `windows/nvenc_native.h`):** Direct zero-copy DXGI Desktop Duplication → 2-pass HLSL NV12 / native AYUV 4:4:4 pixel shaders → **NVENC SDK 12.2** with async encode completion events, single-frame VBV CBR low-delay rate control, split-frame auto-forced, `refs=5` DPB for Reference Frame Invalidation (**RFI**) + Periodic Intra-Refresh in Game mode, and real **HEVC RExt YUV 4:4:4** for razor-sharp desktop text.
+- **macOS Host & Client (`macos/Capture.swift`, `macos/MetalPlayer.mm`):** ScreenCaptureKit + VideoToolbox host; native **Metal + VideoToolbox** client with `AvccBufferPool`, pre-warmed pipelines, real YUV 4:4:4 rendering, EDR/HDR10 path, rolling ~5 s frame-loss HUD, and persistent local code signing (`macos/ensure-signing-identity.sh`) so macOS TCC permissions survive rebuilds.
 
-1. Abra `launcher.exe` no Windows e deixe-o aberto. No Mac, abra `Stream.app`. Se o PC não aparecer na rede local, digite o IPv4 do Windows no Mac. No Windows, **Trocar rede** alterna o endereço anunciado.
-2. Clique em **Conectar**. Na primeira conexão, confira os seis números nas duas telas e, se coincidirem, escolha **Autorizar controle completo** no PC. **Tela e mouse** limita o acesso ao ponteiro e aos botões esquerdo e direito. **Só visualizar** gera um convite temporário separado.
-3. Se já tinha pareado para usar só o mouse, abra **Gerenciar acessos** no Windows, revogue `desktop-mouse` e conecte outra vez para escolher a nova permissão. O acesso salvo continua válido nas próximas conexões. O launcher aceita um cliente pareado por vez. **Pausar acesso** encerra a sessão e bloqueia a conexão até reativar ou reabrir o launcher.
+### Custom Transport (`RFD1` over QUIC + SIMD RS-FEC)
 
-### Controle completo
+- **Frame-aligned QUIC datagrams** (`engine/src/fec.rs`, `desktop/src/net.rs`) powered by **QUIC BBR** (`512 KiB` initial window, `5 ms` AckFrequency, adaptive MTU up to `1360 B`).
+- **SIMD Cauchy Reed-Solomon FEC** over GF(256) accelerated with **AVX2 / SSSE3 / ARM NEON** and **multi-block round-robin interleaving** to absorb UDP burst drops without triggering keyframes.
+- **Dynamic base FEC & micro-pacing:** Automatically scales base parity (`6%` LAN 4:2:0 → `8%` LAN 4:4:4 → `10%` WAN/Tailscale 4:2:0 → `12%` WAN/Tailscale 4:4:4) and applies gentle temporal spacing on large frames/IDRs (`1 ms` every 16 packets for frames ≥ 32 shards).
+- **Hardware cursor sync (`CUR1`):** Near-zero-latency remote cursor movement with single-cursor rendering.
 
-Com a janela do player em foco, use o teclado físico, as setas, as teclas de função, o teclado numérico e modificadores. O Windows aplica o layout configurado nele. No Mac, Option equivale a Alt e Command equivale à tecla Windows. Para copiar e colar no PC, use Ctrl+C e Ctrl+V. Esc vai para a aplicação remota. No perfil restrito, Esc continua fechando o player.
+### Native Virtual Displays & Privacy
 
-| Ação | Atalho local |
-| --- | --- |
-| Encerrar o player | Ctrl+Alt+Shift+Q |
-| Alternar entre ponteiro absoluto e movimento relativo para jogos | Ctrl+Alt+Shift+M |
-| Minimizar | Ctrl+Alt+Shift+D |
-| Silenciar ou reativar o microfone autorizado | Ctrl+Alt+Shift+F8 |
-| Tela cheia no Mac | Ctrl+Alt+Shift+F |
-| Pausar ou retomar teclado, mouse e controles no Mac | Ctrl+Alt+Shift+Z |
+- **Windows (`desktop/src/vdisplay.rs`, `desktop/src/display.rs`):** Dynamic per-client virtual display via **SudoVDA** (primary) or **ParsecVDD** (fallback), headless display power wake, static DXGI frame GDI seeding, display-mode lease with automatic crash-safe rollback (`display-worker`), and optional visual privacy curtain (`Ctrl+Alt+Shift+F10`).
+- **macOS (`macos/VirtualDisplay.m`):** Built-in native **`CGVirtualDisplay`** support.
+- **Adaptive sizing:** Client native resolution matching (including notch-safe area), custom resolutions (`640–7680` with live aspect ratio), and `50–200%` resolution scaling.
 
-No Mac, o menu **Enviar ao Windows** inclui Iniciar, Alt+Tab, Win+Tab, Win+D, Win+R, Gerenciador de Tarefas e outros atalhos. No cliente Windows, use Ctrl+Alt+Shift com 1 a 6 para essas primeiras seis ações na mesma ordem. Alguns atalhos ficam reservados pelo sistema local. Ctrl+Alt+Del, a área de trabalho segura e janelas elevadas não têm suporte garantido.
+### Input, Audio, Peripherals & Productivity
 
-O mouse inclui arrasto, botão central, dois botões laterais e rolagem vertical e horizontal. O player solta os comandos ao perder o foco. No Mac, clique dentro da imagem, fora das faixas pretas.
+- **Full desktop control on Windows & macOS:** Absolute and relative mouse modes, full PC Set 1 keyboard scancode mapping (including macOS `Desktop inteiro` via `CGEvent` or single-app scoping), smooth vertical/horizontal scrolling, and automatic neutral input release on focus loss or `120 ms` timeout.
+- **Gamepads, touch & pen:** Up to **4 virtual Xbox 360 controllers** via ViGEmBus with rumble/haptics, multi-touch, pen pressure/tilt, and optional gyroscope / DualShock touchpad mapping.
+- **Audio & bidirectional microphone:** 48 kHz **Opus** stereo & **5.1 Surround** with Opus FEC; client microphone streaming with mute hotkey (`Ctrl+Alt+Shift+F8`), optional AEC/noise gate/gain, and VB-Audio Virtual Cable routing on Windows.
+- **Bidirectional rich clipboard (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** Plain text, **PNG images** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIB`), and **single files up to 3.9 MB** (path-traversal validation, non-overwriting save in `Downloads/Stream Clipboard/`, placed directly on the OS clipboard for immediate `Ctrl+V`/`Cmd+V`).
+- **Virtual webcam:** Private launcher preview (`160×90`) or live **OBS Virtual Camera** (`640×360` JPEG → DirectShow `OBSVirtualCamVideo`).
+- **Multi-user rooms, authorized library & zero-install web client:** Shared room with transferable exclusive control, isolated multi-source rooms, authorized app library (`EXT1 LIBRARY`), and built-in **WebRTC** server (`stream web`) with Gamepad API + rumble, opt-in camera/mic, SHA-256 verified file transfer (up to 4 MiB), TURN quota/cost meter, and tab-visibility auto-pause.
 
-Para até quatro controles do tipo Xbox, conecte-os ao cliente e use um host com ViGEmBus já instalado. No pacote de periféricos, use Preparar.cmd para instalar o barramento opcional. O cliente Mac oferece controles e vibração nas opções de conexão. Os botões, direcionais, gatilhos e analógicos são enviados como controle Xbox 360 virtual. A vibração depende do hardware. No Mac, os motores são aproximados por intensidade e textura tátil.
+---
 
-A descoberta usa broadcast IPv4 e UDP 4344. A sessão usa UDP 4343. Confira a permissão de rede local. No Windows, mantenha o FFmpeg no PATH e os auxiliares na pasta native. O host rápido usa H.264 NVENC. O cliente Windows exige as DLLs do FFmpeg indicadas no GUIA.md.
+## Live Benchmarks
 
-### Configurar dispositivos
+Measured live between two physical machines over **Tailscale WireGuard direct** (`~56–59 ms` RTT):
 
-Para preparar o Windows x64, siga [o guia de instalação e testes](windows/setup/CONTINUAR.md).
+- **Host:** Windows x64 — AMD Ryzen 7 5700X3D, NVIDIA GeForce RTX 4070 SUPER (Driver 621.47), SudoVDA virtual display (`2880×1800@60`)
+- **Client:** macOS (Apple Silicon M5, 24 GB RAM)
+- **Workload:** `windows/scene.cpp` (D3D11 `1920×1080` 60 Hz animated color bars + moving square)
 
-No Windows, abra **Configurar dispositivos** antes de conectar. Isso pausa o acesso. Use **Aplicar e ativar acesso** depois de escolher as permissões. No Mac, habilite somente as opções que pretende usar na próxima conexão.
+| Scenario (Live Mac ↔ Windows via Tailscale) | **Stream** | **Artemis + Apollo** | **TailRemote v2.2** |
+| :--- | :--- | :--- | :--- |
+| **2880×1800 @ 60 HEVC 4:2:0** (Client decode+queue+render) | **3.78 ms** (`1.87` dec / `0.10` q / `1.81` rnd) · `60.22 fps` · `0` lost | `3.88 ms` warm (`4.21 ms` cold) · `59.96 fps` | `20.0 fps` (GDI + CPU BT.709) |
+| **2880×1800 @ 60 HEVC 4:2:0** (Host encode) | **2.66 ms p50** (`2.71 ms` mean tuned / `3.37 ms` defaults, max `6.0–6.3 ms`) | `2.1 ms` avg warm (`4.8 ms` cold, max `20.8 ms`) | `6.53–9.18 ms` avg |
+| **2880×1800 @ 60 HEVC 4:4:4** (Crisp text / desktop) | **Real HEVC RExt 4:4:4** · **5.15 ms** client (`4.31 ms` p50 host) · `62.88 fps` · `0` lost | Falls back to `4:2:0` on macOS | Not supported (`4:2:0` only) |
+| **1920×1080 @ 120 profile (60 Hz scene) HEVC 4:2:0** | **1.67 ms** client (`1.16` dec / `0.46` rnd) · `1.27 ms` p50 host · `0` lost (`4` RS-FEC rec.) | `3.20 ms` client (`2.07` dec / `1.12` rnd) · `1.8 ms` avg host | — |
+| **macOS App Footprint** (`arm64`) | **8.0 MB** (Host + Client native Metal) | `159.2 MB` (Client only; needs Sunshine/Apollo host) | `1.5 MB` (Host menu bar; browser client) |
 
-| Opção | Comportamento |
-| --- | --- |
-| Texto | Copia novas alterações de texto simples em ambos os sentidos, até 16 KiB por vez. O conteúdo substitui o texto local e pode incluir senhas. |
-| Som do PC | Ative o envio no Windows e a reprodução no Mac. |
-| Microfone | Escolha a saída de reprodução no Windows. Para receber a voz em outro aplicativo como entrada, use um cabo de áudio virtual já configurado. |
-| Webcam | Escolha a prévia no launcher (160 × 90) ou a publicação via OBS Virtual Camera (640 × 360). Autorize o mesmo modo no Windows e no Mac. |
-| Tela | Selecione uma saída física ou virtual já instalada e ativa. No Mac, a opção de exigir seleção evita conectar sem uma escolha explícita no PC. |
+A follow-up live verification on `184eaf3` (`2880×1800@60 HEVC 4:4:4` over Tailscale with interleaved RS-FEC and dynamic `12%` FEC base) confirmed `cursor_sync=1`, `yuv444=1`, `0` lost frames, `0` late frames, `0` NACKs, and `0` GPU errors.
 
-## Convite temporário para visualização
+Explore the full interactive report in [benchmark.html](benchmark.html) and raw measurements in [evidencias/benchmark/results.json](evidencias/benchmark/results.json) and [evidencias/benchmark/live_after.json](evidencias/benchmark/live_after.json).
 
-1. Abra o launcher nas duas máquinas. No Windows use launcher.exe na pasta extraída. No Mac compile como descrito no [guia macOS](docs/24-macos.md) e abra target/release/launcher.
-2. No host confira o endereço em Este PC. Use Trocar rede para alternar entre endereços privados detectados, inclusive Tailscale quando disponível. 127.0.0.1 funciona apenas no próprio computador. Feche antes uma demonstração antiga na porta UDP 4343.
-3. Escolha Demo para vídeo e áudio sintéticos ou Só visualizar e confirme para transmitir a tela inteira em modo de visualização. Mantenha a janela do host aberta.
-4. Clique em Copiar convite e transfira o texto completo por um canal privado ao outro dispositivo. Quem tiver esse convite poderá assistir. A validade é de dois minutos e ele permite uma conexão. Copiar ID copia apenas o endereço.
-5. No cliente copie o convite recebido e clique em Colar convite. Pare na janela do host com Parar transmissão. Uma nova sessão rápida precisa de um novo convite.
+> *Scope of measurements:* These numbers report host encode and client decode/queue/render telemetry between physical machines over Tailscale. Optical button-to-pixel latency tests (photodiode / high-speed camera) and continuous 24h/72h soak certifications remain pending.
 
-O convite reúne endereço e credencial e não é um PIN. O fluxo de pareamento permanente por agente continua disponível no [guia LAN](docs/21-lan.md).
+---
 
-## Executar o protótipo
+## Platform Support
 
-[Guia de execução](docs/13-execucao-v2.md) · [Validação até M5A e M7](docs/14-validacao-v2.md) · [Rune e GPUI](docs/12-rune.md)
+| Platform | Role | Stack | Current Status |
+| :--- | :--- | :--- | :--- |
+| **Windows x64** | Host & Client | Rust + GPUI launcher, C++ DXGI/D3D11/NVENC 12.2, SudoVDA/ParsecVDD, ViGEmBus, OBS Virtual Camera | **Active & live-tested** (NVIDIA NVENC verified; AMD AMF & Intel QSV pending real hardware) |
+| **macOS 13+ (Apple Silicon)** | Host & Client | Swift/AppKit (`Stream.app`), Metal + VideoToolbox, ScreenCaptureKit, `CGVirtualDisplay`, `CGEvent` | **Active & live-tested** (Mac ↔ Windows E2E verified; Apple Developer ID notarization pending) |
+| **Linux (ARM64 / x64)** | Host & Client (CLI + optional SDL3/Vulkan player) | Rust CLI, XDG Desktop Portal + PipeWire/GStreamer, X11, VA-API/NVENC, AppImage | **Alpha (VM-validated)** (Debian ARM64 VM + Mac ↔ Linux virtio; bare-metal & Steam Deck pending) |
+| **iOS & iPadOS** | Client | Native Swift/SwiftUI + Metal + Rust FFI (`libstream_mobile.a`) | **Simulator-validated** (XCUITest, H.264/HEVC, Opus, gamepad, touch/touchpad; physical device signing & thermal tests pending) |
+| **Android (ARM64)** | Client | Native Kotlin/Compose + MediaCodec + Oboe + Rust JNI FFI | **Emulator-validated** (137 JUnit tests, 0 Kotlin lint warnings, H.264/HEVC/Opus/gamepad/virtual cam; physical device field tests pending) |
+| **Web Browser** | Client (+ browser-source host) | TypeScript + WebRTC + Gamepad API + SHA-256 file transfer | **Locally validated** (Chrome, Edge, Firefox, WebKit direct + local TURN; external WAN/Safari device pending) |
+| **TV (tvOS / Android TV / Google TV)** | Client | — | **Planned** (`M6B`, outside current core milestone scope) |
 
-Após extrair o pacote Windows em uma pasta nova, com FFmpeg instalado, execute `.\stream.exe check` nessa pasta no PowerShell para o teste local sem captura de tela.
+---
 
-## Por onde começar
+## Architecture
 
-1. Abra o [painel local](roadmap.html) para filtrar entregas por marco, área ou prioridade. O [backlog em Markdown](docs/08-backlog.md) tem os mesmos itens, dependências e critérios de aceite.
-2. Consulte o [escopo](docs/01-produto.md) e a [arquitetura planejada](docs/02-arquitetura.md). O protótipo usa QUIC e processos externos para mídia.
-3. Use o [roadmap](docs/07-roadmap.md) para ordenar o trabalho. Antes de investir nos demais clientes, prove a sessão Windows entre **dois PCs** com comando de volta ao host, vídeo, som e medição.
-4. Promova uma versão somente para os dispositivos que passaram nos [ensaios](docs/06-validacao.md) e na [lista de lançamento](docs/09-operacao.md).
+```mermaid
+flowchart LR
+  subgraph Host["Host (Windows / macOS / Linux)"]
+    CAP["Capture (DXGI / ScreenCaptureKit / PipeWire)"]
+    ENC["Hardware Encode (NVENC 12.2 / VideoToolbox / FFmpeg)"]
+    INJ["Input, Virtual Display & Peripherals"]
+  end
 
-## Arquitetura planejada
+  subgraph Net["Transport (LAN / Tailscale / VPN)"]
+    QUIC["RFD1 over QUIC BBR + SIMD RS-FEC + CUR1 + Opus FEC + EXT1"]
+  end
 
-| Área | Escolha | Consequência prática |
-|---|---|---|
-| Núcleo | Rust, Cargo, Tokio no controle, threads dedicadas na mídia | Cliente e host compartilham contratos, telemetria e lógica de rede |
-| Host | Serviço independente e agente de sessão | Encerrar a interface não interrompe o jogo |
-| Desktop | GPUI para menus, player independente | Launcher pode sair durante o streaming |
-| Mobile e TV | Kotlin e Compose em Android, Swift e SwiftUI em Apple | Compartilhar estado no Rust e usar superfícies nativas para vídeo |
-| Navegador e TVs de fabricantes | HTML, CSS, TypeScript e WebRTC | Acesso por link e QR condicionado às capacidades do aparelho |
-| Vídeo | FFmpeg e APIs nativas, H.264, HEVC e AV1 | D3D11VA e DXGI são a referência inicial no Windows |
-| Som | libopus, 48 kHz, 5 ms para jogo, mono de 10 ms para voz | Microfone bidirecional com permissão e indicação de uso |
-| Transporte | RTP/UDP protegido e WebRTC | Medir o custo de manter duas implementações antes de congelar o protocolo |
+  subgraph Client["Client (macOS / Windows / Mobile / Web)"]
+    DEC["Native Decode & Render (Metal / D3D11VA / MediaCodec / Vulkan / WebRTC)"]
+  end
 
-## Especificações
+  CAP --> ENC --> QUIC --> DEC
+  DEC -->|"Input, Mic, Gamepad, Rich Clipboard, RFI/IDR"| QUIC --> INJ
+```
 
-| Documento | Pergunta respondida |
-|---|---|
-| [01 · Produto](docs/01-produto.md) | O que uma pessoa consegue fazer e em qual edição? |
-| [02 · Arquitetura](docs/02-arquitetura.md) | Quais processos, módulos, contratos e dados implementar? |
-| [03 · Sessão, rede e comandos](docs/03-sessao-rede.md) | Como parear, negociar, transmitir, adaptar e reconectar? |
-| [04 · Vídeo, áudio e dispositivos](docs/04-midia.md) | Onde ficam os buffers e como recuperar falhas? |
-| [05 · Plataformas](docs/05-plataformas.md) | O que cada sistema exige e como aceitar cada porte? |
-| [06 · Validação](docs/06-validacao.md) | Como demonstrar desempenho, qualidade e estabilidade? |
-| [07 · Roadmap](docs/07-roadmap.md) | Qual é a sequência, o esforço e o caminho crítico? |
-| [08 · Backlog](docs/08-backlog.md) | Qual tarefa pode começar e que evidência encerra cada item? |
-| [09 · Operação e riscos](docs/09-operacao.md) | Como compilar, distribuir, atualizar, reverter e dar suporte? |
+### Monorepo Layout
 
-## Limite das evidências
+| Directory | Purpose |
+| :--- | :--- |
+| `engine/` | Shared Rust core: protocol framing, `RFD1` Cauchy RS-FEC (AVX2/SSSE3/NEON), session state, journal, and C ABI |
+| `access/` | Pairing protocol (`PIN1`/`PWP1` SPAKE2), `CP2` `StreamProfile` negotiation, LAN/policy contracts |
+| `desktop/` | `stream` CLI and `launcher` GPUI desktop app (networking, audio/Opus, rich clipboard, rooms, virtual display, WebRTC server) |
+| `windows/` | Native C++ DXGI capture, HLSL NV12 / AYUV 4:4:4 shaders, NVENC 12.2 backend, D3D11VA player, and setup scripts (`windows/setup/`) |
+| `macos/` | Swift/Objective-C++ `Stream.app`, Metal/VideoToolbox player, ScreenCaptureKit host, `CGVirtualDisplay`, global `CGEvent` input, signing scripts |
+| `linux/` | XDG Desktop Portal / PipeWire helpers, optional SDL3/Vulkan player, AppImage packaging, and VM interop harness |
+| `mobile/` | Shared Rust FFI (`libstream_mobile`), native iOS/iPadOS (SwiftUI/Metal) and Android (Kotlin/Compose/MediaCodec/Oboe) clients |
+| `web/` | TypeScript WebRTC browser client, Gamepad API, file/text transfer, and Playwright automated test suites |
+| `ferramentas/` | Cross-platform validation, roadmap generator (`gerar.mjs`), packaging, DXGI/capture analyzers, and benchmark runner (`benchmark.py`) |
+| `docs/` | Architecture specs, platform guides, and validation reports (currently in Portuguese) |
+| `evidencias/` | Reproducible benchmark JSONs, screenshots, and validation logs |
+| `design/` | UX flow prototypes and visual comparison sheets |
 
-Os protótipos anteriores foram executados no Windows, em Ryzen 7 5700X3D e RTX 4070 SUPER, com saída virtual de 60 Hz. São evidências para escolher tecnologias. Ainda não há teste físico de comando até pixel, ensaio em WAN, comparação ponta a ponta entre os produtos ou homologação mobile. Toda meta numérica aqui é inicial, salvo quando indicada como medição.
+---
 
-O painel é local e não envia dados. A versão de referência das tarefas fica em [planejamento.json](planejamento.json). Para atualizar as tarefas e reconstruir o painel e o backlog, execute `node ferramentas/gerar.mjs` nesta pasta. O script valida IDs, dependências e ciclos antes de gravar os dois arquivos derivados.
+## Quick Start
 
-[Perfil de baixa latência do Windows e resultados A/B](docs/16-latencia.md)
+### Prerequisites
 
-[Comparação RAU1 e RAW1 e rastreamento por quadro](docs/17-raw1.md)
+- **Common:** Rust `1.98.1` (pinned in [rust-toolchain.toml](rust-toolchain.toml)), Node.js `22+`, Python `3`.
+- **Windows x64:** Visual Studio Build Tools / MSVC x64 (`vcvars64.bat`), FFmpeg `9.1` shared SDK (`STREAM_SDK`, defaults to `target\ffmpeg-sdk\ffmpeg-9.1-full_build-shared` — see [windows/build.cmd](windows/build.cmd)), and FFmpeg in `PATH`. Optional drivers (SudoVDA/ParsecVDD/MttVDD, VB-Audio Virtual Cable, OBS Studio, ViGEmBus) can be prepared via [windows/setup/Preparar.cmd](windows/setup/Preparar.cmd) (see [windows/setup/CONTINUAR.md](windows/setup/CONTINUAR.md)).
+- **macOS (Apple Silicon):** Xcode Command Line Tools and Homebrew (`brew install ffmpeg pkgconf cmake opus`).
 
-[Integração do motor D3D11 com NVIDIA NVENC e comparação com RAU1/RAW1](docs/18-engine.md)
+### Build & Run on Windows x64
 
+```powershell
+npm ci --prefix web --ignore-scripts
+npm run build --prefix web
+cargo build --locked --release --features ui
+.\windows\build.cmd
+
+# Local loopback self-check (no screen capture):
+.\target\release\stream.exe check
+
+# Launch the desktop Host + Client UI:
+.\target\release\launcher.exe
+```
+
+### Build & Run on macOS (Apple Silicon)
+
+```sh
+brew install ffmpeg pkgconf cmake opus
+npm ci --prefix web --ignore-scripts
+npm run build --prefix web
+cargo build --locked --release --features ui
+
+# Build target/Stream.app:
+sh macos/build.sh
+
+# Or build, sign with a persistent local identity (preserves TCC permissions),
+# and install to /Applications/Stream.app:
+sh macos/install-mac-local.sh
+```
+
+### On-Demand Web Client
+
+```sh
+stream web 127.0.0.1:8080
+```
+
+Open the private owner URL printed in the terminal to share a browser source or issue a single-use guest invite/QR (valid for 2 minutes).
+
+### First Connection (LAN or Tailscale)
+
+1. Open `launcher.exe` on Windows or `Stream.app` on macOS — the host starts listening immediately on dual-stack UDP `4343/4344`.
+2. On the client, select the discovered machine in the **Client** tab (or type its LAN / Tailscale IP).
+3. Pair once using the 4-digit PIN (confirmed on the host) or the host's permanent password.
+4. Pick your resolution, FPS, codec, `YUV 4:4:4`, virtual display, and optional peripherals, then click **Connect**.
+
+### Running Tests & Quality Checks
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo test --locked --all-features
+```
+
+Verified local test suites include **165** Rust tests on Windows / **151** on macOS, **137** Android JUnit tests, plus Swift/Metal/Playwright/Python harnesses (`.\ferramentas\validar.ps1` on Windows, `sh macos/validate.sh` on macOS, and `python3 ferramentas/benchmark.py` for benchmarks).
+
+---
+
+## Keyboard Shortcuts
+
+| Action | Shortcut |
+| :--- | :--- |
+| Toggle borderless fullscreen | `Ctrl+Alt+Shift+X` (or `Ctrl+Alt+Shift+F`) |
+| Toggle absolute cursor / relative game mouse | `Ctrl+Alt+Shift+M` |
+| Toggle live stats HUD overlay | `Ctrl+Alt+Shift+O` |
+| Quit player | `Ctrl+Alt+Shift+Q` |
+| Minimize player | `Ctrl+Alt+Shift+D` |
+| Mute / unmute client microphone | `Ctrl+Alt+Shift+F8` (or `F8`) |
+| Pause / resume input capture (macOS) | `Ctrl+Alt+Shift+Z` |
+| Forward Windows system shortcuts | `Ctrl+Alt+Shift+1..6` (Windows) / **Send to Windows** menu (macOS) |
+| Close privacy curtain & stop session (Windows) | `Ctrl+Alt+Shift+F10` |
+
+---
+
+## Security & Privacy
+
+- **Local-first by design:** No central accounts, no cloud relay required for LAN or Tailscale, and no telemetry.
+- **Authenticated encryption & pinning:** SPAKE2 pairing (`PIN1`/`PWP1`), TLS 1.3 over QUIC (`rustls`), certificate fingerprint pinning on reconnect, and OS-native credential vaults (Windows DPAPI, macOS Keychain, Linux Secret Service, iOS Keychain, Android Keystore).
+- **Least privilege & fail-safe controls:** Per-client permissions, instant revocation (`REV0`), automatic key/button release on focus loss or `120 ms` watchdog timeout, redacted diagnostics, and Ed25519-signed local updates with atomic rollback.
+- **Pre-release notice:** Development builds are locally signed (not yet Authenticode or Apple Developer ID notarized). Use on trusted LANs or private encrypted tunnels (such as Tailscale/WireGuard) rather than exposing UDP `4343/4344` directly to the public internet.
+
+---
+
+## Roadmap & Status
+
+Track every milestone interactively in [roadmap.html](roadmap.html) or in [docs/07-roadmap.md](docs/07-roadmap.md) and [docs/08-backlog.md](docs/08-backlog.md).
+
+From [planejamento.json](planejamento.json) (excluding TV scope, 70 core tasks):
+
+- **Implemented:** `91.4%` (`64 / 70` tasks)
+- **Locally validated (automated suites):** `100%` (`70 / 70` tasks)
+- **Formally certified on physical hardware:** `17 / 70` tasks
+
+Key milestones remaining toward `1.0`:
+
+- AMD AMF and Intel QSV host qualification on real GPUs
+- Optical button-to-pixel latency measurements (photodiode / high-speed camera)
+- Continuous 24h / 72h soak stability certification
+- Physical field validation on iOS, iPadOS, Android, bare-metal Linux, and Steam Deck
+- Commercial Windows Authenticode signing and Apple Developer ID notarization
+
+---
+
+## Documentation
+
+> Detailed internal design specs and validation logs in `docs/` are currently written in Portuguese.
+
+| Topic | Documents |
+| :--- | :--- |
+| **Product & Architecture** | [01 · Product](docs/01-produto.md) · [02 · Architecture](docs/02-arquitetura.md) · [03 · Session & Network](docs/03-sessao-rede.md) · [04 · Media](docs/04-midia.md) |
+| **Platform Guides** | [23 · Windows](docs/23-windows.md) · [Windows Setup](windows/setup/CONTINUAR.md) · [24 · macOS](docs/24-macos.md) · [29 · Linux](docs/29-linux.md) · [27 · Mobile](docs/27-mobile.md) · [25 · Web](docs/25-web.md) |
+| **Validation & Benchmarks** | [Interactive Benchmark](benchmark.html) · [28 · macOS/Mobile Validation](docs/28-validacao-local.md) · [31 · Windows Validation](docs/31-validacao-windows.md) · [06 · Validation Strategy](docs/06-validacao.md) |
+| **Roadmap & Operations** | [Interactive Roadmap](roadmap.html) · [07 · Roadmap](docs/07-roadmap.md) · [08 · Backlog](docs/08-backlog.md) · [09 · Operations](docs/09-operacao.md) |
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for full terms (matching the licensing of Artemis, Moonlight, and Apollo).
+
+### Third-Party Notices
+
+External FFmpeg binaries/DLLs and optional Windows third-party drivers (**SudoVDA**, **ParsecVDD**, **MttVDD**, **VB-Audio Virtual Cable**, **OBS Studio**, and **ViGEmBus**) are **not bundled** in this repository and remain subject to their respective upstream licenses.
