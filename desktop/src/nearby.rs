@@ -10,7 +10,10 @@ use quinn::{ClientConfig, Connection, Endpoint};
 use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -21,12 +24,120 @@ use tokio::{
 
 const SEARCH: &[u8] = b"STREAM-NEARBY-1";
 const HELLO: &[u8] = b"STREAM-CERT-1";
+const INFO: &[u8] = b"STREAM-INFO-1";
 #[cfg(not(target_os = "macos"))]
 const ID: &str = "desktop-mouse";
 #[cfg(target_os = "macos")]
 const ID: &str = "mac-screen";
-const MAX_PEERS: usize = 8;
+const MAX_PEERS: usize = 16;
 const WAIT: Duration = Duration::from_secs(60);
+const PIN_WAIT: Duration = Duration::from_secs(90);
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HostInfo {
+    pub name: String,
+    pub has_password: bool,
+    pub v: u8,
+}
+
+pub fn sanitize_device_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\t')
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let mut out = String::new();
+    for ch in cleaned.chars() {
+        if out.len() + ch.len_utf8() > 48 {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "Dispositivo".to_owned()
+    } else {
+        out
+    }
+}
+
+pub fn local_hostname() -> String {
+    if let Ok(custom) = std::env::var("STREAM_HOST_NAME")
+        && !custom.trim().is_empty()
+    {
+        return sanitize_device_name(&custom);
+    }
+    if let Ok(name) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
+        && !name.trim().is_empty()
+    {
+        return sanitize_device_name(&name);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; 128];
+        // SAFETY: gethostname writes at most buf.len() bytes into the stack buffer.
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        if rc == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if let Ok(name) = std::str::from_utf8(&buf[..end]) {
+                let short = name.strip_suffix(".local").unwrap_or(name);
+                if !short.trim().is_empty() {
+                    return sanitize_device_name(short);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname")
+        && !name.trim().is_empty()
+    {
+        return sanitize_device_name(&name);
+    }
+    "Este PC".to_owned()
+}
+
+pub fn read_first_line_unbuffered_stdin() -> Result<String> {
+    use std::io::Read;
+    let mut stdin = std::io::stdin().lock();
+    let mut buf = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stdin.read(&mut byte)?;
+        if n == 0 || byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            buf.push(byte[0]);
+            ensure!(buf.len() <= 512, "entrada muito longa");
+        }
+    }
+    Ok(String::from_utf8(buf)?)
+}
+
+fn generate_pin() -> Result<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 2];
+    rng.fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("falha ao gerar PIN"))?;
+    Ok(format!("{:04}", u16::from_be_bytes(bytes) % 10_000))
+}
+
+fn default_grant_from_env() -> Grants {
+    if std::env::var("STREAM_DEFAULT_GRANT").as_deref() == Ok("view") {
+        Grants::View
+    } else {
+        Grants::Desktop
+    }
+}
+
+fn next_peer_name(peers: &[(String, Identity)]) -> String {
+    if peers.is_empty() {
+        ID.to_owned()
+    } else {
+        format!("{ID}-{:016x}", rand::random::<u64>())
+    }
+}
 
 use stream_access::lan::bind_for;
 pub(crate) use stream_access::lan::local;
@@ -36,6 +147,77 @@ async fn discovery_socket(addr: SocketAddr) -> Result<UdpSocket> {
     let mut listen = if addr.is_ipv4() { bind_for(addr) } else { addr };
     listen.set_port(4344);
     Ok(UdpSocket::bind(listen).await?)
+}
+
+async fn bind_v6_only_udp(port: u16) -> Result<UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    socket.set_only_v6(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+    Ok(UdpSocket::from_std(socket.into())?)
+}
+
+async fn discovery_sockets(addr: SocketAddr) -> Result<(UdpSocket, Option<UdpSocket>)> {
+    if !addr.ip().is_unspecified() {
+        return Ok((discovery_socket(addr).await?, None));
+    }
+    if addr.is_ipv4() {
+        let primary = UdpSocket::bind("0.0.0.0:4344").await?;
+        let extra = bind_v6_only_udp(4344).await.ok();
+        Ok((primary, extra))
+    } else {
+        let primary = bind_v6_only_udp(4344).await?;
+        let extra = UdpSocket::bind("0.0.0.0:4344").await.ok();
+        Ok((primary, extra))
+    }
+}
+
+fn companion_wildcard(addr: SocketAddr) -> Option<SocketAddr> {
+    if !addr.ip().is_unspecified() {
+        return None;
+    }
+    if addr.is_ipv4() {
+        Some(SocketAddr::from((
+            std::net::Ipv6Addr::UNSPECIFIED,
+            addr.port(),
+        )))
+    } else {
+        Some(SocketAddr::from((Ipv4Addr::UNSPECIFIED, addr.port())))
+    }
+}
+
+async fn accept_any(ep: &Endpoint, extra: Option<&Endpoint>) -> Option<quinn::Incoming> {
+    if let Some(extra) = extra {
+        tokio::select! {
+            inc = ep.accept() => inc,
+            inc = extra.accept() => inc,
+        }
+    } else {
+        ep.accept().await
+    }
+}
+
+async fn advertise_any(
+    primary: &UdpSocket,
+    extra: Option<&UdpSocket>,
+    addr: SocketAddr,
+    cert: &[u8],
+    paired: Arc<AtomicBool>,
+    has_password: Arc<AtomicBool>,
+    host_name: String,
+) -> Result<()> {
+    if let Some(extra) = extra {
+        tokio::select! {
+            r = advertise(primary, addr, cert, paired.clone(), has_password.clone(), host_name.clone()) => r,
+            r = advertise(extra, addr, cert, paired, has_password, host_name) => r,
+        }
+    } else {
+        advertise(primary, addr, cert, paired, has_password, host_name).await
+    }
 }
 
 pub async fn scan() -> Result<()> {
@@ -64,26 +246,90 @@ pub async fn scan() -> Result<()> {
     Ok(())
 }
 
+pub async fn scan_info() -> Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    socket.set_broadcast(true)?;
+    let mut buf = [0; 64];
+    let mut found = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        socket.send_to(SEARCH, (Ipv4Addr::BROADCAST, 4344)).await?;
+        let _ = timeout(Duration::from_millis(600), async {
+            while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
+                if peer.port() == 4344
+                    && local(peer)
+                    && &buf[..n] == SEARCH
+                    && found.insert(peer.ip())
+                    && found.len() >= 16
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for ip in found {
+        tasks.spawn(async move {
+            let addr = SocketAddr::new(ip, 4343);
+            let info = probe_info(addr).await.unwrap_or(HostInfo {
+                name: format!("PC {ip}"),
+                has_password: false,
+                v: 1,
+            });
+            (ip, info)
+        });
+    }
+    let mut rows = Vec::new();
+    while let Some(res) = tasks.join_next().await {
+        if let Ok(item) = res {
+            rows.push(item);
+        }
+    }
+    rows.sort_by_key(|(ip, _)| *ip);
+    for (ip, info) in rows {
+        println!(
+            "{ip}\t{}\t{}",
+            sanitize_device_name(&info.name),
+            u8::from(info.has_password)
+        );
+    }
+    Ok(())
+}
+
 pub(crate) async fn advertise(
     socket: &UdpSocket,
     addr: SocketAddr,
     cert: &[u8],
-    paired: bool,
+    paired: Arc<AtomicBool>,
+    has_password: Arc<AtomicBool>,
+    host_name: String,
 ) -> Result<()> {
     let mut buf = [0; 64];
-    let answer = [HELLO, &[paired as u8], cert].concat();
     loop {
         let (n, peer) = socket.recv_from(&mut buf).await?;
-        if !local(peer) || (&buf[..n] != SEARCH && &buf[..n] != HELLO) {
+        if !local(peer) || (&buf[..n] != SEARCH && &buf[..n] != HELLO && &buf[..n] != INFO) {
             continue;
         }
-        let route = UdpSocket::bind(bind_for(peer)).await?;
-        if route.connect(peer).await.is_err() || route.local_addr()?.ip() != addr.ip() {
-            continue;
+        if !addr.ip().is_unspecified() {
+            let route = UdpSocket::bind(bind_for(peer)).await?;
+            if route.connect(peer).await.is_err() || route.local_addr()?.ip() != addr.ip() {
+                continue;
+            }
         }
-        let _ = socket
-            .send_to(if &buf[..n] == SEARCH { SEARCH } else { &answer }, peer)
-            .await;
+        if &buf[..n] == SEARCH {
+            let _ = socket.send_to(SEARCH, peer).await;
+        } else if &buf[..n] == HELLO {
+            let answer = [HELLO, &[u8::from(paired.load(Ordering::Relaxed))], cert].concat();
+            let _ = socket.send_to(&answer, peer).await;
+        } else {
+            let payload = serde_json::to_vec(&HostInfo {
+                name: host_name.clone(),
+                has_password: has_password.load(Ordering::Relaxed),
+                v: 2,
+            })?;
+            let answer = [INFO, &payload].concat();
+            let _ = socket.send_to(&answer, peer).await;
+        }
     }
 }
 
@@ -94,16 +340,48 @@ fn comparison(c: &Connection) -> Result<String> {
     Ok(format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000))
 }
 
-async fn approve(
+async fn read_pair_intro(rx: &mut quinn::RecvStream) -> Result<(String, Vec<u8>)> {
+    let mut name_len = [0u8; 1];
+    timeout(Duration::from_secs(4), rx.read_exact(&mut name_len)).await??;
+    ensure!(name_len[0] <= 48, "nome inválido");
+    let mut name_buf = vec![0u8; usize::from(name_len[0])];
+    if !name_buf.is_empty() {
+        timeout(Duration::from_secs(4), rx.read_exact(&mut name_buf)).await??;
+    }
+    let name = sanitize_device_name(std::str::from_utf8(&name_buf).unwrap_or("Dispositivo"));
+    let mut msg_len_buf = [0u8; 2];
+    timeout(Duration::from_secs(4), rx.read_exact(&mut msg_len_buf)).await??;
+    let msg_len = usize::from(u16::from_be_bytes(msg_len_buf));
+    ensure!((1..=64).contains(&msg_len), "mensagem inválida");
+    let mut msg_a = vec![0u8; msg_len];
+    timeout(Duration::from_secs(4), rx.read_exact(&mut msg_a)).await??;
+    Ok((name, msg_a))
+}
+
+async fn write_pair_intro(
+    tx: &mut quinn::SendStream,
+    magic: &[u8; 4],
+    client_name: &str,
+    msg_a: &[u8],
+) -> Result<()> {
+    let clean = sanitize_device_name(client_name);
+    let name_bytes = clean.as_bytes();
+    tx.write_all(magic).await?;
+    tx.write_all(&[name_bytes.len() as u8]).await?;
+    tx.write_all(name_bytes).await?;
+    tx.write_all(&(msg_a.len() as u16).to_be_bytes()).await?;
+    tx.write_all(msg_a).await?;
+    Ok(())
+}
+
+async fn approve_join(
     c: Connection,
+    mut tx: quinn::SendStream,
+    mut rx: quinn::RecvStream,
     identity: &Identity,
     save: impl FnOnce(&Identity) -> Result<()>,
     commands: &mut mpsc::Receiver<String>,
 ) -> Result<()> {
-    let (mut tx, mut rx) = timeout(Duration::from_secs(4), c.accept_bi()).await??;
-    let mut request = [0; 4];
-    timeout(Duration::from_secs(4), rx.read_exact(&mut request)).await??;
-    ensure!(&request == b"JOIN");
     let code = comparison(&c)?;
     println!("request {} {code}", c.remote_address().ip());
     let decision = tokio::select! {
@@ -131,9 +409,166 @@ async fn approve(
     Ok(())
 }
 
+#[cfg(test)]
+async fn approve(
+    c: Connection,
+    identity: &Identity,
+    save: impl FnOnce(&Identity) -> Result<()>,
+    commands: &mut mpsc::Receiver<String>,
+) -> Result<()> {
+    let (tx, mut rx) = timeout(Duration::from_secs(4), c.accept_bi()).await??;
+    let mut request = [0; 4];
+    timeout(Duration::from_secs(4), rx.read_exact(&mut request)).await??;
+    ensure!(&request == b"JOIN");
+    approve_join(c, tx, rx, identity, save, commands).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn approve_pin(
+    c: Connection,
+    mut tx: quinn::SendStream,
+    mut rx: quinn::RecvStream,
+    identity: &Identity,
+    peer_count: usize,
+    peer_name: String,
+    save: impl FnOnce(&Identity) -> Result<()>,
+    commands: &mut mpsc::Receiver<String>,
+) -> Result<Option<(String, Identity)>> {
+    let (client_name, msg_a) = read_pair_intro(&mut rx).await?;
+    if peer_count >= MAX_PEERS {
+        let _ = tx.write_all(&[2u8]).await;
+        let _ = tx.finish();
+        anyhow::bail!("limite de aparelhos");
+    }
+    println!("pin-request {} {}", c.remote_address().ip(), client_name);
+    let (pin, grants) = loop {
+        let decision = tokio::select! {
+            _ = c.closed() => anyhow::bail!("cliente saiu"),
+            cmd = commands.recv() => cmd.context("launcher encerrado")?,
+        };
+        if decision == "pin-deny" {
+            let _ = tx.write_all(&[0u8]).await;
+            let _ = tx.finish();
+            let _ = timeout(Duration::from_millis(500), tx.stopped()).await;
+            println!("pin-denied");
+            return Ok(None);
+        }
+        if let Some(code) = decision.strip_prefix("pin ")
+            && stream_access::valid_pin(code.trim())
+        {
+            break (code.trim().to_owned(), Grants::Desktop);
+        }
+        if let Some(code) = decision.strip_prefix("pin-view ")
+            && stream_access::valid_pin(code.trim())
+        {
+            break (code.trim().to_owned(), Grants::View);
+        }
+    };
+    let (msg_b, shared_key) = stream_access::spake2_pin_host_step(&pin, &msg_a)?;
+    let binding = stream_access::export_binding(&c, stream_access::PIN_EXPORTER_LABEL)?;
+    let server_tag = stream_access::pair_tag(&shared_key, b"server", &binding);
+    tx.write_all(&[1u8]).await?;
+    tx.write_all(&(msg_b.len() as u16).to_be_bytes()).await?;
+    tx.write_all(&msg_b).await?;
+    tx.write_all(&server_tag).await?;
+
+    let mut client_status = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut client_status)).await??;
+    if client_status != [1] {
+        println!("pin-wrong");
+        return Ok(None);
+    }
+    let mut client_tag = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut client_tag)).await??;
+    if !stream_access::verify_pair_tag(&shared_key, b"client", &binding, &client_tag) {
+        let _ = tx.write_all(&[0u8]).await;
+        let _ = tx.finish();
+        println!("pin-wrong");
+        return Ok(None);
+    }
+
+    let mut new_id = identity.clone();
+    new_id.grants = grants;
+    new_id.key = rand::random();
+    new_id.name = client_name.clone();
+    tx.write_all(&[1u8]).await?;
+    tx.write_all(&new_id.key).await?;
+    let mut ack = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut ack)).await??;
+    ensure!(ack == [1]);
+    save(&new_id)?;
+    tx.write_all(b"OK").await?;
+    tx.finish()?;
+    let _ = timeout(Duration::from_secs(2), tx.stopped()).await;
+    println!("pin-paired {peer_name} {client_name}");
+    Ok(Some((peer_name, new_id)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn approve_password(
+    c: Connection,
+    mut tx: quinn::SendStream,
+    mut rx: quinn::RecvStream,
+    identity: &Identity,
+    password: Option<String>,
+    peer_count: usize,
+    peer_name: String,
+    default_grant: Grants,
+    save: impl FnOnce(&Identity) -> Result<()>,
+    pw_failures: &mut u32,
+) -> Result<Option<(String, Identity)>> {
+    let (client_name, msg_a) = read_pair_intro(&mut rx).await?;
+    if peer_count >= MAX_PEERS {
+        let _ = tx.write_all(&[2u8]).await;
+        let _ = tx.finish();
+        anyhow::bail!("limite de aparelhos");
+    }
+    let Some(pw) = password else {
+        let _ = tx.write_all(&[0u8]).await;
+        let _ = tx.finish();
+        let _ = timeout(Duration::from_millis(500), tx.stopped()).await;
+        return Ok(None);
+    };
+    let (msg_b, shared_key) = stream_access::spake2_pw_host_step(&pw, &msg_a)?;
+    let binding = stream_access::export_binding(&c, stream_access::PW_EXPORTER_LABEL)?;
+    tx.write_all(&[1u8]).await?;
+    tx.write_all(&(msg_b.len() as u16).to_be_bytes()).await?;
+    tx.write_all(&msg_b).await?;
+
+    let mut client_tag = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut client_tag)).await??;
+    if !stream_access::verify_pair_tag(&shared_key, b"client", &binding, &client_tag) {
+        let _ = tx.write_all(&[0u8]).await;
+        let _ = tx.finish();
+        let _ = timeout(Duration::from_millis(500), tx.stopped()).await;
+        *pw_failures = pw_failures.saturating_add(1);
+        println!("password-denied {}", c.remote_address().ip());
+        tokio::time::sleep(guest_backoff(*pw_failures)).await;
+        return Ok(None);
+    }
+    *pw_failures = 0;
+    let server_tag = stream_access::pair_tag(&shared_key, b"server", &binding);
+    let mut new_id = identity.clone();
+    new_id.grants = default_grant;
+    new_id.key = rand::random();
+    new_id.name = client_name.clone();
+    tx.write_all(&[1u8]).await?;
+    tx.write_all(&server_tag).await?;
+    tx.write_all(&new_id.key).await?;
+    let mut ack = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut ack)).await??;
+    ensure!(ack == [1]);
+    save(&new_id)?;
+    tx.write_all(b"OK").await?;
+    tx.finish()?;
+    let _ = timeout(Duration::from_secs(2), tx.stopped()).await;
+    println!("password-paired {peer_name} {client_name}");
+    Ok(Some((peer_name, new_id)))
+}
+
 pub async fn host(addr: SocketAddr) -> Result<()> {
     use std::io::BufRead;
-    ensure!(local(addr) && addr.port() == 4343);
+    ensure!((local(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
     let (tx, mut commands) = mpsc::channel(4);
     let closed = tokio::sync::Notify::new();
     let closed = Arc::new(closed);
@@ -161,9 +596,12 @@ fn guest_backoff(failures: u32) -> Duration {
 
 // Guest mode never loads the pairing vault and never shares an input lease.
 async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Result<()> {
-    let socket = discovery_socket(addr).await?;
+    let (socket, socket_extra) = discovery_sockets(addr).await?;
     let id = Identity::generate(Grants::View)?;
     let (ep, _, _) = net::server_with(addr, id.clone())?;
+    let ep_extra = companion_wildcard(addr)
+        .and_then(|c| net::server_with(c, id.clone()).ok())
+        .map(|(e, _, _)| e);
     let mut pass = commands.recv().await.context("senha ausente")?;
     let timed = std::env::var("STREAM_GUEST").as_deref() == Ok("temporary");
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(120);
@@ -184,7 +622,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
                     deadline=tokio::time::Instant::now()+Duration::from_secs(120);
                     continue;
                 }
-                conn=ep.accept()=>conn.context("encerrado")?,
+                conn=accept_any(&ep, ep_extra.as_ref())=>conn.context("encerrado")?,
             };
             let auth = async {
                 ensure!(local(incoming.remote_address()));
@@ -208,7 +646,18 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
             }
         }
     };
-    tokio::select! { result=handle=>result,result=advertise(&socket,addr,&id.cert,true)=>result }
+    tokio::select! {
+        result=handle=>result,
+        result=advertise_any(
+            &socket,
+            socket_extra.as_ref(),
+            addr,
+            &id.cert,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(false)),
+            local_hostname(),
+        )=>result
+    }
 }
 fn is_peer_id(name: &str) -> bool {
     name == ID
@@ -259,8 +708,10 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
         crate::extras::preload_catalog().await?;
     }
     let vault = Vault::local()?;
-    let socket = discovery_socket(addr).await?;
+    let (socket, socket_extra) = discovery_sockets(addr).await?;
+    let host_name = local_hostname();
     let mut enroll = std::env::var("STREAM_ENROLL").as_deref() == Ok("1");
+    let mut pw_failures = 0u32;
     loop {
         let mut peers = registered(&vault)?;
         let identity = match peers.first() {
@@ -272,6 +723,10 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
             Grants::View | Grants::Mouse | Grants::Desktop
         ));
         let mut paired = enrollment_state(peers.len(), enroll)?;
+        let paired_flag = Arc::new(AtomicBool::new(paired));
+        let has_password_flag = Arc::new(AtomicBool::new(
+            vault.host_password().ok().flatten().is_some(),
+        ));
         let mut records: Vec<_> = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
         // QUIC keeps a closing socket during the drain period. Retry only that bind error.
         let started = tokio::time::Instant::now();
@@ -288,6 +743,24 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                 Err(e) => return Err(e),
             }
         };
+        let ep_extra = if let Some(companion) = companion_wildcard(addr) {
+            let extra_started = tokio::time::Instant::now();
+            loop {
+                match net::server_with(companion, identity.clone()) {
+                    Ok((ep, _, _)) => break Some(ep),
+                    Err(e)
+                        if extra_started.elapsed() < Duration::from_secs(3)
+                            && e.downcast_ref::<std::io::Error>()
+                                .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(_) => break None,
+                }
+            }
+        } else {
+            None
+        };
         let mut check = interval(Duration::from_secs(1));
         'sessions: loop {
             println!(
@@ -302,46 +775,132 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     "trusted"
                 }
             );
-            let mut added = false;
+            let mut new_peer: Option<(String, Identity)> = None;
             {
                 let session = async {
-                    let incoming = ep.accept().await.context("encerrado")?;
+                    let incoming = accept_any(&ep, ep_extra.as_ref())
+                        .await
+                        .context("encerrado")?;
                     ensure!(local(incoming.remote_address()));
                     let c = timeout(Duration::from_secs(5), incoming).await??;
-                    if paired {
-                        net::send_session(c, &records, "desktop", Some(commands)).await?;
-                    } else {
-                        let name = if peers.is_empty() {
-                            ID.to_owned()
-                        } else {
-                            format!("{ID}-{:016x}", rand::random::<u64>())
-                        };
-                        timeout(
-                            WAIT,
-                            approve(
+                    let (tx, mut rx) = timeout(Duration::from_secs(5), c.accept_bi()).await??;
+                    let mut magic = [0u8; 4];
+                    timeout(Duration::from_secs(5), rx.read_exact(&mut magic)).await??;
+                    match &magic {
+                        b"PIN1" => {
+                            let peer_name = next_peer_name(&peers);
+                            if let Some(saved) = timeout(
+                                PIN_WAIT,
+                                approve_pin(
+                                    c,
+                                    tx,
+                                    rx,
+                                    &identity,
+                                    peers.len(),
+                                    peer_name.clone(),
+                                    |id| vault.save_host(&peer_name, id),
+                                    commands,
+                                ),
+                            )
+                            .await??
+                            {
+                                new_peer = Some(saved);
+                            }
+                        }
+                        b"PWP1" => {
+                            let password = vault.host_password()?;
+                            has_password_flag.store(password.is_some(), Ordering::Relaxed);
+                            let peer_name = next_peer_name(&peers);
+                            if let Some(saved) = timeout(
+                                Duration::from_secs(20),
+                                approve_password(
+                                    c,
+                                    tx,
+                                    rx,
+                                    &identity,
+                                    password,
+                                    peers.len(),
+                                    peer_name.clone(),
+                                    default_grant_from_env(),
+                                    |id| vault.save_host(&peer_name, id),
+                                    &mut pw_failures,
+                                ),
+                            )
+                            .await??
+                            {
+                                new_peer = Some(saved);
+                            }
+                        }
+                        b"JOIN" => {
+                            ensure!(peers.len() < MAX_PEERS, "limite de aparelhos");
+                            let peer_name = next_peer_name(&peers);
+                            timeout(
+                                WAIT,
+                                approve_join(
+                                    c,
+                                    tx,
+                                    rx,
+                                    &identity,
+                                    |id| {
+                                        vault.save_host(&peer_name, id)?;
+                                        new_peer = Some((peer_name.clone(), id.clone()));
+                                        Ok(())
+                                    },
+                                    commands,
+                                ),
+                            )
+                            .await??;
+                        }
+                        _ => {
+                            let mut hello = [0u8; 36];
+                            hello[..4].copy_from_slice(&magic);
+                            timeout(Duration::from_secs(8), rx.read_exact(&mut hello[4..]))
+                                .await??;
+                            let live_records: Vec<_> = peers
+                                .iter()
+                                .filter(|(name, prev)| {
+                                    vault.host(name).is_ok_and(|cur| {
+                                        cur.key == prev.key && cur.grants == prev.grants
+                                    })
+                                })
+                                .map(|(_, id)| (id.key, id.grants))
+                                .collect();
+                            net::send_session_with_hello(
                                 c,
-                                &identity,
-                                |id| {
-                                    vault.save_host(&name, id)?;
-                                    added = true;
-                                    Ok(())
-                                },
-                                commands,
-                            ),
-                        )
-                        .await??;
+                                tx,
+                                rx,
+                                hello,
+                                &live_records,
+                                "desktop",
+                                Some(commands),
+                                #[cfg(debug_assertions)]
+                                None,
+                            )
+                            .await?;
+                        }
                     }
                     Ok::<_, anyhow::Error>(())
                 };
-                let announce = advertise(&socket, addr, &identity.cert, paired);
+                let announce = advertise_any(
+                    &socket,
+                    socket_extra.as_ref(),
+                    addr,
+                    &identity.cert,
+                    paired_flag.clone(),
+                    has_password_flag.clone(),
+                    host_name.clone(),
+                );
                 tokio::pin!(session, announce);
                 loop {
                     tokio::select! {
                         result=&mut announce=>return result,
-                        _=check.tick(),if paired=>{
-                            for (name,previous) in &peers {
-                                if !vault.host(name).is_ok_and(|id|id.key==previous.key && id.grants==previous.grants){
-                                    break 'sessions;
+                        _=check.tick()=>{
+                            has_password_flag.store(vault.host_password().ok().flatten().is_some(), Ordering::Relaxed);
+                            if paired {
+                                for (name,previous) in &peers {
+                                    if !vault.host(name).is_ok_and(|id|id.key==previous.key && id.grants==previous.grants){
+                                        break 'sessions;
+                                    }
                                 }
                             }
                         }
@@ -349,18 +908,226 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     }
                 }
             }
-            if added {
+            if let Some((name, saved_id)) = new_peer {
                 enroll = false;
-                peers = registered(&vault)?;
-                ensure!(!peers.is_empty() && peers.iter().all(|(_, id)| id.cert == identity.cert));
-                records = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
+                ensure!(saved_id.cert == identity.cert);
+                peers.push((name, saved_id.clone()));
+                records.push((saved_id.key, saved_id.grants));
                 paired = true;
+                paired_flag.store(true, Ordering::Relaxed);
             }
         }
         ep.close(0u32.into(), b"credentials changed");
+        if let Some(ref extra) = ep_extra {
+            extra.close(0u32.into(), b"credentials changed");
+        }
         let _ = timeout(Duration::from_secs(2), ep.wait_idle()).await;
+        if let Some(extra) = ep_extra {
+            let _ = timeout(Duration::from_secs(2), extra.wait_idle()).await;
+        }
         drop(ep);
     }
+}
+
+pub async fn probe_info(addr: SocketAddr) -> Result<HostInfo> {
+    ensure!((local(addr) || addr.ip().is_loopback()) && addr.port() == 4343);
+    let socket = UdpSocket::bind(bind_for(addr)).await?;
+    socket.connect((addr.ip(), 4344)).await?;
+    let mut data = [0; 1200];
+    for _ in 0..2 {
+        socket.send(INFO).await?;
+        if let Ok(Ok(n)) = timeout(Duration::from_millis(450), socket.recv(&mut data)).await
+            && let Some(payload) = data[..n].strip_prefix(INFO)
+            && let Ok(mut info) = serde_json::from_slice::<HostInfo>(payload)
+        {
+            info.name = sanitize_device_name(&info.name);
+            return Ok(info);
+        }
+    }
+    anyhow::bail!("informações indisponíveis")
+}
+
+async fn pair_pin(
+    addr: SocketAddr,
+    cert: &[u8],
+    id: &str,
+    client_name: &str,
+    vault: &Vault,
+) -> Result<String> {
+    let pin = generate_pin()?;
+    let (state_a, msg_a) = stream_access::spake2_pin_start_client(&pin)?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.to_vec().into())?;
+    let mut ep = Endpoint::client(bind_for(addr))?;
+    ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+    let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
+    let (mut tx, mut rx) = c.open_bi().await?;
+    println!("pin {pin}");
+    write_pair_intro(&mut tx, b"PIN1", client_name, &msg_a).await?;
+
+    let mut status = [0u8; 1];
+    timeout(PIN_WAIT, rx.read_exact(&mut status)).await??;
+    if status != [1] {
+        println!("pin-denied");
+        anyhow::bail!("pedido recusado ou limite atingido");
+    }
+    let mut msg_b_len_buf = [0u8; 2];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut msg_b_len_buf)).await??;
+    let msg_b_len = usize::from(u16::from_be_bytes(msg_b_len_buf));
+    ensure!((1..=64).contains(&msg_b_len));
+    let mut msg_b = vec![0u8; msg_b_len];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut msg_b)).await??;
+    let mut server_tag = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut server_tag)).await??;
+
+    let shared_key = state_a
+        .finish(&msg_b)
+        .map_err(|_| anyhow::anyhow!("sessão inválida"))?;
+    let binding = stream_access::export_binding(&c, stream_access::PIN_EXPORTER_LABEL)?;
+    if !stream_access::verify_pair_tag(&shared_key, b"server", &binding, &server_tag) {
+        let _ = tx.write_all(&[0u8]).await;
+        let _ = tx.finish();
+        let _ = timeout(Duration::from_millis(300), tx.stopped()).await;
+        println!("pin-wrong");
+        anyhow::bail!("PIN incorreto");
+    }
+    let client_tag = stream_access::pair_tag(&shared_key, b"client", &binding);
+    tx.write_all(&[1u8]).await?;
+    tx.write_all(&client_tag).await?;
+
+    let mut final_status = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut final_status)).await??;
+    if final_status != [1] {
+        println!("pin-wrong");
+        anyhow::bail!("PIN incorreto");
+    }
+    let mut key = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut key)).await??;
+    let invite = format!("{}.{}", B64.encode(cert), B64.encode(key));
+    println!("saving");
+    if vault.client(id).ok().as_deref() != Some(&invite) {
+        vault.import_or_replace(id, &invite)?;
+    }
+    tx.write_all(&[1u8]).await?;
+    let mut ok = [0u8; 2];
+    timeout(Duration::from_secs(5), rx.read_exact(&mut ok)).await??;
+    ensure!(&ok == b"OK");
+    c.close(0u32.into(), b"paired");
+    println!("paired");
+    Ok(invite)
+}
+
+async fn pair_password(
+    addr: SocketAddr,
+    cert: &[u8],
+    id: &str,
+    password: &str,
+    client_name: &str,
+    vault: &Vault,
+) -> Result<String> {
+    let (state_a, msg_a) = stream_access::spake2_pw_start_client(password)?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.to_vec().into())?;
+    let mut ep = Endpoint::client(bind_for(addr))?;
+    ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+    let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
+    let (mut tx, mut rx) = c.open_bi().await?;
+    write_pair_intro(&mut tx, b"PWP1", client_name, &msg_a).await?;
+
+    let mut status = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut status)).await??;
+    match status[0] {
+        0 => {
+            println!("password-disabled");
+            anyhow::bail!("host sem senha permanente configurada");
+        }
+        1 => {}
+        _ => {
+            println!("password-wrong");
+            anyhow::bail!("limite de aparelhos atingido no host");
+        }
+    }
+    let mut msg_b_len_buf = [0u8; 2];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut msg_b_len_buf)).await??;
+    let msg_b_len = usize::from(u16::from_be_bytes(msg_b_len_buf));
+    ensure!((1..=64).contains(&msg_b_len));
+    let mut msg_b = vec![0u8; msg_b_len];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut msg_b)).await??;
+
+    let shared_key = state_a
+        .finish(&msg_b)
+        .map_err(|_| anyhow::anyhow!("sessão inválida"))?;
+    let binding = stream_access::export_binding(&c, stream_access::PW_EXPORTER_LABEL)?;
+    let client_tag = stream_access::pair_tag(&shared_key, b"client", &binding);
+    tx.write_all(&client_tag).await?;
+
+    let mut verify_status = [0u8; 1];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut verify_status)).await??;
+    if verify_status != [1] {
+        println!("password-wrong");
+        anyhow::bail!("senha permanente incorreta");
+    }
+    let mut server_tag = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut server_tag)).await??;
+    ensure!(
+        stream_access::verify_pair_tag(&shared_key, b"server", &binding, &server_tag),
+        "resposta inválida do host"
+    );
+    let mut key = [0u8; 32];
+    timeout(Duration::from_secs(10), rx.read_exact(&mut key)).await??;
+    let invite = format!("{}.{}", B64.encode(cert), B64.encode(key));
+    println!("saving");
+    if vault.client(id).ok().as_deref() != Some(&invite) {
+        vault.import_or_replace(id, &invite)?;
+    }
+    tx.write_all(&[1u8]).await?;
+    let mut ok = [0u8; 2];
+    timeout(Duration::from_secs(5), rx.read_exact(&mut ok)).await??;
+    ensure!(&ok == b"OK");
+    c.close(0u32.into(), b"paired");
+    println!("paired");
+    Ok(invite)
+}
+
+pub async fn connect_artemis(addr: SocketAddr, client_name: &str) -> Result<()> {
+    println!("looking");
+    let (_paired, cert) = lookup(addr).await?;
+    let fingerprint = format!("{:x}", Sha256::digest(&cert));
+    let id = format!("lan-{fingerprint:.40}");
+    let vault = Vault::local()?;
+    if let Ok(saved) = vault.client(&id)
+        && let Some((encoded, _)) = saved.trim().split_once('.')
+        && B64.decode(encoded).ok().as_deref() == Some(cert.as_slice())
+    {
+        println!("trusted");
+        println!("peer-cert {fingerprint}");
+        match net::client_with_status(addr, &saved, false, true, |s| println!("{s}")).await {
+            Err(err) if err.downcast_ref::<net::AuthRevoked>().is_some() => {
+                let _ = vault.forget(&id, false);
+            }
+            other => return other.map(|_| ()),
+        }
+    }
+    let invite = pair_pin(addr, &cert, &id, client_name, &vault).await?;
+    println!("peer-cert {fingerprint}");
+    net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
+    Ok(())
+}
+
+pub async fn connect_password(addr: SocketAddr, password: &str, client_name: &str) -> Result<()> {
+    ensure!(
+        stream_access::valid_host_password(password),
+        "A senha deve ter de 4 a 128 caracteres"
+    );
+    println!("looking");
+    let (_paired, cert) = lookup(addr).await?;
+    let fingerprint = format!("{:x}", Sha256::digest(&cert));
+    let id = format!("lan-{fingerprint:.40}");
+    let vault = Vault::local()?;
+    let invite = pair_password(addr, &cert, &id, password, client_name, &vault).await?;
+    println!("peer-cert {fingerprint}");
+    net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
+    Ok(())
 }
 
 pub(crate) async fn lookup(addr: SocketAddr) -> Result<(bool, Vec<u8>)> {
@@ -604,8 +1371,8 @@ mod tests {
         bad_grant.grants = Grants::Voice;
         assert!(collect_registered([ID], |_| Ok(bad_grant.clone())).is_err());
 
-        // Exactly 8 peers succeed; enrolling a 9th fails while serving existing 8 stays paired.
-        let names: Vec<String> = (0..8)
+        // Exactly 16 peers succeed; enrolling a 17th fails while serving existing 16 stays paired.
+        let names: Vec<String> = (0..MAX_PEERS)
             .map(|i| {
                 if i == 0 {
                     ID.to_owned()
@@ -614,19 +1381,207 @@ mod tests {
                 }
             })
             .collect();
-        let eight = collect_registered(names.iter().map(String::as_str), |_| Ok(base.clone()))?;
-        assert_eq!(eight.len(), 8);
-        assert!(enrollment_state(8, false)?);
-        assert!(enrollment_state(8, true).is_err());
+        let all_peers = collect_registered(names.iter().map(String::as_str), |_| Ok(base.clone()))?;
+        assert_eq!(all_peers.len(), MAX_PEERS);
+        assert!(enrollment_state(MAX_PEERS, false)?);
+        assert!(enrollment_state(MAX_PEERS, true).is_err());
         assert!(!enrollment_state(3, true)?);
 
-        // > 8 peers in vault is also rejected.
-        let ninth = format!("{ID}-0000000000000008");
-        let mut nine_names = names;
-        nine_names.push(ninth);
-        let err_cap =
-            collect_registered(nine_names.iter().map(String::as_str), |_| Ok(base.clone()));
+        // > MAX_PEERS in vault is also rejected.
+        let extra = format!("{ID}-{MAX_PEERS:016x}");
+        let mut too_many = names;
+        too_many.push(extra);
+        let err_cap = collect_registered(too_many.iter().map(String::as_str), |_| Ok(base.clone()));
         assert!(err_cap.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pin_and_password_approval_roundtrips() -> Result<()> {
+        let identity = Identity::generate(Grants::Desktop)?;
+        let (server, _, _) = net::server_with("127.0.0.1:0".parse()?, identity.clone())?;
+        let mut client = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(identity.cert.clone().into())?;
+        client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+
+        // PIN wrong, denied, and correct (Desktop + View).
+        for (action, pin_cmd, expect_saved, expect_grant) in [
+            ("wrong", "pin 0000", false, Grants::Desktop),
+            ("deny", "pin-deny", false, Grants::Desktop),
+            ("desktop", "pin 4829", true, Grants::Desktop),
+            ("view", "pin-view 4829", true, Grants::View),
+        ] {
+            let (tx_cmd, mut rx_cmd) = mpsc::channel(2);
+            let mut saved_id = None;
+            let host = async {
+                let c = server.accept().await.unwrap().await?;
+                let (tx, mut rx) = c.accept_bi().await?;
+                let mut magic = [0u8; 4];
+                rx.read_exact(&mut magic).await?;
+                assert_eq!(&magic, b"PIN1");
+                let res = approve_pin(
+                    c,
+                    tx,
+                    rx,
+                    &identity,
+                    0,
+                    "desktop-mouse".into(),
+                    |id| {
+                        saved_id = Some(id.clone());
+                        Ok(())
+                    },
+                    &mut rx_cmd,
+                )
+                .await?;
+                Ok::<_, anyhow::Error>(res)
+            };
+            let peer = async {
+                let c = client
+                    .connect(server.local_addr()?, "stream.local")?
+                    .await?;
+                let (mut tx, mut rx) = c.open_bi().await?;
+                let (state_a, msg_a) = stream_access::spake2_pin_start_client("4829")?;
+                write_pair_intro(&mut tx, b"PIN1", "NotebookSala", &msg_a).await?;
+                tx_cmd.send(pin_cmd.to_owned()).await?;
+                let mut status = [0u8; 1];
+                rx.read_exact(&mut status).await?;
+                if action == "deny" {
+                    assert_eq!(status, [0]);
+                    return Ok::<_, anyhow::Error>(None);
+                }
+                assert_eq!(status, [1]);
+                let mut len_buf = [0u8; 2];
+                rx.read_exact(&mut len_buf).await?;
+                let mut msg_b = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+                rx.read_exact(&mut msg_b).await?;
+                let mut s_tag = [0u8; 32];
+                rx.read_exact(&mut s_tag).await?;
+                let key = state_a.finish(&msg_b).unwrap();
+                let binding = stream_access::export_binding(&c, stream_access::PIN_EXPORTER_LABEL)?;
+                let valid = stream_access::verify_pair_tag(&key, b"server", &binding, &s_tag);
+                if action == "wrong" {
+                    assert!(!valid);
+                    tx.write_all(&[0u8]).await?;
+                    let _ = tx.finish();
+                    let _ = timeout(Duration::from_millis(300), tx.stopped()).await;
+                    return Ok(None);
+                }
+                assert!(valid);
+                tx.write_all(&[1u8]).await?;
+                tx.write_all(&stream_access::pair_tag(&key, b"client", &binding))
+                    .await?;
+                let mut ok_flag = [0u8; 1];
+                rx.read_exact(&mut ok_flag).await?;
+                assert_eq!(ok_flag, [1]);
+                let mut peer_key = [0u8; 32];
+                rx.read_exact(&mut peer_key).await?;
+                tx.write_all(&[1u8]).await?;
+                let mut ok = [0u8; 2];
+                rx.read_exact(&mut ok).await?;
+                assert_eq!(&ok, b"OK");
+                Ok(Some(peer_key))
+            };
+            let (host_res, peer_res) =
+                timeout(Duration::from_secs(5), async { tokio::join!(host, peer) }).await?;
+            let host_out = host_res?;
+            let peer_key = peer_res?;
+            assert_eq!(host_out.is_some(), expect_saved);
+            assert_eq!(peer_key.is_some(), expect_saved);
+            if expect_saved {
+                let s = saved_id.unwrap();
+                assert_eq!(s.name, "NotebookSala");
+                assert!(s.grants == expect_grant);
+                assert_eq!(Some(s.key), peer_key);
+            }
+        }
+
+        // Permanent password disabled, wrong, and correct.
+        for (pw_opt, expect_saved) in [
+            (None, false),
+            (Some("outra-senha".to_owned()), false),
+            (Some("senha-permanente".to_owned()), true),
+        ] {
+            let mut failures = 0u32;
+            let mut saved_id = None;
+            let host = async {
+                let c = server.accept().await.unwrap().await?;
+                let (tx, mut rx) = c.accept_bi().await?;
+                let mut magic = [0u8; 4];
+                rx.read_exact(&mut magic).await?;
+                assert_eq!(&magic, b"PWP1");
+                approve_password(
+                    c,
+                    tx,
+                    rx,
+                    &identity,
+                    pw_opt.clone(),
+                    0,
+                    "desktop-mouse".into(),
+                    Grants::Desktop,
+                    |id| {
+                        saved_id = Some(id.clone());
+                        Ok(())
+                    },
+                    &mut failures,
+                )
+                .await
+            };
+            let peer = async {
+                let c = client
+                    .connect(server.local_addr()?, "stream.local")?
+                    .await?;
+                let (mut tx, mut rx) = c.open_bi().await?;
+                let (state_a, msg_a) = stream_access::spake2_pw_start_client("senha-permanente")?;
+                write_pair_intro(&mut tx, b"PWP1", "Celular", &msg_a).await?;
+                let mut status = [0u8; 1];
+                rx.read_exact(&mut status).await?;
+                if pw_opt.is_none() {
+                    assert_eq!(status, [0]);
+                    return Ok::<_, anyhow::Error>(None);
+                }
+                assert_eq!(status, [1]);
+                let mut len_buf = [0u8; 2];
+                rx.read_exact(&mut len_buf).await?;
+                let mut msg_b = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+                rx.read_exact(&mut msg_b).await?;
+                let key = state_a.finish(&msg_b).unwrap();
+                let binding = stream_access::export_binding(&c, stream_access::PW_EXPORTER_LABEL)?;
+                tx.write_all(&stream_access::pair_tag(&key, b"client", &binding))
+                    .await?;
+                let mut v_status = [0u8; 1];
+                rx.read_exact(&mut v_status).await?;
+                if !expect_saved {
+                    assert_eq!(v_status, [0]);
+                    return Ok(None);
+                }
+                assert_eq!(v_status, [1]);
+                let mut s_tag = [0u8; 32];
+                rx.read_exact(&mut s_tag).await?;
+                assert!(stream_access::verify_pair_tag(
+                    &key, b"server", &binding, &s_tag
+                ));
+                let mut peer_key = [0u8; 32];
+                rx.read_exact(&mut peer_key).await?;
+                tx.write_all(&[1u8]).await?;
+                let mut ok = [0u8; 2];
+                rx.read_exact(&mut ok).await?;
+                assert_eq!(&ok, b"OK");
+                Ok(Some(peer_key))
+            };
+            let (host_res, peer_res) =
+                timeout(Duration::from_secs(5), async { tokio::join!(host, peer) }).await?;
+            let host_out = host_res?;
+            let peer_key = peer_res?;
+            assert_eq!(host_out.is_some(), expect_saved);
+            assert_eq!(peer_key.is_some(), expect_saved);
+            if expect_saved {
+                let s = saved_id.unwrap();
+                assert_eq!(s.name, "Celular");
+                assert!(s.grants == Grants::Desktop);
+                assert_eq!(Some(s.key), peer_key);
+            }
+        }
         Ok(())
     }
 
@@ -687,6 +1642,73 @@ mod tests {
             stream_access::guest(&phone_bad, "wrong-password-1", false),
         );
         assert!(h_bad.is_err() && c_bad.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dual_stack_accepts_ipv4_and_ipv6_on_same_port() -> Result<()> {
+        let id = Identity::generate(Grants::View)?;
+        let (ep_v4, _, _) = net::server_with("0.0.0.0:0".parse()?, id.clone())?;
+        let port = ep_v4.local_addr()?.port();
+        let companion = companion_wildcard(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+            .context("missing companion wildcard")?;
+        let ep_v6 = net::server_with(companion, id.clone())
+            .ok()
+            .map(|(e, _, _)| e);
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(id.cert.into())?;
+        let client_cfg = ClientConfig::with_root_certificates(Arc::new(roots))?;
+
+        let mut c4 = Endpoint::client("127.0.0.1:0".parse()?)?;
+        c4.set_default_client_config(client_cfg.clone());
+        let (srv4, cli4) = tokio::try_join!(
+            async {
+                accept_any(&ep_v4, ep_v6.as_ref())
+                    .await
+                    .context("closed")?
+                    .await
+                    .map_err(anyhow::Error::from)
+            },
+            async {
+                c4.connect(
+                    SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                    "stream.local",
+                )?
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        )?;
+        assert!(srv4.remote_address().is_ipv4());
+        cli4.close(0u32.into(), b"done");
+
+        if ep_v6.is_some() {
+            let mut c6 = Endpoint::client("[::1]:0".parse()?)?;
+            c6.set_default_client_config(client_cfg);
+            let (srv6, cli6) = tokio::try_join!(
+                async {
+                    accept_any(&ep_v4, ep_v6.as_ref())
+                        .await
+                        .context("closed")?
+                        .await
+                        .map_err(anyhow::Error::from)
+                },
+                async {
+                    c6.connect(
+                        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+                        "stream.local",
+                    )?
+                    .await
+                    .map_err(anyhow::Error::from)
+                }
+            )?;
+            assert!(srv6.remote_address().is_ipv6());
+            cli6.close(0u32.into(), b"done");
+        }
+        ep_v4.close(0u32.into(), b"done");
+        if let Some(extra) = ep_v6 {
+            extra.close(0u32.into(), b"done");
+        }
         Ok(())
     }
 }

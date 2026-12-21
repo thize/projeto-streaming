@@ -43,7 +43,6 @@ fn refresh(revoke: Option<Peer>) -> anyhow::Result<Vec<Peer>> {
 }
 impl Lobby {
     pub(super) fn access_action(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.mic = false;
         if self.panel.as_ref().is_some_and(|p| p.busy) {
             return;
         }

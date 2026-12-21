@@ -1,6 +1,7 @@
 //! Guest authentication. A fresh SPAKE2 exchange is scoped to one QUIC connection.
 //! Nothing derived from the password is persisted by the protocol.
 pub mod lan;
+pub mod profile;
 pub mod quality;
 use anyhow::{Result, ensure};
 use hmac::{Hmac, Mac};
@@ -12,6 +13,74 @@ type Tag = Hmac<Sha256>;
 
 pub fn valid(password: &str) -> bool {
     (12..=128).contains(&password.len()) && password.bytes().all(|b| b.is_ascii_graphic())
+}
+pub fn valid_pin(pin: &str) -> bool {
+    pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit())
+}
+pub fn valid_host_password(password: &str) -> bool {
+    (4..=128).contains(&password.len())
+        && password == password.trim()
+        && !password.bytes().any(|b| b.is_ascii_control())
+}
+pub const PIN_EXPORTER_LABEL: &[u8] = b"EXPORTER-stream-pin-v1";
+pub const PW_EXPORTER_LABEL: &[u8] = b"EXPORTER-stream-hostpw-v1";
+pub fn export_binding(c: &Connection, label: &[u8]) -> Result<[u8; 32]> {
+    let mut binding = [0; 32];
+    c.export_keying_material(&mut binding, label, b"")
+        .map_err(|_| anyhow::anyhow!("canal indisponível"))?;
+    Ok(binding)
+}
+pub fn pair_tag(key: &[u8], role: &[u8], binding: &[u8; 32]) -> [u8; 32] {
+    tag(key, role, binding).finalize().into_bytes().into()
+}
+pub fn verify_pair_tag(key: &[u8], role: &[u8], binding: &[u8; 32], proof: &[u8; 32]) -> bool {
+    tag(key, role, binding).verify_slice(proof).is_ok()
+}
+pub fn spake2_pin_start_client(pin: &str) -> Result<(Spake2<Ed25519Group>, Vec<u8>)> {
+    ensure!(valid_pin(pin), "O PIN deve ter exatamente 4 dígitos");
+    Ok(Spake2::<Ed25519Group>::start_a(
+        &Password::new(pin.as_bytes()),
+        &Identity::new(b"stream-pin-client-v1"),
+        &Identity::new(b"stream-pin-host-v1"),
+    ))
+}
+pub fn spake2_pin_host_step(pin: &str, msg_a: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    ensure!(valid_pin(pin), "O PIN deve ter exatamente 4 dígitos");
+    let (state, msg_b) = Spake2::<Ed25519Group>::start_b(
+        &Password::new(pin.as_bytes()),
+        &Identity::new(b"stream-pin-client-v1"),
+        &Identity::new(b"stream-pin-host-v1"),
+    );
+    let key = state
+        .finish(msg_a)
+        .map_err(|_| anyhow::anyhow!("sessão inválida"))?;
+    Ok((msg_b, key))
+}
+pub fn spake2_pw_start_client(password: &str) -> Result<(Spake2<Ed25519Group>, Vec<u8>)> {
+    ensure!(
+        valid_host_password(password),
+        "A senha deve ter de 4 a 128 caracteres"
+    );
+    Ok(Spake2::<Ed25519Group>::start_a(
+        &Password::new(password.as_bytes()),
+        &Identity::new(b"stream-hostpw-client-v1"),
+        &Identity::new(b"stream-hostpw-host-v1"),
+    ))
+}
+pub fn spake2_pw_host_step(password: &str, msg_a: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    ensure!(
+        valid_host_password(password),
+        "A senha deve ter de 4 a 128 caracteres"
+    );
+    let (state, msg_b) = Spake2::<Ed25519Group>::start_b(
+        &Password::new(password.as_bytes()),
+        &Identity::new(b"stream-hostpw-client-v1"),
+        &Identity::new(b"stream-hostpw-host-v1"),
+    );
+    let key = state
+        .finish(msg_a)
+        .map_err(|_| anyhow::anyhow!("sessão inválida"))?;
+    Ok((msg_b, key))
 }
 fn tag(key: &[u8], label: &[u8], binding: &[u8]) -> Tag {
     let mut mac = Tag::new_from_slice(key).expect("HMAC key");
@@ -174,6 +243,80 @@ mod tests {
             }
         }
         assert!(!valid("short") && !valid("1234567890\n12"));
+        Ok(())
+    }
+
+    #[test]
+    fn pin_and_host_password_validation() {
+        assert!(valid_pin("0000"));
+        assert!(valid_pin("4829"));
+        for bad in ["", "123", "12345", "12a4", " 123", "123\n"] {
+            assert!(!valid_pin(bad), "{bad:?}");
+        }
+        assert!(valid_host_password("1234"));
+        assert!(valid_host_password("minha senha 2026"));
+        assert!(valid_host_password(&"x".repeat(128)));
+        for bad in ["", "abc", " 1234", "1234 ", "ab\ncd", "ab\0cd"] {
+            assert!(!valid_host_password(bad), "{bad:?}");
+        }
+        assert!(!valid_host_password(&"x".repeat(129)));
+    }
+
+    #[tokio::test]
+    async fn pin_and_password_spake2_bind_to_quic_channel() -> Result<()> {
+        let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+        let cert = id.cert.der().clone();
+        let server = Endpoint::server(
+            ServerConfig::with_single_cert(
+                vec![cert.clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+            )?,
+            "127.0.0.1:0".parse()?,
+        )?;
+        let mut client = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert)?;
+        client.set_default_client_config(ClientConfig::with_root_certificates(roots.into())?);
+
+        for correct in [true, false] {
+            let (pc, dev) = tokio::try_join!(
+                async { server.accept().await.unwrap().await },
+                client.connect(server.local_addr()?, "stream.local")?
+            )?;
+            let b_host = export_binding(&pc, PIN_EXPORTER_LABEL)?;
+            let b_cli = export_binding(&dev, PIN_EXPORTER_LABEL)?;
+            assert_eq!(b_host, b_cli);
+            let (state_a, msg_a) = spake2_pin_start_client("4829")?;
+            let (msg_b, key_b) =
+                spake2_pin_host_step(if correct { "4829" } else { "9999" }, &msg_a)?;
+            let key_a = state_a
+                .finish(&msg_b)
+                .map_err(|_| anyhow::anyhow!("fail"))?;
+            let s_tag = pair_tag(&key_b, b"server", &b_host);
+            let c_tag = pair_tag(&key_a, b"client", &b_cli);
+            assert_eq!(verify_pair_tag(&key_a, b"server", &b_cli, &s_tag), correct);
+            assert_eq!(verify_pair_tag(&key_b, b"client", &b_host, &c_tag), correct);
+        }
+
+        for correct in [true, false] {
+            let (pc, dev) = tokio::try_join!(
+                async { server.accept().await.unwrap().await },
+                client.connect(server.local_addr()?, "stream.local")?
+            )?;
+            let b_host = export_binding(&pc, PW_EXPORTER_LABEL)?;
+            let b_cli = export_binding(&dev, PW_EXPORTER_LABEL)?;
+            assert_eq!(b_host, b_cli);
+            let (state_a, msg_a) = spake2_pw_start_client("casa-1234")?;
+            let (msg_b, key_b) =
+                spake2_pw_host_step(if correct { "casa-1234" } else { "outra-999" }, &msg_a)?;
+            let key_a = state_a
+                .finish(&msg_b)
+                .map_err(|_| anyhow::anyhow!("fail"))?;
+            let s_tag = pair_tag(&key_b, b"server", &b_host);
+            let c_tag = pair_tag(&key_a, b"client", &b_cli);
+            assert_eq!(verify_pair_tag(&key_a, b"server", &b_cli, &s_tag), correct);
+            assert_eq!(verify_pair_tag(&key_b, b"client", &b_host, &c_tag), correct);
+        }
         Ok(())
     }
 }

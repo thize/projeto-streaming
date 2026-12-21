@@ -8,17 +8,19 @@ cat macos/Host.swift > "$work/Host.swift"
 cat >> "$work/Host.swift" <<'SWIFT'
 extension HostPanel {
     func testAdaptation() {
-        let titles = quality.itemTitles, idle = state.frame
+        let idle = state.frame
         let down = "quality 9600 perda ou fila persistente"
         let up = "quality 10800 seis amostras estáveis"
         event(down)
         precondition(adjustment.isHidden && sessionTarget == nil)
         event("streaming-desktop fd12:abcd:abcd:abcd:abcd:abcd:abcd:abcd")
+        event("session-profile 1920x1080 60fps 12000kbps hevc_videotoolbox")
+        precondition(state.stringValue.contains("1920x1080") && state.stringValue.contains("60fps"))
         let status = state.stringValue
         event(down)
         precondition(!adjustment.isHidden && adjustment.stringValue.contains("12000 → 9600 kbps"))
         precondition(adjustment.stringValue.contains("perda de pacotes"))
-        precondition(quality.indexOfSelectedItem == 0 && state.stringValue == status)
+        precondition(state.stringValue == status)
         for label in [caption,state,adjustment] {
             let required = label.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:label.frame.width,height:500))
             precondition(required.height <= label.frame.height)
@@ -51,19 +53,12 @@ extension HostPanel {
         event("guest")
         precondition(adjustment.isHidden && sessionTarget == nil)
         access.selectItem(at:0)
-        for index in 1..<quality.numberOfItems {
-            quality.selectItem(at:index)
-            event("viewing 127.0.0.1")
-            event(down)
-            precondition(adjustment.isHidden && quality.indexOfSelectedItem == index)
-        }
-        quality.selectItem(at:0)
         event("viewing 127.0.0.1")
-        event(down)
+        event("session-profile 2560x1440 120fps 35000kbps hevc_videotoolbox")
+        precondition(sessionTarget == 35000 && sessionMaxKbps == 35000)
         stop()
         precondition(sessionTarget == nil && adjustment.isHidden && adjustment.stringValue.isEmpty)
-        precondition(titles == quality.itemTitles && quality.indexOfSelectedItem == 0)
-        print("OK adaptive targets, causes, layout, stale messages, fixed profiles, guests and session reset")
+        print("OK adaptive targets, client-negotiated session-profile, causes, layout, stale messages, guests and session reset")
     }
 }
 @main struct AdaptivePanelTest {

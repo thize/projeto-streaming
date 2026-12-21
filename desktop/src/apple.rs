@@ -20,6 +20,23 @@ pub fn vault(op: &str, account: &str, data: &[u8]) -> Result<Vec<u8>> {
     );
     Ok(out.stdout)
 }
+pub fn vault_optional(op: &str, account: &str, data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut proc = Command::new(std::env::current_exe()?.with_file_name("peer-vault"))
+        .args([op, account])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    proc.stdin.take().unwrap().write_all(data)?;
+    let out = proc.wait_with_output()?;
+    if out.status.code() == Some(7) {
+        return Ok(None);
+    }
+    ensure!(
+        out.status.success() && out.stdout.len() <= 16384,
+        "Keychain indisponível ou entrada inválida"
+    );
+    Ok(Some(out.stdout))
+}
 pub fn capture_pipe(
     c: crate::audio::Route,
     maximum: u32,

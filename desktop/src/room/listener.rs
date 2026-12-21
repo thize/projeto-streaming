@@ -108,7 +108,16 @@ impl Reservations {
         if let Some((ep, cert)) = self.common {
             let socket = tokio::net::UdpSocket::bind(SocketAddr::new(addr.ip(), 4344)).await?;
             jobs.spawn(async move {
-                if let Err(e) = crate::nearby::advertise(&socket, addr, &cert, true).await {
+                if let Err(e) = crate::nearby::advertise(
+                    &socket,
+                    addr,
+                    &cert,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    crate::nearby::local_hostname(),
+                )
+                .await
+                {
                     eprintln!("descoberta interrompida — {e}");
                 }
             });

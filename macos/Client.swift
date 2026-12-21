@@ -2,8 +2,8 @@ import Cocoa
 import VideoToolbox
 import AVFoundation
 import CoreImage
+import Darwin
 
-// Serialize pipe writes. A slow network drops video frames at the capture output.
 final class Preview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "stream.preview")
     let capture = AVCaptureSession()
@@ -62,9 +62,6 @@ final class Preview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 }
 
-
-// Run before the UI, discovery and capture are initialized. LaunchServices
-// can check the installed app's own permissions without requesting any.
 if CommandLine.arguments.dropFirst().elementsEqual(["--check-permissions"]) {
     let flags = ["screenCapture": CGPreflightScreenCaptureAccess(),
                  "accessibility": AXIsProcessTrusted()]
@@ -73,7 +70,6 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--check-permissions"]) {
     exit(0)
 }
 
-// The peer process can exit during a camera frame write.
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
@@ -151,13 +147,49 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private var peerCertificate: String?
     private(set) var retry: (endpoint: String, certificate: String, requireScreen: Bool)?
     var retryEndpoint: String? { retry?.endpoint }
+    var defaults = UserDefaults.standard
+    private var localAddresses: Set<String> = []
+    private var discoveredNames: [String: String] = [:]
+    private var discoveredHasPassword: [String: Bool] = [:]
 
-    func nearbyArguments(_ endpoint: String) -> [String]? {
-        guard let retry else { return ["connect", endpoint] }
-        guard token.isHidden, manual.state == .off, guest.state == .off,
-              retry.endpoint == endpoint else { return nil }
-        if retry.requireScreen { options[4].state = .on }
-        return ["reconnect", endpoint, retry.certificate]
+    func localComputerName() -> String {
+        if let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return String(name.prefix(48))
+        }
+        return "Mac"
+    }
+
+    private func detectLocalAddresses() -> Set<String> {
+        var result = Set<String>(["127.0.0.1", "::1"])
+        var list: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&list) == 0 {
+            defer { freeifaddrs(list) }
+            var item = list
+            while let entry = item?.pointee {
+                item = entry.ifa_next
+                guard let addr = entry.ifa_addr,
+                      addr.pointee.sa_family == AF_INET || addr.pointee.sa_family == AF_INET6 else { continue }
+                var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    result.insert(String(cString: buf))
+                }
+            }
+        }
+        return result
+    }
+
+    func launchArguments(endpoint: String, record: String) -> [String] {
+        if useHostPassword.state == .on {
+            return ["connect-password", endpoint, localComputerName()]
+        }
+        if !token.isHidden {
+            return ["mac-client", endpoint, record]
+        }
+        return ["connect-artemis", endpoint, localComputerName()]
+    }
+
+    static func formatPIN(_ raw: String) -> String {
+        raw.map(String.init).joined(separator: " ")
     }
 
     func controlTextDidChange(_ notification: Notification) { destinationChanged() }
@@ -166,46 +198,20 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func destinationChanged() {
         guard process == nil else { return }
         clearRetry()
-        clearTemporaryAccess()
+        refreshChrome()
     }
 
-    private let temporaryOptions = [1,2,3,7]
-    private var grantEndpoint: String?
-    private var grantGeneration = UUID()
     private var awaitingPermission = false
-    private let resetAccess = NSButton(title:"Limpar acessos",target:nil,action:nil)
+    private var settingsOpen = false
 
     private var selectedEndpoint: String? {
-        StreamAddress(ip.stringValue.trimmingCharacters(in:.whitespacesAndNewlines))?.endpoint
-    }
-
-    @objc func clearTemporaryAccess() {
-        guard process == nil else { return }
-        let changed = temporaryOptions.contains { options[$0].state == .on }
-        discardGrants()
-        if changed { show("Microfone, câmeras e texto desativados. Confira os acessos antes de conectar.") }
-        refreshChrome()
-    }
-
-    private func discardGrants() {
-        grantGeneration = UUID()
-        grantEndpoint = nil
-        for i in temporaryOptions { options[i].state = .off }
-        refreshChrome()
-    }
-
-    // Also check at launch in case an address was assigned without a delegate event.
-    func grantsMatchDestination() -> Bool {
-        !temporaryOptions.contains { options[$0].state == .on } ||
-            (grantEndpoint != nil && grantEndpoint == selectedEndpoint)
+        StreamAddress(ip.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))?.endpoint
     }
 
     private func clearRetry() {
         guard retryEndpoint != nil else { return }
         retry = nil
-        options[4].isEnabled = token.isHidden
         button.title = "Conectar"
-        show("Confira o endereço antes de conectar.")
     }
 
     let window = NSWindow(contentRect: NSMakeRect(0, 0, 600, 700),
@@ -216,106 +222,217 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     var savedDevices = SavedDeviceStore()
     var discoveredHosts = [String]()
     @objc func share() { hostPanel.open() }
-    let ip = NSComboBox(frame: NSMakeRect(38, 330, 396, 28))
-    let heading = NSTextField(labelWithString: "Conectar ou parear")
-    let hint = NSTextField(labelWithString: "Buscando na rede local…")
-    let guest = NSButton(checkboxWithTitle: "Entrar com senha", target:nil, action:nil)
-    let manual = NSButton(checkboxWithTitle: "Convite manual", target: nil, action: nil)
+
+    let ip = NSComboBox(frame: NSMakeRect(38, 338, 396, 28))
+    let useHostPassword = NSButton(checkboxWithTitle: "Usar senha permanente do host", target: nil, action: nil)
+    let hostPasswordField = NSSecureTextField(frame: NSMakeRect(38, 280, 524, 26))
+    let heading = NSTextField(labelWithString: "Conectar a um Host")
+    let hint = NSTextField(labelWithString: "Buscando hosts na rede local…")
+    let guest = NSButton(checkboxWithTitle: "Entrar com senha legada (só ver)", target: nil, action: nil)
+    let manual = NSButton(checkboxWithTitle: "Convite manual legado", target: nil, action: nil)
     var scanning = false
-    let token = NSSecureTextField(frame: NSMakeRect(38, 244, 524, 26))
+    let token = NSSecureTextField(frame: NSMakeRect(38, 66, 524, 26))
     let comparison = NSTextField(labelWithString: "")
     let status = NSTextField(wrappingLabelWithString: "")
     let button = NSButton(title: "Conectar", target: nil, action: nil)
-    private let tabs = NSSegmentedControl(labels: ["Computadores", "Host", "Preferências"], trackingMode: .selectOne, target: nil, action: nil)
+
+    private let tabs = NSSegmentedControl(labels: ["Cliente", "Host"], trackingMode: .selectOne, target: nil, action: nil)
+    private let settingsButton = NSButton(title: "⚙ Config.", target: nil, action: nil)
     private let computersView = NSView(frame: NSMakeRect(0, 56, 600, 590))
     private let hostView = NSView(frame: NSMakeRect(0, 0, 600, 646))
     private let preferencesView = NSView(frame: NSMakeRect(0, 56, 600, 590))
     private let clientFooter = NSView(frame: NSMakeRect(0, 0, 600, 56))
+    private let hostPinBanner = ClientSurface(frame: NSMakeRect(20, 540, 560, 42), fill: ClientTheme.accentSoft, border: ClientTheme.blue, radius: 8)
+    private let hostPinBannerLabel = NSTextField(labelWithString: "Pedido de pareamento recebido no Host.")
+    private let hostPinBannerBtn = NSButton(title: "Digitar PIN →", target: nil, action: nil)
     private let savedCountLabel = NSTextField(labelWithString: "0 salvos")
-    private let savedScroll = NSScrollView(frame: NSMakeRect(36, 454, 528, 86))
+    private let savedScroll = NSScrollView(frame: NSMakeRect(36, 420, 528, 86))
     private let savedListContainer = NSView(frame: NSMakeRect(0, 0, 512, 86))
-    private let statusPill = NSTextField(labelWithString: "● Buscando…")
-    private let scopeSummary = NSTextField(labelWithString: "")
-    private let scanButton = NSButton(title: "Buscar na rede", target: nil, action: nil)
-    private let prefsLink = NSButton(title: "Preferências →", target: nil, action: nil)
+    private let statusPill = NSTextField(labelWithString: "● Pronto")
+    private let scanButton = NSButton(title: "Buscar", target: nil, action: nil)
     private var statusCard: ClientSurface?
     private var uiBuilt = false
     var process: Process?
     var stage = ""
     var unsaved = false
     let options = [
-        "Ouvir som do computador, se enviado",
-        "Enviar microfone • Ctrl+Alt+Shift+F8 no controle completo",
-        "Sincronizar texto novo nos dois sentidos • até 16 KiB",
-        "Enviar webcam para prévia no launcher • 160 × 90",
-        "Exigir tela selecionada no PC • física ou virtual já ativa",
-        "Enviar controles de jogo como Xbox • até 4",
-        "Vibração em controles compatíveis",
-        "Webcam em apps do PC via OBS • 640 × 360"
+        "Ouvir som do computador",
+        "Enviar microfone • F8",
+        "Sincronizar texto (clipboard)",
+        "Webcam prévia (160×90)",
+        "Exigir tela selecionada no host",
+        "Controles Xbox (até 4)",
+        "Vibração",
+        "Webcam via OBS (640×360)"
     ].map { NSButton(checkboxWithTitle: $0, target: nil, action: nil) }
-    let overlayOption = NSButton(checkboxWithTitle: "Overlay de estatísticas", target: nil, action: nil)
+    let overlayOption = NSButton(checkboxWithTitle: "Overlay de stats", target: nil, action: nil)
+    static let resolutionOptions: [(title: String, key: String, w: Int, h: Int)] = [
+        ("Nativa do host", "native", 0, 0),
+        ("720p (1280×720)", "720p", 1280, 720),
+        ("1080p (1920×1080)", "1080p", 1920, 1080),
+        ("1440p (2560×1440)", "1440p", 2560, 1440),
+        ("4K (3840×2160)", "4k", 3840, 2160)
+    ]
+    static let fpsOptions: [(title: String, value: Int)] = [
+        ("30 fps", 30), ("60 fps", 60), ("90 fps", 90), ("120 fps", 120), ("144 fps", 144)
+    ]
+    static let bitrateOptions: [(title: String, kbps: Int)] = [
+        ("Automático", 0), ("4 Mbps", 4000), ("8 Mbps", 8000), ("12 Mbps", 12000),
+        ("20 Mbps", 20000), ("35 Mbps", 35000), ("50 Mbps", 50000), ("80 Mbps", 80000)
+    ]
+    static let codecOptions: [(title: String, key: String)] = [
+        ("Automático", "auto"), ("H.264", "h264"), ("HEVC (H.265)", "hevc"), ("AV1", "av1")
+    ]
+    static let mouseModeOptions: [(title: String, key: String)] = [
+        ("Mouse: Absoluto (desktop)", "absolute"),
+        ("Mouse: Relativo (jogos)", "relative")
+    ]
+    let resolutionPopup = NSPopUpButton()
+    let fpsPopup = NSPopUpButton()
+    let bitratePopup = NSPopUpButton()
+    let codecPopup = NSPopUpButton()
+    let hdrOption = NSButton(checkboxWithTitle: "HDR / 10 bits", target: nil, action: nil)
+    let matchDisplayOption = NSButton(checkboxWithTitle: "Ajustar tela do host", target: nil, action: nil)
+    let mouseModePopup = NSPopUpButton()
+    private let videoSummaryLabel = NSTextField(labelWithString: "")
+    private let adjustVideoButton = NSButton(title: "Ajustar ⚙", target: nil, action: nil)
     let detail = NSTextField(wrappingLabelWithString: "")
     var preview: Preview?
     var pipe: FileHandle?
     var previous = 0
     var syncText = false
     var notes = [String]()
+
     func note(_ text: String) {
         notes.append(text)
         detail.stringValue = notes.joined(separator: " • ")
     }
+
+    func clientVideoSummary() -> String {
+        let rIdx = max(0, min(Self.resolutionOptions.count - 1, resolutionPopup.indexOfSelectedItem))
+        let fIdx = max(0, min(Self.fpsOptions.count - 1, fpsPopup.indexOfSelectedItem))
+        let bIdx = max(0, min(Self.bitrateOptions.count - 1, bitratePopup.indexOfSelectedItem))
+        let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
+        let mIdx = max(0, min(Self.mouseModeOptions.count - 1, mouseModePopup.indexOfSelectedItem))
+        let res = rIdx == 0 ? "Nativa" : Self.resolutionOptions[rIdx].key.uppercased()
+        let bitrate = bIdx == 0 ? "Auto" : Self.bitrateOptions[bIdx].title
+        let codec = cIdx == 0 ? "Auto" : Self.codecOptions[cIdx].key.uppercased()
+        let hdr = hdrOption.state == .on ? " · HDR" : ""
+        let mouse = Self.mouseModeOptions[mIdx].key == "relative" ? "Mouse rel." : "Mouse abs."
+        return "\(res) · \(Self.fpsOptions[fIdx].title) · \(bitrate) · \(codec)\(hdr) · \(mouse)"
+    }
+
+    private func ensureClientPopupsPopulated() {
+        if resolutionPopup.numberOfItems == 0 {
+            resolutionPopup.addItems(withTitles: Self.resolutionOptions.map(\.title))
+            fpsPopup.addItems(withTitles: Self.fpsOptions.map(\.title))
+            fpsPopup.selectItem(at: 1)
+            bitratePopup.addItems(withTitles: Self.bitrateOptions.map(\.title))
+            codecPopup.addItems(withTitles: Self.codecOptions.map(\.title))
+            mouseModePopup.addItems(withTitles: Self.mouseModeOptions.map(\.title))
+        }
+    }
+
+    func loadPersistedClientSettings() {
+        ensureClientPopupsPopulated()
+        let rKey = defaults.string(forKey: "client.resolution") ?? "native"
+        if let idx = Self.resolutionOptions.firstIndex(where: { $0.key == rKey }) {
+            resolutionPopup.selectItem(at: idx)
+        }
+        let fpsVal = defaults.object(forKey: "client.fps") as? Int ?? 60
+        if let idx = Self.fpsOptions.firstIndex(where: { $0.value == fpsVal }) {
+            fpsPopup.selectItem(at: idx)
+        } else {
+            fpsPopup.selectItem(at: 1)
+        }
+        let brVal = defaults.integer(forKey: "client.bitrate")
+        if let idx = Self.bitrateOptions.firstIndex(where: { $0.kbps == brVal }) {
+            bitratePopup.selectItem(at: idx)
+        }
+        let cKey = defaults.string(forKey: "client.codec") ?? "auto"
+        if let idx = Self.codecOptions.firstIndex(where: { $0.key == cKey }) {
+            codecPopup.selectItem(at: idx)
+        }
+        hdrOption.state = defaults.bool(forKey: "client.hdr") ? .on : .off
+        matchDisplayOption.state = defaults.bool(forKey: "client.matchDisplay") ? .on : .off
+        let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
+        if let idx = Self.mouseModeOptions.firstIndex(where: { $0.key == mKey }) {
+            mouseModePopup.selectItem(at: idx)
+        }
+        options[0].state = (defaults.object(forKey: "client.audio") as? Bool ?? true) ? .on : .off
+        options[1].state = defaults.bool(forKey: "client.mic") ? .on : .off
+        options[2].state = defaults.bool(forKey: "client.clipboard") ? .on : .off
+        options[3].state = defaults.bool(forKey: "client.cameraPreview") ? .on : .off
+        options[4].state = defaults.bool(forKey: "client.requireScreen") ? .on : .off
+        options[5].state = (defaults.object(forKey: "client.gamepads") as? Bool ?? (defaults.bool(forKey: "disabled-5") ? false : true)) ? .on : .off
+        options[6].state = (defaults.object(forKey: "client.rumble") as? Bool ?? (defaults.bool(forKey: "disabled-6") ? false : true)) ? .on : .off
+        options[7].state = defaults.bool(forKey: "client.cameraObs") ? .on : .off
+        overlayOption.state = (defaults.object(forKey: "client.overlay") as? Bool ?? defaults.bool(forKey: "streamOverlay")) ? .on : .off
+    }
+
+    func savePersistedClientSettings() {
+        ensureClientPopupsPopulated()
+        let rIdx = max(0, min(Self.resolutionOptions.count - 1, resolutionPopup.indexOfSelectedItem))
+        let fIdx = max(0, min(Self.fpsOptions.count - 1, fpsPopup.indexOfSelectedItem))
+        let bIdx = max(0, min(Self.bitrateOptions.count - 1, bitratePopup.indexOfSelectedItem))
+        let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
+        let mIdx = max(0, min(Self.mouseModeOptions.count - 1, mouseModePopup.indexOfSelectedItem))
+        defaults.set(Self.resolutionOptions[rIdx].key, forKey: "client.resolution")
+        defaults.set(Self.fpsOptions[fIdx].value, forKey: "client.fps")
+        defaults.set(Self.bitrateOptions[bIdx].kbps, forKey: "client.bitrate")
+        defaults.set(Self.codecOptions[cIdx].key, forKey: "client.codec")
+        defaults.set(hdrOption.state == .on, forKey: "client.hdr")
+        defaults.set(matchDisplayOption.state == .on, forKey: "client.matchDisplay")
+        defaults.set(Self.mouseModeOptions[mIdx].key, forKey: "client.mouseMode")
+        defaults.set(options[0].state == .on, forKey: "client.audio")
+        defaults.set(options[1].state == .on, forKey: "client.mic")
+        defaults.set(options[2].state == .on, forKey: "client.clipboard")
+        defaults.set(options[3].state == .on, forKey: "client.cameraPreview")
+        defaults.set(options[4].state == .on, forKey: "client.requireScreen")
+        defaults.set(options[5].state == .on, forKey: "client.gamepads")
+        defaults.set(options[6].state == .on, forKey: "client.rumble")
+        defaults.set(options[7].state == .on, forKey: "client.cameraObs")
+        defaults.set(overlayOption.state == .on, forKey: "client.overlay")
+        defaults.set(overlayOption.state == .on, forKey: "streamOverlay")
+    }
+
     @objc func authorize(_ sender: NSButton) {
+        savePersistedClientSettings()
+        if sender === options[7] && sender.state == .on { options[3].state = .off }
+        if sender === options[3] && sender.state == .on { options[7].state = .off }
+        savePersistedClientSettings()
+        guard sender.state == .on, sender === options[1] || sender === options[3] || sender === options[7] else {
+            refreshChrome()
+            return
+        }
         requestGrant(sender) { kind, complete in
-            AVCaptureDevice.requestAccess(for:kind) { allowed in
+            AVCaptureDevice.requestAccess(for: kind) { allowed in
                 DispatchQueue.main.async {
-                    complete(allowed && AVCaptureDevice.default(for:kind) != nil)
+                    complete(allowed && AVCaptureDevice.default(for: kind) != nil)
                 }
             }
         }
     }
+
     func requestGrant(_ sender: NSButton, request: (AVMediaType, @escaping (Bool) -> Void) -> Void) {
         guard process == nil, sender.state == .on else { return }
-        guard let endpoint = selectedEndpoint, guest.state == .off,
-              token.isHidden || sender === options[1] else {
-            discardGrants()
-            show("Escolha o computador antes de autorizar o acesso.", error:true)
-            return
-        }
-        if let grantEndpoint, grantEndpoint != endpoint {
-            discardGrants()
-            sender.state = .on
-        }
-        grantEndpoint = endpoint
-        if sender === options[2] { return }
-        let generation = grantGeneration
+        if sender === options[2] { savePersistedClientSettings(); return }
         awaitingPermission = true
         let kind: AVMediaType = sender === options[1] ? .audio : .video
-        options[1].isEnabled = false
-        if sender === options[7] { options[3].state = .off }
-        if sender === options[3] { options[7].state = .off }
-        options[7].isEnabled = false
-        options[3].isEnabled = false
-        guest.isEnabled = false
-        manual.isEnabled = false
         button.isEnabled = false
         request(kind) { allowed in
             self.awaitingPermission = false
             self.button.isEnabled = true
-            self.options[1].isEnabled = self.guest.state == .off
-            self.options[3].isEnabled = self.token.isHidden
-            self.options[7].isEnabled = self.token.isHidden
-            self.guest.isEnabled = true
-            self.manual.isEnabled = true
-            guard generation == self.grantGeneration else { return }
-            guard endpoint == self.selectedEndpoint else { self.clearTemporaryAccess(); return }
             if !allowed {
                 sender.state = .off
-                self.show("Dispositivo ausente ou acesso negado. Confira Privacidade e Segurança.", error: true)
+                self.savePersistedClientSettings()
+                self.show("Dispositivo ausente ou acesso negado em Privacidade e Segurança.", error: true)
             }
             self.refreshChrome()
         }
         refreshChrome()
     }
+
     func stopExtras() {
         syncText = false
         if let link = preview { link.queue.async { link.capture.stopRunning() } }
@@ -371,33 +488,51 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         return false
     }
 
-
-    private var hostPrepared = false
     @objc private func switchTab() {
-        let seg = tabs.selectedSegment
-        computersView.isHidden = seg != 0
-        hostView.isHidden = seg != 1
-        preferencesView.isHidden = seg != 2
-        clientFooter.isHidden = seg == 1
-        if seg == 1 && !hostPrepared {
-            hostPrepared = true
-            hostPanel.prepare()
-        }
+        settingsOpen = false
+        applyViewVisibility()
     }
-
-    @objc private func openPreferences() {
-        tabs.selectedSegment = 2
-        switchTab()
+    @objc private func toggleSettings() {
+        settingsOpen.toggle()
+        applyViewVisibility()
     }
-
-    @objc private func optionChanged() {
-        UserDefaults.standard.set(overlayOption.state == .on, forKey: "streamOverlay")
+    @objc private func jumpToHostPin() {
+        tabs.selectedSegment = 1
+        settingsOpen = false
+        applyViewVisibility()
+        hostPanel.focusPinField()
+    }
+    private func applyViewVisibility() {
+        let onHost = tabs.selectedSegment == 1
+        computersView.isHidden = onHost || settingsOpen
+        preferencesView.isHidden = onHost || !settingsOpen
+        hostView.isHidden = !onHost
+        clientFooter.isHidden = onHost
+        button.isHidden = settingsOpen
+        hostPanel.setSettingsVisible(onHost && settingsOpen)
+        settingsButton.title = settingsOpen ? "← Voltar" : "⚙ Config."
         refreshChrome()
     }
 
-    @objc private func scanNow() {
-        scan()
+    @objc private func optionChanged() {
+        savePersistedClientSettings()
+        refreshChrome()
     }
+    @objc private func toggleUseHostPassword() {
+        if useHostPassword.state == .on {
+            manual.state = .off
+            guest.state = .off
+            token.isHidden = true
+            token.stringValue = ""
+            hostPasswordField.isHidden = false
+            window.makeFirstResponder(hostPasswordField)
+        } else {
+            hostPasswordField.isHidden = true
+            hostPasswordField.stringValue = ""
+        }
+        refreshChrome()
+    }
+    @objc private func scanNow() { scan() }
 
     private func syncComboBox() {
         let merged = savedDevices.mergedAddresses(nearby: discoveredHosts)
@@ -419,7 +554,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let width: CGFloat = 512
         if items.isEmpty {
             savedListContainer.frame = NSMakeRect(0, 0, width, 82)
-            let empty = NSTextField(wrappingLabelWithString: "Conecte-se a um computador uma vez para salvá-lo aqui permanentemente (inclusive via Tailscale ou IP manual).")
+            let empty = NSTextField(wrappingLabelWithString: "Nenhum computador salvo ainda. Digite o IP acima para parear uma vez (com PIN ou senha permanente).")
             empty.frame = NSMakeRect(4, 24, width - 8, 36)
             empty.font = .systemFont(ofSize: 11.5)
             empty.textColor = ClientTheme.dim
@@ -440,7 +575,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             dot.frame = NSMakeRect(8, 6, 14, 18)
             dot.font = .systemFont(ofSize: 10)
             dot.textColor = online ? ClientTheme.ok : ClientTheme.dim
-            dot.toolTip = online ? "Online na rede local" : "Dispositivo salvo"
             row.addSubview(dot)
 
             let star = NSButton(title: dev.favorite ? "★" : "☆", target: self, action: #selector(toggleSavedFavorite(_:)))
@@ -449,7 +583,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             star.frame = NSMakeRect(22, 4, 22, 22)
             star.font = .systemFont(ofSize: 13)
             star.contentTintColor = dev.favorite ? .systemOrange : ClientTheme.dim
-            star.toolTip = dev.favorite ? "Remover dos favoritos" : "Fixar como favorito"
             star.isEnabled = !busy
             row.addSubview(star)
 
@@ -496,33 +629,20 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     @objc private func connectSavedDevice(_ sender: NSButton) {
         guard process == nil, sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
         let dev = savedDevices.devices[sender.tag]
-        if ip.stringValue != dev.address {
-            ip.stringValue = dev.address
-            destinationChanged()
-        }
-        if guest.state == .on {
-            guest.state = .off
-            changeMode()
-        }
-        if dev.manualRecord != nil && dev.fingerprint == nil {
-            if manual.state == .off {
-                manual.state = .on
-                selectManual()
-            }
-        } else if manual.state == .on {
-            manual.state = .off
-            selectManual()
-        }
+        ip.stringValue = dev.address
+        useHostPassword.state = .off
+        hostPasswordField.isHidden = true
+        guest.state = .off
+        manual.state = (dev.manualRecord != nil && dev.fingerprint == nil) ? .on : .off
+        changeMode()
         connect()
     }
-
     @objc private func toggleSavedFavorite(_ sender: NSButton) {
         guard process == nil, sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
         savedDevices.toggleFavorite(endpoint: savedDevices.devices[sender.tag].endpoint)
         syncComboBox()
         rebuildSavedList()
     }
-
     @objc private func renameSavedDevice(_ sender: NSButton) {
         guard process == nil, sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
         let dev = savedDevices.devices[sender.tag]
@@ -540,7 +660,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             rebuildSavedList()
         }
     }
-
     func forgetDevice(endpoint: String, purgeKeychain: Bool = true) {
         guard let removed = savedDevices.forget(endpoint: endpoint) else { return }
         if retry?.endpoint == endpoint { clearRetry() }
@@ -561,14 +680,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         syncComboBox()
         rebuildSavedList()
     }
-
     @objc private func forgetSavedDevice(_ sender: NSButton) {
         guard process == nil, sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
         let dev = savedDevices.devices[sender.tag]
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Esquecer \(dev.title)?"
-        alert.informativeText = "O dispositivo e o vínculo salvo neste Mac serão removidos. Você precisará parear novamente na próxima conexão."
+        alert.informativeText = "O dispositivo e o vínculo salvo neste Mac serão removidos."
         alert.addButton(withTitle: "Esquecer")
         alert.addButton(withTitle: "Cancelar")
         if alert.runModal() == .alertFirstButtonReturn {
@@ -577,41 +695,25 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
     }
 
+    @objc private func openClientSettings() {
+        tabs.selectedSegment = 0
+        settingsOpen = true
+        applyViewVisibility()
+    }
     private func refreshChrome() {
         guard uiBuilt else { return }
-        let tempCount = temporaryOptions.filter { options[$0].state == .on }.count
-        let hostLabel = hostPanel.hasPendingRequest ? "● Pedido" : (hostPanel.isSharing ? "● Host" : "Host")
+        videoSummaryLabel.stringValue = clientVideoSummary()
+        let hostLabel = hostPanel.hasPendingRequest ? "● PIN" : (hostPanel.hasMissingPermissions ? "⚠ Host" : (hostPanel.isSharing ? "● Host" : "Host"))
         tabs.setLabel(hostLabel, forSegment: 1)
-        tabs.setLabel(tempCount > 0 ? "Preferências (\(tempCount))" : "Preferências", forSegment: 2)
 
-        if guest.state == .on {
-            var line = options[0].state == .on
-                ? "Somente visualização · som do PC (sem registro)"
-                : "Somente visualização (sem som e sem registro)"
-            if overlayOption.state == .on { line += " · Overlay" }
-            scopeSummary.stringValue = line
-        } else if manual.state == .on {
-            var parts = ["Tela e mouse"]
-            if options[0].state == .on { parts.append("Som") }
-            if options[1].state == .on { parts.append("Microfone") }
-            if overlayOption.state == .on { parts.append("Overlay") }
-            scopeSummary.stringValue = "Convite manual · " + parts.joined(separator: " · ")
-        } else {
-            var parts = ["Tela e mouse"]
-            if options[0].state == .on { parts.append("Som") }
-            if options[5].state == .on { parts.append("Controles") }
-            if overlayOption.state == .on { parts.append("Overlay") }
-            var temps = [String]()
-            if options[1].state == .on { temps.append("Mic") }
-            if options[2].state == .on { temps.append("Texto") }
-            if options[3].state == .on || options[7].state == .on { temps.append("Câmera") }
-            if !temps.isEmpty { parts.append("Temporários: " + temps.joined(separator: ", ")) }
-            scopeSummary.stringValue = parts.joined(separator: " · ")
-        }
+        let showBanner = hostPanel.hasPendingRequest && tabs.selectedSegment == 0 && !settingsOpen
+        hostPinBanner.isHidden = !showBanner
+        hostPinBannerLabel.isHidden = !showBanner
+        hostPinBannerBtn.isHidden = !showBanner
 
         if process != nil {
-            if stage == "compare" {
-                statusPill.stringValue = "● Aguardando código"
+            if stage == "pin" || stage == "compare" {
+                statusPill.stringValue = "● Digite o PIN no Host"
                 statusPill.textColor = ClientTheme.blue
             } else if stage == "connected" {
                 statusPill.stringValue = "● Em sessão"
@@ -623,26 +725,21 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         } else if scanning {
             statusPill.stringValue = "● Buscando…"
             statusPill.textColor = ClientTheme.dim
-        } else if ip.numberOfItems > 0 {
-            statusPill.stringValue = "● Disponível"
+        } else if !discoveredHosts.isEmpty {
+            statusPill.stringValue = "● \(discoveredHosts.count) online"
             statusPill.textColor = ClientTheme.ok
         } else {
             statusPill.stringValue = "● Pronto"
             statusPill.textColor = ClientTheme.dim
         }
 
-        if process != nil && stage == "connected" {
-            button.bezelColor = .systemRed
-        } else {
-            button.bezelColor = ClientTheme.blue
-        }
+        button.bezelColor = (process != nil && stage == "connected") ? .systemRed : ClientTheme.blue
         scanButton.isEnabled = process == nil && !scanning
-        resetAccess.isEnabled = process == nil && tempCount > 0
 
         let pairing = !comparison.isHidden
         statusCard?.fill = pairing ? ClientTheme.accentSoft : ClientTheme.soft
         statusCard?.border = pairing ? ClientTheme.blue : ClientTheme.line
-        status.frame = pairing ? NSMakeRect(204, 40, 356, 76) : NSMakeRect(38, 70, 524, 54)
+        status.frame = pairing ? NSMakeRect(194, 58, 366, 56) : NSMakeRect(38, 72, 524, 50)
         detail.isHidden = pairing
     }
 
@@ -650,6 +747,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         window.title = "Stream"
         window.isReleasedWhenClosed = false
         guard let root = window.contentView else { return }
+
+        localAddresses = detectLocalAddresses()
 
         let canvas = ClientSurface(frame: root.bounds, fill: ClientTheme.canvas)
         root.addSubview(canvas)
@@ -665,45 +764,110 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         root.addSubview(brandIcon)
 
         let brand = NSTextField(labelWithString: "Stream")
-        brand.frame = NSMakeRect(44, 661, 64, 24)
+        brand.frame = NSMakeRect(44, 661, 70, 24)
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
         brand.textColor = ClientTheme.text
         root.addSubview(brand)
 
-        let subtitle = NSTextField(labelWithString: "Rede local")
-        subtitle.frame = NSMakeRect(108, 664, 96, 18)
-        subtitle.font = .systemFont(ofSize: 12)
-        subtitle.textColor = ClientTheme.dim
-        root.addSubview(subtitle)
-
-        tabs.frame = NSMakeRect(226, 659, 356, 28)
+        tabs.frame = NSMakeRect(204, 659, 192, 28)
         tabs.selectedSegment = 0
         tabs.target = self
         tabs.action = #selector(switchTab)
         root.addSubview(tabs)
 
-        // Tab 0 · Computadores (layout unificado 600×700 com Meus dispositivos salvos)
-        let savedCard = ClientSurface(frame: NSMakeRect(20, 444, 560, 132), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        settingsButton.frame = NSMakeRect(474, 659, 108, 28)
+        settingsButton.target = self
+        settingsButton.action = #selector(toggleSettings)
+        root.addSubview(settingsButton)
+
+        // Banner quando Host recebe pedido de pareamento enquanto Cliente mostra seu próprio PIN
+        hostPinBanner.frame = NSMakeRect(20, 536, 560, 40)
+        hostPinBanner.isHidden = true
+        computersView.addSubview(hostPinBanner)
+        hostPinBannerLabel.frame = NSMakeRect(34, 547, 396, 18)
+        hostPinBannerLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        hostPinBannerLabel.textColor = ClientTheme.blue
+        hostPinBannerLabel.isHidden = true
+        computersView.addSubview(hostPinBannerLabel)
+        hostPinBannerBtn.frame = NSMakeRect(444, 542, 122, 28)
+        hostPinBannerBtn.bezelColor = ClientTheme.blue
+        hostPinBannerBtn.target = self
+        hostPinBannerBtn.action = #selector(jumpToHostPin)
+        hostPinBannerBtn.isHidden = true
+        computersView.addSubview(hostPinBannerBtn)
+
+        // Tab 0 · Cliente
+        let connectCard = ClientSurface(frame: NSMakeRect(20, 176, 560, 226), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        computersView.addSubview(connectCard)
+
+        heading.frame = NSMakeRect(38, 368, 280, 22)
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        heading.textColor = ClientTheme.text
+        computersView.addSubview(heading)
+
+        statusPill.frame = NSMakeRect(360, 369, 202, 18)
+        statusPill.alignment = .right
+        statusPill.font = .systemFont(ofSize: 12, weight: .semibold)
+        statusPill.textColor = ClientTheme.dim
+        computersView.addSubview(statusPill)
+
+        ip.frame = NSMakeRect(38, 330, 424, 28)
+        ip.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        ip.delegate = self
+        ip.placeholderString = "Ex.: 192.168.1.50 ou 100.x.y.z"
+        ip.stringValue = defaults.string(forKey: "ip") ?? savedDevices.devices.first?.address ?? ""
+        computersView.addSubview(ip)
+
+        scanButton.frame = NSMakeRect(470, 329, 92, 30)
+        scanButton.target = self
+        scanButton.action = #selector(scanNow)
+        computersView.addSubview(scanButton)
+
+        hint.frame = NSMakeRect(38, 306, 524, 18)
+        hint.textColor = ClientTheme.dim
+        hint.font = .systemFont(ofSize: 12)
+        computersView.addSubview(hint)
+
+        useHostPassword.frame = NSMakeRect(38, 274, 300, 22)
+        useHostPassword.target = self
+        useHostPassword.action = #selector(toggleUseHostPassword)
+        computersView.addSubview(useHostPassword)
+
+        hostPasswordField.frame = NSMakeRect(38, 240, 524, 26)
+        hostPasswordField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        hostPasswordField.placeholderString = "Senha permanente cadastrada no Host"
+        hostPasswordField.isHidden = true
+        computersView.addSubview(hostPasswordField)
+
+        videoSummaryLabel.frame = NSMakeRect(38, 194, 412, 18)
+        videoSummaryLabel.font = .systemFont(ofSize: 11.5)
+        videoSummaryLabel.textColor = ClientTheme.dim
+        videoSummaryLabel.lineBreakMode = .byTruncatingTail
+        computersView.addSubview(videoSummaryLabel)
+
+        adjustVideoButton.frame = NSMakeRect(458, 190, 104, 26)
+        adjustVideoButton.controlSize = .small
+        adjustVideoButton.target = self
+        adjustVideoButton.action = #selector(openClientSettings)
+        computersView.addSubview(adjustVideoButton)
+
+        // Meus dispositivos salvos
+        let savedCard = ClientSurface(frame: NSMakeRect(20, 412, 560, 120), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(savedCard)
 
-        let savedIcon = NSImageView(frame: NSMakeRect(38, 548, 18, 18))
-        savedIcon.image = NSImage(systemSymbolName: "bookmark.fill", accessibilityDescription: nil)
-        savedIcon.contentTintColor = ClientTheme.blue
-        computersView.addSubview(savedIcon)
-
-        let savedHeading = NSTextField(labelWithString: "Meus dispositivos salvos")
-        savedHeading.frame = NSMakeRect(62, 546, 280, 22)
+        let savedHeading = NSTextField(labelWithString: "Meus Computadores")
+        savedHeading.frame = NSMakeRect(38, 504, 280, 20)
         savedHeading.font = .systemFont(ofSize: 14, weight: .semibold)
         savedHeading.textColor = ClientTheme.text
         computersView.addSubview(savedHeading)
 
-        savedCountLabel.frame = NSMakeRect(398, 548, 164, 18)
+        savedCountLabel.frame = NSMakeRect(400, 505, 162, 18)
         savedCountLabel.alignment = .right
         savedCountLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
         savedCountLabel.textColor = ClientTheme.dim
         computersView.addSubview(savedCountLabel)
 
-        savedScroll.frame = NSMakeRect(36, 454, 528, 86)
+        savedScroll.frame = NSMakeRect(36, 418, 528, 82)
         savedScroll.drawsBackground = false
         savedScroll.hasVerticalScroller = true
         savedScroll.autohidesScrollers = true
@@ -711,196 +875,194 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         savedScroll.documentView = savedListContainer
         computersView.addSubview(savedScroll)
 
-        let card1 = ClientSurface(frame: NSMakeRect(20, 232, 560, 200), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
-        computersView.addSubview(card1)
-
-        let hostIcon = NSImageView(frame: NSMakeRect(38, 396, 22, 22))
-        hostIcon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
-        hostIcon.contentTintColor = ClientTheme.blue
-        computersView.addSubview(hostIcon)
-
-        heading.frame = NSMakeRect(68, 395, 280, 24)
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
-        heading.textColor = ClientTheme.text
-        computersView.addSubview(heading)
-
-        statusPill.frame = NSMakeRect(360, 397, 202, 20)
-        statusPill.alignment = .right
-        statusPill.font = .systemFont(ofSize: 12, weight: .semibold)
-        statusPill.textColor = ClientTheme.ok
-        computersView.addSubview(statusPill)
-
-        computersView.addSubview(ClientSurface(frame: NSMakeRect(38, 386, 524, 1), fill: ClientTheme.line))
-
-        let ipLabel = NSTextField(labelWithString: "Endereço do PC (rede local, Tailscale ou IP)")
-        ipLabel.frame = NSMakeRect(38, 362, 360, 18)
-        ipLabel.font = .systemFont(ofSize: 12)
-        ipLabel.textColor = ClientTheme.dim
-        computersView.addSubview(ipLabel)
-
-        ip.frame = NSMakeRect(38, 330, 396, 28)
-        ip.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        ip.delegate = self
-        ip.placeholderString = "Escolha um PC ou digite o IP"
-        ip.stringValue = UserDefaults.standard.string(forKey: "ip") ?? savedDevices.devices.first?.address ?? ""
-        computersView.addSubview(ip)
-
-        scanButton.frame = NSMakeRect(442, 329, 120, 30)
-        scanButton.target = self
-        scanButton.action = #selector(scanNow)
-        computersView.addSubview(scanButton)
-
-        hint.frame = NSMakeRect(38, 307, 524, 18)
-        hint.textColor = ClientTheme.dim
-        hint.font = .systemFont(ofSize: 12)
-        computersView.addSubview(hint)
-
-        manual.frame = NSMakeRect(38, 278, 168, 22)
-        manual.target = self
-        manual.action = #selector(selectManual)
-        computersView.addSubview(manual)
-
-        guest.frame = NSMakeRect(220, 278, 180, 22)
-        guest.target = self
-        guest.action = #selector(selectGuest)
-        computersView.addSubview(guest)
-
-        token.frame = NSMakeRect(38, 244, 524, 26)
-        token.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        token.isHidden = true
-        token.delegate = self
-        token.placeholderString = "Código ou deixe em branco se já salvou"
-        computersView.addSubview(token)
-
-        let card2 = ClientSurface(frame: NSMakeRect(20, 152, 560, 68), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
-        computersView.addSubview(card2)
-
-        let lockIcon = NSImageView(frame: NSMakeRect(38, 176, 20, 20))
-        lockIcon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
-        lockIcon.contentTintColor = ClientTheme.dim
-        computersView.addSubview(lockIcon)
-
-        let scopeTitle = NSTextField(labelWithString: "Recursos da sessão")
-        scopeTitle.frame = NSMakeRect(66, 188, 340, 18)
-        scopeTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        scopeTitle.textColor = ClientTheme.text
-        computersView.addSubview(scopeTitle)
-
-        scopeSummary.frame = NSMakeRect(66, 166, 368, 18)
-        scopeSummary.font = .systemFont(ofSize: 12)
-        scopeSummary.textColor = ClientTheme.dim
-        scopeSummary.lineBreakMode = .byTruncatingTail
-        computersView.addSubview(scopeSummary)
-
-        prefsLink.frame = NSMakeRect(446, 171, 116, 30)
-        prefsLink.target = self
-        prefsLink.action = #selector(openPreferences)
-        computersView.addSubview(prefsLink)
-
-        let sCard = ClientSurface(frame: NSMakeRect(20, 14, 560, 126), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
+        // Status / PIN card
+        let sCard = ClientSurface(frame: NSMakeRect(20, 18, 560, 146), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
         statusCard = sCard
         computersView.addSubview(sCard)
 
-        comparison.frame = NSMakeRect(38, 56, 160, 40)
-        comparison.font = .monospacedDigitSystemFont(ofSize: 28, weight: .semibold)
+        comparison.frame = NSMakeRect(38, 66, 150, 44)
+        comparison.font = .monospacedDigitSystemFont(ofSize: 32, weight: .semibold)
         comparison.textColor = ClientTheme.blue
         comparison.isHidden = true
         computersView.addSubview(comparison)
 
-        status.frame = NSMakeRect(38, 70, 524, 54)
+        status.frame = NSMakeRect(38, 72, 524, 50)
         status.font = .systemFont(ofSize: 12.5, weight: .medium)
         computersView.addSubview(status)
 
-        detail.frame = NSMakeRect(38, 22, 524, 42)
+        detail.frame = NSMakeRect(38, 28, 524, 38)
         detail.font = .systemFont(ofSize: 11.5)
         detail.textColor = ClientTheme.dim
         computersView.addSubview(detail)
 
         root.addSubview(computersView)
 
-        // Tab 1 · Host (HostPanel embutido na mesma janela 600×700)
+        // Tab 1 · Host
         hostPanel.embed(in: hostView, ownerWindow: window)
         hostPanel.onStatusChanged = { [weak self] in self?.refreshChrome() }
         hostPanel.onOpenRequested = { [weak self] in
             guard let self else { return }
-            self.hostPrepared = true
             self.tabs.selectedSegment = 1
-            self.switchTab()
+            self.settingsOpen = false
+            self.applyViewVisibility()
+        }
+        hostPanel.onPinRequest = { [weak self] in
+            guard let self else { return }
+            if self.comparison.isHidden {
+                self.tabs.selectedSegment = 1
+                self.settingsOpen = false
+                self.applyViewVisibility()
+                self.hostPanel.focusPinField()
+            } else {
+                self.refreshChrome()
+            }
         }
         hostView.isHidden = true
         root.addSubview(hostView)
 
-        // Tab 2 · Preferências (layout unificado 600×700)
-        let prefCardA = ClientSurface(frame: NSMakeRect(20, 316, 560, 254), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        // Configurações do Cliente (modelo Artemis: Cliente escolhe vídeo, áudio e controles)
+        ensureClientPopupsPopulated()
+        let prefHeading = NSTextField(labelWithString: "Configurações do Cliente")
+        prefHeading.frame = NSMakeRect(22, 558, 556, 22)
+        prefHeading.font = .systemFont(ofSize: 16, weight: .semibold)
+        prefHeading.textColor = ClientTheme.text
+        preferencesView.addSubview(prefHeading)
+
+        let prefSub = NSTextField(labelWithString: "Resolução, FPS, bitrate e codec são negociados automaticamente com qualquer Host.")
+        prefSub.frame = NSMakeRect(22, 538, 556, 16)
+        prefSub.font = .systemFont(ofSize: 11.5)
+        prefSub.textColor = ClientTheme.dim
+        preferencesView.addSubview(prefSub)
+
+        let prefCardA = ClientSurface(frame: NSMakeRect(20, 360, 560, 170), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardA)
 
-        let prefTitleA = NSTextField(labelWithString: "Áudio, tela e controles")
-        prefTitleA.frame = NSMakeRect(38, 536, 320, 20)
-        prefTitleA.font = .systemFont(ofSize: 14, weight: .semibold)
+        let prefTitleA = NSTextField(labelWithString: "Vídeo e Performance")
+        prefTitleA.frame = NSMakeRect(38, 502, 260, 18)
+        prefTitleA.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleA.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleA)
 
-        overlayOption.frame = NSMakeRect(378, 535, 184, 22)
+        overlayOption.frame = NSMakeRect(408, 500, 154, 22)
         overlayOption.target = self
         overlayOption.action = #selector(optionChanged)
-        overlayOption.toolTip = "Exibir métricas em tempo real sobre o vídeo (Ctrl+Alt+Shift+O na janela do player)"
         preferencesView.addSubview(overlayOption)
 
-        let prefSubA = NSTextField(labelWithString: "Preferências mantidas entre conexões.")
-        prefSubA.frame = NSMakeRect(38, 512, 480, 16)
-        prefSubA.font = .systemFont(ofSize: 12)
-        prefSubA.textColor = ClientTheme.dim
-        preferencesView.addSubview(prefSubA)
+        let resLbl = NSTextField(labelWithString: "Resolução:")
+        resLbl.frame = NSMakeRect(38, 466, 74, 18); resLbl.font = .systemFont(ofSize: 11.5); resLbl.textColor = ClientTheme.dim
+        preferencesView.addSubview(resLbl)
+        resolutionPopup.frame = NSMakeRect(112, 460, 176, 26)
+        resolutionPopup.target = self; resolutionPopup.action = #selector(optionChanged)
+        preferencesView.addSubview(resolutionPopup)
 
-        let persistentOrder = [0, 5, 6, 4]
-        for (row, idx) in persistentOrder.enumerated() {
-            let opt = options[idx]
-            opt.frame = NSMakeRect(38, 464 - CGFloat(row * 34), 524, 24)
-            opt.target = self
-            opt.action = #selector(optionChanged)
-            preferencesView.addSubview(opt)
-        }
+        let fpsLbl = NSTextField(labelWithString: "FPS:")
+        fpsLbl.frame = NSMakeRect(302, 466, 36, 18); fpsLbl.font = .systemFont(ofSize: 11.5); fpsLbl.textColor = ClientTheme.dim
+        preferencesView.addSubview(fpsLbl)
+        fpsPopup.frame = NSMakeRect(338, 460, 224, 26)
+        fpsPopup.target = self; fpsPopup.action = #selector(optionChanged)
+        preferencesView.addSubview(fpsPopup)
 
-        let prefCardB = ClientSurface(frame: NSMakeRect(20, 16, 560, 284), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let brLbl = NSTextField(labelWithString: "Bitrate:")
+        brLbl.frame = NSMakeRect(38, 428, 74, 18); brLbl.font = .systemFont(ofSize: 11.5); brLbl.textColor = ClientTheme.dim
+        preferencesView.addSubview(brLbl)
+        bitratePopup.frame = NSMakeRect(112, 422, 176, 26)
+        bitratePopup.target = self; bitratePopup.action = #selector(optionChanged)
+        preferencesView.addSubview(bitratePopup)
+
+        let codecLbl = NSTextField(labelWithString: "Codec:")
+        codecLbl.frame = NSMakeRect(302, 428, 48, 18); codecLbl.font = .systemFont(ofSize: 11.5); codecLbl.textColor = ClientTheme.dim
+        preferencesView.addSubview(codecLbl)
+        codecPopup.frame = NSMakeRect(352, 422, 210, 26)
+        codecPopup.target = self; codecPopup.action = #selector(optionChanged)
+        preferencesView.addSubview(codecPopup)
+
+        hdrOption.frame = NSMakeRect(38, 378, 220, 22)
+        hdrOption.target = self; hdrOption.action = #selector(optionChanged)
+        preferencesView.addSubview(hdrOption)
+
+        matchDisplayOption.frame = NSMakeRect(280, 378, 282, 22)
+        matchDisplayOption.target = self; matchDisplayOption.action = #selector(optionChanged)
+        preferencesView.addSubview(matchDisplayOption)
+
+        let prefCardB = ClientSurface(frame: NSMakeRect(20, 228, 560, 122), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardB)
 
-        let prefTitleB = NSTextField(labelWithString: "Recursos temporários desta conexão")
-        prefTitleB.frame = NSMakeRect(38, 266, 340, 20)
-        prefTitleB.font = .systemFont(ofSize: 14, weight: .semibold)
+        let prefTitleB = NSTextField(labelWithString: "Áudio, entrada e controles")
+        prefTitleB.frame = NSMakeRect(38, 322, 260, 18)
+        prefTitleB.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleB.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleB)
 
-        resetAccess.target = self
-        resetAccess.action = #selector(clearTemporaryAccess)
-        resetAccess.frame = NSMakeRect(424, 260, 138, 28)
-        resetAccess.toolTip = "Desativar microfone, câmeras e texto para a próxima conexão"
-        preferencesView.addSubview(resetAccess)
+        options[0].frame = NSMakeRect(38, 290, 240, 22)
+        options[0].target = self; options[0].action = #selector(optionChanged)
+        preferencesView.addSubview(options[0])
 
-        let prefSubB = NSTextField(labelWithString: "Desativados automaticamente ao trocar de PC ou modo.")
-        prefSubB.frame = NSMakeRect(38, 242, 380, 16)
-        prefSubB.font = .systemFont(ofSize: 11.5)
-        prefSubB.textColor = ClientTheme.dim
-        preferencesView.addSubview(prefSubB)
+        mouseModePopup.frame = NSMakeRect(302, 286, 260, 26)
+        mouseModePopup.target = self; mouseModePopup.action = #selector(optionChanged)
+        preferencesView.addSubview(mouseModePopup)
 
-        let tempOrder = [1, 2, 3, 7]
-        for (row, idx) in tempOrder.enumerated() {
+        options[5].frame = NSMakeRect(38, 262, 210, 22)
+        options[5].target = self; options[5].action = #selector(optionChanged)
+        preferencesView.addSubview(options[5])
+
+        options[6].frame = NSMakeRect(256, 262, 120, 22)
+        options[6].target = self; options[6].action = #selector(optionChanged)
+        preferencesView.addSubview(options[6])
+
+        options[4].frame = NSMakeRect(38, 236, 524, 22)
+        options[4].target = self; options[4].action = #selector(optionChanged)
+        preferencesView.addSubview(options[4])
+
+        let prefCardExtras = ClientSurface(frame: NSMakeRect(20, 124, 560, 94), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        preferencesView.addSubview(prefCardExtras)
+
+        let prefTitleExtras = NSTextField(labelWithString: "Microfone, câmeras e texto")
+        prefTitleExtras.frame = NSMakeRect(38, 192, 340, 18)
+        prefTitleExtras.font = .systemFont(ofSize: 13, weight: .semibold)
+        prefTitleExtras.textColor = ClientTheme.text
+        preferencesView.addSubview(prefTitleExtras)
+
+        let extraCoords: [(Int, CGFloat, CGFloat, CGFloat)] = [
+            (1, 38, 162, 240), (2, 294, 162, 268),
+            (3, 38, 134, 240), (7, 294, 134, 268)
+        ]
+        for (idx, x, y, w) in extraCoords {
             let opt = options[idx]
-            opt.frame = NSMakeRect(38, 194 - CGFloat(row * 34), 524, 24)
-            opt.target = self
-            opt.action = #selector(authorize)
+            opt.frame = NSMakeRect(x, y, w, 22)
+            opt.target = self; opt.action = #selector(authorize)
             preferencesView.addSubview(opt)
         }
 
-        let privacyNote = NSTextField(wrappingLabelWithString: "Texto copiado pode incluir senhas e substituir o conteúdo nos dois aparelhos. O PC também precisa permitir cada recurso.")
-        privacyNote.frame = NSMakeRect(38, 30, 524, 34)
-        privacyNote.font = .systemFont(ofSize: 11.5)
-        privacyNote.textColor = ClientTheme.dim
-        preferencesView.addSubview(privacyNote)
+        let prefCardC = ClientSurface(frame: NSMakeRect(20, 14, 560, 100), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        preferencesView.addSubview(prefCardC)
+
+        let prefTitleC = NSTextField(labelWithString: "Avançado (legado)")
+        prefTitleC.frame = NSMakeRect(38, 88, 300, 18)
+        prefTitleC.font = .systemFont(ofSize: 13, weight: .semibold)
+        prefTitleC.textColor = ClientTheme.text
+        preferencesView.addSubview(prefTitleC)
+
+        manual.frame = NSMakeRect(38, 60, 200, 22)
+        manual.target = self
+        manual.action = #selector(selectManual)
+        preferencesView.addSubview(manual)
+
+        guest.frame = NSMakeRect(256, 60, 260, 22)
+        guest.target = self
+        guest.action = #selector(selectGuest)
+        preferencesView.addSubview(guest)
+
+        token.frame = NSMakeRect(38, 26, 524, 26)
+        token.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        token.isHidden = true
+        token.delegate = self
+        token.placeholderString = "Código de convite ou senha legada"
+        preferencesView.addSubview(token)
 
         preferencesView.isHidden = true
         root.addSubview(preferencesView)
 
-        // Barra inferior fixa (Diagnóstico + Conectar — visível em Computadores e Preferências)
+        // Barra inferior fixa (Diagnóstico + Conectar)
         let bottomBar = ClientSurface(frame: NSMakeRect(0, 0, 600, 56), fill: ClientTheme.card)
         let bottomLine = ClientSurface(frame: NSMakeRect(0, 55, 600, 1), fill: ClientTheme.line)
         clientFooter.addSubview(bottomBar)
@@ -918,14 +1080,17 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
         root.addSubview(clientFooter)
 
-        options[0].state = .on
-        for i in [5,6] { options[i].state = UserDefaults.standard.bool(forKey: "disabled-\(i)") ? .off : .on }
-        overlayOption.state = UserDefaults.standard.bool(forKey: "streamOverlay") ? .on : .off
+        loadPersistedClientSettings()
         uiBuilt = true
         syncComboBox()
         rebuildSavedList()
         Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in self?.pollText() }
         changeMode()
+
+        // Host sempre ativo automaticamente ao abrir o app (modelo Artemis/Apollo).
+        hostPanel.prepare()
+        hostPanel.startListeningIfIdle()
+
         scan()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.scan() }
         window.initialFirstResponder = ip
@@ -936,34 +1101,37 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
     @objc func selectManual() {
         unsaved = false
+        if manual.state == .on {
+            guest.state = .off
+            useHostPassword.state = .off
+            hostPasswordField.isHidden = true
+        }
         changeMode()
     }
     @objc func selectGuest() {
         unsaved = false
-        manual.state = .off
+        if guest.state == .on {
+            manual.state = .off
+            useHostPassword.state = .off
+            hostPasswordField.isHidden = true
+        }
         changeMode()
     }
     @objc func changeMode() {
-        discardGrants()
         clearRetry()
-        if manual.state == .on { guest.state = .off }
         if !unsaved { token.stringValue = "" }
-        token.placeholderString = guest.state == .on ? "Senha de visualização" : "Código ou deixe em branco se já salvou"
+        token.placeholderString = guest.state == .on ? "Senha legada de visualização" : "Convite ou deixe em branco se já salvou"
         token.isHidden = manual.state == .off && guest.state == .off
-        for option in options.dropFirst(2) { option.isEnabled = token.isHidden }
-        if !token.isHidden {
-            for index in [2,3,4,7] { options[index].state = .off }
-        }
-        detail.stringValue = token.isHidden ? "Texto copiado pode incluir senhas e substituir o conteúdo nos dois aparelhos. O PC também precisa permitir cada recurso." : "O modo manual aceita apenas áudio e microfone."
-        options[1].isEnabled = guest.state == .off
         if guest.state == .on {
-            options[1].state = .off
-            detail.stringValue = "A senha permite somente visualização. O aparelho não será registrado."
-            show("Informe o IP e a senha de visualização do Mac.")
-            refreshChrome()
-            return
+            detail.stringValue = "A senha legada permite somente visualização. O aparelho não será registrado."
+            show("Informe o IP e a senha legada de visualização.")
+        } else if manual.state == .on {
+            detail.stringValue = "Convite manual legado."
+            show("Use o código do agente ou o pareamento já salvo para este IP.")
+        } else {
+            detail.stringValue = "Dica: na primeira vez, um PIN de 4 dígitos aparece aqui para digitar no Host (ou use a senha permanente)."
+            show("Informe o IP do Host e clique em Conectar.")
         }
-        show(token.isHidden ? "Ative o compartilhamento no computador. Na primeira conexão, confira os números e escolha o acesso no PC." : "Use o código do agente ou o pareamento já salvo para este IP.")
         refreshChrome()
     }
 
@@ -972,31 +1140,46 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         scanning = true
         let p = Process(), output = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
-        p.arguments = ["nearby"]
+        p.arguments = ["nearby-info"]
         p.standardOutput = output
         do { try p.run() } catch {
             scanning = false
-            hint.stringValue = "Busca indisponível. Digite o IP do PC."
+            hint.stringValue = "Busca indisponível. Digite o IP do Host."
             return
         }
         DispatchQueue.global().async {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
-            let hosts = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
             DispatchQueue.main.async {
                 self.scanning = false
                 guard self.process == nil else { return }
+                var hosts = [String]()
+                for line in lines {
+                    let cols = line.split(separator: "\t", maxSplits: 2)
+                    guard let ipRaw = cols.first else { continue }
+                    let hostIP = String(ipRaw).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if self.localAddresses.contains(hostIP) { continue }
+                    hosts.append(hostIP)
+                    if cols.count > 1 {
+                        self.discoveredNames[hostIP] = String(cols[1])
+                    }
+                    if cols.count > 2 {
+                        self.discoveredHasPassword[hostIP] = cols[2] == "1"
+                    }
+                }
                 self.discoveredHosts = hosts
                 self.syncComboBox()
                 self.rebuildSavedList()
                 if hosts.isEmpty {
                     self.hint.stringValue = self.savedDevices.devices.isEmpty
-                        ? "Buscando PCs… Você também pode digitar o IP do computador."
-                        : "Nenhum PC novo na LAN. Use seus dispositivos salvos acima ou digite um IP."
-                } else if hosts.contains(self.ip.stringValue) {
-                    self.hint.stringValue = "PC disponível na rede local"
+                        ? "Buscando hosts… Você também pode digitar o IP manualmente."
+                        : "Use um computador salvo acima ou digite um IP."
                 } else {
-                    self.hint.stringValue = "Escolha um dos PCs disponíveis na lista."
+                    let first = hosts[0]
+                    let name = self.discoveredNames[first] ?? first
+                    let pwNote = (self.discoveredHasPassword[first] == true) ? " · senha disponível" : ""
+                    self.hint.stringValue = "Encontrado: \(name) (\(first))\(pwNote)"
                 }
                 self.refreshChrome()
             }
@@ -1016,22 +1199,38 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         refreshChrome()
     }
 
-    func sessionEnvironment() -> [String:String] {
+    func sessionEnvironment() -> [String: String] {
+        ensureClientPopupsPopulated()
         func selected(_ index: Int) -> Bool {
             guard options[index].state == .on else { return false }
             if guest.state == .on { return index == 0 }
             if !token.isHidden { return index <= 1 }
             return true
         }
-        return [
+        let rIdx = max(0, min(Self.resolutionOptions.count - 1, resolutionPopup.indexOfSelectedItem))
+        let fIdx = max(0, min(Self.fpsOptions.count - 1, fpsPopup.indexOfSelectedItem))
+        let bIdx = max(0, min(Self.bitrateOptions.count - 1, bitratePopup.indexOfSelectedItem))
+        let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
+        let mIdx = max(0, min(Self.mouseModeOptions.count - 1, mouseModePopup.indexOfSelectedItem))
+        let res = Self.resolutionOptions[rIdx]
+        let codecKey = Self.codecOptions[cIdx].key
+        let hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        var acceptList = ["h264"]
+        if codecKey != "h264" && hevcSupported {
+            acceptList.append("hevc")
+            if hdrOption.state == .on { acceptList.append("10bit") }
+        }
+        if codecKey == "av1" {
+            acceptList.append("av1")
+        }
+        var env: [String: String] = [
             "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "STREAM_NATIVE": "1",
-            "STREAM_ACCEPT": VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? "h264,hevc,10bit" : "h264",
-            // The Xbox option authorizes virtual reports only. An inherited
-            // STREAM_PAD must not turn a controller into keyboard/mouse input.
+            "STREAM_ACCEPT": acceptList.joined(separator: ","),
             "STREAM_PAD": "0",
             "STREAM_VIRTUAL_PAD": selected(5) ? "1" : "0",
             "STREAM_RUMBLE": selected(6) ? "1" : "0",
-            "STREAM_MOUSE": guest.state == .on ? "off" : "absolute", "STREAM_LISTEN": selected(0) ? "1" : "0",
+            "STREAM_MOUSE": guest.state == .on ? "off" : Self.mouseModeOptions[mIdx].key,
+            "STREAM_LISTEN": selected(0) ? "1" : "0",
             "STREAM_MIC": selected(1) ? "1" : "0",
             "STREAM_NEARBY_EXTRAS": token.isHidden ? "1" : "0",
             "STREAM_CLIPBOARD": selected(2) ? "1" : "0",
@@ -1040,6 +1239,18 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             "STREAM_SELECTED_SCREEN": selected(4) ? "1" : "0",
             "STREAM_OVERLAY": overlayOption.state == .on ? "1" : "0"
         ]
+        if token.isHidden && guest.state == .off {
+            env["STREAM_CLIENT_PROFILE"] = "1"
+            env["STREAM_CLIENT_WIDTH"] = String(res.w)
+            env["STREAM_CLIENT_HEIGHT"] = String(res.h)
+            env["STREAM_CLIENT_FPS"] = String(Self.fpsOptions[fIdx].value)
+            env["STREAM_CLIENT_KBPS"] = String(Self.bitrateOptions[bIdx].kbps)
+            env["STREAM_CLIENT_CODEC"] = codecKey
+            env["STREAM_CLIENT_HDR"] = hdrOption.state == .on ? "1" : "0"
+            env["STREAM_CLIENT_ADAPT"] = Self.bitrateOptions[bIdx].kbps == 0 ? "1" : "0"
+            env["STREAM_CLIENT_MATCH_DISPLAY"] = matchDisplayOption.state == .on ? "1" : "0"
+        }
+        return env
     }
 
     @objc func connect() {
@@ -1051,22 +1262,33 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             return
         }
         guard !awaitingPermission else { return }
-        guard grantsMatchDestination() else { destinationChanged(); return }
         let host = ip.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let destination = StreamAddress(host), !token.isHidden || destination.isLocal else {
-            show("Use IPv4 ou IPv6 local sem a porta, como 192.168.1.10 ou fd12::10.", error:true)
+            show("Use IPv4 ou IPv6 local sem a porta, como 192.168.1.10 ou fd12::10.", error: true)
             ip.selectText(nil)
             return
         }
-        guard let code = AccessForm.code(token.isHidden ? "" : token.stringValue,guest:guest.state == .on) else {
-            show(guest.state == .on ? AccessForm.passwordHint : "Confira o convite. Para usar uma senha, selecione Entrar com senha.", error:true)
-            token.selectText(nil)
-            return
+        var firstLine = ""
+        if useHostPassword.state == .on {
+            let pw = hostPasswordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (4...128).contains(pw.utf8.count), !pw.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+                show("Digite a senha permanente do host (4 a 128 caracteres).", error: true)
+                hostPasswordField.selectText(nil)
+                return
+            }
+            firstLine = pw
+        } else if !token.isHidden {
+            guard let code = AccessForm.code(token.stringValue, guest: guest.state == .on) else {
+                show(guest.state == .on ? AccessForm.passwordHint : "Confira o convite.", error: true)
+                token.selectText(nil)
+                return
+            }
+            firstLine = code
         }
+
         let p = Process(), input = Pipe(), output = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
-        guard let arguments = nearbyArguments(destination.endpoint) else { clearRetry(); return }
-        p.arguments = token.isHidden ? arguments : ["mac-client", destination.endpoint, destination.record]
+        p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record)
         p.environment = ProcessInfo.processInfo.environment.merging(sessionEnvironment()) { _, new in new }
         p.standardInput = input
         p.standardOutput = output
@@ -1074,16 +1296,12 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             show("Falha ao iniciar o cliente. " + error.localizedDescription, error: true)
             return
         }
-        for i in [5,6] { UserDefaults.standard.set(options[i].state == .off, forKey: "disabled-\(i)") }
-        UserDefaults.standard.set(overlayOption.state == .on, forKey: "streamOverlay")
+        savePersistedClientSettings()
         clearRetry()
         peerCertificate = nil
         process = p
-        resetAccess.isEnabled = false
         notes.removeAll()
         detail.stringValue = ""
-        options.forEach { $0.isEnabled = false }
-        overlayOption.isEnabled = false
         rebuildSavedList()
         let nearby = token.isHidden
         nearbyEndpoint = nearby ? destination.endpoint : nil
@@ -1092,19 +1310,21 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         unsaved = false
         ip.stringValue = host
         ip.isEnabled = false
-        token.isEnabled = false
-        guest.isEnabled = false
-        manual.isEnabled = false
+        hostPasswordField.isEnabled = false
+        useHostPassword.isEnabled = false
         button.title = "Cancelar"
         button.keyEquivalent = ""
-        show("Iniciando conexão…")
+        show("Conectando a \(host)…")
+        let initialData = Data((firstLine + "\n").utf8)
+        let shouldSendInitial = !token.isHidden || useHostPassword.state == .on
         if guest.state == .on { token.stringValue = "" }
-        let data = Data((code + "\n").utf8)
+        if useHostPassword.state == .on { hostPasswordField.stringValue = "" }
         DispatchQueue.global().async {
-            try? input.fileHandleForWriting.write(contentsOf: data)
+            if shouldSendInitial {
+                try? input.fileHandleForWriting.write(contentsOf: initialData)
+            }
             if !nearby { input.fileHandleForWriting.closeFile() }
             var buffer = Data()
-            // A pipe read can split a line or return several status events.
             while true {
                 let chunk = output.fileHandleForReading.availableData
                 if chunk.isEmpty { break }
@@ -1128,10 +1348,18 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             return
         }
         if devices(event) { return }
+        if event.hasPrefix("pin ") {
+            let pin = String(event.dropFirst(4))
+            stage = "pin"
+            show("Digite este PIN no aplicativo do Host para conectar.")
+            comparison.stringValue = Self.formatPIN(pin)
+            comparison.isHidden = false
+            refreshChrome()
+            return
+        }
         if event.hasPrefix("compare ") {
             stage = "compare"
-            if uiBuilt { tabs.selectedSegment = 0; switchTab() }
-            show("Compare os números. Se coincidirem, confirme o registro e o tipo de acesso no computador.")
+            show("Compare os números e confirme no computador.")
             comparison.stringValue = String(event.dropFirst(8))
             comparison.isHidden = false
             refreshChrome()
@@ -1140,32 +1368,44 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         switch event {
         case "room-observer": show("Sala · observando, sem controle"); return
         case "room-control": show("Sala · controle concedido pelo computador"); return
-        case "mouse-only": note("Visualização ou mouse limitado pelo computador."); return
-        case "desktop": note("Controle sujeito à autorização do computador • Ctrl+Alt+Shift+Q para sair"); return
-        case "negotiating": show("Verificando recursos do PC…")
-        case "looking": show("Procurando o computador…")
+        case "mouse-only": note("Visualização ou mouse limitado pelo host."); return
+        case "desktop": note("Controle completo • Ctrl+Alt+Shift+Q para sair"); return
+        case "paired":
+            comparison.isHidden = true
+            show("Pareado! Abrindo sessão…")
+        case "revoked": show("Acesso revogado no host. Iniciando novo pareamento…")
+        case "pin-wrong": show("PIN incorreto. Tente novamente.", error: true)
+        case "pin-denied": show("Pedido recusado no Host.", error: true)
+        case "password-wrong": show("Senha permanente incorreta.", error: true)
+        case "password-disabled": show("Este host não tem senha permanente configurada. Conecte usando PIN.", error: true)
+        case "negotiating": show("Verificando recursos do host…")
+        case "looking": show("Procurando o host…")
         case "retry-refused": show("O pareamento anterior não está disponível.")
-        case "trusted": show("Verificando acesso salvo…")
+        case "trusted": show("Dispositivo já pareado. Conectando…")
         case "saving": show("Salvando o acesso nas Chaves…")
-        case "vault": show("Buscando o pareamento salvo no Mac…")
-        case "code": show("Verificando o formato do código…")
+        case "vault": show("Buscando o pareamento salvo…")
+        case "code": show("Verificando credencial…")
         case "connecting": show("Conectando a \(ip.stringValue) na porta 4343…")
-        case "auth": show("PC encontrado. Verificando o pareamento…")
+        case "auth": show("Host encontrado. Autenticando…")
         case "authenticated":
-            UserDefaults.standard.set(ip.stringValue, forKey: "ip")
+            defaults.set(ip.stringValue, forKey: "ip")
             show("Pareamento aceito. Iniciando áudio e vídeo…")
         case "unsaved": unsaved = true; return
         case "connected":
             button.title = "Desconectar"
+            comparison.isHidden = true
             if !unsaved { token.stringValue = "" }
             if guest.state == .off && !unsaved {
                 let fp = token.isHidden ? peerCertificate : nil
                 let manualRec = token.isHidden ? nil : StreamAddress(ip.stringValue)?.record
-                savedDevices.remember(address: ip.stringValue, fingerprint: fp, manualRecord: manualRec)
+                if let saved = savedDevices.remember(address: ip.stringValue, fingerprint: fp, manualRecord: manualRec),
+                   saved.name.isEmpty, let knownName = discoveredNames[ip.stringValue] {
+                    savedDevices.rename(endpoint: saved.endpoint, name: knownName)
+                }
                 syncComboBox()
                 rebuildSavedList()
             }
-            show("Conectado a \(ip.stringValue)." + (unsaved ? " Não foi possível salvar o código. Use-o novamente na próxima conexão." : ""))
+            show("Conectado a \(ip.stringValue).")
         case "certificate": break
         default: return
         }
@@ -1179,54 +1419,37 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let failedEndpoint = nearbyEndpoint
         nearbyEndpoint = nil
         stopExtras()
-        options.forEach { $0.isEnabled = true }
-        overlayOption.isEnabled = true
-        resetAccess.isEnabled = true
-        changeMode()
         process = nil
         ip.isEnabled = true
-        token.isEnabled = true
+        hostPasswordField.isEnabled = true
+        useHostPassword.isEnabled = true
         button.isEnabled = true
-        guest.isEnabled = true
-        manual.isEnabled = true
         button.title = "Conectar"
         button.keyEquivalent = "\r"
+        comparison.isHidden = true
         rebuildSavedList()
         if stage == "cancelled" { show("Conexão encerrada."); return }
-        if success { show(unsaved ? "Sessão encerrada. O código não foi salvo." : "Sessão encerrada."); return }
-        // The nearby client emits connected only after saving/loading the pairing
-        // and authenticating. An interrupted negotiation is not a live session.
+        if success { show("Sessão encerrada."); return }
         if stage == "connected", !unsaved, token.isHidden, let failedEndpoint, let certificate,
            StreamAddress(ip.stringValue)?.endpoint == failedEndpoint {
             retry = (failedEndpoint, certificate, options[4].state == .on)
-            if options[4].state == .on { options[4].isEnabled = false }
             button.title = "Reconectar"
-            show("Sessão interrompida em " + ip.stringValue + ". Reconecte para tentar de novo. Autorize novamente os recursos temporários que quiser usar.", error: true)
-            return
-        }
-        if guest.state == .on && ["code","auth","connecting"].contains(stage) {
-            show("Confira o IP, a senha e o modo de visualização no Mac.", error:true)
+            show("Sessão interrompida em \(ip.stringValue). Clique em Reconectar.", error: true)
             return
         }
         let message: String
         switch stage {
-        case "negotiating": message = "O PC não confirmou os recursos. Verifique a tela selecionada e a versão do launcher."
-        case "looking": message = "Ative o compartilhamento no computador e confira as portas UDP 4343 e 4344."
-        case "compare": message = "Pedido recusado ou expirado. Tente conectar outra vez."
-        case "retry-refused": message = "O computador mudou ou perdeu o pareamento. Confira o IP antes de iniciar outra conexão."
-        case "trusted": message = "No Mac, escolha Registrar outro aparelho. No Windows, confira o acesso em Gerenciar acessos."
-        case "saving": message = "Não foi possível concluir o pareamento. Confira as Chaves do Mac e tente novamente."
-        case "vault": message = "Não encontrei um pareamento acessível para esse IP. Cole o código ou confira o acesso às Chaves do Mac."
-        case "code": message = "Código inválido ou incompleto. Copie o código inteiro gerado no Windows."
-        case "connecting": message = "Sem resposta de \(ip.stringValue). Confira o IP, a rede, a porta UDP 4343 e se o host está disponível."
-        case "certificate": message = "O certificado do PC não corresponde ao pareamento. Confira o IP e o código desse computador."
-        case "auth": message = "O PC não confirmou o pareamento. Confira se o código está correto e se o acesso ainda está autorizado."
-        case "authenticated": message = "Pareamento aceito, mas não foi possível iniciar o áudio ou o vídeo."
-        case "connected": message = "A sessão foi interrompida. Confira a rede e o player antes de reconectar."
-        default: message = "O cliente encerrou antes de iniciar a conexão."
+        case "pin-wrong": message = "PIN incorreto. Clique em Conectar para tentar novamente."
+        case "pin-denied": message = "Pedido recusado no Host."
+        case "password-wrong": message = "Senha permanente incorreta."
+        case "password-disabled": message = "Este host não tem senha permanente cadastrada. Desmarque a opção para parear com PIN."
+        case "looking": message = "Não encontrei o Host. Verifique se o aplicativo está aberto no outro computador e o IP está correto."
+        case "connecting": message = "Sem resposta de \(ip.stringValue). Confira o IP e a rede."
+        case "certificate": message = "O certificado do host mudou. Tente conectar novamente."
+        case "auth": message = "Falha na autenticação. Confira as permissões no Host."
+        default: message = "A conexão não pôde ser concluída."
         }
         show(message, error: true)
-        if !token.isHidden, ["code", "auth", "certificate", "vault"].contains(stage) { token.selectText(nil) }
     }
 }
 

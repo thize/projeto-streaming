@@ -188,12 +188,24 @@ extension Capture {
         let mode = CGDisplayCopyDisplayMode(display.displayID)
         config.width = (mode?.pixelWidth ?? display.width) & ~1
         config.height = (mode?.pixelHeight ?? display.height) & ~1
-        if let raw = environment["STREAM_MAX_HEIGHT"] {
+        let maxW: Int? = try environment["STREAM_MAX_WIDTH"].map { raw in
+            guard let width = Int(raw), (640...7680).contains(width) else { throw CaptureError.display }
+            return width
+        }
+        let maxH: Int? = try environment["STREAM_MAX_HEIGHT"].map { raw in
             guard let height = Int(raw), (360...4320).contains(height) else { throw CaptureError.display }
-            if config.height > height {
-                config.width = max(2, (config.width * height / config.height) & ~1)
-                config.height = height & ~1
-            }
+            return height
+        }
+        var scaleFactor = 1.0
+        if let maxW, config.width > maxW {
+            scaleFactor = min(scaleFactor, Double(maxW) / Double(config.width))
+        }
+        if let maxH, config.height > maxH {
+            scaleFactor = min(scaleFactor, Double(maxH) / Double(config.height))
+        }
+        if scaleFactor < 1.0 {
+            config.width = max(2, Int(Double(config.width) * scaleFactor) & ~1)
+            config.height = max(2, Int(Double(config.height) * scaleFactor) & ~1)
         }
         config.capturesAudio = environment["STREAM_MAC_APP"] == nil && environment["STREAM_LOOPBACK"] == "1"
         if config.capturesAudio {

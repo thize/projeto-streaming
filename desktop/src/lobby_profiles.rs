@@ -254,14 +254,26 @@ impl SavedDevices {
         self.find(address).is_some()
     }
 
+    #[allow(dead_code)]
     pub fn remember(
         &mut self,
         address: SocketAddr,
         fingerprint: Option<String>,
         now_secs: u64,
     ) -> anyhow::Result<()> {
+        self.remember_named(address, fingerprint, None, now_secs)
+    }
+
+    pub fn remember_named(
+        &mut self,
+        address: SocketAddr,
+        fingerprint: Option<String>,
+        name: Option<&str>,
+        now_secs: u64,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(address.port() > 0, "porta inválida");
         let fp = Self::valid_fingerprint(fingerprint.as_deref());
+        let clean_name = name.map(Self::sanitize_name).filter(|s| !s.is_empty());
         if let Some(idx) = self
             .devices
             .iter()
@@ -270,6 +282,11 @@ impl SavedDevices {
             self.devices[idx].address = address;
             if let Some(ref f) = fp {
                 self.devices[idx].fingerprint = Some(f.clone());
+            }
+            if self.devices[idx].name.is_empty()
+                && let Some(ref n) = clean_name
+            {
+                self.devices[idx].name = n.clone();
             }
             self.devices[idx].last_connected = now_secs;
             // Remove any duplicate address if a host's IP moved onto an older entry.
@@ -282,7 +299,7 @@ impl SavedDevices {
         } else {
             self.devices.push(SavedDevice {
                 address,
-                name: String::new(),
+                name: clean_name.unwrap_or_default(),
                 fingerprint: fp,
                 favorite: false,
                 overlay: false,
@@ -303,6 +320,15 @@ impl SavedDevices {
         self.save()
     }
 
+    #[allow(dead_code)]
+    pub fn rename(&mut self, address: SocketAddr, name: &str) -> anyhow::Result<()> {
+        if let Some(dev) = self.devices.iter_mut().find(|d| d.address == address) {
+            dev.name = Self::sanitize_name(name);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn toggle_favorite(&mut self, address: SocketAddr) -> anyhow::Result<()> {
         if let Some(dev) = self.devices.iter_mut().find(|d| d.address == address) {
             dev.favorite = !dev.favorite;
@@ -312,6 +338,7 @@ impl SavedDevices {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn toggle_overlay(&mut self, address: SocketAddr) -> anyhow::Result<()> {
         if let Some(dev) = self.devices.iter_mut().find(|d| d.address == address) {
             dev.overlay = !dev.overlay;

@@ -72,14 +72,18 @@ import Cocoa
         _ = NSApplication.shared
         let host = HostPanel()
         let content = host.window.contentView!
-        let limited = HostPanel.profiles[4]
-        precondition(limited.fps == 30 && limited.kbps == 1500 && limited.height == 720)
+        let ceiling = HostPanel.maxBitrateOptions[3]
+        precondition(ceiling.kbps == 12000)
+        // Host exposes bitrate ceiling only (no resolution/FPS presets — those belong to the Client).
         let menu = content.subviews.compactMap { $0 as? NSPopUpButton }.first {
-            $0.itemTitles.contains("Rede limitada · 720p · 30 fps · 1,5 Mbps")
+            $0.itemTitles.contains("Sem limite (até 100 Mbps)")
         }!
-        precondition(menu.indexOfSelectedItem == 0 && menu.numberOfItems == 5)
-        menu.selectItem(at: 4)
-        precondition(menu.titleOfSelectedItem == limited.title)
+        precondition(menu.numberOfItems == 4)
+        menu.selectItem(at: 3)
+        precondition(menu.titleOfSelectedItem == ceiling.title)
+        precondition(content.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
+            !$0.itemTitles.contains("Rede limitada · 720p · 30 fps · 1,5 Mbps")
+        })
         let header = content.subviews.filter { $0.frame.minY == 596 }
         precondition(header.count == 3)
         for view in header {
@@ -91,6 +95,41 @@ import Cocoa
         }
         let button = header.compactMap { $0 as? NSButton }.first { $0.title == "Permissões…" }
         precondition(button?.target === host && button?.action != nil)
+
+        // Inline missing-permissions banner & Settings deep-link buttons across all 4 states.
+        var openedURLs: [URL] = []
+        host.openSettingsURL = { url in openedURLs.append(url); return true }
+        host.permissionProvider = { (false, false) }
+        host.refreshPermissionStatus()
+        precondition(host.hasMissingPermissions)
+        precondition(!host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
+        precondition(!host.permScreenBtn.frame.intersects(host.permAccessBtn.frame))
+        precondition(content.bounds.contains(host.permScreenBtn.frame) && content.bounds.contains(host.permAccessBtn.frame))
+        precondition(host.permScreenBtn.fittingSize.width <= host.permScreenBtn.frame.width)
+        precondition(host.permAccessBtn.fittingSize.width <= host.permAccessBtn.frame.width)
+        host.permScreenBtn.performClick(nil)
+        host.permAccessBtn.performClick(nil)
+        precondition(openedURLs == [HostPanel.screenCaptureSettingsURL, HostPanel.accessibilitySettingsURL])
+
+        host.permissionProvider = { (false, true) }
+        host.refreshPermissionStatus()
+        precondition(host.hasMissingPermissions && !host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
+        precondition(host.permScreenBtn.fittingSize.width <= host.permScreenBtn.frame.width)
+
+        host.permissionProvider = { (true, false) }
+        host.refreshPermissionStatus()
+        precondition(host.hasMissingPermissions && host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
+        precondition(host.permAccessBtn.fittingSize.width <= host.permAccessBtn.frame.width)
+
+        host.permissionProvider = { (true, true) }
+        host.refreshPermissionStatus()
+        precondition(!host.hasMissingPermissions && host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
+
+        // Host no longer exposes an IP selector popup (listens on all local IPv4 + IPv6 interfaces).
+        precondition(content.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
+            !$0.itemTitles.contains("127.0.0.1") && !$0.itemTitles.contains("::1")
+        })
+        precondition(!host.localIPs.isEmpty)
         print("OK host layout and all four permission combinations and permission loss")
     }
 }

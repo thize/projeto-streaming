@@ -376,9 +376,15 @@ pub fn worker(source: &str) -> Result<()> {
 struct Worker(std::process::Child);
 impl Worker {
     fn launch(exe: PathBuf, args: &[&str]) -> Result<Self> {
+        Self::launch_env(exe, args, &[])
+    }
+    fn launch_env(exe: PathBuf, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Self> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(exe);
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -425,10 +431,18 @@ pub struct Session {
     mode: Option<Worker>,
 }
 impl Session {
+    pub fn matched_mode(&self) -> bool {
+        self.mode.is_some()
+    }
     pub fn begin(source: &str) -> Result<Self> {
+        Self::begin_with(source, None)
+    }
+    pub fn begin_with(source: &str, client_mode: Option<&str>) -> Result<Self> {
         let mut session = Self::default();
         let key = std::env::var("STREAM_COVER_KEY").ok();
-        let mode = std::env::var_os("STREAM_DISPLAY_MODE").is_some();
+        let host_mode = std::env::var_os("STREAM_DISPLAY_MODE").is_some();
+        let allow_client_mode =
+            std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() == Ok("1");
         if std::env::var("STREAM_PRIVATE_WINDOW").as_deref() == Ok("1") {
             ensure!(
                 source == "window"
@@ -439,7 +453,8 @@ impl Session {
                 "privacidade exige janela explícita"
             );
         }
-        if !mode && key.is_none() {
+        let want_client_mode = !host_mode && allow_client_mode && client_mode.is_some();
+        if !host_mode && !want_client_mode && key.is_none() {
             return Ok(session);
         }
         ensure!(
@@ -449,11 +464,40 @@ impl Session {
         if source == "desktop" {
             capture_target()?;
         }
-        if mode {
+        if host_mode {
             session.mode = Some(Worker::launch(
                 std::env::current_exe()?,
                 &["display-worker", source],
             )?);
+        } else if let Some(requested_mode) = client_mode.filter(|_| allow_client_mode) {
+            let resolved_key = std::env::var("STREAM_DISPLAY_KEY").ok().or_else(|| {
+                capture_target().ok().and_then(|(_, name, monitor)| {
+                    Screen::all()
+                        .into_iter()
+                        .find(|s| {
+                            text(&s.device.DeviceName).eq_ignore_ascii_case(&name)
+                                && s.monitor.eq_ignore_ascii_case(&monitor)
+                        })
+                        .map(|s| s.key)
+                })
+            });
+            if let Some(target_key) = resolved_key {
+                match Worker::launch_env(
+                    std::env::current_exe()?,
+                    &["display-worker", source],
+                    &[
+                        ("STREAM_DISPLAY_MODE", requested_mode),
+                        ("STREAM_DISPLAY_KEY", &target_key),
+                    ],
+                ) {
+                    Ok(w) => session.mode = Some(w),
+                    Err(e) => {
+                        eprintln!(
+                            "modo de tela solicitado ({requested_mode}) recusado; usando escala: {e}"
+                        );
+                    }
+                }
+            }
         }
         if let Some(key) = key {
             let screen = Screen::all()

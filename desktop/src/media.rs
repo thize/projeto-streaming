@@ -53,6 +53,16 @@ pub fn capabilities() -> Option<u8> {
     }
     Some(mask)
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoRequest {
+    pub max_width: u16,
+    pub max_height: u16,
+    pub fps: Option<u32>,
+    pub adapt: bool,
+    pub match_display: bool,
+    pub display_matched: bool,
+}
+
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
     let enc = env::var("STREAM_ENCODER").unwrap_or_else(|_| {
         if mode == "demo" || cfg!(target_os = "linux") {
@@ -65,6 +75,95 @@ pub fn selection(mode: &str, accept: u8) -> (String, bool) {
         .into()
     });
     select(enc, accept, env::var("STREAM_10BIT").as_deref() == Ok("1"))
+}
+
+pub fn selection_for_client(
+    mode: &str,
+    accept: u8,
+    profile: Option<stream_access::profile::StreamProfile>,
+) -> (String, bool) {
+    let Some(p) = profile else {
+        return selection(mode, accept);
+    };
+    let env_backend = env::var("STREAM_ENCODER_BACKEND").ok();
+    let env_encoder = env::var("STREAM_ENCODER").ok();
+    select_with_backend(
+        mode,
+        accept,
+        p,
+        env_backend.as_deref(),
+        env_encoder.as_deref(),
+    )
+}
+
+fn select_with_backend(
+    mode: &str,
+    accept: u8,
+    p: stream_access::profile::StreamProfile,
+    env_backend: Option<&str>,
+    env_encoder: Option<&str>,
+) -> (String, bool) {
+    use stream_access::profile::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+    if mode == "demo" {
+        return ("libx264".into(), false);
+    }
+    let backend = match env_backend
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+    {
+        Some(b @ ("nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "vaapi" | "cpu")) => b,
+        _ => {
+            if let Some(enc) = env_encoder
+                && let Some((_, b)) = enc.split_once('_')
+                && matches!(b, "nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "vaapi")
+            {
+                b
+            } else if env_encoder == Some("libx264") || cfg!(target_os = "linux") {
+                "cpu"
+            } else if cfg!(target_os = "macos") {
+                "videotoolbox"
+            } else {
+                "nvenc"
+            }
+        }
+    };
+    if backend == "cpu" {
+        return ("libx264".into(), false);
+    }
+    let chosen = match p.codec {
+        CODEC_H264 => format!("h264_{backend}"),
+        CODEC_HEVC => {
+            if accept & 1 != 0 {
+                format!("hevc_{backend}")
+            } else {
+                format!("h264_{backend}")
+            }
+        }
+        CODEC_AV1 => {
+            if backend == "videotoolbox" {
+                if accept & 1 != 0 {
+                    "hevc_videotoolbox".into()
+                } else {
+                    "h264_videotoolbox".into()
+                }
+            } else if accept & 2 != 0 {
+                format!("av1_{backend}")
+            } else if accept & 1 != 0 {
+                format!("hevc_{backend}")
+            } else {
+                format!("h264_{backend}")
+            }
+        }
+        // CODEC_AUTO prefers hardware HEVC when client accepts it, else H.264.
+        _ => {
+            if accept & 1 != 0 {
+                format!("hevc_{backend}")
+            } else {
+                format!("h264_{backend}")
+            }
+        }
+    };
+    select(chosen, accept, p.hdr_10bit())
 }
 fn select(mut enc: String, accept: u8, want10: bool) -> (String, bool) {
     if (enc.starts_with("hevc_") && accept & 1 == 0) || (enc.starts_with("av1_") && accept & 2 == 0)
@@ -99,6 +198,56 @@ fn negotiated_fallback() {
     );
     assert!(!select("hevc_videotoolbox".into(), 1, true).1);
 }
+
+#[test]
+fn selection_for_client_respects_codec_hdr_and_backend() {
+    use stream_access::profile::*;
+    let p_auto = StreamProfile {
+        codec: CODEC_AUTO,
+        ..Default::default()
+    };
+    assert_eq!(
+        select_with_backend("desktop", 1, p_auto, Some("nvenc"), None),
+        ("hevc_nvenc".into(), false)
+    );
+    assert_eq!(
+        select_with_backend("desktop", 0, p_auto, Some("nvenc"), None),
+        ("h264_nvenc".into(), false)
+    );
+    let p_hevc_hdr = StreamProfile {
+        codec: CODEC_HEVC,
+        flags: FLAG_HDR_10BIT,
+        ..Default::default()
+    };
+    assert_eq!(
+        select_with_backend("desktop", 5, p_hevc_hdr, Some("videotoolbox"), None),
+        ("hevc_videotoolbox".into(), true)
+    );
+    assert_eq!(
+        select_with_backend("desktop", 0, p_hevc_hdr, Some("videotoolbox"), None),
+        ("h264_videotoolbox".into(), false)
+    );
+    let p_av1 = StreamProfile {
+        codec: CODEC_AV1,
+        ..Default::default()
+    };
+    assert_eq!(
+        select_with_backend("desktop", 2, p_av1, Some("nvenc"), None),
+        ("av1_nvenc".into(), false)
+    );
+    assert_eq!(
+        select_with_backend("desktop", 1, p_av1, Some("videotoolbox"), None),
+        ("hevc_videotoolbox".into(), false)
+    );
+    assert_eq!(
+        select_with_backend("desktop", 1, p_hevc_hdr, Some("cpu"), None),
+        ("libx264".into(), false)
+    );
+    assert_eq!(
+        select_with_backend("demo", 7, p_hevc_hdr, Some("nvenc"), None),
+        ("libx264".into(), false)
+    );
+}
 #[cfg(target_os = "macos")]
 pub enum MacSource {
     Direct(tokio::sync::watch::Sender<stream_access::quality::Target>),
@@ -106,6 +255,7 @@ pub enum MacSource {
     Isolated(u32),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn source(
     mode: &str,
     enc: String,
@@ -113,6 +263,7 @@ pub fn source(
     raw: bool,
     _connection: &crate::audio::Route,
     rate: u32,
+    video_req: &VideoRequest,
     #[cfg(target_os = "macos")] source: MacSource,
 ) -> Result<(Child, Option<Child>)> {
     #[cfg(target_os = "macos")]
@@ -121,7 +272,10 @@ pub fn source(
         MacSource::Shared => (None, None),
         MacSource::Isolated(selector) => (Some(selector), None),
     };
-    let fps = number("STREAM_FPS", 60, 15, 144)?;
+    let fps = video_req.fps.map_or_else(
+        || number("STREAM_FPS", 60, 15, 144),
+        |v| Ok(v.clamp(15, 144)),
+    )?;
     let cap_fps = fps.saturating_mul(2).clamp(60, 240);
 
     let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
@@ -283,15 +437,44 @@ pub fn source(
                 ]);
                 audio = true;
             }
+            let scale_filter =
+                (mode == "desktop" && video_req.max_height > 0 && !video_req.display_matched)
+                    .then(|| format!("scale=-2:'min(ih,{})'", video_req.max_height));
             if hdr {
                 eprintln!("HDR PQ para BT.709 SDR com conversão em CPU e cópia GPU para RAM");
-                c.args(["-vf","hwdownload,format=x2bgr10le,format=gbrp10le,zscale=pin=2020:tin=smpte2084:min=gbr:rin=full:p=2020:t=linear:m=gbr:npl=100,format=gbrpf32le,tonemap=tonemap=mobius:desat=0:peak=10,zscale=pin=2020:tin=linear:min=gbr:p=709:t=709:m=709:r=limited,format=yuv420p","-colorspace","bt709","-color_trc","bt709","-color_primaries","bt709"]);
+                let mut vf = "hwdownload,format=x2bgr10le,format=gbrp10le,zscale=pin=2020:tin=smpte2084:min=gbr:rin=full:p=2020:t=linear:m=gbr:npl=100,format=gbrpf32le,tonemap=tonemap=mobius:desat=0:peak=10,zscale=pin=2020:tin=linear:min=gbr:p=709:t=709:m=709:r=limited,format=yuv420p".to_owned();
+                if let Some(s) = scale_filter {
+                    vf.push(',');
+                    vf.push_str(&s);
+                }
+                c.args([
+                    "-vf",
+                    &vf,
+                    "-colorspace",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                ]);
             } else if ten {
                 eprintln!("SDR para P010 em CPU. A fonte de oito bits mantém a precisão original.");
-                c.args(["-vf", "hwdownload,format=bgra,format=p010le"]);
+                let mut vf = "hwdownload,format=bgra,format=p010le".to_owned();
+                if let Some(s) = scale_filter {
+                    vf.push(',');
+                    vf.push_str(&s);
+                }
+                c.args(["-vf", &vf]);
             } else if backend != "nvenc" {
                 eprintln!("backend {backend} exige conversão de textura em CPU");
-                c.args(["-vf", "hwdownload,format=bgra,format=nv12"]);
+                let mut vf = "hwdownload,format=bgra,format=nv12".to_owned();
+                if let Some(s) = scale_filter {
+                    vf.push(',');
+                    vf.push_str(&s);
+                }
+                c.args(["-vf", &vf]);
+            } else if let Some(s) = scale_filter {
+                c.args(["-vf", &format!("hwdownload,format=bgra,{s},format=nv12")]);
             }
         }
         #[cfg(target_os = "macos")]
@@ -308,6 +491,22 @@ pub fn source(
                     .env("STREAM_MAC_APP", pid.to_string())
                     .env_remove("STREAM_LOOPBACK")
                     .env_remove("STREAM_ADAPT");
+            } else {
+                if video_req.max_height > 0 {
+                    command.env("STREAM_MAX_HEIGHT", video_req.max_height.to_string());
+                } else if video_req.fps.is_some() {
+                    command.env_remove("STREAM_MAX_HEIGHT");
+                }
+                if video_req.max_width > 0 {
+                    command.env("STREAM_MAX_WIDTH", video_req.max_width.to_string());
+                } else if video_req.fps.is_some() {
+                    command.env_remove("STREAM_MAX_WIDTH");
+                }
+                if video_req.adapt {
+                    command.env("STREAM_ADAPT", "1");
+                } else if video_req.fps.is_some() {
+                    command.env("STREAM_ADAPT", "0");
+                }
             }
             let mut capture = command
                 .env("STREAM_MAC_CODEC", codec)
@@ -315,6 +514,7 @@ pub fn source(
                 .stdin(
                     if env::var("STREAM_LOOPBACK").as_deref() == Ok("1")
                         || env::var("STREAM_ADAPT").as_deref() == Ok("1")
+                        || (isolated.is_none() && video_req.adapt)
                     {
                         crate::apple::capture_pipe(_connection.clone(), rate, quality)?
                     } else {
@@ -493,8 +693,11 @@ pub fn sink(
         if desktop && env::var_os("STREAM_VIRTUAL_PAD").is_none() {
             proc.env("STREAM_VIRTUAL_PAD", "1");
         }
+        if desktop && env::var_os("STREAM_MOUSE").is_none() {
+            proc.env("STREAM_MOUSE", "absolute");
+        }
         if desktop {
-            proc.env("STREAM_MOUSE", "absolute").stdout(Stdio::piped());
+            proc.stdout(Stdio::piped());
         }
         if mic {
             proc.env("STREAM_MIC_GRANTED", "1");
@@ -551,8 +754,11 @@ pub fn sink(
         if desktop && env::var_os("STREAM_VIRTUAL_PAD").is_none() {
             proc.env("STREAM_VIRTUAL_PAD", "1");
         }
+        if desktop && env::var_os("STREAM_MOUSE").is_none() {
+            proc.env("STREAM_MOUSE", "absolute");
+        }
         if desktop {
-            proc.env("STREAM_MOUSE", "absolute").stdout(Stdio::piped());
+            proc.stdout(Stdio::piped());
         }
         if mic {
             proc.env("STREAM_MIC_GRANTED", "1");

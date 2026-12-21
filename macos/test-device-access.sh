@@ -74,13 +74,35 @@ extension HostPanel {
             response(nil)
         }
         let revision = String(repeating:"a",count:64)
-        let a = ["id":"mac-screen-1111111111abcdef","profile":"Desktop","revision":revision]
+        let a = ["id":"mac-screen-1111111111abcdef","profile":"Desktop","revision":revision,"name":"iPhone"]
         let b = ["id":"mac-screen-2222222222abcdef","profile":"Desktop","revision":revision]
         let viewer = ["id":"mac-screen","profile":"View","revision":revision]
         let initial = refreshID
         applyRoster([a,b,viewer],version:initial)
         precondition(rosterReady && devices.numberOfItems == 3 && Set(devices.itemTitles).count == 3)
+        precondition(devices.itemTitle(at: 0).contains("iPhone"))
         precondition(roomButton.isEnabled && revoke.isEnabled && rename.isEnabled)
+        // Exercise Artemis 4-digit PIN pairing flow alongside legacy 6-digit approval.
+        event("pin-request 192.168.1.10 NotebookSala")
+        precondition(pinRequestPending && hasPendingRequest && pinTitle.stringValue.contains("NotebookSala"))
+        pinField.stringValue = "12"
+        confirmPin()
+        response(nil)
+        precondition(pinRequestPending)
+        pinField.stringValue = "4829"
+        pinAllowControl.state = .on
+        confirmPin()
+        response("pin 4829")
+        precondition(!pinRequestPending)
+        event("pin-request 192.168.1.10 Tablet")
+        pinField.stringValue = "0102"
+        pinAllowControl.state = .off
+        confirmPin()
+        response("pin-view 0102")
+        event("pin-request 192.168.1.10 Celular")
+        denyPin()
+        response("pin-deny")
+        precondition(!pinRequestPending)
         devices.selectItem(at:0)
         precondition(stillSelected(a,initial))
         devices.selectItem(at:1)

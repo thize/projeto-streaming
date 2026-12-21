@@ -45,7 +45,43 @@ async fn main() -> Result<()> {
     let run = async {
         match args.as_slice() {
             [a] if a == "nearby" => nearby::scan().await,
+            [a] if a == "nearby-info" => nearby::scan_info().await,
+            [a, addr] if a == "probe-host" => {
+                let info = nearby::probe_info(addr.parse()?).await?;
+                println!("{}", serde_json::to_string(&info)?);
+                Ok(())
+            }
             [a, addr] if a == "connect" => nearby::connect(addr.parse()?, None).await,
+            [a, addr] if a == "connect-artemis" => {
+                nearby::connect_artemis(addr.parse()?, &nearby::local_hostname()).await
+            }
+            [a, addr, name] if a == "connect-artemis" => {
+                nearby::connect_artemis(addr.parse()?, name).await
+            }
+            [a, addr] if a == "connect-password" => {
+                let pw = nearby::read_first_line_unbuffered_stdin()?;
+                nearby::connect_password(addr.parse()?, &pw, &nearby::local_hostname()).await
+            }
+            [a, addr, name] if a == "connect-password" => {
+                let pw = nearby::read_first_line_unbuffered_stdin()?;
+                nearby::connect_password(addr.parse()?, &pw, name).await
+            }
+            [a, op] if a == "host-password" && op == "status" => {
+                let set = pair::Vault::local()?.host_password()?.is_some();
+                println!("{}", if set { "set" } else { "none" });
+                Ok(())
+            }
+            [a, op] if a == "host-password" && op == "set" => {
+                let pw = nearby::read_first_line_unbuffered_stdin()?;
+                pair::Vault::local()?.set_host_password(&pw)?;
+                println!("ok");
+                Ok(())
+            }
+            [a, op] if a == "host-password" && op == "clear" => {
+                pair::Vault::local()?.clear_host_password()?;
+                println!("ok");
+                Ok(())
+            }
             [a, addr, fingerprint] if a == "reconnect" => {
                 nearby::connect(addr.parse()?, Some(fingerprint)).await
             }

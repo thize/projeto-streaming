@@ -98,6 +98,7 @@ impl Slot {
             false,
             &Route::Direct(peer.link.clone()),
             rate,
+            &media::VideoRequest::default(),
             media::MacSource::Isolated(selector),
         )?;
         let mut pipe = child.stdout.take().context("sem saída do encoder")?;

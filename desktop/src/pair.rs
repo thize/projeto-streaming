@@ -34,6 +34,8 @@ pub struct Identity {
     pub private: Vec<u8>,
     pub key: [u8; 32],
     pub grants: Grants,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 impl Identity {
     pub fn generate(grants: Grants) -> Result<Self> {
@@ -43,6 +45,7 @@ impl Identity {
             private: id.key_pair.serialize_der(),
             key: rand::random(),
             grants,
+            name: String::new(),
         })
     }
     pub fn invitation(&self) -> String {
@@ -106,6 +109,8 @@ pub(crate) fn seal(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
 pub(crate) fn seal(_: &[u8], _: bool) -> Result<Vec<u8>> {
     anyhow::bail!("cofre indisponível neste sistema")
 }
+const HOST_PASSWORD_ACCOUNT: &str = "secret-host-password.bin";
+
 #[derive(Clone)]
 pub struct Vault(PathBuf);
 impl Vault {
@@ -188,9 +193,15 @@ impl Vault {
     fn summary(&self, id: &str) -> Result<serde_json::Value> {
         use sha2::{Digest, Sha256};
         let host = self.host(id)?;
-        Ok(
-            serde_json::json!({"id":id,"profile":host.grants,"revision":format!("{:x}",Sha256::digest(host.cert))}),
-        )
+        let mut obj = serde_json::json!({
+            "id": id,
+            "profile": host.grants,
+            "revision": format!("{:x}", Sha256::digest(host.cert)),
+        });
+        if !host.name.is_empty() {
+            obj["name"] = serde_json::Value::String(host.name);
+        }
+        Ok(obj)
     }
     pub fn permissions(&self) -> Result<Vec<serde_json::Value>> {
         #[cfg(target_os = "macos")]
@@ -255,8 +266,110 @@ impl Vault {
             .add(rustls::pki_types::CertificateDer::from(B64.decode(cert)?))?;
         self.store(id, false, invite.trim().as_bytes())
     }
+    pub fn import_or_replace(&self, id: &str, invite: &str) -> Result<()> {
+        ensure!(invite.len() <= 4096);
+        let (cert, key) = invite.trim().split_once('.').context("convite inválido")?;
+        ensure!(B64.decode(key)?.len() == 32);
+        rustls::RootCertStore::empty()
+            .add(rustls::pki_types::CertificateDer::from(B64.decode(cert)?))?;
+        let _ = self.delete(id, false);
+        self.store(id, false, invite.trim().as_bytes())
+    }
     pub fn client(&self, id: &str) -> Result<String> {
         Ok(String::from_utf8(self.load(id, false)?)?)
+    }
+    #[cfg(target_os = "macos")]
+    fn store_raw(&self, account: &str, data: &[u8]) -> Result<()> {
+        let _ = crate::apple::vault("delete", account, &[]);
+        crate::apple::vault("add", account, data)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn store_raw(&self, account: &str, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.0)?;
+        let path = self.0.join(account);
+        #[cfg(target_os = "linux")]
+        let old = std::fs::read(&path).ok();
+        let tmp = self
+            .0
+            .join(format!("{account}.{}.tmp", rand::random::<u64>()));
+        let encrypted = seal(data, true)?;
+        let mut file = std::fs::File::create_new(&tmp)?;
+        if let Err(error) = file.write_all(&encrypted).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            #[cfg(target_os = "linux")]
+            let _ = crate::linux::delete(&encrypted);
+            return Err(error.into());
+        }
+        drop(file);
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            #[cfg(target_os = "linux")]
+            let _ = crate::linux::delete(&encrypted);
+            return Err(error.into());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(previous) = old {
+            let _ = crate::linux::delete(&previous);
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn load_raw(&self, account: &str) -> Result<Option<Vec<u8>>> {
+        crate::apple::vault_optional("read", account, &[])
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn load_raw(&self, account: &str) -> Result<Option<Vec<u8>>> {
+        use std::io::Read;
+        let path = self.0.join(account);
+        let file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut buf = Vec::new();
+        file.take(16385).read_to_end(&mut buf)?;
+        Ok(Some(seal(&buf, false)?))
+    }
+    #[cfg(target_os = "macos")]
+    fn delete_raw(&self, account: &str) -> Result<()> {
+        crate::apple::vault("delete", account, &[])?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn delete_raw(&self, account: &str) -> Result<()> {
+        let path = self.0.join(account);
+        if path.try_exists()? {
+            #[cfg(target_os = "linux")]
+            crate::linux::delete(&std::fs::read(&path)?)?;
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+    pub fn set_host_password(&self, password: &str) -> Result<()> {
+        ensure!(
+            stream_access::valid_host_password(password),
+            "A senha deve ter de 4 a 128 caracteres sem espaços nas pontas"
+        );
+        let _lock = self.writer()?;
+        self.store_raw(HOST_PASSWORD_ACCOUNT, password.as_bytes())
+    }
+    pub fn host_password(&self) -> Result<Option<String>> {
+        let Some(bytes) = self.load_raw(HOST_PASSWORD_ACCOUNT)? else {
+            return Ok(None);
+        };
+        let pw = String::from_utf8(bytes)?;
+        ensure!(
+            stream_access::valid_host_password(&pw),
+            "senha salva inválida"
+        );
+        Ok(Some(pw))
+    }
+    pub fn clear_host_password(&self) -> Result<()> {
+        let _lock = self.writer()?;
+        self.delete_raw(HOST_PASSWORD_ACCOUNT)
     }
     #[cfg(target_os = "macos")]
     fn delete(&self, id: &str, host: bool) -> Result<()> {
@@ -278,6 +391,25 @@ impl Vault {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn identity_name_serde_compat_and_password_account_excluded_from_host_prefix() {
+    assert!(!HOST_PASSWORD_ACCOUNT.starts_with("host-"));
+    let id = Identity::generate(Grants::Desktop).unwrap();
+    assert!(id.name.is_empty());
+    let json = serde_json::to_value(&id).unwrap();
+    assert!(json.get("name").is_none());
+    let decoded: Identity = serde_json::from_value(json).unwrap();
+    assert!(decoded.name.is_empty());
+
+    let mut named = id;
+    named.name = "iPhone de Giovani".into();
+    let named_json = serde_json::to_value(&named).unwrap();
+    assert_eq!(named_json["name"], "iPhone de Giovani");
+    let decoded_named: Identity = serde_json::from_value(named_json).unwrap();
+    assert_eq!(decoded_named.name, "iPhone de Giovani");
 }
 
 #[cfg(all(test, windows))]

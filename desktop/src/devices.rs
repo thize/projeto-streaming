@@ -119,6 +119,7 @@ fn derive_catalog_id(path: &Path, existing: &BTreeMap<String, CatalogEntry>) -> 
 
 #[derive(Default)]
 pub struct Devices {
+    #[allow(dead_code)]
     pub editing: bool,
     clip: bool,
     camera: bool,
@@ -137,6 +138,9 @@ pub struct Devices {
     catalog_enabled: bool,
     catalog_path: Option<PathBuf>,
     catalog_count: usize,
+    pending_mic: Option<String>,
+    pending_display_key: Option<String>,
+    pending_cover_key: Option<String>,
     token: Option<String>,
     sequence: u32,
     pub preview: Option<Arc<gpui::RenderImage>>,
@@ -159,6 +163,170 @@ fn sequence() -> u32 {
     0
 }
 impl Devices {
+    pub fn from_settings(s: &settings::HostSettings) -> Self {
+        let mut d = Self {
+            clip: s.clipboard,
+            camera: s.camera_preview,
+            apps: s.camera_obs,
+            sound: s.send_audio,
+            catalog_enabled: s.catalog_enabled,
+            catalog_path: s.catalog_path.as_deref().map(PathBuf::from),
+            pending_mic: s.mic_output.clone(),
+            pending_display_key: s.display_key.clone(),
+            pending_cover_key: s.cover_key.clone(),
+            display_mode: 0,
+            ..Default::default()
+        };
+        d.refresh_hardware();
+        d
+    }
+    pub fn sync_to_settings(&self, s: &mut settings::HostSettings) {
+        s.clipboard = self.clip;
+        s.camera_preview = self.camera;
+        s.camera_obs = self.apps;
+        s.send_audio = self.sound;
+        s.mic_output = self
+            .mic
+            .checked_sub(1)
+            .and_then(|i| self.outputs.get(i).cloned())
+            .or_else(|| self.pending_mic.clone());
+        s.display_key = self
+            .screen
+            .checked_sub(1)
+            .and_then(|i| self.screens.get(i).map(|(k, _)| k.clone()))
+            .or_else(|| self.pending_display_key.clone());
+        s.cover_key = self
+            .cover
+            .checked_sub(1)
+            .and_then(|i| self.cover_screens.get(i).map(|(k, _)| k.clone()))
+            .or_else(|| self.pending_cover_key.clone());
+        s.catalog_enabled = self.catalog_enabled;
+        s.catalog_path = self
+            .catalog_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+    }
+    pub fn refresh_hardware(&mut self) {
+        let prev_mic = self
+            .mic
+            .checked_sub(1)
+            .and_then(|i| self.outputs.get(i).cloned())
+            .or_else(|| self.pending_mic.clone());
+        let prev_display = self
+            .screen
+            .checked_sub(1)
+            .and_then(|i| self.screens.get(i).map(|(k, _)| k.clone()))
+            .or_else(|| self.pending_display_key.clone());
+        let prev_cover = self
+            .cover
+            .checked_sub(1)
+            .and_then(|i| self.cover_screens.get(i).map(|(k, _)| k.clone()))
+            .or_else(|| self.pending_cover_key.clone());
+        let prev_mode = DISPLAY_MODES
+            .get(self.display_mode)
+            .copied()
+            .unwrap_or("desligado");
+
+        self.outputs = cpal::default_host()
+            .output_devices()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.name().ok())
+            .collect();
+        self.registered = false;
+        #[cfg(windows)]
+        {
+            let mut reg = Command::new("reg.exe");
+            quick::quiet(&mut reg);
+            self.registered = reg
+                .args([
+                    "query",
+                    r"HKCR\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance",
+                    "/s",
+                    "/f",
+                    "OBS Virtual Camera",
+                    "/d",
+                    "/e",
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success());
+        }
+        self.apps &= self.registered;
+        self.screens.clear();
+        self.cover_screens.clear();
+        if let Ok(path) = stream_exe() {
+            let mut cmd = Command::new(path);
+            quick::quiet(&mut cmd);
+            if let Ok(out) = cmd.arg("displays").output() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some((key, name)) = line.split_once(' ') {
+                        self.cover_screens.push((key.into(), name.into()));
+                        if !name.ends_with("indisponível") {
+                            self.screens.push((key.into(), name.into()));
+                        }
+                    }
+                }
+            }
+        }
+        self.mic = prev_mic
+            .as_deref()
+            .and_then(|v| self.outputs.iter().position(|n| n == v))
+            .map_or(0, |i| i + 1);
+        self.screen = prev_display
+            .as_deref()
+            .and_then(|v| self.screens.iter().position(|n| n.0 == v))
+            .map_or(0, |i| i + 1);
+        self.display_mode = if self.screens.is_empty() {
+            0
+        } else {
+            DISPLAY_MODES
+                .iter()
+                .skip(1)
+                .position(|m| *m == prev_mode)
+                .map_or(0, |i| i + 1)
+        };
+        self.cover = if self.cover_screens.len() >= 2 {
+            prev_cover
+                .as_deref()
+                .and_then(|v| self.cover_screens.iter().position(|n| n.0 == v))
+                .map_or(0, |i| i + 1)
+        } else {
+            0
+        };
+        if self.cover_screens.len() < 2
+            || self
+                .cover
+                .checked_sub(1)
+                .and_then(|i| self.cover_screens.get(i))
+                .is_some_and(|(k, _)| Some(k.as_str()) == self.captured_screen_key())
+        {
+            self.cover = 0;
+        }
+        if self.mic > 0 {
+            self.pending_mic = None;
+        }
+        if self.screen > 0 {
+            self.pending_display_key = None;
+        }
+        if self.cover > 0 {
+            self.pending_cover_key = None;
+        }
+        let candidate = self.catalog_path.clone().or_else(default_catalog_path);
+        match candidate.and_then(|p| validate_catalog(&p).map(|map| (p, map.len()))) {
+            Some((path, count)) => {
+                self.catalog_path = Some(path);
+                self.catalog_count = count;
+                if count == 0 {
+                    self.catalog_enabled = false;
+                }
+            }
+            None => {
+                self.catalog_enabled = false;
+                self.catalog_path = None;
+                self.catalog_count = 0;
+            }
+        }
+    }
     fn captured_screen_key(&self) -> Option<&str> {
         if self.screen > 0 {
             self.screens.get(self.screen - 1)
@@ -311,6 +479,7 @@ impl Devices {
             let _ = window.drop_image(image);
         }
     }
+    #[allow(dead_code)]
     pub fn open(&mut self) {
         self.editing = true;
         let previous = self.options();
@@ -467,6 +636,7 @@ impl Devices {
         }
         vars
     }
+    #[allow(dead_code)]
     pub fn summary(&self) -> String {
         let mut items = vec![];
         if self.clip {
@@ -502,6 +672,564 @@ impl Devices {
             format!("Permitido • {}   →", items.join(", "))
         }
     }
+    pub fn render_settings(
+        &self,
+        host_settings: &settings::HostSettings,
+        theme: Theme,
+        cx: &mut Context<Lobby>,
+    ) -> gpui::AnyElement {
+        let mic = if self.mic > 0 {
+            &self.outputs[self.mic - 1]
+        } else if self.outputs.is_empty() {
+            "sem saídas"
+        } else {
+            "desligado"
+        };
+        let display = if self.screen > 0 {
+            &self.screens[self.screen - 1].1
+        } else if self.screens.is_empty() {
+            "padrão • sem alternativas DXGI"
+        } else {
+            "padrão"
+        };
+        let cover_label = if self.cover_screens.len() < 2 {
+            "requer 2ª tela".to_owned()
+        } else if let Some((_, name)) = self
+            .cover
+            .checked_sub(1)
+            .and_then(|i| self.cover_screens.get(i))
+        {
+            name.clone()
+        } else {
+            "desligado".to_owned()
+        };
+        let catalog_status = match (&self.catalog_path, self.catalog_count, self.catalog_enabled) {
+            (Some(_), count, true) if count > 0 => format!("ativo ({count} itens)"),
+            (Some(_), count, false) if count > 0 => format!("desligado ({count} itens)"),
+            _ => "nenhum catálogo".into(),
+        };
+        let on = |v| if v { "ativo" } else { "desligado" };
+        let grant_desktop = host_settings.default_grant_is_desktop();
+        let max_kbps_label = match host_settings.max_bitrate_kbps {
+            0 => "Sem limite (100 Mbps)".to_owned(),
+            v => format!("{} Mbps", v / 1000),
+        };
+        let encoder_label = match host_settings.encoder_backend.as_str() {
+            "nvenc" => "NVENC (NVIDIA)",
+            "amf" => "AMF (AMD)",
+            "qsv" => "QSV (Intel)",
+            "cpu" => "CPU (libx264)",
+            _ => "Automático (GPU)",
+        };
+        let rows: [(&str, String, bool); 8] = [
+            ("Enviar som do PC", on(self.sound).into(), self.sound),
+            ("Texto nos dois sentidos", on(self.clip).into(), self.clip),
+            (
+                "Webcam do cliente na janela",
+                on(self.camera).into(),
+                self.camera,
+            ),
+            ("Reproduzir voz do cliente em", mic.into(), self.mic > 0),
+            ("Monitor capturado", display.into(), self.screen > 0),
+            (
+                "Webcam em apps via OBS",
+                if self.registered {
+                    on(self.apps).into()
+                } else {
+                    "não registrada".into()
+                },
+                self.registered && self.apps,
+            ),
+            (
+                "Cortina de privacidade",
+                cover_label,
+                self.cover > 0 && self.cover_screens.len() >= 2,
+            ),
+            (
+                "Biblioteca autorizada (EXT1)",
+                catalog_status,
+                self.catalog_enabled && self.catalog_count > 0,
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .bg(rgb(theme.card))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .rounded_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Configurações do Host"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.dim))
+                                    .child("Resolução, FPS, bitrate e codec são escolhidos em cada Cliente (modelo Apollo/Artemis)."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Permitir ajuste de resolução pelo cliente"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Temporário com restauração automática ao sair."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("host-allow-display-mode")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .border_1()
+                                    .border_color(rgb(if host_settings.allow_client_display_mode {
+                                        theme.blue
+                                    } else {
+                                        theme.line
+                                    }))
+                                    .bg(rgb(if host_settings.allow_client_display_mode {
+                                        theme.blue
+                                    } else {
+                                        theme.soft
+                                    }))
+                                    .text_color(rgb(if host_settings.allow_client_display_mode {
+                                        theme.on_blue
+                                    } else {
+                                        theme.dim
+                                    }))
+                                    .child(if host_settings.allow_client_display_mode {
+                                        "Permitir"
+                                    } else {
+                                        "Bloquear"
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.act("host-toggle-display-mode", cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Teto máximo de bitrate do host"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Limita qualquer cliente conectado a este PC."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("host-cycle-max-bitrate")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .bg(rgb(theme.soft))
+                                    .text_color(rgb(theme.link))
+                                    .child(max_kbps_label)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.act("host-cycle-max-bitrate", cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Encoder de hardware"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Priorize a GPU para latência mínima."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("host-cycle-encoder")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .bg(rgb(theme.soft))
+                                    .text_color(rgb(theme.link))
+                                    .child(encoder_label)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.act("host-cycle-encoder", cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Receber conexões ao abrir o app"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Fica pronto automaticamente sem precisar ativar."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("host-auto-listen")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .border_1()
+                                    .border_color(rgb(if host_settings.auto_listen {
+                                        theme.blue
+                                    } else {
+                                        theme.line
+                                    }))
+                                    .bg(rgb(if host_settings.auto_listen {
+                                        theme.blue
+                                    } else {
+                                        theme.soft
+                                    }))
+                                    .text_color(rgb(if host_settings.auto_listen {
+                                        theme.on_blue
+                                    } else {
+                                        theme.dim
+                                    }))
+                                    .child(if host_settings.auto_listen {
+                                        "Ativo"
+                                    } else {
+                                        "Desligado"
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.act("host-toggle-auto", cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Permissão padrão ao parear"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Vale para senha permanente e valor inicial do PIN."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("host-default-grant")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .border_1()
+                                    .border_color(rgb(if grant_desktop {
+                                        theme.blue
+                                    } else {
+                                        theme.line
+                                    }))
+                                    .bg(rgb(if grant_desktop {
+                                        theme.accent_soft
+                                    } else {
+                                        theme.soft
+                                    }))
+                                    .text_color(rgb(if grant_desktop {
+                                        theme.link
+                                    } else {
+                                        theme.text
+                                    }))
+                                    .child(if grant_desktop {
+                                        "Controle completo"
+                                    } else {
+                                        "Só visualizar"
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.act("host-toggle-grant", cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .bg(rgb(theme.card))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .rounded_lg()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Áudio, tela, câmera e biblioteca do Host"),
+                    )
+                    .children(rows.into_iter().enumerate().map(|(i, (title, value, active))| {
+                        div()
+                            .id(("host-dev", i))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .bg(rgb(if active { theme.accent_soft } else { theme.soft }))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .hover(move |s| s.bg(rgb(theme.hover)))
+                            .child(title)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if active {
+                                        theme.link
+                                    } else {
+                                        theme.dim
+                                    }))
+                                    .child(value),
+                            )
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                let d = &mut s.devices;
+                                match i {
+                                    0 => d.sound = !d.sound,
+                                    1 => d.clip = !d.clip,
+                                    2 => d.camera = !d.camera,
+                                    3 => d.mic = (d.mic + 1) % (d.outputs.len() + 1),
+                                    4 => {
+                                        d.screen = (d.screen + 1) % (d.screens.len() + 1);
+                                        if d.cover != 0
+                                            && d.cover_screens
+                                                .get(d.cover - 1)
+                                                .is_some_and(|(k, _)| {
+                                                    Some(k.as_str()) == d.captured_screen_key()
+                                                })
+                                        {
+                                            d.cover = 0;
+                                        }
+                                    }
+                                    5 => d.apps = d.registered && !d.apps,
+                                    6 => d.cycle_cover(),
+                                    _ => {
+                                        if d.catalog_path.is_some() && d.catalog_count > 0 {
+                                            d.catalog_enabled = !d.catalog_enabled;
+                                        } else {
+                                            d.catalog_enabled = false;
+                                            d.notice = Some(
+                                                "Adicione um .exe ou carregue um catálogo válido.",
+                                            );
+                                        }
+                                    }
+                                }
+                                s.persist_and_apply_host_settings();
+                                cx.notify()
+                            }))
+                    }))
+                    .child(
+                        div()
+                            .pt_2()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("catalog-use")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(theme.soft))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .child("Usar catálogo (colar)")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        let raw = cx
+                                            .read_from_clipboard()
+                                            .and_then(|i| i.text())
+                                            .unwrap_or_default();
+                                        s.devices.use_catalog(&raw);
+                                        s.persist_and_apply_host_settings();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("catalog-add")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(theme.soft))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .child("Adicionar .exe (colar)")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        let raw = cx
+                                            .read_from_clipboard()
+                                            .and_then(|i| i.text())
+                                            .unwrap_or_default();
+                                        s.devices.add_catalog_exe(&raw);
+                                        s.persist_and_apply_host_settings();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("restore-display")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(theme.danger_soft))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .text_color(rgb(theme.danger))
+                                    .child("Restaurar tela")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.devices.restore_display();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when_some(self.notice, |d, text| {
+                        d.child(
+                            div()
+                                .rounded_md()
+                                .bg(rgb(theme.warn_soft))
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .text_color(rgb(theme.warn))
+                                .child(text),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme.dim))
+                            .child("As alterações são salvas automaticamente e aplicadas sem precisar pausar manualmente."),
+                    ),
+            )
+            .into_any_element()
+    }
+    #[allow(dead_code)]
     pub fn render(&self, theme: Theme, cx: &mut Context<Lobby>) -> gpui::AnyElement {
         let mic = if self.mic > 0 {
             &self.outputs[self.mic - 1]

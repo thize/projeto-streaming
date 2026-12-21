@@ -24,6 +24,10 @@ private enum HostTheme {
     static let dim = dynamic(0x55616f, 0xb1bfce)
     static let blue = dynamic(0x0965c9, 0x2875d7)
     static let ok = dynamic(0x147047, 0x6ee6ac)
+    static let danger = dynamic(0xbb2525, 0xff9999)
+    static let warning = dynamic(0x9a5b00, 0xf6c453)
+    static let warningSoft = dynamic(0xfff6e5, 0x332714)
+    static let warningBorder = dynamic(0xe6b450, 0x8f661d)
 }
 
 private final class HostSurface: NSView {
@@ -58,57 +62,132 @@ private final class HostSurface: NSView {
 final class HostPanel: NSObject, NSWindowDelegate {
     let window = NSWindow(contentRect: NSMakeRect(0, 0, 510, 646),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    private let defaults = UserDefaults.standard
     private let returnAudio = NSPopUpButton()
     private let access = NSPopUpButton()
-    private let configure = NSButton(title:"Definir senha…", target:nil, action:nil)
+    private let configure = NSButton(title: "Definir senha…", target: nil, action: nil)
     private var temporary = ""
     private var guest: Bool { access.indexOfSelectedItem > 0 }
     private var fixed: Bool { access.indexOfSelectedItem == 2 }
-    private var keyQuery: [String:Any] {
-        [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"local.stream.guest.v1", kSecAttrAccount as String:"viewer"]
+    private var userInitiatedHost = false
+    private var activeStream = false
+    private var settingsVisible = false
+    private var pinRequestPending = false
+    private var hostPasswordSet = false
+    private var restartingIdle = false
+    private var savedReturnAudioName: String?
+
+    private var keyQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "local.stream.guest.v1", kSecAttrAccount as String: "viewer"]
     }
     private func savedPassword() -> String? {
         var q = keyQuery
         q[kSecReturnData as String] = true
         var value: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary,&value) == errSecSuccess, let data = value as? Data else { return nil }
-        return String(data:data,encoding:.utf8)
+        guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
     }
     @objc private func setPassword() {
-        guard process == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Senha permanente para visualização"
-        alert.informativeText = "Use de 12 a 128 caracteres ASCII sem espaços. A senha fica nas Chaves deste Mac. Só funciona ao compartilhar com essa opção."
-        let field = NSSecureTextField(frame:NSMakeRect(0,0,320,26))
+        alert.messageText = "Senha permanente do host"
+        alert.informativeText = "Use de 4 a 128 caracteres sem espaços nas pontas. Novos clientes podem digitar esta senha na primeira conexão para parear automaticamente sem precisar do PIN."
+        let field = NSSecureTextField(frame: NSMakeRect(0, 0, 320, 26))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle:"Salvar")
-        alert.addButton(withTitle:"Cancelar")
-        alert.addButton(withTitle:"Apagar senha")
+        alert.addButton(withTitle: "Salvar")
+        alert.addButton(withTitle: "Cancelar")
+        if hostPasswordSet {
+            alert.addButton(withTitle: "Remover senha")
+        }
         let choice = alert.runModal()
         if choice == .alertThirdButtonReturn {
-            state.stringValue = SecItemDelete(keyQuery as CFDictionary) == errSecSuccess ? "Senha apagada." : "Não foi possível apagar a senha."
+            clearHostPassword()
             return
         }
         guard choice == .alertFirstButtonReturn else { return }
-        let bytes = Data(field.stringValue.utf8)
-        guard (12...128).contains(bytes.count), bytes.allSatisfy({ (33...126).contains($0) }) else {
-            state.stringValue = "Use de 12 a 128 caracteres ASCII sem espaços."; return
+        let pw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...128).contains(pw.utf8.count), !pw.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+            state.stringValue = "A senha deve ter de 4 a 128 caracteres sem espaços nas pontas."
+            return
         }
-        var q = keyQuery
-        q[kSecValueData as String] = bytes
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        var status = SecItemAdd(q as CFDictionary,nil)
-        if status == errSecDuplicateItem {
-            status = SecItemUpdate(keyQuery as CFDictionary,[kSecValueData as String:bytes] as CFDictionary)
+        saveHostPassword(pw)
+    }
+    private func refreshHostPasswordStatus() {
+        let p = Process(), output = Pipe()
+        p.executableURL = executable
+        p.arguments = ["host-password", "status"]
+        p.environment = env
+        p.standardOutput = output
+        DispatchQueue.global().async {
+            let isSet: Bool = {
+                guard (try? p.run()) != nil else { return false }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                return p.terminationStatus == 0 && String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "set"
+            }()
+            DispatchQueue.main.async {
+                self.hostPasswordSet = isSet
+                self.refreshHostChrome()
+            }
         }
-        state.stringValue = status == errSecSuccess ? "Senha salva nas Chaves." : "Não foi possível salvar nas Chaves."
+    }
+    private func saveHostPassword(_ password: String) {
+        let p = Process(), input = Pipe()
+        p.executableURL = executable
+        p.arguments = ["host-password", "set"]
+        p.environment = env
+        p.standardInput = input
+        DispatchQueue.global().async {
+            do {
+                try p.run()
+                try input.fileHandleForWriting.write(contentsOf: Data((password + "\n").utf8))
+                input.fileHandleForWriting.closeFile()
+                p.waitUntilExit()
+                let ok = p.terminationStatus == 0
+                DispatchQueue.main.async {
+                    if ok {
+                        self.hostPasswordSet = true
+                        self.state.stringValue = "Senha permanente salva. Já ativa para novas conexões."
+                    } else {
+                        self.state.stringValue = "Não foi possível salvar a senha nas Chaves."
+                    }
+                    self.refreshHostChrome()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.state.stringValue = "Falha ao salvar a senha: " + error.localizedDescription
+                }
+            }
+        }
+    }
+    @objc private func clearHostPassword() {
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = ["host-password", "clear"]
+        p.environment = env
+        DispatchQueue.global().async {
+            let ok: Bool = {
+                guard (try? p.run()) != nil else { return false }
+                p.waitUntilExit()
+                return p.terminationStatus == 0
+            }()
+            DispatchQueue.main.async {
+                if ok {
+                    self.hostPasswordSet = false
+                    self.state.stringValue = "Senha permanente removida."
+                } else {
+                    self.state.stringValue = "Não foi possível remover a senha."
+                }
+                self.refreshHostChrome()
+            }
+        }
     }
     private func rotate() {
         let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
         temporary = String((0..<12).map { _ in alphabet.randomElement()! })
-        try? pipe?.write(contentsOf: Data((temporary+"\n").utf8))
+        try? pipe?.write(contentsOf: Data((temporary + "\n").utf8))
     }
+
     struct PermissionWatch {
         let control: Bool
         private var hadCapture = false
@@ -117,7 +196,6 @@ final class HostPanel: NSObject, NSWindowDelegate {
         init(control: Bool) { self.control = control }
 
         mutating func check(capture: Bool, input: Bool) -> String? {
-            // The helper may request access only after a client connects.
             if hadCapture && !capture { return "Gravação de Tela" }
             if control && hadInput && !input { return "Acessibilidade" }
             hadCapture = capture
@@ -126,12 +204,78 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
     }
 
+    struct PermissionStatus: Equatable {
+        let capture: Bool
+        let input: Bool
+        var allGranted: Bool { capture && input }
+        var missingNames: [String] {
+            var list: [String] = []
+            if !capture { list.append("Gravação de Tela") }
+            if !input { list.append("Acessibilidade") }
+            return list
+        }
+    }
+
+    static let screenCaptureSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+    static let accessibilitySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    var permissionProvider: () -> (capture: Bool, input: Bool) = { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) }
+    var openSettingsURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    private(set) var permissionStatus = PermissionStatus(capture: true, input: true)
+    var hasMissingPermissions: Bool { !permissionStatus.allGranted }
+
     private var permissionTimer: Timer?
     private var permissionWatch = PermissionWatch(control: false)
+    private var activeObserver: NSObjectProtocol?
+
+    deinit {
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+    }
+
+    private func openSettings(_ url: URL) {
+        if !openSettingsURL(url) {
+            state.stringValue = "Abra Ajustes do Sistema e escolha Privacidade e Segurança."
+        }
+    }
+
+    @objc func openScreenCaptureSettings() {
+        openSettings(Self.screenCaptureSettingsURL)
+    }
+
+    @objc func openAccessibilitySettings() {
+        openSettings(Self.accessibilitySettingsURL)
+    }
+
+    func refreshPermissionStatus() {
+        let snap = permissionProvider()
+        permissionStatus = PermissionStatus(capture: snap.capture, input: snap.input)
+        let missing = permissionStatus.missingNames
+        if !missing.isEmpty {
+            if missing.count == 2 {
+                permTitle.stringValue = "⚠ Permissões pendentes: Gravação de Tela e Acessibilidade"
+                permDetail.stringValue = "Sem elas não é possível transmitir a tela nem controlar este Mac."
+                permScreenBtn.title = "Gravação de Tela →"
+                permAccessBtn.title = "Acessibilidade →"
+            } else if !permissionStatus.capture {
+                permTitle.stringValue = "⚠ Permissão pendente: Gravação de Tela"
+                permDetail.stringValue = "Necessária para transmitir a tela deste Mac."
+                permScreenBtn.title = "Abrir Gravação de Tela →"
+            } else {
+                permTitle.stringValue = "⚠ Permissão pendente: Acessibilidade"
+                permDetail.stringValue = "Necessária para controle remoto de mouse e teclado."
+                permAccessBtn.title = "Abrir Acessibilidade →"
+            }
+        }
+        applyMainLayout()
+        applyVisibility()
+        onStatusChanged?()
+    }
 
     @objc private func checkPermissions() {
-        guard let lost = permissionWatch.check(capture: CGPreflightScreenCaptureAccess(),
-                                               input: AXIsProcessTrusted()) else { return }
+        let snap = permissionProvider()
+        if snap.capture != permissionStatus.capture || snap.input != permissionStatus.input {
+            refreshPermissionStatus()
+        }
+        guard let lost = permissionWatch.check(capture: snap.capture, input: snap.input) else { return }
         stop()
         state.stringValue = "Compartilhamento interrompido. Abra Permissões e reative " + lost + "."
     }
@@ -141,58 +285,62 @@ final class HostPanel: NSObject, NSWindowDelegate {
             "Gravação de Tela sem autorização confirmada. Para transmitir uma tela ou um aplicativo, permita a captura para o Stream."
         let control = input ? "Acessibilidade disponível." :
             "Acessibilidade sem autorização confirmada. Para controlar um aplicativo em primeiro plano, permita o acesso para o Stream. Somente visualizar dispensa essa permissão."
-        return [video,control,"Após alterar uma permissão, reabra o Stream se o macOS pedir. Para testar sem capturar a tela, use Criar sala e escolha uma demonstração."].joined(separator:"\n\n")
+        return [video, control, "Após alterar uma permissão, reabra o Stream se o macOS pedir. Para testar sem capturar a tela, use Criar sala e escolha uma demonstração."].joined(separator: "\n\n")
     }
     @objc private func showPermissions() {
         guard activeWindow.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Permissões deste Mac"
-        alert.informativeText = Self.permissionReport(capture:CGPreflightScreenCaptureAccess(), input:AXIsProcessTrusted())
-        alert.addButton(withTitle:"Fechar")
-        alert.addButton(withTitle:"Gravação de Tela")
-        alert.addButton(withTitle:"Acessibilidade")
-        alert.beginSheetModal(for:activeWindow) { [weak self] choice in
-            let section: String
+        alert.informativeText = Self.permissionReport(capture: CGPreflightScreenCaptureAccess(), input: AXIsProcessTrusted())
+        alert.addButton(withTitle: "Fechar")
+        alert.addButton(withTitle: "Gravação de Tela")
+        alert.addButton(withTitle: "Acessibilidade")
+        alert.beginSheetModal(for: activeWindow) { [weak self] choice in
+            let url: URL
             switch choice {
-            case .alertSecondButtonReturn: section = "Privacy_ScreenCapture"
-            case .alertThirdButtonReturn: section = "Privacy_Accessibility"
+            case .alertSecondButtonReturn: url = Self.screenCaptureSettingsURL
+            case .alertThirdButtonReturn: url = Self.accessibilitySettingsURL
             default: return
             }
-            if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?"+section),
-               NSWorkspace.shared.open(url) { return }
-            self?.state.stringValue = "Abra Ajustes do Sistema e escolha Privacidade e Segurança."
+            self?.openSettings(url)
         }
     }
-    private let roomButton = NSButton(title:"Criar sala…",target:nil,action:nil)
+
+    private let roomButton = NSButton(title: "Criar sala…", target: nil, action: nil)
     private var room: RoomPanel?
     @objc private func createRoom() {
-        guard rosterReady, process == nil, activeWindow.attachedSheet == nil,
-              let ip = address.titleOfSelectedItem,
+        guard rosterReady, activeWindow.attachedSheet == nil,
               let monitor = display.selectedItem?.representedObject as? NSNumber else { return }
         let choices = devices.itemArray.compactMap { item -> RoomPanel.Device? in
-            guard let row = item.representedObject as? [String:String], let id = row["id"] else { return nil }
-            return RoomPanel.Device(id:id,label:item.title,control:row["profile"]=="Desktop")
+            guard let row = item.representedObject as? [String: String], let id = row["id"] else { return nil }
+            return RoomPanel.Device(id: id, label: item.title, control: row["profile"] == "Desktop")
         }
-        let sheet = RoomPanel(devices:choices,address:ip,display:monitor.stringValue,name:display.titleOfSelectedItem ?? "Tela",
-                              apps:target.itemArray.compactMap { $0.representedObject as? NSRunningApplication },
-                              executable:executable,environment:env)
+        let sheet = RoomPanel(devices: choices, address: primaryIP, display: monitor.stringValue, name: display.titleOfSelectedItem ?? "Tela",
+                              apps: target.itemArray.compactMap { $0.representedObject as? NSRunningApplication },
+                              executable: executable, environment: env)
         room = sheet
-        sheet.present(on:activeWindow)
+        sheet.present(on: activeWindow)
     }
-    private let address = NSPopUpButton()
+
+    private(set) var localIPs: [String] = []
+    private var primaryIP: String { localIPs.first ?? "127.0.0.1" }
+    private let ipListField = NSTextField(wrappingLabelWithString: "127.0.0.1")
+    private let copyIPButton = NSButton(title: "Copiar IP", target: nil, action: nil)
     private let target = NSPopUpButton()
-    private let text = NSButton(checkboxWithTitle: "Trocar texto", target: nil, action: nil)
+    private let text = NSButton(checkboxWithTitle: "Trocar texto (clipboard)", target: nil, action: nil)
     private let send = NSButton(title: "Enviar texto", target: nil, action: nil)
     private let receive = NSButton(title: "Ver texto", target: nil, action: nil)
     private var nonce: String?
     private var incoming: String?
-    private let sound = NSButton(checkboxWithTitle: "Incluir áudio do sistema", target: nil, action: nil)
+    private let sound = NSButton(checkboxWithTitle: "Enviar áudio do sistema", target: nil, action: nil)
+    private let autoListen = NSButton(checkboxWithTitle: "Receber conexões ao abrir o app", target: nil, action: nil)
+    private let defaultGrantControl = NSButton(checkboxWithTitle: "Controle completo por padrão ao parear", target: nil, action: nil)
     private let state = NSTextField(wrappingLabelWithString: "")
     private let code = NSTextField(labelWithString: "")
-    private let start = NSButton(title: "Compartilhar", target: nil, action: nil)
-    private let revoke = NSButton(title: "Revogar acesso", target: nil, action: nil)
+    private let start = NSButton(title: "Retomar", target: nil, action: nil)
+    private let revoke = NSButton(title: "Revogar", target: nil, action: nil)
     private let caption = NSTextField(wrappingLabelWithString: "A tela inteira será transmitida, salvo se limitar a imagem ao aplicativo. Controle apenas em primeiro plano.")
-    private let allowControl = NSButton(checkboxWithTitle:"Registrar este aparelho com controle",target:nil,action:nil)
+    private let allowControl = NSButton(checkboxWithTitle: "Registrar este aparelho com controle", target: nil, action: nil)
     private var requestDeadline: DispatchTime?
     private let approve = NSButton(title: "Registrar", target: nil, action: nil)
     private let deny = NSButton(title: "Recusar", target: nil, action: nil)
@@ -200,72 +348,236 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private var process: Process?
     private var pipe: FileHandle?
     private var application: NSRunningApplication?
-    private let writeQueue = DispatchQueue(label:"stream.host.commands")
-    private let library = NSButton(title:"Escolher apps…", target:nil, action:nil)
-    private let camera = NSButton(checkboxWithTitle:"Prévia da câmera", target:nil, action:nil)
+    private let writeQueue = DispatchQueue(label: "stream.host.commands")
+    private let library = NSButton(title: "Escolher apps…", target: nil, action: nil)
+    private let camera = NSButton(checkboxWithTitle: "Prévia da câmera", target: nil, action: nil)
     private let preview = NSImageView()
     private var expiration: Timer?
     private var urls: [URL] = []
-    private let rename = NSButton(title:"Nome",target:nil,action:nil)
+    private let rename = NSButton(title: "Nome", target: nil, action: nil)
     private let devices = NSPopUpButton()
-    private func aliasKey(_ row:[String:String]) -> String {
+    private let pinTitle = NSTextField(labelWithString: "")
+    private let pinHint = NSTextField(labelWithString: "Digite o PIN de 4 dígitos exibido na tela do cliente.")
+    private let pinField = NSTextField()
+    private let pinAllowControl = NSButton(checkboxWithTitle: "Controle completo", target: nil, action: nil)
+    private let pinConfirm = NSButton(title: "Conectar", target: nil, action: nil)
+    private let pinDeny = NSButton(title: "Recusar", target: nil, action: nil)
+
+    private let hostPwTitle = NSTextField(labelWithString: "Senha permanente do host")
+    private let hostPwBadge = NSTextField(labelWithString: "Desativada")
+    private let hostPwHint = NSTextField(wrappingLabelWithString: "Permite que novos clientes pareiem sozinhos na primeira conexão, sem digitar PIN.")
+    private let setHostPwBtn = NSButton(title: "Definir senha…", target: nil, action: nil)
+    private let clearHostPwBtn = NSButton(title: "Remover", target: nil, action: nil)
+
+    private let hostBadge = NSTextField(labelWithString: "● Pausado")
+    private let footerHint = NSTextField(labelWithString: "Todos os IPs · UDP 4343")
+    private let settingsNote = NSTextField(wrappingLabelWithString: "As alterações são salvas automaticamente e aplicadas imediatamente enquanto nenhuma sessão estiver ativa.")
+    private var statusCard: HostSurface?
+    private var topStatusCardRef: HostSurface?
+    private var statusTitleRef: NSTextField?
+    private var pairedCardRef: HostSurface?
+    private var pairedTitleRef: NSTextField?
+    private let permBannerCard = HostSurface(frame: NSMakeRect(20, 496, 470, 84), fill: HostTheme.warningSoft, border: HostTheme.warningBorder, radius: 9)
+    private let permTitle = NSTextField(labelWithString: "")
+    private let permDetail = NSTextField(labelWithString: "")
+    let permScreenBtn = NSButton(title: "Gravação de Tela →", target: nil, action: nil)
+    let permAccessBtn = NSButton(title: "Acessibilidade →", target: nil, action: nil)
+    private var permBannerViews: [NSView] = []
+    private var mainViews: [NSView] = []
+    private var settingsViews: [NSView] = []
+    private var pinViews: [NSView] = []
+    private var pwViews: [NSView] = []
+    private var pwCardRef: HostSurface?
+
+    private func aliasKey(_ row: [String: String]) -> String {
         "device-name." + (row["id"] ?? "") + "." + (row["revision"] ?? "")
     }
     @objc private func renameDevice() {
-        guard rosterReady, let row = devices.selectedItem?.representedObject as? [String:String] else { return }
+        guard rosterReady, let row = devices.selectedItem?.representedObject as? [String: String] else { return }
         let version = refreshID
         let alert = NSAlert()
         alert.messageText = "Nome local do aparelho"
         alert.informativeText = "O nome aparece só neste Mac. Apague o texto para restaurar o identificador."
-        let field = NSTextField(frame:NSMakeRect(0,0,280,26))
+        let field = NSTextField(frame: NSMakeRect(0, 0, 280, 26))
         let key = aliasKey(row)
-        field.stringValue = UserDefaults.standard.string(forKey:key) ?? ""
+        field.stringValue = UserDefaults.standard.string(forKey: key) ?? ""
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle:"Salvar")
-        alert.addButton(withTitle:"Cancelar")
+        alert.addButton(withTitle: "Salvar")
+        alert.addButton(withTitle: "Cancelar")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard stillSelected(row,version) else { return }
-        let name = String(field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines).prefix(24))
-        if name.isEmpty { UserDefaults.standard.removeObject(forKey:key) }
-        else { UserDefaults.standard.set(name,forKey:key) }
+        guard stillSelected(row, version) else { return }
+        let name = String(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        if name.isEmpty { UserDefaults.standard.removeObject(forKey: key) }
+        else { UserDefaults.standard.set(name, forKey: key) }
         refresh()
     }
-    private let enroll = NSButton(checkboxWithTitle: "Registrar outro aparelho", target: nil, action: nil)
-    private let display = NSPopUpButton()
-    private let codec = NSPopUpButton()
-    static let profiles: [(title: String, fps: Int, kbps: Int, height: Int)] = [
-        ("Automático · 60 fps · até 12 Mbps", 60, 12000, 0),
-        ("Economia · 720p · 30 fps · 4 Mbps", 30, 4000, 720),
-        ("Equilibrado · 1080p · 60 fps · 8 Mbps", 60, 8000, 1080),
-        ("Nativo · 120 fps · 25 Mbps", 120, 25000, 0),
-        ("Rede limitada · 720p · 30 fps · 1,5 Mbps", 30, 1500, 720)
-    ]
-    private let quality = NSPopUpButton()
-    private let adjustment = NSTextField(wrappingLabelWithString:"")
-    private var sessionTarget: Int?
-    private let hostTabs = NSSegmentedControl(labels: ["Este PC", "Acessos", "Vídeo e recursos"], trackingMode: .selectOne, target: nil, action: nil)
-    private let hostBadge = NSTextField(labelWithString: "● Desligado")
-    private let summaryAccess = NSTextField(labelWithString: "")
-    private let summaryVideo = NSTextField(labelWithString: "")
-    private let summaryExtras = NSTextField(labelWithString: "")
-    private let footerHint = NSTextField(labelWithString: "Rede local · UDP 4343")
-    private var tabGroups: [[NSView]] = [[], [], []]
-    private var statusCard: HostSurface?
-
-    private func resetAdjustment(active: Bool = false) {
-        sessionTarget = active && quality.indexOfSelectedItem == 0 ? Self.profiles[0].kbps : nil
-        adjustment.isHidden = true
-        adjustment.stringValue = ""
-        caption.frame = NSMakeRect(34, 196, 442, 50)
-        state.frame = NSMakeRect(34, 124, 442, 68)
+    @objc private func copyIP() {
+        let ip = primaryIP
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ip, forType: .string)
+        state.stringValue = "IP \(ip) copiado (qualquer IP listado acima funciona)."
     }
 
-    // apple.rs reports a new encoder target, not measured network throughput.
+    private func refreshLocalIPs() {
+        var v4Lan: [String] = []
+        var v4Cgnat: [String] = []
+        var v6Ula = Set<String>()
+        var list: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&list) == 0 {
+            defer { freeifaddrs(list) }
+            var item = list
+            while let entry = item?.pointee {
+                item = entry.ifa_next
+                guard let addr = entry.ifa_addr, addr.pointee.sa_family == AF_INET || addr.pointee.sa_family == AF_INET6,
+                      entry.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+                var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+                let value = String(cString: buf)
+                guard let host = StreamAddress(value), host.isLocal, !host.isLoopback else { continue }
+                if host.isV6 {
+                    v6Ula.insert(host.host)
+                } else if host.host.hasPrefix("100.") {
+                    if !v4Cgnat.contains(host.host) { v4Cgnat.append(host.host) }
+                } else if !v4Lan.contains(host.host) {
+                    v4Lan.append(host.host)
+                }
+            }
+        }
+        let found = v4Lan + v4Cgnat + v6Ula.sorted()
+        localIPs = found.isEmpty ? ["127.0.0.1"] : found
+        ipListField.stringValue = localIPs.joined(separator: "  ·  ")
+    }
+
+    private let display = NSPopUpButton()
+    static let maxBitrateOptions: [(title: String, kbps: Int)] = [
+        ("Sem limite (até 100 Mbps)", 0),
+        ("50 Mbps", 50000),
+        ("25 Mbps", 25000),
+        ("12 Mbps", 12000)
+    ]
+    private let maxBitrate = NSPopUpButton()
+    private let allowClientDisplay = NSButton(checkboxWithTitle: "Permitir ajuste de resolução pelo cliente", target: nil, action: nil)
+    private let adjustment = NSTextField(wrappingLabelWithString: "")
+    private var sessionTarget: Int?
+    private var sessionMaxKbps: Int = 100_000
+
+    private var adjustingSession = false
+
+    private func applyStatusTextLayout() {
+        let compact = hasMissingPermissions
+        if adjustingSession {
+            if compact {
+                caption.frame = NSMakeRect(34, 176, 442, 38)
+                allowControl.frame = NSMakeRect(34, 176, 442, 28)
+                state.frame = NSMakeRect(34, 130, 442, 42)
+                adjustment.frame = NSMakeRect(34, 84, 442, 42)
+            } else {
+                caption.frame = NSMakeRect(34, 208, 442, 38)
+                allowControl.frame = NSMakeRect(34, 204, 442, 28)
+                state.frame = NSMakeRect(34, 162, 442, 42)
+                adjustment.frame = NSMakeRect(34, 118, 442, 40)
+            }
+        } else {
+            if compact {
+                caption.frame = NSMakeRect(34, 174, 442, 40)
+                allowControl.frame = NSMakeRect(34, 176, 442, 28)
+                state.frame = NSMakeRect(34, 118, 442, 52)
+                adjustment.frame = NSMakeRect(34, 72, 442, 42)
+            } else {
+                caption.frame = NSMakeRect(34, 196, 442, 50)
+                allowControl.frame = NSMakeRect(34, 204, 442, 28)
+                state.frame = NSMakeRect(34, 124, 442, 68)
+                adjustment.frame = NSMakeRect(34, 118, 442, 40)
+            }
+        }
+    }
+
+    private func applyMainLayout() {
+        if hasMissingPermissions {
+            permBannerCard.frame = NSMakeRect(20, 496, 470, 84)
+            permTitle.frame = NSMakeRect(34, 554, 442, 18)
+            permDetail.frame = NSMakeRect(34, 534, 442, 16)
+            if !permissionStatus.capture && !permissionStatus.input {
+                permScreenBtn.frame = NSMakeRect(34, 502, 186, 26)
+                permAccessBtn.frame = NSMakeRect(228, 502, 170, 26)
+            } else if !permissionStatus.capture {
+                permScreenBtn.frame = NSMakeRect(34, 502, 210, 26)
+            } else {
+                permAccessBtn.frame = NSMakeRect(34, 502, 200, 26)
+            }
+            topStatusCardRef?.frame = NSMakeRect(20, 416, 470, 72)
+            statusTitleRef?.frame = NSMakeRect(34, 462, 280, 18)
+            hostBadge.frame = NSMakeRect(316, 462, 158, 18)
+            ipListField.frame = NSMakeRect(34, 422, 320, 34)
+            copyIPButton.frame = NSMakeRect(362, 426, 112, 28)
+
+            let base: CGFloat = 314
+            pwCardRef?.frame = NSMakeRect(20, base, 470, 94)
+            hostPwTitle.frame = NSMakeRect(34, base + 68, 290, 18)
+            hostPwBadge.frame = NSMakeRect(336, base + 68, 138, 18)
+            hostPwHint.frame = NSMakeRect(34, base + 38, 442, 28)
+            setHostPwBtn.frame = NSMakeRect(34, base + 8, 160, 26)
+            clearHostPwBtn.frame = NSMakeRect(202, base + 8, 106, 26)
+            pinTitle.frame = NSMakeRect(34, base + 68, 442, 18)
+            pinHint.frame = NSMakeRect(34, base + 48, 442, 16)
+            pinField.frame = NSMakeRect(34, base + 10, 106, 32)
+            pinAllowControl.frame = NSMakeRect(150, base + 15, 136, 22)
+            pinDeny.frame = NSMakeRect(290, base + 11, 88, 28)
+            pinConfirm.frame = NSMakeRect(384, base + 11, 92, 28)
+
+            pairedCardRef?.frame = NSMakeRect(20, 230, 470, 76)
+            pairedTitleRef?.frame = NSMakeRect(34, 282, 300, 18)
+            devices.frame = NSMakeRect(32, 242, 254, 28)
+            rename.frame = NSMakeRect(294, 241, 82, 30)
+            revoke.frame = NSMakeRect(382, 241, 94, 30)
+
+            statusCard?.frame = NSMakeRect(20, 64, 470, 158)
+        } else {
+            topStatusCardRef?.frame = NSMakeRect(20, 492, 470, 84)
+            statusTitleRef?.frame = NSMakeRect(34, 548, 280, 18)
+            hostBadge.frame = NSMakeRect(316, 548, 158, 18)
+            ipListField.frame = NSMakeRect(34, 504, 320, 38)
+            copyIPButton.frame = NSMakeRect(362, 508, 112, 30)
+
+            let base: CGFloat = 378
+            pwCardRef?.frame = NSMakeRect(20, base, 470, 104)
+            hostPwTitle.frame = NSMakeRect(34, base + 78, 290, 18)
+            hostPwBadge.frame = NSMakeRect(336, base + 78, 138, 18)
+            hostPwHint.frame = NSMakeRect(34, base + 42, 442, 30)
+            setHostPwBtn.frame = NSMakeRect(34, base + 10, 160, 28)
+            clearHostPwBtn.frame = NSMakeRect(202, base + 10, 106, 28)
+            pinTitle.frame = NSMakeRect(34, base + 78, 442, 18)
+            pinHint.frame = NSMakeRect(34, base + 56, 442, 16)
+            pinField.frame = NSMakeRect(34, base + 14, 106, 34)
+            pinAllowControl.frame = NSMakeRect(150, base + 20, 136, 22)
+            pinDeny.frame = NSMakeRect(290, base + 16, 88, 30)
+            pinConfirm.frame = NSMakeRect(384, base + 16, 92, 30)
+
+            pairedCardRef?.frame = NSMakeRect(20, 266, 470, 102)
+            pairedTitleRef?.frame = NSMakeRect(34, 342, 300, 18)
+            devices.frame = NSMakeRect(32, 302, 254, 28)
+            rename.frame = NSMakeRect(294, 300, 82, 30)
+            revoke.frame = NSMakeRect(382, 300, 94, 30)
+
+            statusCard?.frame = NSMakeRect(20, 66, 470, 190)
+        }
+        applyStatusTextLayout()
+    }
+
+    private func resetAdjustment(active: Bool = false) {
+        sessionTarget = active ? 12000 : nil
+        sessionMaxKbps = active ? 12000 : 100_000
+        adjustingSession = false
+        adjustment.isHidden = true
+        adjustment.stringValue = ""
+        applyStatusTextLayout()
+    }
+
     private func showAdjustment(_ line: String) {
-        let parts = line.split(separator:" ",maxSplits:2)
+        let parts = line.split(separator: " ", maxSplits: 2)
         guard let old = sessionTarget, parts.count == 3,
-              let next = Int(parts[1]), (500...Self.profiles[0].kbps).contains(next) else { return }
+              let next = Int(parts[1]), (500...sessionMaxKbps).contains(next) else { return }
         let reason: String
         switch parts[2] {
         case "perda ou fila persistente" where next < old:
@@ -275,63 +587,98 @@ final class HostPanel: NSObject, NSWindowDelegate {
         default: return
         }
         sessionTarget = next
-        caption.frame = NSMakeRect(34, 208, 442, 38)
-        state.frame = NSMakeRect(34, 162, 442, 42)
+        adjustingSession = true
+        applyStatusTextLayout()
         adjustment.stringValue = "Meta de vídeo nesta sessão · \(old) → \(next) kbps\n" + reason
         adjustment.isHidden = false
     }
-    private let isolate = NSButton(checkboxWithTitle: "Mostrar só o aplicativo selecionado", target: nil, action: nil)
+
+    private let isolate = NSButton(checkboxWithTitle: "Mostrar só o app selecionado", target: nil, action: nil)
     private var refreshID = UUID()
     private var rosterReady = false
     private let executable = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
-    private var env: [String:String] {
+    private var env: [String: String] {
         var e = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("STREAM_") }
         e["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         return e
     }
-    @objc private func switchHostTab() {
-        let active = max(0, min(tabGroups.count - 1, hostTabs.selectedSegment))
-        for (i, group) in tabGroups.enumerated() {
-            let hide = i != active
-            for view in group { view.isHidden = hide }
+
+    func setSettingsVisible(_ visible: Bool) {
+        settingsVisible = visible
+        applyVisibility()
+    }
+    func focusPinField() {
+        guard pinRequestPending, !settingsVisible else { return }
+        activeWindow.makeFirstResponder(pinField)
+    }
+    private func applyVisibility() {
+        for v in mainViews { v.isHidden = settingsVisible }
+        for v in settingsViews { v.isHidden = !settingsVisible }
+        let showPermBanner = !settingsVisible && hasMissingPermissions
+        for v in permBannerViews { v.isHidden = !showPermBanner }
+        permScreenBtn.isHidden = !showPermBanner || permissionStatus.capture
+        permAccessBtn.isHidden = !showPermBanner || permissionStatus.input
+        let showPin = !settingsVisible && pinRequestPending
+        let showPw = !settingsVisible && !pinRequestPending
+        for v in pinViews { v.isHidden = !showPin }
+        for v in pwViews { v.isHidden = !showPw }
+        pwCardRef?.isHidden = settingsVisible
+        pwCardRef?.fill = showPin ? HostTheme.accentSoft : HostTheme.card
+        pwCardRef?.border = showPin ? HostTheme.blue : HostTheme.line
+        clearHostPwBtn.isHidden = !showPw || !hostPasswordSet
+        if settingsVisible {
+            statusCard?.isHidden = true
+            caption.isHidden = true
+            state.isHidden = true
+            adjustment.isHidden = true
+            preview.isHidden = true
+            code.isHidden = true
+            receive.isHidden = true
+            send.isHidden = true
+            approve.isHidden = true
+            deny.isHidden = true
+            allowControl.isHidden = true
+        } else {
+            statusCard?.isHidden = false
+            let hasLegacy = !code.stringValue.isEmpty
+            let canControl = application?.isTerminated == false
+            caption.isHidden = hasLegacy && canControl
+            allowControl.isHidden = !(hasLegacy && canControl)
+            state.isHidden = false
+            adjustment.isHidden = adjustment.stringValue.isEmpty
+            preview.isHidden = false
+            code.isHidden = !hasLegacy
+            approve.isHidden = !hasLegacy
+            deny.isHidden = !hasLegacy
+            receive.isHidden = incoming == nil
+            send.isHidden = destination == nil
         }
     }
-    @objc private func jumpToAccess() { hostTabs.selectedSegment = 1; switchHostTab() }
-    @objc private func jumpToVideo() { hostTabs.selectedSegment = 2; switchHostTab() }
 
     private func refreshHostChrome() {
-        let accessMode = access.titleOfSelectedItem ?? "Aparelhos registrados"
-        let deviceLabel = devices.titleOfSelectedItem ?? "Sem registros"
-        summaryAccess.stringValue = "Acesso: \(accessMode) · \(deviceLabel)"
-        let profileLabel = quality.titleOfSelectedItem ?? ""
-        let codecLabel = codec.titleOfSelectedItem ?? "H.264"
-        summaryVideo.stringValue = "Vídeo: \(codecLabel) · \(profileLabel)"
-        var extras = [String]()
-        if sound.state == .on { extras.append("Áudio do sistema") }
-        if text.state == .on { extras.append("Texto") }
-        if camera.state == .on { extras.append("Prévia de câmera") }
-        if returnAudio.indexOfSelectedItem > 0 { extras.append("Voz do aparelho") }
-        if !urls.isEmpty { extras.append("\(urls.count) apps na biblioteca") }
-        summaryExtras.stringValue = extras.isEmpty
-            ? "Recursos opcionais: nenhum ativo"
-            : "Ativos: " + extras.joined(separator: " · ")
-
-        let ip = address.titleOfSelectedItem ?? "Rede local"
-        footerHint.stringValue = "\(ip) · UDP 4343"
-        let pairing = !code.stringValue.isEmpty
+        footerHint.stringValue = "Todos os IPs · UDP 4343"
+        let pairing = pinRequestPending || !code.stringValue.isEmpty
         statusCard?.fill = pairing ? HostTheme.accentSoft : HostTheme.soft
         statusCard?.border = pairing ? HostTheme.blue : HostTheme.line
         if pairing {
-            hostBadge.stringValue = "● Aguardando código"
+            hostBadge.stringValue = "● PIN pendente"
             hostBadge.textColor = HostTheme.blue
+        } else if activeStream {
+            hostBadge.stringValue = "● Em sessão"
+            hostBadge.textColor = HostTheme.ok
         } else if process != nil {
-            hostBadge.stringValue = "● Compartilhando"
+            hostBadge.stringValue = "● Recebendo conexões"
             hostBadge.textColor = HostTheme.ok
         } else {
-            hostBadge.stringValue = "● Desligado"
+            hostBadge.stringValue = "● Pausado"
             hostBadge.textColor = HostTheme.dim
         }
-        start.bezelColor = process != nil ? .systemRed : HostTheme.blue
+        hostPwBadge.stringValue = hostPasswordSet ? "● Ativa" : "Desativada"
+        hostPwBadge.textColor = hostPasswordSet ? HostTheme.ok : HostTheme.dim
+        setHostPwBtn.title = hostPasswordSet ? "Alterar senha…" : "Definir senha…"
+        start.title = process != nil ? "Pausar" : "Retomar"
+        start.bezelColor = process != nil ? nil : HostTheme.blue
+        applyVisibility()
         onStatusChanged?()
     }
 
@@ -339,12 +686,44 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private var activeWindow: NSWindow { embeddedWindow ?? window }
     var onStatusChanged: (() -> Void)?
     var onOpenRequested: (() -> Void)?
+    var onPinRequest: (() -> Void)?
     var isSharing: Bool { process != nil }
-    var hasPendingRequest: Bool { !code.stringValue.isEmpty }
+    var hasPendingRequest: Bool { pinRequestPending || !code.stringValue.isEmpty }
+
+    private func loadPersistedSettings() {
+        autoListen.state = (defaults.object(forKey: "host.autoListen") as? Bool ?? true) ? .on : .off
+        defaultGrantControl.state = (defaults.object(forKey: "host.defaultGrantControl") as? Bool ?? true) ? .on : .off
+        allowClientDisplay.state = (defaults.object(forKey: "host.allowClientDisplay") as? Bool ?? true) ? .on : .off
+        sound.state = (defaults.object(forKey: "host.audio") as? Bool ?? true) ? .on : .off
+        text.state = defaults.bool(forKey: "host.clipboard") ? .on : .off
+        camera.state = defaults.bool(forKey: "host.camera") ? .on : .off
+        isolate.state = defaults.bool(forKey: "host.isolate") ? .on : .off
+        let mIdx = defaults.integer(forKey: "host.maxBitrate")
+        if mIdx >= 0 && mIdx < maxBitrate.numberOfItems { maxBitrate.selectItem(at: mIdx) }
+        savedReturnAudioName = defaults.string(forKey: "host.returnAudio")
+    }
+    private func savePersistedSettings() {
+        defaults.set(autoListen.state == .on, forKey: "host.autoListen")
+        defaults.set(defaultGrantControl.state == .on, forKey: "host.defaultGrantControl")
+        defaults.set(allowClientDisplay.state == .on, forKey: "host.allowClientDisplay")
+        defaults.set(sound.state == .on, forKey: "host.audio")
+        defaults.set(text.state == .on, forKey: "host.clipboard")
+        defaults.set(camera.state == .on, forKey: "host.camera")
+        defaults.set(isolate.state == .on, forKey: "host.isolate")
+        defaults.set(maxBitrate.indexOfSelectedItem, forKey: "host.maxBitrate")
+        if let name = returnAudio.selectedItem?.representedObject as? String {
+            savedReturnAudioName = name
+            defaults.set(name, forKey: "host.returnAudio")
+        } else {
+            savedReturnAudioName = nil
+            defaults.removeObject(forKey: "host.returnAudio")
+        }
+    }
+
     override init() {
         super.init()
         window.isReleasedWhenClosed = false
-        window.title = "Compartilhar este Mac"
+        window.title = "Este Mac"
         window.delegate = self
 
         let root = window.contentView!
@@ -365,121 +744,194 @@ final class HostPanel: NSObject, NSWindowDelegate {
             return field
         }
 
-        // Header na linha y == 596 (exatamente 3 subviews diretas nessa coordenada).
+        // Header na linha y == 596 (exatamente 3 subviews diretas — preservado por HostPanelTest).
         let title = NSTextField(labelWithString: "Este Mac")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         title.textColor = HostTheme.text
-        let permissions = NSButton(title:"Permissões…",target:self,action:#selector(showPermissions))
+        let permissions = NSButton(title: "Permissões…", target: self, action: #selector(showPermissions))
         permissions.toolTip = "Verificar Gravação de Tela e Acessibilidade"
         roomButton.target = self
         roomButton.action = #selector(createRoom)
 
-        hostTabs.selectedSegment = 0
-        hostTabs.target = self
-        hostTabs.action = #selector(switchHostTab)
         hostBadge.alignment = .right
         hostBadge.font = .systemFont(ofSize: 12, weight: .semibold)
         hostBadge.textColor = HostTheme.dim
 
-        codec.addItems(withTitles:["H.264", "HEVC", "HEVC 10 bits"])
-        codec.target = self; codec.action = #selector(updateOptions)
-        quality.addItems(withTitles: Self.profiles.map(\.title))
-        quality.target = self; quality.action = #selector(updateOptions)
+        maxBitrate.addItems(withTitles: Self.maxBitrateOptions.map(\.title))
+        maxBitrate.target = self; maxBitrate.action = #selector(updateOptions)
+        allowClientDisplay.target = self; allowClientDisplay.action = #selector(updateOptions)
         display.target = self; display.action = #selector(updateOptions)
-        address.target = self; address.action = #selector(updateOptions)
-        access.addItems(withTitles:["Aparelhos registrados", "Senha temporária · ver", "Senha permanente · ver"])
+        ipListField.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
+        ipListField.textColor = HostTheme.text
+        ipListField.isSelectable = true
+        copyIPButton.target = self; copyIPButton.action = #selector(copyIP)
+        // Legacy hidden popup kept wired for existing adaptive/text unit tests.
+        access.addItems(withTitles: ["Aparelhos registrados", "Senha temporária · ver", "Senha permanente · ver"])
         access.target = self; access.action = #selector(updateOptions)
+        access.isHidden = true
         configure.target = self; configure.action = #selector(setPassword)
+        configure.isHidden = true
         target.target = self; target.action = #selector(updateOptions)
         isolate.target = self; isolate.action = #selector(updateOptions)
         sound.target = self; sound.action = #selector(updateOptions)
         text.target = self; text.action = #selector(updateOptions)
         camera.target = self; camera.action = #selector(updateOptions)
+        autoListen.target = self; autoListen.action = #selector(updateOptions)
+        defaultGrantControl.target = self; defaultGrantControl.action = #selector(updateOptions)
         devices.target = self; devices.action = #selector(updateOptions)
+
         caption.textColor = HostTheme.dim
         caption.font = .systemFont(ofSize: 12)
         state.textColor = HostTheme.text
         state.font = .systemFont(ofSize: 12.5, weight: .medium)
-        adjustment.font = .systemFont(ofSize:12,weight:.medium)
+        adjustment.font = .systemFont(ofSize: 12, weight: .medium)
         adjustment.textColor = HostTheme.blue
         adjustment.setAccessibilityLabel("Ajuste automático de vídeo")
         adjustment.isHidden = true
 
-        // Cards de cada aba (UX do Protótipo 1 + UI compacta do Protótipo 2).
-        let pcCard1 = HostSurface(frame: NSMakeRect(20, 390, 470, 148), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let pcCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 114), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let pcTitle1 = label("Rede local e alvo", size: 13, weight: .semibold, color: HostTheme.text)
-        let pcTitle2 = label("Resumo ativo", size: 13, weight: .semibold, color: HostTheme.text)
-        let jumpAccess = NSButton(title: "Acessos →", target: self, action: #selector(jumpToAccess))
-        let jumpVideo = NSButton(title: "Vídeo →", target: self, action: #selector(jumpToVideo))
-        summaryAccess.font = .systemFont(ofSize: 12); summaryAccess.textColor = HostTheme.dim; summaryAccess.lineBreakMode = .byTruncatingTail
-        summaryVideo.font = .systemFont(ofSize: 12); summaryVideo.textColor = HostTheme.dim; summaryVideo.lineBreakMode = .byTruncatingTail
-        summaryExtras.font = .systemFont(ofSize: 11.5); summaryExtras.textColor = HostTheme.dim; summaryExtras.lineBreakMode = .byTruncatingTail
+        // Main Host cards
+        permTitle.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        permTitle.textColor = HostTheme.warning
+        permTitle.lineBreakMode = .byTruncatingTail
+        permDetail.font = .systemFont(ofSize: 11.5)
+        permDetail.textColor = HostTheme.dim
+        permDetail.lineBreakMode = .byTruncatingTail
+        permScreenBtn.controlSize = .small
+        permScreenBtn.target = self; permScreenBtn.action = #selector(openScreenCaptureSettings)
+        permAccessBtn.controlSize = .small
+        permAccessBtn.target = self; permAccessBtn.action = #selector(openAccessibilitySettings)
 
-        let accCard1 = HostSurface(frame: NSMakeRect(20, 420, 470, 118), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let accCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 144), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let accTitle1 = label("Entrada sem registro ou por vínculo", size: 13, weight: .semibold, color: HostTheme.text)
-        let accHint = NSTextField(wrappingLabelWithString: "Senhas de convidado liberam apenas visualização por sessão e não registram o aparelho.")
-        accHint.font = .systemFont(ofSize: 11.5); accHint.textColor = HostTheme.dim
-        let accTitle2 = label("Aparelhos registrados nas Chaves", size: 13, weight: .semibold, color: HostTheme.text)
+        let topStatusCard = HostSurface(frame: NSMakeRect(20, 492, 470, 84), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        topStatusCardRef = topStatusCard
+        let statusTitle = label("Endereços deste Mac · aceita qualquer IP", size: 13, weight: .semibold, color: HostTheme.text)
+        statusTitleRef = statusTitle
 
-        let vidCard1 = HostSurface(frame: NSMakeRect(20, 408, 470, 130), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let vidCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 132), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let vidTitle1 = label("Tela e codificação", size: 13, weight: .semibold, color: HostTheme.text)
-        let vidTitle2 = label("Áudio, câmera e texto", size: 13, weight: .semibold, color: HostTheme.text)
+        let middleCard = HostSurface(frame: NSMakeRect(20, 378, 470, 104), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        pwCardRef = middleCard
+        hostPwTitle.font = .systemFont(ofSize: 13, weight: .semibold); hostPwTitle.textColor = HostTheme.text
+        hostPwBadge.alignment = .right; hostPwBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        hostPwHint.font = .systemFont(ofSize: 11.5); hostPwHint.textColor = HostTheme.dim
+        setHostPwBtn.target = self; setHostPwBtn.action = #selector(setPassword)
+        clearHostPwBtn.target = self; clearHostPwBtn.action = #selector(clearHostPassword)
+        clearHostPwBtn.contentTintColor = HostTheme.danger
+
+        pinTitle.font = .systemFont(ofSize: 13, weight: .semibold); pinTitle.textColor = HostTheme.blue
+        pinHint.font = .systemFont(ofSize: 11.5); pinHint.textColor = HostTheme.dim
+        pinField.font = .monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
+        pinField.placeholderString = "0000"
+        pinField.alignment = .center
+        pinField.target = self; pinField.action = #selector(confirmPin)
+        pinAllowControl.state = .on
+        pinConfirm.target = self; pinConfirm.action = #selector(confirmPin)
+        pinConfirm.bezelColor = HostTheme.blue
+        pinDeny.target = self; pinDeny.action = #selector(denyPin)
+        pinDeny.contentTintColor = HostTheme.danger
+
+        let pairedCard = HostSurface(frame: NSMakeRect(20, 266, 470, 102), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        pairedCardRef = pairedCard
+        let pairedTitle = label("Dispositivos pareados", size: 13, weight: .semibold, color: HostTheme.text)
+        pairedTitleRef = pairedTitle
+
+        // Settings cards (Configurações do Host — modelo Apollo: hardware, políticas e permissões)
+        let setTitle = label("Configurações do Host", size: 16, weight: .semibold, color: HostTheme.text)
+        let setSub = label("Resolução, FPS, bitrate e codec são escolhidos em cada Cliente.", size: 12, color: HostTheme.dim)
+        let setCard1 = HostSurface(frame: NSMakeRect(20, 366, 470, 160), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let setCard1Title = label("Políticas, tela e teto do host", size: 13, weight: .semibold, color: HostTheme.text)
+        let maxBitrateLbl = label("Teto de bitrate:", size: 11.5, color: HostTheme.dim)
+        let setCard2 = HostSurface(frame: NSMakeRect(20, 120, 470, 234), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let setCard2Title = label("Áudio, aplicativo, câmera e texto", size: 13, weight: .semibold, color: HostTheme.text)
+        settingsNote.font = .systemFont(ofSize: 11.5)
+        settingsNote.textColor = HostTheme.dim
 
         footerHint.font = .systemFont(ofSize: 12)
         footerHint.textColor = HostTheme.dim
 
         let fixedRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (title, 20, 596, 150, 30), (permissions, 180, 596, 146, 32), (roomButton, 336, 596, 154, 32),
-            (hostTabs, 20, 548, 326, 28), (hostBadge, 354, 552, 136, 20),
             (adjustment, 34, 118, 442, 40), (caption, 34, 196, 442, 50), (allowControl, 34, 204, 442, 28),
             (state, 34, 124, 442, 68), (preview, 34, 74, 100, 56),
             (code, 34, 76, 196, 38), (receive, 230, 78, 118, 32), (send, 354, 78, 124, 32),
             (deny, 244, 78, 104, 32), (approve, 354, 78, 124, 32),
-            (footerHint, 20, 18, 276, 20), (start, 304, 12, 186, 32)
+            (footerHint, 20, 18, 276, 20), (start, 304, 12, 186, 32),
+            (access, 0, 0, 10, 10), (configure, 0, 0, 10, 10)
         ]
-        let pcRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (pcCard1, 20, 390, 470, 148), (pcTitle1, 34, 512, 300, 18),
-            (address, 32, 476, 446, 28), (target, 32, 442, 446, 28),
-            (isolate, 34, 406, 254, 24), (library, 294, 402, 184, 30),
-            (pcCard2, 20, 266, 470, 114), (pcTitle2, 34, 354, 260, 18),
-            (summaryAccess, 34, 326, 326, 18), (jumpAccess, 366, 321, 112, 26),
-            (summaryVideo, 34, 296, 326, 18), (jumpVideo, 366, 291, 112, 26),
-            (summaryExtras, 34, 274, 444, 16)
+        let mainLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (topStatusCard, 20, 492, 470, 84), (statusTitle, 34, 548, 280, 18), (hostBadge, 316, 548, 158, 18),
+            (ipListField, 34, 504, 320, 38), (copyIPButton, 362, 508, 112, 30),
+            (pairedCard, 20, 266, 470, 102), (pairedTitle, 34, 342, 300, 18),
+            (devices, 32, 302, 254, 28), (rename, 294, 300, 82, 30), (revoke, 382, 300, 94, 30)
         ]
-        let accRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (accCard1, 20, 420, 470, 118), (accTitle1, 34, 512, 340, 18),
-            (access, 32, 474, 286, 28), (configure, 324, 474, 154, 28),
-            (accHint, 34, 432, 444, 34),
-            (accCard2, 20, 266, 470, 144), (accTitle2, 34, 384, 320, 18),
-            (devices, 32, 346, 224, 28), (enroll, 264, 348, 214, 24),
-            (rename, 34, 286, 108, 32), (revoke, 150, 286, 168, 32)
+        let permLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (permBannerCard, 20, 496, 470, 84),
+            (permTitle, 34, 554, 442, 18),
+            (permDetail, 34, 534, 442, 16),
+            (permScreenBtn, 34, 502, 186, 26),
+            (permAccessBtn, 228, 502, 170, 26)
         ]
-        let vidRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (vidCard1, 20, 408, 470, 130), (vidTitle1, 34, 512, 300, 18),
-            (display, 32, 474, 446, 28), (quality, 32, 432, 304, 28), (codec, 342, 432, 136, 28),
-            (vidCard2, 20, 266, 470, 132), (vidTitle2, 34, 372, 300, 18),
-            (returnAudio, 32, 336, 446, 28), (sound, 34, 304, 236, 24),
-            (text, 280, 304, 198, 24), (camera, 34, 276, 236, 24)
+        let pwLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (hostPwTitle, 34, 456, 290, 18), (hostPwBadge, 336, 456, 138, 18),
+            (hostPwHint, 34, 420, 442, 30),
+            (setHostPwBtn, 34, 388, 160, 28), (clearHostPwBtn, 202, 388, 106, 28)
         ]
-        for (i, group) in [pcRows, accRows, vidRows].enumerated() {
-            for (view, x, y, w, h) in group {
-                view.frame = NSMakeRect(x, y, w, h)
-                root.addSubview(view)
-                tabGroups[i].append(view)
-            }
-        }
+        let pinLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (pinTitle, 34, 456, 442, 18),
+            (pinHint, 34, 434, 442, 16),
+            (pinField, 34, 392, 106, 34),
+            (pinAllowControl, 150, 398, 136, 22),
+            (pinDeny, 290, 394, 88, 30),
+            (pinConfirm, 384, 394, 92, 30)
+        ]
+        let settingsLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (setTitle, 22, 554, 466, 24), (setSub, 22, 534, 466, 16),
+            (setCard1, 20, 366, 470, 160), (setCard1Title, 34, 498, 340, 18),
+            (autoListen, 34, 468, 220, 22), (defaultGrantControl, 256, 468, 226, 22),
+            (allowClientDisplay, 34, 442, 444, 22),
+            (display, 32, 408, 446, 28),
+            (maxBitrateLbl, 34, 380, 110, 18), (maxBitrate, 146, 374, 332, 26),
+            (setCard2, 20, 120, 470, 234), (setCard2Title, 34, 326, 340, 18),
+            (sound, 34, 294, 220, 22), (text, 260, 294, 214, 22),
+            (camera, 34, 264, 220, 22), (isolate, 260, 264, 214, 22),
+            (returnAudio, 32, 224, 446, 28),
+            (target, 32, 184, 446, 28),
+            (library, 32, 140, 200, 30),
+            (settingsNote, 24, 74, 462, 34)
+        ]
+
         for (view, x, y, w, h) in fixedRows {
             view.frame = NSMakeRect(x, y, w, h)
             root.addSubview(view)
+        }
+        middleCard.frame = NSMakeRect(20, 378, 470, 104)
+        root.addSubview(middleCard)
+        for (view, x, y, w, h) in mainLayout {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+            mainViews.append(view)
+        }
+        for (view, x, y, w, h) in permLayout {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+            permBannerViews.append(view)
+        }
+        for (view, x, y, w, h) in pwLayout {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+            pwViews.append(view)
+        }
+        for (view, x, y, w, h) in pinLayout {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+            pinViews.append(view)
+        }
+        for (view, x, y, w, h) in settingsLayout {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+            settingsViews.append(view)
         }
 
         code.font = .monospacedDigitSystemFont(ofSize: 26, weight: .semibold)
         code.textColor = HostTheme.blue
         approve.bezelColor = HostTheme.blue
-        start.bezelColor = HostTheme.blue
         for button in [start, revoke, approve, deny] { button.target = self }
         library.target = self; library.action = #selector(chooseApps)
         preview.imageScaling = .scaleProportionallyUpOrDown
@@ -492,36 +944,46 @@ final class HostPanel: NSObject, NSWindowDelegate {
         allowControl.toolTip = "O vínculo permite controlar o app escolhido no Mac também em sessões futuras. Para retirar esse acesso, revogue o vínculo."
         approve.action = #selector(answer(_:))
         deny.action = #selector(answer(_:))
-        switchHostTab()
+        loadPersistedSettings()
+        refreshLocalIPs()
         window.center()
         clear()
-        refreshHostChrome()
+        refreshPermissionStatus()
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshPermissionStatus()
+            self?.refreshLocalIPs()
+        }
     }
+
     @objc private func chooseApps() {
-        guard process == nil else { return }
         if !urls.isEmpty {
             identities.removeAll(); urls = []
             library.title = "Escolher apps…"
-            refreshHostChrome()
+            restartIfIdle()
             return
         }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
         panel.allowsMultipleSelection = true
-        panel.directoryURL = URL(fileURLWithPath:"/Applications")
-        panel.prompt = "Oferecer no celular"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = "Oferecer no cliente"
         guard panel.runModal() == .OK else { return }
         let apps = panel.urls.map { $0.resolvingSymlinksInPath() }
         let selected = apps.compactMap(AppIdentity.init)
-        guard selected.count == apps.count, Set(apps).count == apps.count, apps.count <= 24, apps.allSatisfy({ $0.isFileURL && $0.pathExtension == "app" && Bundle(url:$0)?.executableURL != nil }),
+        guard selected.count == apps.count, Set(apps).count == apps.count, apps.count <= 24, apps.allSatisfy({ $0.isFileURL && $0.pathExtension == "app" && Bundle(url: $0)?.executableURL != nil }),
               let bytes = try? JSONEncoder().encode(apps.map { $0.lastPathComponent }), bytes.count <= 4096 else {
             state.stringValue = "Escolha até 24 aplicativos locais."; return
         }
         identities = selected
         urls = apps
         library.title = "Remover apps (\(urls.count))"
-        refreshHostChrome()
+        restartIfIdle()
     }
+
     struct AppInstance: Equatable {
         let pid: pid_t
         let launched: Date
@@ -534,10 +996,9 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let index: Int
     }
     struct AppLibrary {
-        // A renewed channel invalidates every pending decision, even on nonce reuse.
         private(set) var generation = UUID()
         var nonce: String? { didSet { generation = UUID() } }
-        var owned = [Int:AppInstance]()
+        var owned = [Int: AppInstance]()
         struct Request: Equatable {
             let nonce: String
             let generation: UUID
@@ -545,28 +1006,28 @@ final class HostPanel: NSObject, NSWindowDelegate {
             let close: Bool
             let instance: AppInstance?
         }
-        func request(_ byte: Int, count: Int, running: [Int:AppInstance]) -> Request? {
+        func request(_ byte: Int, count: Int, running: [Int: AppInstance]) -> Request? {
             guard let nonce, (0..<24).contains(byte) || (32..<56).contains(byte) else { return nil }
             let index = byte % 32
             guard index < count else { return nil }
-            return Request(nonce:nonce,generation:generation,index:index,close:byte >= 32,instance:running[index])
+            return Request(nonce: nonce, generation: generation, index: index, close: byte >= 32, instance: running[index])
         }
-        func available(_ request: Request, running: [Int:AppInstance]) -> Bool {
+        func available(_ request: Request, running: [Int: AppInstance]) -> Bool {
             guard generation == request.generation, nonce == request.nonce, request.instance == running[request.index] else { return false }
             return !request.close || (request.instance != nil && owned[request.index] == request.instance)
         }
-        func permits(_ request: Request, confirmed: Bool, running: [Int:AppInstance]) -> Bool {
-            confirmed && available(request,running:running)
+        func permits(_ request: Request, confirmed: Bool, running: [Int: AppInstance]) -> Bool {
+            confirmed && available(request, running: running)
         }
         mutating func recordLaunch(_ instance: AppInstance, at index: Int, started: Date) -> Bool {
             guard (0..<24).contains(index), instance.launched >= started else { return false }
             owned[index] = instance
             return true
         }
-        mutating func snapshot(_ running: [Int:AppInstance], result: String = "state", index: Int = -1) -> AppState {
+        mutating func snapshot(_ running: [Int: AppInstance], result: String = "state", index: Int = -1) -> AppState {
             owned = owned.filter { (0..<24).contains($0.key) && running[$0.key] == $0.value }
-            return AppState(running:running.keys.filter { (0..<24).contains($0) }.sorted(),
-                            owned:owned.keys.sorted(),result:result,index:index)
+            return AppState(running: running.keys.filter { (0..<24).contains($0) }.sorted(),
+                            owned: owned.keys.sorted(), result: result, index: index)
         }
     }
     private struct AppIdentity: Equatable {
@@ -576,10 +1037,10 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let inode: UInt64
 
         init?(_ url: URL) {
-            guard url.resolvingSymlinksInPath() == url, let app = Bundle(url:url),
+            guard url.resolvingSymlinksInPath() == url, let app = Bundle(url: url),
                   let id = app.bundleIdentifier, let file = app.executableURL?.resolvingSymlinksInPath(),
                   file.path.hasPrefix(url.path + "/"),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath:file.path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
                   let volume = attributes[.systemNumber] as? NSNumber,
                   let node = attributes[.systemFileNumber] as? NSNumber else { return nil }
             bundle = id; executable = file; device = volume.uint64Value; inode = node.uint64Value
@@ -590,7 +1051,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private var appTimer: Timer?
     private var appAlert: NSAlert?
     private var opening: UUID?
-    private var closing: (index:Int, instance:AppInstance, deadline:TimeInterval, generation:UUID)?
+    private var closing: (index: Int, instance: AppInstance, deadline: TimeInterval, generation: UUID)?
     private var previousApps: AppState?
 
     private func identify(_ app: NSRunningApplication, _ index: Int) -> AppInstance? {
@@ -599,20 +1060,19 @@ final class HostPanel: NSObject, NSWindowDelegate {
               app.bundleIdentifier == identities[index].bundle,
               app.executableURL?.resolvingSymlinksInPath() == identities[index].executable,
               let launched = app.launchDate else { return nil }
-        return AppInstance(pid:app.processIdentifier,launched:launched)
+        return AppInstance(pid: app.processIdentifier, launched: launched)
     }
-    private func runningApps() -> [Int:AppInstance] {
+    private func runningApps() -> [Int: AppInstance] {
         let processes = NSWorkspace.shared.runningApplications
-        var running = [Int:AppInstance]()
+        var running = [Int: AppInstance]()
         for i in urls.indices {
-            // The workspace list can lag a launch callback. Check the exact process first.
-            if let owned = apps.owned[i], let live = NSRunningApplication(processIdentifier:owned.pid),
-               identify(live,i) == owned {
+            if let owned = apps.owned[i], let live = NSRunningApplication(processIdentifier: owned.pid),
+               identify(live, i) == owned {
                 running[i] = owned
                 continue
             }
             for process in processes where process.bundleIdentifier == identities[i].bundle {
-                guard let instance = identify(process,i) else { continue }
+                guard let instance = identify(process, i) else { continue }
                 running[i] = instance
                 break
             }
@@ -622,25 +1082,23 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private func queueAppFrame(_ data: Data) {
         guard let nonce = apps.nonce, self.nonce == nonce, let pipe else { return }
         let line = Data("\(nonce) 16 \(data.base64EncodedString())\n".utf8)
-        writeQueue.async { try? pipe.write(contentsOf:line) }
+        writeQueue.async { try? pipe.write(contentsOf: line) }
     }
     private func reportApps(_ result: String = "state", _ index: Int = -1) {
         guard apps.nonce != nil else { return }
-        // LaunchServices can publish a process before it invokes the completion
-        // handler. Wait for attribution before publishing a periodic update.
         if result == "state", opening != nil, previousApps != nil { return }
         let running = runningApps()
-        var snapshot = apps.snapshot(running,result:result,index:index)
+        var snapshot = apps.snapshot(running, result: result, index: index)
         if result == "state", let pending = closing {
             if running[pending.index] != pending.instance {
                 closing = nil
                 if pending.generation == apps.generation {
-                    snapshot = apps.snapshot(running,result:"closed",index:pending.index)
+                    snapshot = apps.snapshot(running, result: "closed", index: pending.index)
                 }
             } else if ProcessInfo.processInfo.systemUptime >= pending.deadline {
                 closing = nil
                 if pending.generation == apps.generation {
-                    snapshot = apps.snapshot(running,result:"failed",index:pending.index)
+                    snapshot = apps.snapshot(running, result: "failed", index: pending.index)
                 }
             }
         }
@@ -652,57 +1110,55 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private func endAppSession() {
         apps.nonce = nil
         appTimer?.invalidate(); appTimer = nil
-        // Keep in-flight operations busy across renewals. Their generation check
-        // prevents late results from granting ownership or answering a new client.
         previousApps = nil
         let alert = appAlert
         appAlert = nil
-        if let alert { activeWindow.endSheet(alert.window,returnCode:.cancel) }
+        if let alert { activeWindow.endSheet(alert.window, returnCode: .cancel) }
     }
     private func requestApp(_ byte: Int) {
         guard libraryAllowed, apps.nonce == nonce, nonce != nil else { return }
         let running = runningApps()
-        guard let request = apps.request(byte,count:urls.count,running:running) else { return }
+        guard let request = apps.request(byte, count: urls.count, running: running) else { return }
         let i = request.index
         guard appAlert == nil, activeWindow.attachedSheet == nil, opening == nil, closing == nil else {
-            reportApps("busy",i); return
+            reportApps("busy", i); return
         }
-        guard apps.available(request,running:running),
-              AppIdentity(urls[i]) == identities[i] else { reportApps("unavailable",i); return }
+        guard apps.available(request, running: running),
+              AppIdentity(urls[i]) == identities[i] else { reportApps("unavailable", i); return }
         let verb = request.close ? "Fechar" : (request.instance == nil ? "Abrir" : "Retomar")
         let alert = NSAlert()
         alert.messageText = verb + " " + urls[i].lastPathComponent + "?"
         alert.informativeText = urls[i].path + "\nO controle continua restrito ao aplicativo originalmente selecionado."
-        alert.addButton(withTitle:"Recusar"); alert.addButton(withTitle:verb)
+        alert.addButton(withTitle: "Recusar"); alert.addButton(withTitle: verb)
         let deadline = DispatchTime.now() + 30
         alert.informativeText += "\nO pedido expira em 30 segundos."
         appAlert = alert
-        DispatchQueue.main.asyncAfter(deadline:deadline) { [weak self, weak alert] in
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self, weak alert] in
             guard let self, let alert, self.appAlert === alert else { return }
-            self.activeWindow.endSheet(alert.window,returnCode:.cancel)
+            self.activeWindow.endSheet(alert.window, returnCode: .cancel)
         }
-        alert.beginSheetModal(for:activeWindow) { [weak self, weak alert] response in
+        alert.beginSheetModal(for: activeWindow) { [weak self, weak alert] response in
             guard let self, let alert, self.appAlert === alert else { return }
             self.appAlert = nil
-            self.performApp(request,confirmed:response == .alertSecondButtonReturn && DispatchTime.now() < deadline)
+            self.performApp(request, confirmed: response == .alertSecondButtonReturn && DispatchTime.now() < deadline)
         }
     }
     private func performApp(_ request: AppLibrary.Request, confirmed: Bool) {
         let i = request.index
         guard apps.generation == request.generation, nonce == request.nonce, apps.nonce == nonce,
               process?.isRunning == true, libraryAllowed, opening == nil, closing == nil else { return }
-        guard confirmed else { reportApps("denied",i); return }
-        guard apps.permits(request,confirmed:confirmed,running:runningApps()),
-              AppIdentity(urls[i]) == identities[i] else { reportApps("unavailable",i); return }
+        guard confirmed else { reportApps("denied", i); return }
+        guard apps.permits(request, confirmed: confirmed, running: runningApps()),
+              AppIdentity(urls[i]) == identities[i] else { reportApps("unavailable", i); return }
         if let expected = request.instance {
-            guard let target = NSRunningApplication(processIdentifier:expected.pid),
-                  identify(target,i) == expected else { reportApps("unavailable",i); return }
+            guard let target = NSRunningApplication(processIdentifier: expected.pid),
+                  identify(target, i) == expected else { reportApps("unavailable", i); return }
             if request.close {
-                guard target.terminate() else { reportApps("failed",i); return }
-                closing = (i,expected,ProcessInfo.processInfo.systemUptime+30,request.generation)
-                reportApps("closing",i)
+                guard target.terminate() else { reportApps("failed", i); return }
+                closing = (i, expected, ProcessInfo.processInfo.systemUptime + 30, request.generation)
+                reportApps("closing", i)
             } else {
-                reportApps(target.activate(options:[]) ? "resumed" : "failed",i)
+                reportApps(target.activate(options: []) ? "resumed" : "failed", i)
             }
             return
         }
@@ -711,39 +1167,38 @@ final class HostPanel: NSObject, NSWindowDelegate {
         configuration.promptsUserIfNeeded = false
         let ticket = UUID(), start = Date()
         opening = ticket
-        DispatchQueue.main.asyncAfter(deadline:.now()+30) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             guard let self, self.opening == ticket else { return }
             self.opening = nil
-            if self.apps.generation == request.generation { self.reportApps("failed",i) }
+            if self.apps.generation == request.generation { self.reportApps("failed", i) }
         }
-        NSWorkspace.shared.openApplication(at:urls[i],configuration:configuration) { [weak self] app, error in
+        NSWorkspace.shared.openApplication(at: urls[i], configuration: configuration) { [weak self] app, error in
             DispatchQueue.main.async {
                 guard let self, self.opening == ticket else { return }
                 self.opening = nil
                 guard self.apps.generation == request.generation, self.apps.nonce == request.nonce,
                       self.nonce == request.nonce, self.process?.isRunning == true, self.libraryAllowed else { return }
-                guard error == nil, let app, let instance = self.identify(app,i),
+                guard error == nil, let app, let instance = self.identify(app, i),
                       AppIdentity(self.urls[i]) == self.identities[i],
-                      self.apps.recordLaunch(instance,at:i,started:start) else {
-                    self.reportApps("failed",i)
+                      self.apps.recordLaunch(instance, at: i, started: start) else {
+                    self.reportApps("failed", i)
                     return
                 }
-                self.reportApps("opened",i)
+                self.reportApps("opened", i)
             }
         }
     }
     private var libraryAllowed: Bool { application != nil && isolate.state == .off && !urls.isEmpty }
     private func showFrame(_ data: Data) {
-        guard data.count == 57600, let provider = CGDataProvider(data:data as CFData),
-              let image = CGImage(width:160,height:90,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:640,
-                                  space:CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo:[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipFirst.rawValue)],
-                                  provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { return }
-        preview.image = NSImage(cgImage:image,size:NSSize(width:160,height:90))
+        guard data.count == 57600, let provider = CGDataProvider(data: data as CFData),
+              let image = CGImage(width: 160, height: 90, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 640,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
+        preview.image = NSImage(cgImage: image, size: NSSize(width: 160, height: 90))
         expiration?.invalidate()
-        expiration = Timer.scheduledTimer(withTimeInterval:1.5,repeats:false) { [weak self] _ in self?.preview.image = nil }
+        expiration = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in self?.preview.image = nil }
     }
-    // Each negotiation gets a fresh identity, even if a nonce is reused.
     private final class TextChannel {
         let nonce: String
         let process: Process
@@ -764,9 +1219,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
             lock.lock()
             defer { lock.unlock() }
             guard !revoked, process.isRunning else { return false }
-            // fileDescriptor raises an Objective-C exception on a closed handle.
-            // A zero-byte write checks the handle without emitting a command.
-            do { try pipe.write(contentsOf:Data()); return true }
+            do { try pipe.write(contentsOf: Data()); return true }
             catch { return false }
         }
     }
@@ -789,7 +1242,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let line = Data("\(channel.nonce) 1 \(bytes.base64EncodedString())\n".utf8)
         writeQueue.async { [weak self] in
             guard channel.active else { return }
-            do { try channel.pipe.write(contentsOf:line) }
+            do { try channel.pipe.write(contentsOf: line) }
             catch {
                 DispatchQueue.main.async { [weak self] in
                     if self?.destination === channel { self?.state.stringValue = "Não foi possível enviar o texto." }
@@ -802,10 +1255,10 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = "Enviar texto ao aparelho registrado?"
         alert.informativeText = "Cole ou digite até 16 KiB. O envio pode substituir o texto copiado no outro aparelho."
-        let field = NSTextField(frame: NSMakeRect(0,0,300,28))
+        let field = NSTextField(frame: NSMakeRect(0, 0, 300, 28))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle:"Enviar"); alert.addButton(withTitle:"Cancelar")
+        alert.addButton(withTitle: "Enviar"); alert.addButton(withTitle: "Cancelar")
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
     private func reviewText(_ confirm: (String) -> Bool, copy: (String) -> Void) {
@@ -818,18 +1271,18 @@ final class HostPanel: NSObject, NSWindowDelegate {
     @objc private func receiveText() {
         reviewText(confirmCopy) { value in
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType:.string)
+            NSPasteboard.general.setString(value, forType: .string)
         }
     }
     private func confirmCopy(_ incoming: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Substituir o texto copiado no Mac?"
-        let scroll = NSScrollView(frame: NSMakeRect(0,0,320,125))
+        let scroll = NSScrollView(frame: NSMakeRect(0, 0, 320, 125))
         let preview = NSTextView(frame: scroll.bounds)
         preview.isEditable = false; preview.string = incoming
         scroll.documentView = preview; scroll.hasVerticalScroller = true
         alert.accessoryView = scroll
-        alert.addButton(withTitle:"Copiar"); alert.addButton(withTitle:"Descartar")
+        alert.addButton(withTitle: "Copiar"); alert.addButton(withTitle: "Descartar")
         return alert.runModal() == .alertFirstButtonReturn
     }
     private func clear() {
@@ -839,6 +1292,8 @@ final class HostPanel: NSObject, NSWindowDelegate {
         nonce = nil; incoming = nil; expiration?.invalidate(); preview.image = nil
         send.isHidden = true; receive.isHidden = true
         requestDeadline = nil
+        pinRequestPending = false
+        pinField.stringValue = ""
         allowControl.state = .off
         allowControl.isHidden = true
         caption.isHidden = false
@@ -846,30 +1301,40 @@ final class HostPanel: NSObject, NSWindowDelegate {
         approve.isHidden = true; deny.isHidden = true
         refreshHostChrome()
     }
+
+    private func restartIfIdle() {
+        guard userInitiatedHost, process != nil, !activeStream, !pinRequestPending, code.stringValue.isEmpty, !restartingIdle else { return }
+        restartingIdle = true
+        stop()
+        restartingIdle = false
+        toggle()
+    }
+
     @objc private func updateOptions() {
-        let idle = process == nil
+        let idle = !activeStream
         roomButton.isEnabled = idle && rosterReady
-        access.isEnabled = idle
-        configure.isEnabled = idle && fixed
-        if guest { target.selectItem(at:0); text.state = .off }
+        autoListen.isEnabled = true
+        defaultGrantControl.isEnabled = true
+        if guest { target.selectItem(at: 0); text.state = .off }
         text.isEnabled = idle && !guest
         target.isEnabled = idle && !guest
         let selected = target.selectedItem?.representedObject != nil
         if !selected { isolate.state = .off }
         isolate.isEnabled = idle && selected
         returnAudio.isEnabled = idle && selected && returnAudio.numberOfItems > 1
-        if !selected { returnAudio.selectItem(at:0) }
+        if !selected { returnAudio.selectItem(at: 0) }
         if returnAudio.indexOfSelectedItem > 0 { sound.state = .off }
         camera.isEnabled = idle && selected
         library.isEnabled = idle && selected && isolate.state == .off
         if !selected { camera.state = .off }
         if isolate.state == .on { sound.state = .off }
         sound.isEnabled = idle && isolate.state == .off && returnAudio.indexOfSelectedItem <= 0
-        display.isEnabled = idle; quality.isEnabled = idle; codec.isEnabled = idle
-        enroll.isEnabled = idle && !guest && devices.numberOfItems > 0 && devices.numberOfItems < 8 && revoke.isEnabled
-        if !enroll.isEnabled { enroll.state = .off }
+        display.isEnabled = idle; maxBitrate.isEnabled = idle; allowClientDisplay.isEnabled = idle
+        savePersistedSettings()
         refreshHostChrome()
+        restartIfIdle()
     }
+
     func embed(in container: NSView, ownerWindow: NSWindow) {
         embeddedWindow = ownerWindow
         guard let source = window.contentView else { return }
@@ -887,28 +1352,11 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
         container.addSubview(wrapper)
     }
+
     func prepare() {
+        refreshPermissionStatus()
+        refreshLocalIPs()
         if process == nil {
-            address.removeAllItems()
-            var v6 = Set<String>()
-            var list: UnsafeMutablePointer<ifaddrs>?
-            if getifaddrs(&list) == 0 {
-                defer { freeifaddrs(list) }
-                var item = list
-                while let entry = item?.pointee {
-                    item = entry.ifa_next
-                    guard let addr = entry.ifa_addr, addr.pointee.sa_family == AF_INET || addr.pointee.sa_family == AF_INET6,
-                          entry.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
-                    var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-                    let value = String(cString: buf)
-                    guard let host = StreamAddress(value), host.isLocal, !host.isLoopback else { continue }
-                    if host.isV6 { v6.insert(host.host) }
-                    else if address.item(withTitle: host.host) == nil { address.addItem(withTitle: host.host) }
-                }
-            }
-            address.addItems(withTitles:v6.sorted())
-            address.addItems(withTitles:["127.0.0.1","::1"])
             display.removeAllItems()
             for (n, screen) in NSScreen.screens.enumerated() {
                 guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { continue }
@@ -916,34 +1364,46 @@ final class HostPanel: NSObject, NSWindowDelegate {
                 display.lastItem?.representedObject = number
             }
             returnAudio.removeAllItems()
-            returnAudio.addItem(withTitle:"Voz do aparelho · desligada")
+            returnAudio.addItem(withTitle: "Voz do aparelho · desligada")
             returnAudio.target = self; returnAudio.action = #selector(updateOptions)
+            let desiredReturnAudio = savedReturnAudioName
             let outputs = Process(), buffer = Pipe()
             outputs.executableURL = executable; outputs.arguments = ["audio-outputs"]; outputs.standardOutput = buffer
             DispatchQueue.global().async {
                 guard (try? outputs.run()) != nil else { return }
                 let data = buffer.fileHandleForReading.readDataToEndOfFile()
                 outputs.waitUntilExit()
-                guard let names = try? JSONDecoder().decode([String].self,from:data) else { return }
+                guard let names = try? JSONDecoder().decode([String].self, from: data) else { return }
                 DispatchQueue.main.async {
-                    if self.process != nil { return }
+                    if self.activeStream { return }
                     for name in names {
-                        self.returnAudio.addItem(withTitle:"Voz do aparelho → " + name)
+                        self.returnAudio.addItem(withTitle: "Voz do aparelho → " + name)
                         self.returnAudio.lastItem?.representedObject = name
+                        if name == desiredReturnAudio {
+                            self.returnAudio.select(self.returnAudio.lastItem)
+                        }
                     }
-                    self.updateOptions()
+                    self.refreshHostChrome()
                 }
             }
             target.removeAllItems()
-            target.addItem(withTitle: "Somente visualizar")
+            target.addItem(withTitle: "Somente visualizar (tela inteira)")
             for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app != NSRunningApplication.current {
                 target.addItem(withTitle: "Controlar " + (app.localizedName ?? "aplicativo") + " (\(app.processIdentifier))")
                 target.lastItem?.representedObject = app
             }
-            state.stringValue = "Compartilhamento desligado. O vínculo fica salvo até ser revogado."
+            state.stringValue = "Pronto para receber conexões automaticamente."
             refresh()
+            refreshHostPasswordStatus()
         }
     }
+
+    func startListeningIfIdle() {
+        guard process == nil, autoListen.state == .on else { return }
+        userInitiatedHost = true
+        toggle()
+    }
+
     func open() {
         if embeddedWindow != nil {
             prepare()
@@ -954,8 +1414,9 @@ final class HostPanel: NSObject, NSWindowDelegate {
         prepare()
         window.makeKeyAndOrderFront(nil)
     }
-    private func stillSelected(_ row: [String:String], _ version: UUID) -> Bool {
-        rosterReady && refreshID == version && devices.selectedItem?.representedObject as? [String:String] == row
+
+    private func stillSelected(_ row: [String: String], _ version: UUID) -> Bool {
+        rosterReady && refreshID == version && devices.selectedItem?.representedObject as? [String: String] == row
     }
     private func refresh() {
         let version = UUID()
@@ -963,38 +1424,40 @@ final class HostPanel: NSObject, NSWindowDelegate {
         rosterReady = false
         devices.isEnabled = false
         revoke.isEnabled = false; rename.isEnabled = false
-        updateOptions()
+        refreshHostChrome()
         let p = Process(), output = Pipe()
         p.executableURL = executable; p.arguments = ["permissions"]; p.standardOutput = output
         DispatchQueue.global().async {
-            let rows: [[String:String]]? = {
+            let rows: [[String: String]]? = {
                 guard (try? p.run()) != nil else { return nil }
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
                 guard p.terminationStatus == 0 else { return nil }
-                return try? JSONDecoder().decode([[String:String]].self,from:data)
+                return try? JSONDecoder().decode([[String: String]].self, from: data)
             }()
-            DispatchQueue.main.async { self.applyRoster(rows,version:version) }
+            DispatchQueue.main.async { self.applyRoster(rows, version: version) }
         }
     }
-    private func applyRoster(_ rows: [[String:String]]?, version: UUID) {
+    private func applyRoster(_ rows: [[String: String]]?, version: UUID) {
         guard refreshID == version else { return }
-        let old = (devices.selectedItem?.representedObject as? [String:String])?["id"]
+        let old = (devices.selectedItem?.representedObject as? [String: String])?["id"]
         devices.removeAllItems()
         rosterReady = rows != nil
         var ids = Set<String>()
         for row in rows ?? [] {
             guard let id = row["id"], id == "mac-screen" || id.hasPrefix("mac-screen-") else { continue }
-            guard id == "mac-screen" || id.range(of:"^mac-screen-[a-fA-F0-9]{16}$",options:.regularExpression) != nil,
+            guard id == "mac-screen" || id.range(of: "^mac-screen-[a-fA-F0-9]{16}$", options: .regularExpression) != nil,
                   let revision = row["revision"], revision.count == 64, revision.allSatisfy({ $0.isHexDigit }),
-                  let profile = row["profile"], ["Desktop","View","Mouse"].contains(profile),
+                  let profile = row["profile"], ["Desktop", "View", "Mouse"].contains(profile),
                   ids.insert(id).inserted else { rosterReady = false; break }
             let identifier = id == "mac-screen" ? "Principal" : String(id.suffix(6)).uppercased()
-            let name = UserDefaults.standard.string(forKey:aliasKey(row)).map { $0 + " · " + identifier } ?? identifier
+            let remoteName = row["name"].flatMap { $0.isEmpty ? nil : $0 }
+            let name = UserDefaults.standard.string(forKey: aliasKey(row)).map { $0 + " · " + identifier }
+                ?? remoteName ?? identifier
             let role = profile == "Desktop" ? "controle" : (profile == "Mouse" ? "mouse" : "visualizar")
             let title = role + " · " + name
             let label = devices.itemTitles.contains(title) ? title + " · " + id : title
-            let item = NSMenuItem(title:label,action:nil,keyEquivalent:"")
+            let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
             item.representedObject = row
             item.toolTip = id
             devices.menu?.addItem(item)
@@ -1005,33 +1468,34 @@ final class HostPanel: NSObject, NSWindowDelegate {
         devices.isEnabled = available
         revoke.isEnabled = available
         rename.isEnabled = available
-        if !available { devices.addItem(withTitle:rosterReady ? "Sem registros" : "Registros indisponíveis") }
+        if !available { devices.addItem(withTitle: rosterReady ? "Nenhum dispositivo pareado" : "Registros indisponíveis") }
         devices.toolTip = rosterReady ? nil : "Confira as Chaves e reabra o painel para tentar novamente."
-        updateOptions()
+        roomButton.isEnabled = !activeStream && rosterReady
+        refreshHostChrome()
     }
     @objc private func remove() {
-        guard rosterReady, let row = devices.selectedItem?.representedObject as? [String:String],
+        guard rosterReady, let row = devices.selectedItem?.representedObject as? [String: String],
               let id = row["id"], let revision = row["revision"] else { return }
         let version = refreshID
         let alert = NSAlert()
-        alert.messageText = "Parar e revogar " + (devices.titleOfSelectedItem ?? "") + "?"
-        alert.informativeText = "O compartilhamento será interrompido. Apenas o registro \(id) será removido. Para alterar o acesso, registre o aparelho novamente."
+        alert.messageText = "Revogar " + (devices.titleOfSelectedItem ?? "") + "?"
+        alert.informativeText = "Apenas o registro \(id) será removido. Ele precisará parear novamente na próxima conexão."
         alert.addButton(withTitle: "Cancelar"); alert.addButton(withTitle: "Revogar")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        guard stillSelected(row,version) else {
+        guard stillSelected(row, version) else {
             state.stringValue = "A lista mudou. Confira o aparelho e confirme a revogação novamente."
             return
         }
-        stop()
         let p = Process()
-        p.executableURL = executable; p.arguments = ["revoke-peer",id,revision]
+        p.executableURL = executable; p.arguments = ["revoke-peer", id, revision]
         do {
             try p.run(); p.waitUntilExit()
-            if p.terminationStatus == 0 { UserDefaults.standard.removeObject(forKey:aliasKey(row)) }
+            if p.terminationStatus == 0 { UserDefaults.standard.removeObject(forKey: aliasKey(row)) }
             state.stringValue = p.terminationStatus == 0 ? "Acesso revogado." : "Não foi possível revogar. Confira as Chaves."
         } catch { state.stringValue = error.localizedDescription }
         refresh()
     }
+
     func windowWillClose(_ notification: Notification) { stop() }
     func stop() {
         resetAdjustment()
@@ -1039,18 +1503,48 @@ final class HostPanel: NSObject, NSWindowDelegate {
         permissionTimer = nil
         room?.dismiss(); room = nil
         service?.stop(); service = nil
+        activeStream = false
         clear()
-        SharingService.stop(process,commands:pipe)
+        SharingService.stop(process, commands: pipe)
         pipe = nil
         process = nil; temporary = ""
-        camera.state = .off; returnAudio.selectItem(at:0); text.state = .off; sound.state = .off
-        opening = nil; closing = nil; apps = AppLibrary(); identities.removeAll()
-        urls.removeAll(); library.title = "Escolher apps…"
-        text.isEnabled = true; address.isEnabled = true; sound.isEnabled = true; target.isEnabled = true
-        updateOptions()
-        start.title = "Compartilhar"
-        state.stringValue = "Compartilhamento desligado."
+        refreshHostChrome()
+        state.stringValue = "Host pausado. Clique em Retomar para receber conexões."
     }
+
+    @objc private func confirmPin() {
+        guard pinRequestPending, let pipe else { return }
+        let digits = pinField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.utf8.count == 4, digits.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            state.stringValue = "Digite os 4 dígitos exibidos na tela do cliente."
+            return
+        }
+        let cmd = pinAllowControl.state == .on ? "pin" : "pin-view"
+        let line = Data("\(cmd) \(digits)\n".utf8)
+        pinRequestPending = false
+        pinField.stringValue = ""
+        refreshHostChrome()
+        do {
+            try pipe.write(contentsOf: line)
+            state.stringValue = "Verificando PIN…"
+        } catch {
+            state.stringValue = "Falha ao responder ao pedido."
+        }
+    }
+
+    @objc private func denyPin() {
+        guard pinRequestPending, let pipe else { return }
+        pinRequestPending = false
+        pinField.stringValue = ""
+        refreshHostChrome()
+        do {
+            try pipe.write(contentsOf: Data("pin-deny\n".utf8))
+            state.stringValue = "Pareamento recusado."
+        } catch {
+            state.stringValue = "Falha ao recusar pedido."
+        }
+    }
+
     @objc private func answer(_ sender: NSButton) {
         guard let deadline = requestDeadline, !code.stringValue.isEmpty, let pipe else { return }
         let expired = DispatchTime.now() >= deadline
@@ -1059,31 +1553,32 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let decision = sender !== approve || expired || unavailable ? "deny" : (wantsControl ? "desktop" : "view")
         let line = Data("\(decision) \(code.stringValue)\n".utf8)
         clear()
-        do { try pipe.write(contentsOf:line) }
+        do { try pipe.write(contentsOf: line) }
         catch { state.stringValue = "Falha ao responder ao pedido. Tente registrar novamente."; return }
         if expired { state.stringValue = "O pedido expirou. Peça uma nova conexão." }
         else if unavailable { state.stringValue = "Aplicativo encerrado. Pedido recusado." }
         else if decision == "deny" { state.stringValue = "Pedido recusado." }
         else { state.stringValue = "Aguardando confirmação do aparelho…" }
     }
+
     @objc private func toggle() {
         if process != nil { stop(); return }
-        guard let ip = address.titleOfSelectedItem else { return }
-        let p = Process(), input = Pipe(), output = Pipe()
+        userInitiatedHost = true
+        refreshLocalIPs()
+        refreshPermissionStatus()
         guard let monitor = display.selectedItem?.representedObject as? NSNumber else { state.stringValue = "Tela indisponível."; return }
+        let p = Process(), input = Pipe(), output = Pipe()
         var e = env
         let password = fixed ? savedPassword() : nil
         if fixed && password == nil { state.stringValue = "Defina uma senha nas Chaves primeiro."; return }
         if guest { e["STREAM_GUEST"] = fixed ? "fixed" : "temporary" }
-        if codec.indexOfSelectedItem > 0 { e["STREAM_ENCODER"] = "hevc_videotoolbox" }
-        if codec.indexOfSelectedItem == 2 { e["STREAM_10BIT"] = "1" }
         e["STREAM_MAC_DISPLAY"] = monitor.stringValue
-        if enroll.state == .on { e["STREAM_ENROLL"] = "1" }
-        let profile = Self.profiles[quality.indexOfSelectedItem]
-        if quality.indexOfSelectedItem == 0 { e["STREAM_ADAPT"] = "1"; e["STREAM_PANEL"] = "1" }
-        e["STREAM_FPS"] = String(profile.fps)
-        e["STREAM_KBPS"] = String(profile.kbps)
-        if profile.height > 0 { e["STREAM_MAX_HEIGHT"] = String(profile.height) }
+        e["STREAM_DEFAULT_GRANT"] = defaultGrantControl.state == .on ? "desktop" : "view"
+        e["STREAM_ALLOW_CLIENT_DISPLAY_MODE"] = allowClientDisplay.state == .on ? "1" : "0"
+        let ceilingIdx = max(0, min(Self.maxBitrateOptions.count - 1, maxBitrate.indexOfSelectedItem))
+        let ceilingKbps = Self.maxBitrateOptions[ceilingIdx].kbps
+        if ceilingKbps > 0 { e["STREAM_HOST_MAX_KBPS"] = String(ceilingKbps) }
+        e["STREAM_PANEL"] = "1"
         e["STREAM_CLIPBOARD"] = text.state == .on ? "1" : "0"
         e["STREAM_LOOPBACK"] = sound.state == .on ? "1" : "0"
         e["STREAM_RELIABLE"] = "1"; e["STREAM_UI_VIEW"] = "1"
@@ -1098,24 +1593,22 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
         if libraryAllowed { e["STREAM_LIBRARY"] = "1" }
         if application != nil && camera.state == .on { e["STREAM_PREVIEW"] = "1" }
-        guard let host = StreamAddress(ip) else { state.stringValue = "Endereço inválido."; return }
-        p.environment = e; p.arguments = ["available",host.endpoint]
+        p.environment = e; p.arguments = ["available", "0.0.0.0:4343"]
         p.executableURL = executable; p.standardInput = input; p.standardOutput = output
         do { try p.run() } catch { state.stringValue = error.localizedDescription; return }
         pipe = input.fileHandleForWriting; process = p
         permissionWatch = PermissionWatch(control: application != nil)
         checkPermissions()
-        let timer = Timer(timeInterval:0.5,repeats:true) { [weak self, weak p] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak p] _ in
             guard let self, let p, self.process === p else { return }
             self.checkPermissions()
         }
         permissionTimer = timer
-        RunLoop.main.add(timer,forMode:.common)
-        if let password { try? pipe?.write(contentsOf:Data((password+"\n").utf8)) }
+        RunLoop.main.add(timer, forMode: .common)
+        if let password { try? pipe?.write(contentsOf: Data((password + "\n").utf8)) }
         else if guest { rotate() }
-        text.isEnabled = false; address.isEnabled = false; target.isEnabled = false; sound.isEnabled = false
-        updateOptions()
-        start.title = "Parar"; state.stringValue = "Iniciando…"
+        state.stringValue = "Recebendo conexões em qualquer IP deste Mac…"
+        refreshHostChrome()
         DispatchQueue.global().async {
             var data = Data()
             while true {
@@ -1134,28 +1627,55 @@ final class HostPanel: NSObject, NSWindowDelegate {
                     self.checkPermissions()
                     guard self.process === p else { return }
                     self.stop()
-                    self.state.stringValue = "Falha ao compartilhar. Confira as portas 4343 e 4344, a rede e as Chaves."
+                    self.state.stringValue = "Não foi possível abrir o host (confira as portas 4343 e 4344)."
                 }
             }
         }
     }
+
     private func event(_ line: String) {
-        if service == nil, ["available","view","desktop","guest"].contains(line),
-           let ip = address.titleOfSelectedItem, let host = StreamAddress(ip), !host.isLoopback {
-            let announcement = NetService(domain: "local.", type: "_stream-lan._udp.", name: "", port: 4343)
-            announcement.setTXTRecord(NetService.data(fromTXTRecord: [(host.isV6 ? "ipv6" : "ipv4"):Data(ip.utf8)]))
-            announcement.publish()
-            service = announcement
+        if service == nil, ["available", "view", "desktop", "guest"].contains(line) {
+            var txt: [String: Data] = [:]
+            if let v4 = localIPs.first(where: { StreamAddress($0).map { !$0.isV6 && !$0.isLoopback } ?? false }) {
+                txt["ipv4"] = Data(v4.utf8)
+            }
+            if let v6 = localIPs.first(where: { StreamAddress($0).map { $0.isV6 && !$0.isLoopback } ?? false }) {
+                txt["ipv6"] = Data(v6.utf8)
+            }
+            if !txt.isEmpty {
+                let announcement = NetService(domain: "local.", type: "_stream-lan._udp.", name: "", port: 4343)
+                announcement.setTXTRecord(NetService.data(fromTXTRecord: txt))
+                announcement.publish()
+                service = announcement
+            }
         }
         if line == "quality" || line.hasPrefix("quality ") {
             showAdjustment(line)
             return
         }
+        if line.hasPrefix("session-profile ") {
+            let sp = line.split(separator: " ")
+            if sp.count >= 5 {
+                let dims = sp[1] == "0x0" ? "Nativa" : String(sp[1])
+                let fpsStr = String(sp[2])
+                let kbpsRaw = String(sp[3]).replacingOccurrences(of: "kbps", with: "")
+                let enc = String(sp[4])
+                if let kbps = Int(kbpsRaw), (500...150_000).contains(kbps) {
+                    sessionTarget = kbps
+                    sessionMaxKbps = max(12000, kbps)
+                    let mbps = max(1, (kbps + 500) / 1000)
+                    state.stringValue = "Sessão ativa · \(dims) · \(fpsStr) · \(mbps) Mbps · \(enc)"
+                }
+            }
+            return
+        }
         if line == "guest-active" || line.hasPrefix("viewing ") ||
            line.hasPrefix("streaming-desktop ") || line.hasPrefix("streaming ") {
-            resetAdjustment(active:true)
-        } else if ["guest","guest-denied","expired","available","desktop","view","trusted","capture-failed"].contains(line)
-                    || line.hasPrefix("request ") {
+            activeStream = true
+            resetAdjustment(active: true)
+        } else if ["guest", "guest-denied", "expired", "available", "desktop", "view", "trusted", "capture-failed"].contains(line)
+                    || line.hasPrefix("request ") || line.hasPrefix("pin-request ") {
+            activeStream = false
             resetAdjustment()
         }
         if guest {
@@ -1170,33 +1690,70 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
         if line == "voice-ready" { state.stringValue = "Sessão ativa com voz do aparelho na saída selecionada."; return }
         if line == "audio-unavailable" { state.stringValue = "Saída de voz indisponível. Confira a saída de áudio."; return }
+        if line.hasPrefix("pin-request ") {
+            let rest = String(line.dropFirst("pin-request ".count))
+            let pair = rest.split(separator: " ", maxSplits: 1)
+            let reqIP = pair.first.map(String.init) ?? ""
+            let reqName = pair.count > 1 ? String(pair[1]) : "Dispositivo"
+            clear()
+            pinRequestPending = true
+            pinTitle.stringValue = "Parear com \(reqName) (\(reqIP))"
+            pinAllowControl.state = defaultGrantControl.state
+            pinField.stringValue = ""
+            state.stringValue = "\(reqName) (\(reqIP)) solicitou pareamento. Digite o PIN de 4 dígitos exibido lá."
+            refreshHostChrome()
+            onPinRequest?()
+            return
+        }
+        if line.hasPrefix("pin-paired ") || line.hasPrefix("password-paired ") {
+            clear()
+            state.stringValue = "Dispositivo pareado! Conectando…"
+            refresh()
+            return
+        }
+        if line == "pin-wrong" {
+            pinRequestPending = false
+            pinField.stringValue = ""
+            state.stringValue = "PIN incorreto. Tente novamente no cliente."
+            refreshHostChrome()
+            return
+        }
+        if line == "pin-denied" {
+            clear()
+            state.stringValue = "Pareamento recusado."
+            return
+        }
+        if line.hasPrefix("password-denied ") {
+            state.stringValue = "Senha permanente incorreta."
+            return
+        }
         let parts = line.split(separator: " ")
         if parts.count == 3, parts[0] == "extras", let mask = Int(parts[1]) {
             clear()
             guard (0...31).contains(mask), UInt64(parts[2]) != nil else { return }
             nonce = String(parts[2])
             if mask & 1 != 0, text.state == .on, let nonce, let process, let pipe {
-                textChannel = TextChannel(nonce,process,pipe)
+                textChannel = TextChannel(nonce, process, pipe)
                 send.isHidden = destination == nil
             }
             if mask & 16 != 0, libraryAllowed, let data = try? JSONEncoder().encode(urls.map({ $0.lastPathComponent })) {
                 apps.nonce = nonce
                 queueAppFrame(data)
                 reportApps()
-                appTimer = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.reportApps() }
+                appTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.reportApps() }
             }
             return
         }
         if parts.count == 3, parts[0] == "extra", nonce != nil, parts[1] != "1" {
-            guard let data = Data(base64Encoded:String(parts[2])) else { return }
+            guard let data = Data(base64Encoded: String(parts[2])) else { return }
             if parts[1] == "2", camera.state == .on { showFrame(data) }
             if parts[1] == "16", data.count == 1 { requestApp(Int(data[0])) }
             return
         }
         if parts.count >= 2, parts[0] == "extra", parts[1] == "1" {
             guard parts.count == 3, destination != nil, parts[2].utf8.count <= 21848,
-                  let bytes = Data(base64Encoded:String(parts[2])), Self.validText(bytes),
-                  let value = String(data:bytes,encoding:.utf8) else { return }
+                  let bytes = Data(base64Encoded: String(parts[2])), Self.validText(bytes),
+                  let value = String(data: bytes, encoding: .utf8) else { return }
             incoming = value; receive.isHidden = false
             return
         }
@@ -1211,20 +1768,19 @@ final class HostPanel: NSObject, NSWindowDelegate {
                 (canControl ? "Por padrão, só visualização. A escolha vale para sessões futuras." : "O vínculo permite apenas visualizar.")
             approve.isHidden = false; deny.isHidden = false
             refreshHostChrome()
-            // The service has a 60-second approval timeout. Discard stale UI before it expires.
             let deadline = DispatchTime.now() + 50
             requestDeadline = deadline
-            DispatchQueue.main.asyncAfter(deadline:deadline) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
                 guard let self, self.requestDeadline == deadline else { return }
                 self.answer(self.deny)
             }
-        } else if line == "available" { state.stringValue = "Aguardando um pedido de registro na rede local." }
-        else if line == "desktop" || line == "view" {
-            // The service reports the aggregate grants, not the last device's role.
-            state.stringValue = "Aguardando conexão. Confira o acesso de cada aparelho na lista de registros."
+        } else if line == "available" {
+            state.stringValue = "Recebendo conexões em qualquer IP deste Mac."
+        } else if line == "desktop" || line == "view" || line == "trusted" {
+            state.stringValue = "Recebendo conexões. Novos clientes podem entrar com PIN ou senha permanente."
             refresh()
-        } else if line.hasPrefix("viewing ") || line.hasPrefix("streaming-desktop ") {
-            state.stringValue = "Sessão com \(parts.last ?? ""). Use Parar para interromper."
+        } else if line.hasPrefix("viewing ") || line.hasPrefix("streaming-desktop ") || line.hasPrefix("streaming ") {
+            state.stringValue = "Sessão ativa com \(parts.last ?? ""). Use Pausar para interromper."
         } else if line == "capture-failed" {
             state.stringValue = "Falha na sessão. Abra Permissões para conferir a captura e o controle. Verifique também o FFmpeg."
         }

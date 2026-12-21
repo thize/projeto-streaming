@@ -98,10 +98,6 @@ async fn lookup(addr: SocketAddr) -> Result<Vec<u8>> {
 }
 async fn pair(addr: SocketAddr, emit: &Emit<'_>) -> Result<String> {
     let response = lookup(addr).await?;
-    ensure!(
-        response[0] == 0,
-        "No Mac, pare o compartilhamento, marque Registrar outro aparelho e compartilhe novamente. Nos demais hosts, confira o vínculo existente."
-    );
     let cert = &response[1..];
     let (_ep, c) = dial(addr, cert.to_vec()).await?;
     let (mut tx, mut rx) = c.open_bi().await?;

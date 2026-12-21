@@ -80,7 +80,26 @@ pub(crate) fn server_with(
         .max_concurrent_uni_streams(0u8.into())
         .max_concurrent_bidi_streams(1u8.into())
         .datagram_send_buffer_size(128 * 1024);
-    Ok((Endpoint::server(config, addr)?, invite, secret))
+    let endpoint = if addr.is_ipv6() {
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV6,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )?;
+        socket.set_only_v6(true)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&addr.into())?;
+        let std_sock: std::net::UdpSocket = socket.into();
+        Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(config),
+            std_sock,
+            quinn::default_runtime().context("runtime indisponível")?,
+        )?
+    } else {
+        Endpoint::server(config, addr)?
+    };
+    Ok((endpoint, invite, secret))
 }
 async fn send(c: Connection, secret: [u8; 32], mode: &str) -> Result<u32> {
     send_allowed(c, secret, mode, crate::pair::Grants::Voice).await
@@ -98,7 +117,10 @@ fn authenticate(
     records: &[([u8; 32], crate::pair::Grants)],
 ) -> Result<crate::pair::Grants> {
     ensure!(
-        &hello[..4] == VERSION || &hello[..4] == b"MIC1" || &hello[..3] == b"CP1",
+        &hello[..4] == VERSION
+            || &hello[..4] == b"MIC1"
+            || &hello[..3] == b"CP1"
+            || &hello[..3] == b"CP2",
         "convite inválido"
     );
     let mut grant = None;
@@ -109,6 +131,41 @@ fn authenticate(
         }
     }
     grant.context("convite inválido")
+}
+
+fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::StreamProfile>> {
+    use stream_access::profile::*;
+    if std::env::var("STREAM_CLIENT_PROFILE").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    let parse_u16 = |k: &str, d: u16| -> Result<u16> {
+        std::env::var(k).map_or(Ok(d), |v| Ok(v.parse::<u16>()?))
+    };
+    let parse_u32 = |k: &str, d: u32| -> Result<u32> {
+        std::env::var(k).map_or(Ok(d), |v| Ok(v.parse::<u32>()?))
+    };
+    let mut flags = FLAG_LOW_LATENCY;
+    if std::env::var("STREAM_CLIENT_HDR").as_deref() == Ok("1") {
+        flags |= FLAG_HDR_10BIT;
+    }
+    if std::env::var("STREAM_CLIENT_ADAPT").as_deref() != Ok("0") {
+        flags |= FLAG_ADAPTIVE;
+    }
+    if std::env::var("STREAM_CLIENT_MATCH_DISPLAY").as_deref() == Ok("1") {
+        flags |= FLAG_MATCH_DISPLAY;
+    }
+    let codec = std::env::var("STREAM_CLIENT_CODEC")
+        .ok()
+        .map_or(CODEC_AUTO, |v| parse_codec(&v));
+    let p = StreamProfile {
+        width: parse_u16("STREAM_CLIENT_WIDTH", 0)?,
+        height: parse_u16("STREAM_CLIENT_HEIGHT", 0)?,
+        fps: parse_u16("STREAM_CLIENT_FPS", 60)?,
+        kbps: parse_u32("STREAM_CLIENT_KBPS", 0)?,
+        codec,
+        flags,
+    };
+    Ok(Some(p.validate()?))
 }
 
 #[test]
@@ -126,14 +183,31 @@ fn separate_device_permissions() {
     assert!(authenticate(&hello, &keys).is_err());
 }
 
+#[derive(Debug)]
+pub struct AuthRevoked;
+
+impl std::fmt::Display for AuthRevoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pareamento revogado pelo host")
+    }
+}
+
+impl std::error::Error for AuthRevoked {}
+
 pub(crate) async fn send_session(
     c: Connection,
     records: &[([u8; 32], crate::pair::Grants)],
     mode: &str,
     commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
 ) -> Result<u32> {
-    session_inner(
+    let (ctrl, mut auth) = timeout(AUTH, c.accept_bi()).await??;
+    let mut hello = [0; 36];
+    timeout(AUTH, auth.read_exact(&mut hello)).await??;
+    send_session_with_hello(
         c,
+        ctrl,
+        auth,
+        hello,
         records,
         mode,
         commands,
@@ -144,13 +218,17 @@ pub(crate) async fn send_session(
 }
 
 #[cfg(debug_assertions)]
-enum DemoChannel<'a> {
+pub(crate) enum DemoChannel<'a> {
     Catalog(&'a mut crate::extras::DemoCatalog),
     Text,
 }
 
-async fn session_inner(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_session_with_hello(
     c: Connection,
+    mut ctrl: quinn::SendStream,
+    mut auth: quinn::RecvStream,
+    hello: [u8; 36],
     records: &[([u8; 32], crate::pair::Grants)],
     mode: &str,
     commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
@@ -165,10 +243,29 @@ async fn session_inner(
     #[cfg(not(debug_assertions))]
     let demo_mask = 0;
     let fixture = demo_mask != 0;
-    let (mut ctrl, mut auth) = timeout(AUTH, c.accept_bi()).await??;
-    let mut hello = [0; 36];
-    timeout(AUTH, auth.read_exact(&mut hello)).await??;
-    let grants = authenticate(&hello, records)?;
+    let grants = match authenticate(&hello, records) {
+        Ok(g) => g,
+        Err(err) => {
+            if !fixture
+                && (&hello[..4] == VERSION
+                    || &hello[..4] == b"MIC1"
+                    || &hello[..3] == b"CP1"
+                    || &hello[..3] == b"CP2")
+            {
+                let _ = ctrl.write_all(b"REV0").await;
+                let _ = ctrl.finish();
+                let _ = timeout(Duration::from_millis(500), ctrl.stopped()).await;
+            }
+            return Err(err);
+        }
+    };
+    let client_profile = if &hello[..3] == b"CP2" {
+        let mut raw_profile = [0u8; 16];
+        timeout(AUTH, auth.read_exact(&mut raw_profile)).await??;
+        Some(stream_access::profile::StreamProfile::decode(&raw_profile)?)
+    } else {
+        None
+    };
     ensure!(c.max_datagram_size().unwrap_or(0) >= SIZE + 11);
 
     let desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop;
@@ -190,11 +287,11 @@ async fn session_inner(
         crate::controls::Game::new(mode != "demo" && grants.input())
     };
     #[cfg(windows)]
-    let touch = &hello[..3] == b"CP1"
+    let touch = (&hello[..3] == b"CP1" || &hello[..3] == b"CP2")
         && hello[3] & 128 != 0
         && std::env::var("STREAM_TOUCH").as_deref() == Ok("1");
     #[cfg(windows)]
-    let ink = &hello[..3] == b"CP1"
+    let ink = (&hello[..3] == b"CP1" || &hello[..3] == b"CP2")
         && hello[3] & 32 != 0
         && std::env::var("STREAM_PEN").as_deref() == Ok("1");
     #[cfg(windows)]
@@ -215,18 +312,20 @@ async fn session_inner(
         crate::apple::Input::session(mode != "demo" && (grants.input() || desktop)).await?;
     let mut watchdog = interval(Duration::from_millis(20));
 
-    let caps = &hello[..3] == b"CP1";
+    let caps = &hello[..3] == b"CP1" || &hello[..3] == b"CP2";
     let wants_mic = if caps {
         hello[3] & 8 != 0
     } else {
         &hello[..4] == b"MIC1"
     };
-    let (encoder, ten) = media::selection(mode, if caps { hello[3] } else { 3 });
+    let (encoder, ten) =
+        media::selection_for_client(mode, if caps { hello[3] } else { 3 }, client_profile);
     let mkv = encoder.starts_with("av1_");
     let reliable = std::env::var("STREAM_RELIABLE").as_deref() == Ok("1");
     let raw = media::raw_video(mode)
         && !(caps && hello[3] & 64 != 0)
         && !ten
+        && client_profile.is_none_or(|p| p.height == 0)
         && std::env::var("STREAM_SOURCE_PQ").as_deref() != Ok("1")
         && encoder.ends_with("_nvenc");
     let fast = raw || reliable && media::fast_ts(mode);
@@ -335,18 +434,55 @@ async fn session_inner(
     if commands.is_some() && microphone {
         println!("voice-ready");
     }
-    #[cfg(windows)]
-    let mut display = crate::display::Session::begin(mode).inspect_err(|_| {
-        if commands.is_some() {
-            println!("display-unavailable");
+    let host_max_fps = std::env::var("STREAM_MAX_FPS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(144, |v| v.clamp(15, 144));
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut video_req = if let Some(p) = client_profile {
+        let req_fps = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(15, host_max_fps);
+        media::VideoRequest {
+            max_width: p.width,
+            max_height: p.height,
+            fps: Some(req_fps),
+            adapt: p.adaptive(),
+            match_display: p.match_display(),
+            display_matched: false,
         }
-    })?;
+    } else {
+        media::VideoRequest::default()
+    };
+    #[cfg(windows)]
+    let client_display_mode = client_profile
+        .filter(|p| p.match_display() && p.width > 0 && p.height > 0)
+        .map(|p| format!("{}x{}@{}", p.width, p.height, video_req.fps.unwrap_or(60)));
+    #[cfg(windows)]
+    let mut display = crate::display::Session::begin_with(mode, client_display_mode.as_deref())
+        .inspect_err(|_| {
+            if commands.is_some() {
+                println!("display-unavailable");
+            }
+        })?;
+    #[cfg(windows)]
+    {
+        video_req.display_matched = display.matched_mode();
+    }
     let budget = std::env::var("STREAM_MAX_KBPS").map_or(Ok(0), |v| v.parse::<u32>())?;
     ensure!(
         budget == 0 || (500..=200000).contains(&budget),
         "limite inválido"
     );
-    let requested = std::env::var("STREAM_KBPS").map_or(Ok(6000), |v| v.parse::<u32>())?;
+    let requested = if let Some(p) = client_profile {
+        let host_max_kbps = std::env::var("STREAM_HOST_MAX_KBPS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(100_000)
+            .clamp(500, 100_000);
+        p.effective_kbps().min(host_max_kbps).clamp(500, 100_000)
+    } else {
+        std::env::var("STREAM_KBPS").map_or(Ok(6000), |v| v.parse::<u32>())?
+    };
     ensure!((500..=100000).contains(&requested), "bitrate inválido");
     let parity = if reliable {
         0
@@ -375,6 +511,15 @@ async fn session_inner(
     if target != requested {
         eprintln!("encoder_kbps={target} motivo=orçamento de rede");
     }
+    if let Some(p) = client_profile
+        && commands.is_some()
+    {
+        let reported_fps = video_req.fps.unwrap_or(60);
+        println!(
+            "session-profile {}x{} {}fps {}kbps {}",
+            p.width, p.height, reported_fps, target, encoder
+        );
+    }
     // Status is scoped to this connection. Old TS viewers ignore unknown datagrams.
     let report_quality = reliable && caps && hello[3] & 64 != 0;
     let mut report_seq = 0u32;
@@ -389,6 +534,7 @@ async fn session_inner(
         raw,
         &crate::audio::Route::Direct(c.clone()),
         target,
+        &video_req,
         #[cfg(target_os = "macos")]
         media::MacSource::Direct(_quality_tx),
     )?;
@@ -703,8 +849,14 @@ async fn demo_catalog(addr: SocketAddr) -> Result<()> {
             .context("host encerrado")?;
         ensure!(incoming.remote_address().ip().is_loopback());
         let c = timeout(AUTH, incoming).await??;
-        let count = session_inner(
+        let (ctrl, mut auth) = timeout(AUTH, c.accept_bi()).await??;
+        let mut hello = [0; 36];
+        timeout(AUTH, auth.read_exact(&mut hello)).await??;
+        let count = send_session_with_hello(
             c,
+            ctrl,
+            auth,
+            hello,
             &[(key, view)],
             "demo",
             None,
@@ -730,7 +882,20 @@ async fn demo_text(addr: SocketAddr) -> Result<()> {
         .context("host encerrado")?;
     ensure!(incoming.remote_address().ip().is_loopback());
     let c = timeout(AUTH, incoming).await??;
-    let count = session_inner(c, &[(key, view)], "demo", None, Some(DemoChannel::Text)).await?;
+    let (ctrl, mut auth) = timeout(AUTH, c.accept_bi()).await??;
+    let mut hello = [0; 36];
+    timeout(AUTH, auth.read_exact(&mut hello)).await??;
+    let count = send_session_with_hello(
+        c,
+        ctrl,
+        auth,
+        hello,
+        &[(key, view)],
+        "demo",
+        None,
+        Some(DemoChannel::Text),
+    )
+    .await?;
     println!("{count} blocos enviados");
     Ok(())
 }
@@ -827,13 +992,41 @@ pub(crate) async fn client_with_status(
     let (mut auth, mut ctrl) = c.open_bi().await?;
     let want_mic =
         password.is_none() && !headless && std::env::var("STREAM_MIC").as_deref() == Ok("1");
-    let magic = media::capabilities()
-        .map(|m| [67, 80, 49, m | (u8::from(want_mic) << 3)])
-        .unwrap_or(if want_mic { *b"MIC1" } else { *b"STR2" });
+    let client_profile = if nearby && !headless && password.is_none() {
+        client_stream_profile_from_env()?
+    } else {
+        None
+    };
+    let magic = if let Some(cap) = media::capabilities() {
+        let prefix = if client_profile.is_some() {
+            *b"CP2"
+        } else {
+            *b"CP1"
+        };
+        [
+            prefix[0],
+            prefix[1],
+            prefix[2],
+            cap | (u8::from(want_mic) << 3),
+        ]
+    } else if client_profile.is_some() {
+        [b'C', b'P', b'2', u8::from(want_mic) << 3]
+    } else if want_mic {
+        *b"MIC1"
+    } else {
+        *b"STR2"
+    };
     auth.write_all(&magic).await?;
     auth.write_all(&key).await?;
+    if let Some(p) = client_profile {
+        auth.write_all(&p.encode()).await?;
+    }
     let mut ok = [0; 4];
     timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+    if &ok == b"REV0" {
+        status("revoked");
+        return Err(AuthRevoked.into());
+    }
     let desktop = &ok == b"DTP1";
     if desktop {
         ensure!(
@@ -1293,4 +1486,19 @@ async fn idr_failed_pipe_does_not_count_as_written() -> Result<()> {
     assert_eq!(encoder, b"I");
     assert!(!limit.allows(now));
     Ok(())
+}
+
+#[test]
+fn cp2_authenticate_and_cp1_backward_compat() {
+    use crate::pair::Grants::Desktop;
+    let keys = [([7; 32], Desktop)];
+    let mut cp1 = [7; 36];
+    cp1[..4].copy_from_slice(&[b'C', b'P', b'1', 0]);
+    assert!(authenticate(&cp1, &keys).unwrap() == Desktop);
+    let mut cp2 = [7; 36];
+    cp2[..4].copy_from_slice(&[b'C', b'P', b'2', 1]);
+    assert!(authenticate(&cp2, &keys).unwrap() == Desktop);
+    let mut bad = [7; 36];
+    bad[..4].copy_from_slice(&[b'C', b'P', b'9', 0]);
+    assert!(authenticate(&bad, &keys).is_err());
 }

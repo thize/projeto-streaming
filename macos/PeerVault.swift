@@ -32,7 +32,9 @@ case "read":
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne
     var value: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess,
+    let status = SecItemCopyMatching(q as CFDictionary, &value)
+    if status == errSecItemNotFound { exit(7) }
+    guard status == errSecSuccess,
           let data = value as? Data else { exit(5) }
     FileHandle.standardOutput.write(data)
 case "delete":

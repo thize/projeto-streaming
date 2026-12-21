@@ -27,6 +27,7 @@ pub fn routes() -> Vec<SocketAddr> {
     list.push("127.0.0.1:4343".parse().unwrap());
     list
 }
+#[allow(dead_code)]
 pub fn parse_lan_ip(text: &str) -> Option<SocketAddr> {
     let ip: Ipv4Addr = text.parse().ok()?;
     let addr = SocketAddr::from((ip, 4343));
@@ -285,20 +286,121 @@ fn quick_session() {
     UdpSocket::bind(addr).expect("port released");
 }
 
-pub fn scan() -> Vec<SocketAddr> {
-    let Ok(exe) = std::env::current_exe() else {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredHost {
+    pub address: SocketAddr,
+    pub name: String,
+    pub has_password: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct HostPeer {
+    pub id: String,
+    pub profile: String,
+    pub revision: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn stream_bin() -> anyhow::Result<std::path::PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)))
+}
+
+pub fn scan_info() -> Vec<DiscoveredHost> {
+    let Ok(exe) = stream_bin() else {
         return vec![];
     };
-    let mut cmd =
-        Command::new(exe.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)));
+    let mut cmd = Command::new(exe);
     quiet(&mut cmd);
-    let Ok(out) = cmd.arg("nearby").output() else {
+    let Ok(out) = cmd.arg("nearby-info").output() else {
         return vec![];
     };
     let own = routes();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter_map(|s| format!("{s}:4343").parse().ok())
-        .filter(|addr| !own.contains(addr))
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let ip = parts.next()?.trim();
+            let addr: SocketAddr = format!("{ip}:4343").parse().ok()?;
+            if own.contains(&addr) {
+                return None;
+            }
+            let name = parts.next().unwrap_or("").trim().to_owned();
+            let has_password = parts.next().unwrap_or("0").trim() == "1";
+            Some(DiscoveredHost {
+                address: addr,
+                name: if name.is_empty() {
+                    format!("PC {ip}")
+                } else {
+                    name
+                },
+                has_password,
+            })
+        })
         .collect()
+}
+
+pub fn host_password_status() -> bool {
+    let Ok(exe) = stream_bin() else {
+        return false;
+    };
+    let mut cmd = Command::new(exe);
+    quiet(&mut cmd);
+    cmd.args(["host-password", "status"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "set")
+}
+
+pub fn set_host_password(password: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stream_access::valid_host_password(password),
+        "A senha deve ter de 4 a 128 caracteres sem espaços nas pontas."
+    );
+    let mut cmd = Command::new(stream_bin()?);
+    quiet(&mut cmd);
+    let mut child = cmd
+        .args(["host-password", "set"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "{password}")?;
+        stdin.flush()?;
+    }
+    let out = child.wait_with_output()?;
+    anyhow::ensure!(out.status.success(), "Não foi possível salvar a senha.");
+    Ok(())
+}
+
+pub fn clear_host_password() -> anyhow::Result<()> {
+    let mut cmd = Command::new(stream_bin()?);
+    quiet(&mut cmd);
+    let status = cmd.args(["host-password", "clear"]).status()?;
+    anyhow::ensure!(status.success(), "Não foi possível remover a senha.");
+    Ok(())
+}
+
+pub fn host_permissions() -> anyhow::Result<Vec<HostPeer>> {
+    let mut cmd = Command::new(stream_bin()?);
+    quiet(&mut cmd);
+    let out = cmd.arg("permissions").output()?;
+    anyhow::ensure!(out.status.success(), "Cofre indisponível.");
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+pub fn revoke_host_peer(id: &str, revision: &str) -> anyhow::Result<()> {
+    let mut cmd = Command::new(stream_bin()?);
+    quiet(&mut cmd);
+    let out = cmd.args(["revoke-peer", id, revision]).output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "A autorização mudou ou o cofre recusou a revogação."
+    );
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn scan() -> Vec<SocketAddr> {
+    scan_info().into_iter().map(|h| h.address).collect()
 }
