@@ -690,6 +690,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         bool pendingDirty=false;
         bool pendingDesktopDirty=false;
         bool syncShapeDirty=false;
+        bool seenMouseUpdate=false;
         bool formatChecked=false;
         double lastCapStart=0;
         const double desktopMinInterval=0.85/double(fps);
@@ -743,6 +744,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                     }
                 }
                 if(fi.LastMouseUpdateTime.QuadPart!=0){
+                    seenMouseUpdate=true;
                     bool prevVis=compositor.visible;
                     compositor.visible=fi.PointerPosition.Visible!=FALSE;
                     compositor.pos=fi.PointerPosition.Position;
@@ -860,7 +862,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 codecHeaderWritten=true;
                 if(cursorSyncEnabled){
                     cursorEmitter.emitActive();
-                    cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
+                    if(seenMouseUpdate){
+                        cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
+                    }
                 }
             }
             recovery.submitted(fps);
