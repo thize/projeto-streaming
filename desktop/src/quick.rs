@@ -519,8 +519,8 @@ fn parse_nearby_info_line_reads_password_and_tailscale_flags() {
     assert!(with_pw.virtual_display);
     assert!(with_pw.via_tailscale);
 
-    let without_pw =
-        parse_nearby_info_line("192.168.1.55\t\t0\t1\t0\tlan", &own).expect("host without password");
+    let without_pw = parse_nearby_info_line("192.168.1.55\t\t0\t1\t0\tlan", &own)
+        .expect("host without password");
     assert_eq!(without_pw.address, "192.168.1.55:4343".parse().unwrap());
     assert_eq!(without_pw.name, "PC 192.168.1.55");
     assert!(!without_pw.has_password);

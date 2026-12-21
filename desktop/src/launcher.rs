@@ -792,8 +792,12 @@ impl Lobby {
 
     fn reconcile_lan_password_prompt(&mut self) {
         if let Some(addr) = self.lan_pw_addr {
-            let saved: Vec<SocketAddr> =
-                self.saved_devices.devices.iter().map(|d| d.address).collect();
+            let saved: Vec<SocketAddr> = self
+                .saved_devices
+                .devices
+                .iter()
+                .map(|d| d.address)
+                .collect();
             if should_clear_lan_password_prompt(addr, &saved, &self.discovered) {
                 self.cancel_lan_password_prompt();
             }
