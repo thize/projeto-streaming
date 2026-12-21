@@ -1,5 +1,15 @@
 import Foundation
 
+struct PlaybackOverlayMetrics: Equatable {
+    let rxFPS: Double
+    let renderFPS: Double
+    let decodeAvgMs: Double
+    let decoded: Int
+    let rendered: Int
+    let superseded: Int
+    let gpuErrors: Int
+}
+
 /// Access under Player's lock. A viewport change may redraw the same decoded image.
 /// A GPU completion is observable here, physical scan-out is not.
 struct PlaybackStats {
@@ -12,12 +22,42 @@ struct PlaybackStats {
     private var newestSuccess: UInt64?
     private var first: TimeInterval?
     private var last: TimeInterval?
+    private var rxWindowStart: TimeInterval?
+    private var rxWindowCount = 0
+    private var recentRxFPS: Double = 0
+    private var renderWindowStart: TimeInterval?
+    private var renderWindowCount = 0
+    private var recentRenderFPS: Double = 0
     private(set) var submitted = 0
     private(set) var completed = 0
     private(set) var errors = 0
     private(set) var frames = 0
+    private(set) var decoded = 0
+    private(set) var superseded = 0
+    private(set) var decodeAvgMs: Double = 0
     private(set) var retryLast = false
     var hasCapacity: Bool { pending.count < 2 }
+
+    mutating func recordDecoded(at now: TimeInterval, decodeMs: Double, supersededPrevious: Bool) {
+        decoded += 1
+        if supersededPrevious { superseded += 1 }
+        if decodeMs.isFinite && decodeMs >= 0 {
+            decodeAvgMs = decoded == 1 ? decodeMs : (decodeAvgMs * 0.8 + decodeMs * 0.2)
+        }
+        guard now.isFinite else { return }
+        if let start = rxWindowStart {
+            rxWindowCount += 1
+            let dt = now - start
+            if dt >= 1.0 {
+                recentRxFPS = Double(rxWindowCount) / dt
+                rxWindowStart = now
+                rxWindowCount = 0
+            }
+        } else {
+            rxWindowStart = now
+            rxWindowCount = 0
+        }
+    }
 
     mutating func begin(_ frame: UInt64) -> Int? {
         guard hasCapacity else { return nil }
@@ -44,6 +84,56 @@ struct PlaybackStats {
         frames += 1
         if first == nil { first = now }
         last = now
+        if now.isFinite {
+            if let start = renderWindowStart {
+                renderWindowCount += 1
+                let dt = now - start
+                if dt >= 1.0 {
+                    recentRenderFPS = Double(renderWindowCount) / dt
+                    renderWindowStart = now
+                    renderWindowCount = 0
+                }
+            } else {
+                renderWindowStart = now
+                renderWindowCount = 0
+            }
+        }
+    }
+
+    func overlay(at now: TimeInterval) -> PlaybackOverlayMetrics {
+        let cumulativeRender: Double
+        if let first, now - first >= 0.5, frames > 1 {
+            cumulativeRender = Double(frames - 1) / (now - first)
+        } else {
+            cumulativeRender = 0
+        }
+        let renderRate: Double
+        if let last, now - last >= 2.0 {
+            renderRate = 0
+        } else if recentRenderFPS > 0 {
+            renderRate = recentRenderFPS
+        } else {
+            renderRate = cumulativeRender
+        }
+        let rxRate: Double
+        if let start = rxWindowStart, now - start >= 2.0, rxWindowCount == 0 {
+            rxRate = 0
+        } else if recentRxFPS > 0 {
+            rxRate = recentRxFPS
+        } else if let start = rxWindowStart, now - start >= 0.5, rxWindowCount > 0 {
+            rxRate = Double(rxWindowCount) / (now - start)
+        } else {
+            rxRate = renderRate
+        }
+        return PlaybackOverlayMetrics(
+            rxFPS: rxRate,
+            renderFPS: renderRate,
+            decodeAvgMs: decodeAvgMs,
+            decoded: decoded,
+            rendered: frames,
+            superseded: superseded,
+            gpuErrors: errors
+        )
     }
 
     func summary(at now: TimeInterval) -> String {

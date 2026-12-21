@@ -151,6 +151,10 @@ enum ClientTest {
         client.manual.state = .on
         client.selectManual()
         precondition(client.retryEndpoint == nil)
+        precondition(client.sessionEnvironment()["STREAM_OVERLAY"] == "0")
+        client.overlayOption.state = .on
+        precondition(client.sessionEnvironment()["STREAM_OVERLAY"] == "1")
+        client.overlayOption.state = .off
         print("OK nearby reconnect eligibility, address binding and temporary permissions")
         print("OK local, manual and guest access, password boundaries and credential clearing")
     }

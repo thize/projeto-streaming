@@ -2,106 +2,255 @@
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Stream · Sala privada</title>
 <style>
-:root{color-scheme:dark;font:16px system-ui;background:#10171d;color:#e9f2f5;--green:#83e8be}
-body{margin:0 auto;padding:clamp(14px,3vw,48px);max-width:1260px}
-header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-header{padding-bottom:24px}strong{color:var(--green);letter-spacing:3px;font-size:14px}h1{margin:5px 0;font-size:clamp(22px,3vw,32px);letter-spacing:-.7px}
-main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:22px}
-video{background:#05090a;aspect-ratio:16/9;width:100%;display:block;border-radius:12px;object-fit:contain;touch-action:none}
-aside,section{min-width:0}article{padding:18px;background:#1a252e;border-radius:14px;margin-bottom:14px}
-h2{font-size:16px;margin:0 0 12px}small,p,output{color:#a7bcc8;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
-button,input,textarea{font:inherit;border-radius:8px;border:1px solid #435764;color:inherit;background:#243642;padding:10px 13px;box-sizing:border-box;max-width:100%}
-button{font-weight:600;font-size:14px;cursor:pointer}button:hover{border-color:var(--green)}button:disabled{opacity:.55;cursor:default}
-.primary{background:var(--green);color:#09201a;border-color:transparent}
-input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input[type=checkbox]{width:auto;accent-color:var(--green)}
-#qr{width:145px;display:block;margin:12px auto}#qr:not([src]){display:none}
-#status{padding:7px 13px;background:#21343a;color:var(--green);border-radius:30px}
-#session{margin-top:12px}.peer{padding:12px 0;border-top:1px solid #364551}a{color:var(--green)}[hidden]{display:none!important}
-#exchange section{margin-top:16px;padding-top:14px;border-top:1px solid #364551}
-#exchange h3{margin:0;font-size:14px;font-weight:600}
+*{box-sizing:border-box}
+:root{
+  color-scheme:light dark;
+  --canvas:#e9edf2;--bg:#ffffff;--soft:#f5f7fa;--accent-soft:#ecf4ff;--line:#dce1e7;
+  --text:#202731;--dim:#55616f;--blue:#0965c9;--blue-hover:#0857b0;--link:#0965c9;
+  --ok:#147047;--ok-soft:#e7f6ee;--danger:#bb2525;--danger-soft:#fdecec;
+  --hover:#e4e9f0;--shadow:0 9px 25px #22334412,0 1px 3px #22334410;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --canvas:#12171e;--bg:#1a2029;--soft:#242d39;--accent-soft:#213248;--line:#39424e;
+    --text:#edf3fb;--dim:#b1bfce;--blue:#2875d7;--blue-hover:#3582e6;--link:#aacfff;
+    --ok:#6ee6ac;--ok-soft:#1c352d;--danger:#ff9999;--danger-soft:#3a2126;
+    --hover:#2f3a4a;--shadow:0 10px 28px #00000044,0 1px 3px #00000033;
+  }
+}
+body{margin:0;background:var(--canvas);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
+header{
+  background:var(--bg);border-bottom:1px solid var(--line);
+  position:sticky;top:0;z-index:3;padding:12px clamp(14px,3vw,32px);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand svg{width:22px;height:22px;fill:none;stroke:var(--blue);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.brand-text{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.brand strong{font-size:16px;font-weight:650;letter-spacing:-.2px;color:var(--text)}
+header h1{margin:0;font-size:13px;font-weight:500;color:var(--dim)}
+#status{
+  display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+  background:var(--ok-soft);color:var(--ok);font-size:12.5px;font-weight:600;
+}
+#status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+main{
+  width:100%;max-width:1280px;margin:0 auto;padding:clamp(14px,2.5vw,28px) clamp(14px,3vw,32px) 36px;
+  display:grid;grid-template-columns:minmax(0,1fr) 356px;gap:20px;align-items:start;flex:1;
+}
+aside,section{min-width:0}
+.stage-card,aside>article,#web-extras,#catalog-box{
+  background:var(--bg);border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow);overflow:hidden;
+}
+aside>article,#web-extras,#catalog-box{padding:18px;margin-bottom:14px}
+.stage-wrap{padding:14px;background:var(--bg)}
+#stage{position:relative;border-radius:6px;overflow:hidden;background:#090d12}
+#stage:fullscreen{display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;border-radius:0;background:#000}
+#stage:fullscreen video{width:100%;height:100%;max-height:100vh;border:0;border-radius:0}
+video{
+  background:#090d12;aspect-ratio:16/9;width:100%;display:block;border-radius:6px;
+  object-fit:contain;touch-action:none;border:1px solid var(--line);
+}
+.hud{
+  position:absolute;top:12px;left:12px;z-index:2;pointer-events:none;user-select:none;
+  display:flex;align-items:flex-start;gap:8px;max-width:calc(100% - 24px);
+  padding:9px 12px;border-radius:10px;
+  background:rgba(11,15,23,.80);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  border:1px solid rgba(255,255,255,.16);color:#f1f5f9;
+  box-shadow:0 8px 24px rgba(0,0,0,.35);
+}
+.hud-dot{
+  width:8px;height:8px;border-radius:50%;flex:none;margin-top:4px;
+  background:#6ee6ac;box-shadow:0 0 8px currentColor;color:#6ee6ac;
+}
+.hud[data-health="warn"] .hud-dot{background:#ffd166;color:#ffd166}
+.hud[data-health="bad"] .hud-dot{background:#ff6b6b;color:#ff6b6b}
+#hud-body{
+  margin:0;font:500 11.5px/1.45 Menlo,ui-monospace,SFMono-Regular,monospace;
+  font-variant-numeric:tabular-nums;white-space:pre-wrap;color:#f1f5f9;
+}
+#hud-toggle[aria-pressed="true"]{background:var(--accent-soft);color:var(--link);border-color:var(--blue)}
+#resume{margin-top:12px;width:100%}
+#session{
+  padding:12px 16px;background:var(--soft);border-top:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+#metrics{font:13px/1.4 Menlo,ui-monospace,SFMono-Regular,monospace;color:var(--dim)}
+#message{margin:0;padding:10px 16px;font-size:13px;color:var(--text);background:var(--accent-soft);border-top:1px solid var(--line)}
+#message:empty{display:none}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h2{font-size:15px;font-weight:650;letter-spacing:-.2px;margin:0 0 12px;color:var(--text)}
+h3{font-size:13.5px;font-weight:600;margin:0 0 6px;color:var(--text)}
+small,p,output{color:var(--dim);line-height:1.45;font-size:13px;overflow-wrap:anywhere}
+p{margin:8px 0}
+button,input,textarea{
+  font:inherit;border-radius:6px;border:1px solid var(--line);color:var(--text);
+  background:var(--soft);padding:8px 12px;max-width:100%;
+}
+button{font-weight:550;font-size:13px;cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){background:var(--hover);border-color:var(--dim)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible,summary:focus-visible{
+  outline:2px solid var(--blue);outline-offset:2px;
+}
+.primary{background:var(--blue);color:#ffffff;border-color:transparent}
+.primary:hover:not(:disabled){background:var(--blue-hover);border-color:transparent}
+.danger,#leave,.peer button:last-of-type{color:var(--danger);background:var(--danger-soft);border-color:transparent}
+.danger:hover:not(:disabled),#leave:hover:not(:disabled),.peer button:last-of-type:hover:not(:disabled){filter:brightness(.95)}
+input,textarea{width:100%;font-size:13px;margin:6px 0;background:var(--bg)}
+#url{font:12.5px/1.4 Menlo,ui-monospace,SFMono-Regular,monospace}
+label{font-size:13px;color:var(--dim);display:block}
+input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--blue);flex:none}
+#invite{width:100%;margin-top:8px}
+#qr{
+  width:152px;display:block;margin:12px auto;padding:8px;background:#ffffff;
+  border:1px solid var(--line);border-radius:8px;
+}
+#qr:not([src]){display:none}
+.peer{
+  padding:12px 0;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+}
+.peer p{flex:1 1 100%;margin:0 0 4px;font-weight:600;color:var(--text)}
+#rights{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;
+  background:var(--accent-soft);color:var(--link);font-weight:600;margin:0 0 8px;
+}
+#relay{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#relay summary{cursor:pointer;font-weight:600;font-size:13px;color:var(--text)}
+#usage{display:block;margin-top:6px;font:600 13px Menlo,ui-monospace,monospace;color:var(--text)}
+a{color:var(--link)}
+[hidden]{display:none!important}
+#exchange section{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 #exchange .row{justify-content:flex-start;gap:8px}
-#exchange progress{display:block;width:100%;height:12px;margin-top:12px;accent-color:var(--green)}
+#exchange progress,#web-extras progress{display:block;width:100%;height:10px;margin-top:10px;accent-color:var(--blue)}
 #exchange [role=status],#incoming,#download{overflow-wrap:anywhere;unicode-bidi:plaintext;white-space:pre-wrap}
-#exchange [role=status]{color:#e9f2f5;margin:0}
+#exchange [role=status]{color:var(--text);margin:0;font-size:12.5px}
 #exchange [role=status]:not(:empty),#incoming:not(:empty){margin:8px 0}
-#incoming{margin:0;max-height:12em;overflow:auto}
-#download{display:block;margin-top:8px;padding:10px 0;line-height:1.45}
-#exchange button,#exchange input{min-height:44px}
-#exchange :focus-visible{outline:2px solid var(--green);outline-offset:3px}
-#web-extras,#catalog-box{padding:18px;background:#1a252e;border-radius:14px;margin-bottom:14px}
-#web-extras section{margin-top:12px;padding-top:12px;border-top:1px solid #364551}
-#web-extras progress{display:block;width:100%;height:12px;margin-top:8px;accent-color:var(--green)}
-#local-cam,#remote-cam{width:100%;max-width:240px;aspect-ratio:16/9;border-radius:8px;background:#05090a;object-fit:contain;margin-top:8px;display:block}
-.check{display:flex;align-items:center;gap:8px;margin-top:8px}
-#catalog-list{list-style:none;padding:0;margin:8px 0 0}
-#catalog-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #364551;font-size:14px;overflow-wrap:anywhere}
-.badge{padding:2px 8px;border-radius:20px;background:#21343a;color:var(--green);font-size:12px}
+#incoming{
+  margin:0;max-height:12em;overflow:auto;padding:8px 10px;border-radius:6px;
+  background:var(--soft);border:1px solid var(--line);color:var(--text);
+}
+#incoming:empty{display:none}
+#download{
+  display:inline-block;margin-top:8px;padding:8px 12px;border-radius:6px;
+  background:var(--ok-soft);color:var(--ok);font-weight:600;text-decoration:none;
+}
+#exchange button,#exchange input{min-height:40px}
+#web-extras section{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#local-cam,#remote-cam{
+  width:100%;max-width:240px;aspect-ratio:16/9;border-radius:6px;
+  background:#090d12;border:1px solid var(--line);object-fit:contain;margin-top:10px;display:block;
+}
+.check{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--text);cursor:pointer}
+#gamepad-box{
+  margin-top:10px;padding:10px 12px;border-radius:6px;background:var(--soft);border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+}
+#catalog-list{list-style:none;padding:0;margin:10px 0 0}
+#catalog-list li{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 0;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere;color:var(--text);
+}
+.badge{padding:2px 8px;border-radius:999px;background:var(--ok-soft);color:var(--ok);font-size:11.5px;font-weight:600}
 @media(max-width:420px){#exchange .row button{flex:1 1 auto}}
-@media(max-width:840px){main{grid-template-columns:1fr}}
+@media(max-width:880px){main{grid-template-columns:1fr}}
 </style></head><body>
-<header><div><strong>STREAM / WEB</strong><h1 id="title">Sala privada</h1></div><output id="status" role="status">Aguardando convite</output></header>
-<main><section>
-<video id="screen" autoplay playsinline muted tabindex="0" aria-label="Vídeo da sessão"></video>
-<button id="resume" class="primary" hidden>Retomar vídeo</button>
-<div class="row" id="session"><output id="metrics">Sem transmissão</output><div class="row"><button id="sound" hidden>Ouvir áudio</button><button id="full">Tela cheia</button><button id="leave">Sair</button></div></div>
-<p id="message" role="status"></p>
-<canvas id="scene" width="960" height="540" hidden></canvas>
-</section><aside>
-<article id="owner" hidden>
-<h2>Fonte de vídeo</h2>
-<div class="row"><button id="demo">Cena de teste</button><button id="share" class="primary">Compartilhar tela</button></div>
-<p>O controle remoto movimenta o cursor da cena de teste. Não injeta comandos no computador.</p>
-<button id="invite" disabled>Criar convite de 2 minutos</button>
-<img id="qr" alt="Convite por QR"><input id="url" readonly hidden aria-label="Link de acesso">
-<div id="peers"></div>
-<details id="relay" hidden>
-<summary>Consumo de TURN</summary>
-<p>O limite encerra apenas conexões por relay. A estimativa usa os dados enviados e recebidos pelo navegador e pode diferir da cobrança do provedor.</p>
-<label>Limite da sessão em MB<input type="number" id="quota" min="1" max="1000000" step="1" placeholder="Sem limite"></label>
-<label>Preço por GB em reais<input type="number" id="price" min="0" max="100000" step="0.01" placeholder="Opcional"></label>
-<output id="usage">0 MB</output>
-</details>
-</article>
-<article id="guest" hidden><h2>Participação</h2><p id="rights">Observador</p><p>Com controle, toque ou arraste no vídeo ou use as setas na cena de teste.</p></article>
-<article id="exchange" aria-labelledby="exchangeTitle" hidden>
-<h2 id="exchangeTitle">Compartilhar</h2>
-<small>A troca de texto e arquivos exige autorização de quem criou a sala.</small>
-<section aria-labelledby="exchangeText">
-<h3 id="exchangeText">Texto</h3>
-<textarea rows="2" id="text" maxlength="2048" placeholder="Texto para enviar" aria-label="Texto para enviar"></textarea>
-<div class="row"><button id="paste">Colar</button><button id="send">Enviar texto</button></div>
-<p id="incoming" dir="auto" aria-label="Texto recebido"></p>
-<button id="copy" hidden>Copiar texto recebido</button>
-</section>
-<section aria-labelledby="exchangeFiles">
-<h3 id="exchangeFiles">Arquivos</h3>
-<small id="fileLimit">Até 4 MiB por arquivo.</small>
-<input id="file" type="file" aria-label="Arquivo para enviar" aria-describedby="fileLimit">
-<div class="row"><button id="upload">Enviar arquivo</button><button id="cancel" aria-label="Cancelar transferências de arquivos">Cancelar</button></div>
-<progress id="sendProgress" max="100" value="0" hidden aria-label="Progresso do envio" aria-describedby="sendStatus"></progress>
-<p id="sendStatus" role="status" aria-live="polite" aria-atomic="true"></p>
-<progress id="receiveProgress" max="100" value="0" hidden aria-label="Progresso do recebimento" aria-describedby="receiveStatus"></progress>
-<p id="receiveStatus" role="status" aria-live="polite" aria-atomic="true"></p>
-<a id="download" hidden>Salvar arquivo</a>
-<p>O link para salvar aparece após a verificação de integridade do arquivo recebido.</p>
-</section>
-</article>
-<div id="web-extras" hidden>
-<h2>Recursos opcionais</h2>
-<div id="guest-media" hidden>
-<div class="row"><button id="cam-opt" type="button">Câmera (opcional)</button><button id="mic-opt" type="button">Microfone (opcional)</button></div>
-<div id="local-cam-slot"></div>
-<div id="mic-meter-box" hidden><small id="mic-label">Nível do microfone</small><progress id="mic-meter" max="100" value="0" aria-labelledby="mic-label"></progress></div>
-</div>
-<div id="owner-media" hidden>
-<label class="check"><input type="checkbox" id="allow-media">Permitir prévia de câmera</label>
-<img id="remote-cam" hidden alt="Prévia opcional da câmera do convidado">
-<div id="gamepad-box" hidden><output id="gamepad-info"></output> <button id="test-rumble" type="button" hidden>Testar vibração</button></div>
-</div>
-</div>
-<div id="catalog-box" hidden>
-<h2>Catálogo (somente leitura)</h2>
-<label id="share-catalog-wrap" class="check" hidden><input type="checkbox" id="share-catalog">Compartilhar lista com convidados</label>
-<ul id="catalog-list"></ul>
-</div>
-</aside></main><script type="module" src="/app.js"></script></body></html>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4H22V17H2ZM12 17V21M7 21H17"/></svg>
+    <div class="brand-text"><strong>Stream</strong><h1 id="title">Sala privada</h1></div>
+  </div>
+  <output id="status" role="status">Aguardando convite</output>
+</header>
+<main>
+  <section class="stage-card">
+    <div class="stage-wrap">
+      <div id="stage">
+        <video id="screen" autoplay playsinline muted tabindex="0" aria-label="Vídeo da sessão"></video>
+        <div id="hud" class="hud" data-health="good" hidden role="status" aria-label="Estatísticas da transmissão"><span class="hud-dot" aria-hidden="true"></span><pre id="hud-body">STREAM · Aguardando vídeo…</pre></div>
+      </div>
+      <button id="resume" class="primary" hidden>Retomar vídeo</button>
+    </div>
+    <div class="row" id="session">
+      <output id="metrics">Sem transmissão</output>
+      <div class="row">
+        <button id="hud-toggle" type="button" aria-pressed="false" title="Alternar overlay de estatísticas (Ctrl+Alt+Shift+O)">Overlay</button>
+        <button id="sound" hidden>Ouvir áudio</button>
+        <button id="full">Tela cheia</button>
+        <button id="leave">Sair</button>
+      </div>
+    </div>
+    <p id="message" role="status"></p>
+    <canvas id="scene" width="960" height="540" hidden></canvas>
+  </section>
+  <aside>
+    <article id="owner" hidden>
+      <h2>Fonte de vídeo e convites</h2>
+      <div class="row">
+        <button id="demo">Cena de teste</button>
+        <button id="share" class="primary">Compartilhar tela</button>
+      </div>
+      <p>O controle remoto movimenta o cursor da cena de teste. Não injeta comandos no computador.</p>
+      <button id="invite" disabled>Criar convite de 2 minutos</button>
+      <img id="qr" alt="Convite por QR">
+      <input id="url" readonly hidden aria-label="Link de acesso">
+      <div id="peers"></div>
+      <details id="relay" hidden>
+        <summary>Consumo de TURN</summary>
+        <p>O limite encerra apenas conexões por relay. A estimativa usa os dados enviados e recebidos pelo navegador e pode diferir da cobrança do provedor.</p>
+        <label>Limite da sessão em MB<input type="number" id="quota" min="1" max="1000000" step="1" placeholder="Sem limite"></label>
+        <label>Preço por GB em reais<input type="number" id="price" min="0" max="100000" step="0.01" placeholder="Opcional"></label>
+        <output id="usage">0 MB</output>
+      </details>
+    </article>
+    <article id="guest" hidden>
+      <h2>Participação</h2>
+      <p id="rights">Observador</p>
+      <p>Com controle, toque ou arraste no vídeo ou use as setas na cena de teste.</p>
+    </article>
+    <article id="exchange" aria-labelledby="exchangeTitle" hidden>
+      <h2 id="exchangeTitle">Compartilhar</h2>
+      <small>A troca de texto e arquivos exige autorização de quem criou a sala.</small>
+      <section aria-labelledby="exchangeText">
+        <h3 id="exchangeText">Texto</h3>
+        <textarea rows="2" id="text" maxlength="2048" placeholder="Texto para enviar" aria-label="Texto para enviar"></textarea>
+        <div class="row"><button id="paste">Colar</button><button id="send" class="primary">Enviar texto</button></div>
+        <p id="incoming" dir="auto" aria-label="Texto recebido"></p>
+        <button id="copy" hidden>Copiar texto recebido</button>
+      </section>
+      <section aria-labelledby="exchangeFiles">
+        <h3 id="exchangeFiles">Arquivos</h3>
+        <small id="fileLimit">Até 4 MiB por arquivo.</small>
+        <input id="file" type="file" aria-label="Arquivo para enviar" aria-describedby="fileLimit">
+        <div class="row"><button id="upload" class="primary">Enviar arquivo</button><button id="cancel" aria-label="Cancelar transferências de arquivos">Cancelar</button></div>
+        <progress id="sendProgress" max="100" value="0" hidden aria-label="Progresso do envio" aria-describedby="sendStatus"></progress>
+        <p id="sendStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+        <progress id="receiveProgress" max="100" value="0" hidden aria-label="Progresso do recebimento" aria-describedby="receiveStatus"></progress>
+        <p id="receiveStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+        <a id="download" hidden>Salvar arquivo</a>
+        <p>O link para salvar aparece após a verificação de integridade do arquivo recebido.</p>
+      </section>
+    </article>
+    <div id="web-extras" hidden>
+      <h2>Recursos opcionais</h2>
+      <div id="guest-media" hidden>
+        <div class="row"><button id="cam-opt" type="button">Câmera (opcional)</button><button id="mic-opt" type="button">Microfone (opcional)</button></div>
+        <div id="local-cam-slot"></div>
+        <div id="mic-meter-box" hidden><small id="mic-label">Nível do microfone</small><progress id="mic-meter" max="100" value="0" aria-labelledby="mic-label"></progress></div>
+      </div>
+      <div id="owner-media" hidden>
+        <label class="check"><input type="checkbox" id="allow-media">Permitir prévia de câmera</label>
+        <img id="remote-cam" hidden alt="Prévia opcional da câmera do convidado">
+        <div id="gamepad-box" hidden><output id="gamepad-info"></output> <button id="test-rumble" type="button" hidden>Testar vibração</button></div>
+      </div>
+    </div>
+    <div id="catalog-box" hidden>
+      <h2>Biblioteca (somente leitura)</h2>
+      <label id="share-catalog-wrap" class="check" hidden><input type="checkbox" id="share-catalog">Compartilhar lista com convidados</label>
+      <ul id="catalog-list"></ul>
+    </div>
+  </aside>
+</main>
+<script type="module" src="/app.js"></script>
+</body></html>

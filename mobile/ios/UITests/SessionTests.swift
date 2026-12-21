@@ -285,6 +285,19 @@ final class SessionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(key.frame.height,44)
         key.press(forDuration:0.3)
         app.buttons["Espaço"].tap()
+        let padToggle = app.buttons["session.gamepad.toggle"]
+        XCTAssertTrue(padToggle.waitForExistence(timeout:4))
+        padToggle.tap()
+        let padA = app.buttons["gamepad.A"]
+        let padLT = app.buttons["gamepad.LT"]
+        XCTAssertTrue(padA.waitForExistence(timeout:4))
+        XCTAssertTrue(padLT.waitForExistence(timeout:4))
+        XCTAssertGreaterThanOrEqual(padA.frame.width,44)
+        XCTAssertGreaterThanOrEqual(padA.frame.height,44)
+        XCTAssertGreaterThanOrEqual(padLT.frame.width,44)
+        XCTAssertGreaterThanOrEqual(padLT.frame.height,44)
+        padA.press(forDuration:0.2)
+        padLT.tap()
         let diagnostics = app.buttons["session.metrics"]
         XCTAssertTrue(diagnostics.waitForExistence(timeout:8))
         diagnostics.tap()
@@ -308,6 +321,7 @@ final class SessionTests: XCTestCase {
         let resume = app.buttons["Retomar sessão"]
         XCTAssertTrue(resume.waitForExistence(timeout:5))
         XCTAssertFalse(key.exists)
+        XCTAssertFalse(padA.exists)
         XCTAssertFalse(controls.exists)
         XCTAssertFalse(diagnostics.exists)
         XCTAssertFalse(pad.exists)

@@ -918,8 +918,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[path = "../../virtual_camera.rs"]
-    mod vcam;
+    use crate::virtual_camera as vcam;
 
     #[cfg(windows)]
     #[tokio::test]

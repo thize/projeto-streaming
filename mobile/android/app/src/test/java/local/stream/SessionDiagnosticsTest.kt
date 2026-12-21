@@ -76,4 +76,27 @@ class SessionDiagnosticsTest {
         assertTrue(text.contains("normal · pico crítico"))
         assertTrue(text.contains("limite 30 · descartes na fila 3"))
     }
+
+    @Test fun artemisOverlayIncludesCodecResolutionFpsDecodeAndHealth() {
+        val session = SessionDiagnostics(false)
+        session.power(1000, 0, false)
+        session.sample(1000, 0, 88, false, 70)
+        session.resolution = "1920×1080"
+        session.rtt = "11 ms"
+        session.bitrate.receive("8200 kbps")
+        session.recordDecodeMs(2.4)
+        val (h1, first) = session.overlay(1000, "HEVC", 0, 0, 0)
+        assertEquals(SessionDiagnostics.Health.GOOD, h1)
+        assertTrue(first.contains("HEVC") && first.contains("1920×1080"))
+        assertTrue(first.contains("Dec %.1f ms".format(2.4)) && first.contains("11 ms"))
+
+        val (h2, second) = session.overlay(2000, "HEVC", 60, 0, 0)
+        assertEquals(SessionDiagnostics.Health.GOOD, h2)
+        assertTrue(second.contains("%.1f tela".format(60.0)))
+
+        session.power(3000, 4, false)
+        val (h3, third) = session.overlay(3000, "HEVC", 90, 2, 12, waitingDrops = 2, rescuedKeys = 1)
+        assertEquals(SessionDiagnostics.Health.BAD, h3)
+        assertTrue(third.contains("esp 2 · resg 1"))
+    }
 }

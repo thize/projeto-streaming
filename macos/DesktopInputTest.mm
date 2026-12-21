@@ -49,6 +49,15 @@ int main(){
         assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
         assert(!paused&&key(NSEventTypeKeyDown,2,0,true));
         assert(key(NSEventTypeKeyUp,2));
+        static int overlayToggles=0;
+        onOverlayToggle=[]{++overlayToggles;};
+        assert(!overlayVisible&&overlayToggles==0);
+        assert(key(NSEventTypeKeyDown,31,shortcut));check(2,0);
+        assert(overlayVisible&&overlayToggles==1);
+        assert(key(NSEventTypeKeyDown,31,shortcut,true)&&overlayVisible&&overlayToggles==1);
+        assert(key(NSEventTypeKeyDown,31,shortcut));check(2,0);
+        assert(!overlayVisible&&overlayToggles==2);
+        onOverlayToggle=nullptr;
         auto pad=[&](unsigned slot,unsigned sequence,bool present,unsigned buttons=0,unsigned left=0){
             uint8_t p[24];assert(read(channel[0],p,24)==24);
             uint32_t seq;memcpy(&seq,p,4);

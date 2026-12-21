@@ -61,20 +61,58 @@ final class Worker {
     let library: Bool
     var camera: Camera?
     var active = true
-    private(set) var microphoneRevoked = false
-    private(set) var cameraRevoked = false
+    private let captureLock = NSLock()
+    private var _microphoneRevoked = false
+    private var _cameraRevoked = false
+    var microphoneRevoked: Bool { captureLock.withLock { _microphoneRevoked } }
+    var cameraRevoked: Bool { captureLock.withLock { _cameraRevoked } }
+    var cameraAllowed: Bool { captureLock.withLock { preview && !_cameraRevoked } }
     // Close the native queue before stopping a producer with callbacks in flight.
     func disableMicrophone() {
-        microphoneRevoked = true
-        stream_revoke_capture(ptr, 1)
+        captureLock.withLock {
+            _microphoneRevoked = true
+            stream_revoke_capture(ptr, 1)
+        }
         mic?.stop()
         mic = nil
     }
     func disableCamera() {
-        cameraRevoked = true
-        stream_revoke_capture(ptr, 2)
+        captureLock.withLock {
+            _cameraRevoked = true
+            stream_revoke_capture(ptr, 2)
+        }
         camera?.stop()
         camera = nil
+    }
+    @discardableResult
+    func sendPreview(_ base: UnsafePointer<UInt8>, length: Int32) -> Bool {
+        captureLock.withLock {
+            guard preview, !_cameraRevoked else { return false }
+            return stream_preview(ptr, base, length) == 1
+        }
+    }
+    @discardableResult
+    func sendVirtualCamera(_ jpeg: Data) -> Bool {
+        guard VirtualCameraFrame.isValidJPEG(jpeg) else { return false }
+        return captureLock.withLock {
+            guard preview, !_cameraRevoked else { return false }
+            return jpeg.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+                return stream_camera_virtual(ptr, base, Int32(jpeg.count)) == 1
+            }
+        }
+    }
+    @discardableResult
+    func sendGamepad(_ snapshot: GamepadSnapshot) -> Bool {
+        guard snapshot.slot < UInt8(GamepadSlots<AnyObject>.maxSlots) else { return false }
+        return stream_gamepad(
+            ptr, snapshot.slot, snapshot.buttons, snapshot.lt, snapshot.rt,
+            snapshot.lx, snapshot.ly, snapshot.rx, snapshot.ry
+        ) == 1
+    }
+    @discardableResult
+    func sendKeyScancode(_ scancode: Scancode, pressed: Bool) -> Bool {
+        stream_key_scancode(ptr, scancode.scan, scancode.extended ? 1 : 0, pressed ? 1 : 0) == 1
     }
     let text: Bool
     var mic: Microphone?
@@ -109,6 +147,10 @@ final class Worker {
                 case 3: return worker.saveRegistration(data) ? 1 : 0
                 case 5: worker.player?.decode(data)
                 case 6: if worker.audio { worker.player?.play(data) }
+                case 25:
+                    if let command = RumbleParser.parse(data) {
+                        DispatchQueue.main.async { worker.model?.rumble(worker, command) }
+                    }
                 default:
                     let value = String(decoding: data, as: UTF8.self)
                     DispatchQueue.main.async { worker.model?.event(worker, kind, value) }
@@ -125,6 +167,22 @@ final class Worker {
 
 final class Model: ObservableObject {
     let energy = EnergyRecording()
+    let inputBridge = SessionInputController()
+    var inputSuppressed = false
+    var canAcceptInput: Bool {
+        worker != nil && !isPaused && !inputSuppressed && !role.isEmpty && role != "Observador" &&
+            UIApplication.shared.applicationState == .active
+    }
+    var canSendDesktopScancode: Bool {
+        canAcceptInput && role == "Desktop"
+    }
+    func rumble(_ source: Worker, _ command: RumbleCommand) {
+        guard source === worker, canAcceptInput else {
+            inputBridge.stopRumble()
+            return
+        }
+        inputBridge.playRumble(command)
+    }
     private let discovery = Discovery()
     @Published var bonjour: [String] = []
     func refresh() {
@@ -201,6 +259,7 @@ final class Model: ObservableObject {
     }
     func suspendInput() {
         mailbox.suspend()
+        inputBridge.neutralize(worker: worker, sendDesktopRelease: role == "Desktop", teardownHaptics: false)
         if let worker {
             worker.active = false
             stream_revoke_capture(worker.ptr, 3)
@@ -353,8 +412,11 @@ final class Model: ObservableObject {
         if let worker, worker.registration.close() { remember(worker) }
         energy.finish()
         isPaused = false
+        inputSuppressed = false
         restoreAudio = false
         suspendInput()
+        inputBridge.stopRumble(teardownEngines: true)
+        inputBridge.detachKeyboard()
         interrupted = false
         needsResume = false
         audioPaused = false
@@ -403,7 +465,10 @@ final class Model: ObservableObject {
         case 24:
             if let target = SessionBitrate(value) { videoTarget = target }
         case 22:
-            if value == "Observador" { mailbox.disable() }
+            if value == "Observador" {
+                mailbox.disable()
+                inputBridge.neutralize(worker: source, sendDesktopRelease: role == "Desktop", teardownHaptics: false)
+            }
             role = value
         case 23: source.retryable = value == "retry"
         case 8:

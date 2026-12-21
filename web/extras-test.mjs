@@ -37,6 +37,7 @@ try{
             "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows",
             "--mute-audio",
+            ...(process.platform==="darwin"?["--disable-features=WebRtcHideLocalIpsWithMdns"]:[]),
         ]}:{}),
     })
     const ctx=await browser.newContext({viewport:{width:1280,height:800}})
@@ -143,6 +144,19 @@ try{
     assert.equal(await guest.evaluate(()=>document.querySelectorAll("video").length),1)
     pass("peer connected with 3 peer buttons and zero auto getUserMedia prompt")
 
+    assert.equal(await guest.evaluate(()=>document.querySelector("#hud").hidden),true)
+    await guest.click("#hud-toggle")
+    await guest.waitForSelector("#hud:visible")
+    assert.equal(await guest.evaluate(()=>getComputedStyle(document.querySelector("#hud")).pointerEvents),"none")
+    await guest.waitForFunction(()=>/FPS/.test(document.querySelector("#hud-body").textContent||""))
+    const hudText=await guest.textContent("#hud-body")
+    assert.ok(hudText.includes("STREAM")&&hudText.includes("FPS")&&hudText.includes("Taxa")&&hudText.includes("Rede"),"unexpected HUD text: "+hudText)
+    await guest.click("#hud-toggle")
+    assert.equal(await guest.evaluate(()=>document.querySelector("#hud").hidden),true)
+    await guest.keyboard.press("Control+Alt+Shift+O")
+    await guest.waitForSelector("#hud:visible")
+    pass("Artemis HUD overlay toggles via button and shortcut, stays click-through, and renders live WebRTC stats")
+
     await host.check("#share-catalog")
     await guest.waitForSelector("#catalog-box:visible")
     const guestCatalog=await guest.textContent("#catalog-box")
@@ -224,7 +238,8 @@ try{
     await guest.click("#leave")
     await guest.waitForFunction(n=>window.gumTracks.length===n&&window.gumTracks.every(t=>t.readyState==="ended"),tracksBeforeLeave)
     assert.equal(await guest.evaluate(()=>document.querySelector("#catalog-box").hidden),true)
-    pass("leave stops local media tracks and clears guest catalog")
+    assert.equal(await guest.evaluate(()=>document.querySelector("#hud").hidden),true)
+    pass("leave stops local media tracks and clears guest catalog and HUD")
 
     assert.equal(external,0,"unexpected external requests: "+external)
     assert.deepEqual(errors,[])

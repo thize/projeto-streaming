@@ -2,8 +2,15 @@ package local.stream
 
 /** UI thread only. One playback profile per session, with no history on disk. */
 internal class SessionDiagnostics(private val economy: Boolean) {
+    enum class Health { GOOD, WARN, BAD }
     val bitrate = SessionBitrate()
     var rtt: String? = null
+    var resolution: String? = null
+    @Volatile private var decodeUsEma = 0L
+    private var lastFpsAt = -1L
+    private var lastFpsFrames = 0
+    private var lastRecentFps = 0.0
+    private var lastOverlayDrops = 0
     private var start: Long? = null
     private var pauseStart: Long? = null
     private var pausedMs = 0L
@@ -83,6 +90,74 @@ internal class SessionDiagnostics(private val economy: Boolean) {
         5 -> "emergência"
         6 -> "desligamento"
         else -> "—"
+    }
+
+    fun recordDecodeMs(ms: Double) {
+        if (!ms.isFinite() || ms < 0.0) return
+        val us = (ms.coerceAtMost(500.0) * 1000.0).toLong()
+        val prev = decodeUsEma
+        decodeUsEma = if (prev == 0L) us else (prev * 7L + us * 3L) / 10L
+    }
+
+    val decodeMs: Double get() = decodeUsEma / 1000.0
+
+    fun health(droppedDelta: Int = 0): Health {
+        val dec = decodeMs
+        val thermal = heat ?: 0
+        if (thermal >= 4 || dec >= 16.0 || droppedDelta >= 10) return Health.BAD
+        if (thermal >= 2 || dec >= 8.0 || droppedDelta >= 3) return Health.WARN
+        return Health.GOOD
+    }
+
+    fun overlay(
+        now: Long,
+        codec: String,
+        rendered: Int,
+        limited: Int,
+        dropped: Int,
+        waitingDrops: Int = 0,
+        rescuedKeys: Int = 0
+    ): Pair<Health, String> {
+        val origin = start ?: now
+        val active = ((pauseStart ?: now) - origin - pausedMs).coerceAtLeast(0)
+        if (lastFpsAt < 0L) {
+            lastFpsAt = now
+            lastFpsFrames = rendered
+            lastRecentFps = if (rendered == 0) 0.0 else rendered * 1000.0 / active.coerceAtLeast(1000L)
+        } else if (now - lastFpsAt >= 500L) {
+            val dt = (now - lastFpsAt).coerceAtLeast(1L)
+            lastRecentFps = ((rendered - lastFpsFrames).coerceAtLeast(0)) * 1000.0 / dt
+            lastFpsAt = now
+            lastFpsFrames = rendered
+        }
+        val dropDelta = (dropped - lastOverlayDrops).coerceAtLeast(0)
+        lastOverlayDrops = dropped
+        val state = health(dropDelta)
+        val dec = decodeMs
+        val text = buildString {
+            append("● STREAM  ·  ").append(codec.ifEmpty { "MediaCodec" })
+                .append("  ·  ").append(resolution ?: "aguardando")
+            append("\nFPS     ")
+            if (rendered == 0) append("aguardando vídeo")
+            else append("%.1f tela".format(lastRecentFps))
+            if (limit > 0) append(" (lim $limit)")
+            if (dec > 0.05) append("  ·  Dec %.1f ms".format(dec))
+            append("\nRede    ").append(rtt ?: "—")
+            val rate = bitrate.summary()
+            if (rate.isNotEmpty()) append("  ·  ").append(rate)
+            append("\nFila    Lim ").append(limited).append("  ·  Desc ").append(dropped)
+            if (waitingDrops > 0 || rescuedKeys > 0) {
+                append(" (esp ").append(waitingDrops).append(" · resg ").append(rescuedKeys).append(")")
+            }
+            append("\nEnergia ").append(current?.let { "$it%" } ?: "—")
+            if (chargingObserved) append("⚡")
+            append("  ·  Térm ").append(level(heat))
+            append("  ·  ").append(duration(now - origin))
+            append("\nPerfil  ").append(if (economy) "Econômico" else "Automático")
+            if (saver) append(" · econ. SO")
+            if (recording) append(" · medindo")
+        }
+        return state to text
     }
 
     fun report(now: Long, rendered: Int, limited: Int, dropped: Int): String = buildString {

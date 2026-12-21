@@ -1,0 +1,219 @@
+{
+  "rodada": 123,
+  "base_git_commit": "dce39f92924e15dbc08d6a99dbb6a53311a4acbd",
+  "environment": {
+    "hardware": "Apple M5",
+    "arch": "arm64",
+    "os": "macOS 27.2.1 (26B131)",
+    "xcode": [
+      "Xcode 27.3",
+      "Build version 27C47"
+    ],
+    "swift": "Apple Swift version 6.4.4",
+    "rust": "rustc 1.98.1",
+    "safari": "27.2",
+    "chrome": "159.0.8154.108",
+    "tailscale_active": true
+  },
+  "binaries_sha256": {
+    "macos_app_bundle": {
+      "stream": "ee675523bb88067c723e0cc721c2c8cd39a49a2015fecab3322fedd2fe92dddc",
+      "StreamClient": "54c305ef1e26907e88b1170931f43f5f9497fca8392e8e7ff732492d85c4c3a8",
+      "screen-host": "8939532aa097fe2feb16f280439f5666c621c47df869da591a2b91be99c8b158",
+      "metal-player": "6a0acaaca6ff76ef7bdff2982b0e42e4fad7f5e4a64d0add43124be263f4e309",
+      "peer-vault": "62821a7d429368930d6571d9ee3e095d5b90be32903415c86d632d0d5399ecb1",
+      "game-input": "9e4101e68e5dcdb2138d8c7d35743968afb2b4a4fe3112fb9cab91ab731789d0"
+    },
+    "rust_mobile_apple": {
+      "aarch64_apple_ios_sim_libstream_mobile_a": "099f97a8fac6619a744d0f37afa59484cc97ee9d68935f5e0c6401f5f6dee955",
+      "aarch64_apple_ios_libstream_mobile_a": "56e96cc7b7b9c5bf4bbb95c9d5191c830f5040452f21faf6ce92aaaa25d9a852"
+    },
+    "ios_simulator_stream_macho": "6527d555c10e84a7beee6b667bd2c03d3e1a641c16e8ef159576e7062dea438c",
+    "ios_device_signed_release_stream_macho": "709eebb15bf3aa12079c9d054f4fb30c16d27d502af3a274d12d5e0e895bd2bc",
+    "web_built_app_js": "53d4aad59b6facdd844205364997526ed782e8af08110351126bbcc7533cf2ee"
+  },
+  "stream_performance_overlay": {
+    "style": "Overlay flutuante estilo Artemis (cartao escuro translucido, tipografia monoespacada tabular, click-through sem interceptar cliques/toques no video, indicador visual de saude verde/amarelo/vermelho)",
+    "ios_ipados": {
+      "files": [
+        "mobile/ios/Stream/PlaybackStats.swift",
+        "mobile/ios/Stream/StreamOverlayModel.swift",
+        "mobile/ios/Stream/StreamOverlayView.swift",
+        "mobile/ios/Stream/Player.swift",
+        "mobile/ios/Stream/App.swift"
+      ],
+      "controls": "Botao de estatisticas na barra da sessao + preferencia persistente em Ajustes (streamOverlay); permanece visivel em Tela cheia",
+      "metrics": "Codec, resolucao, FPS rx/tela + limite, bitrate/meta, RTT, latencia media de decode EMA (VideoToolbox), fila/substituidos/erros GPU, bateria, termico e medicao de autonomia",
+      "validation": "PlaybackStatsTest + StreamOverlayTest OK; build simulador e iphoneos assinado OK; XCUITest live testVideoControls (21811 blocos) OK; instalado no iPhone 18 Pro Max fisico"
+    },
+    "macos_metal": {
+      "files": [
+        "desktop/src/media.rs",
+        "desktop/src/net.rs",
+        "macos/DesktopInput.h",
+        "macos/MetalPlayer.mm",
+        "macos/Client.swift"
+      ],
+      "controls": "Checkbox 'Overlay de estatisticas' em Preferencias (STREAM_OVERLAY=1) + atalho ao vivo Ctrl+Alt+Shift+O + item no menu Stream",
+      "metrics": "Codec, resolucao, HDR/SDR, FPS rx/tela, taxa em Mbps/kbps, latencia EMA de decode VideoToolbox, telemetria QUIC via STREAM_STATS_FD (RTT ms, perda %, FEC recuperados, NACKs), substituidos, indisponiveis e erros GPU",
+      "validation": "DesktopInputTest (atalho Ctrl+Alt+Shift+O), MetalResizeTest (parser 28 B, formatacao, saude e hitTest click-through), ClientTest (STREAM_OVERLAY), test-metal.py --repeat 2 e execucao ao vivo com STREAM_OVERLAY=1 em HEVC 720p (75/75, 0 gpuErrors) OK"
+    },
+    "web": {
+      "files": [
+        "web/index.html",
+        "web/app.ts",
+        "web/built/app.js",
+        "web/extras-test.mjs"
+      ],
+      "controls": "Botao Overlay (#hud-toggle) + atalho Ctrl+Alt+Shift+O; funciona em modo normal e em Tela cheia (#stage)",
+      "metrics": "Codec, resolucao, rota Direta/TURN Relay, FPS, quadros totais/descartados, bitrate em Mbps/kbps, decode/encode ms (totalDecodeTime/totalEncodeTime), RTT, jitter e perda de pacotes via RTCPeerConnection.getStats()",
+      "validation": "npm run build --prefix web OK; Chrome release extras-test.mjs (12/12 incluindo botao, atalho, pointer-events: none, estatisticas ao vivo e ocultacao no leave), browser-test.mjs (18/18), input-test.mjs (7/7) e browser-turn.py (19/19, 7005 datagramas TURN) OK"
+    },
+    "android": {
+      "files": [
+        "mobile/android/app/src/main/java/local/stream/SessionDiagnostics.kt",
+        "mobile/android/app/src/main/java/local/stream/Worker.kt",
+        "mobile/android/app/src/main/java/local/stream/MainActivity.kt",
+        "mobile/android/app/src/test/java/local/stream/SessionDiagnosticsTest.kt"
+      ],
+      "controls": "Botao Overlay na barra da sessao (e toque na barra de status), persistido em SharedPreferences (stream_overlay), click-through sobre SurfaceView",
+      "metrics": "Codec, resolucao, FPS de tela + limite, latencia EMA de decode MediaCodec, RTT, bitrate, descartes/resgates, bateria, termico e perfil",
+      "validation": "./gradlew testDebugUnitTest --no-daemon BUILD SUCCESSFUL (inclui SessionDiagnosticsTest.artemisOverlayIncludesCodecResolutionFpsDecodeAndHealth)"
+    },
+    "windows_d3d11va": {
+      "files": [
+        "windows/metrics.h",
+        "windows/player_input.h",
+        "windows/native.cpp"
+      ],
+      "controls": "STREAM_OVERLAY=1 na inicializacao + alternancia ao vivo por Ctrl+Alt+Shift+O (desktop e visualizacao)",
+      "metrics": "HUD escuro monoespacado (Consolas) click-through com codec, resolucao, D3D11VA, FPS, tempo de quadro, decode EMA ms, drops, DXGI timeouts e oclusoes",
+      "validation": "Codigo C++17 atualizado mantendo compatibilidade de stderr/metrics.report(); recompilacao MSVC (windows/build.cmd) pendente na maquina Windows"
+    }
+  },
+  "rust_workspace": {
+    "cargo_fmt_check": "ok (apos corrigir caminho relativo de virtual_camera.rs em desktop/src/extras.rs e desktop/src/main.rs para compatibilidade POSIX)",
+    "cargo_clippy_all_features_all_targets_deny_warnings": "ok",
+    "cargo_test_locked_all_features": {
+      "passed": 122,
+      "failed": 0,
+      "ignored": 2,
+      "crates": {
+        "engine": { "passed": 23, "failed": 0, "ignored": 0 },
+        "launcher": { "passed": 13, "failed": 0, "ignored": 1 },
+        "stream": { "passed": 61, "failed": 0, "ignored": 1 },
+        "stream_access": { "passed": 6, "failed": 0, "ignored": 0 },
+        "stream_mobile": { "passed": 19, "failed": 0, "ignored": 0 }
+      }
+    }
+  },
+  "macos": {
+    "validate_sh": {
+      "exit_code": 0,
+      "scope": "cargo test --locked --all-features, release --features ui, macos/build.sh, testes Swift/ObjC++/Python incluindo MetalResizeTest (HUD), DesktopInputTest (Ctrl+Alt+Shift+O), ClientTest (STREAM_OVERLAY), PlaybackStatsTest, StreamOverlayTest, GamepadBridgeTest, ScancodeMapTest, VirtualCameraFrameTest, bridge-termination (5 modos), rotas IPv4/IPv6, RTP1 5 s (3147 entregues, 0 perdidos) e confiavel 5 s (3138 entregues, 0 perdidos)"
+    },
+    "metal_player_live": {
+      "test_metal_py_repeat_2": "passed (H.264 960x540 mpegts/matroska + HEVC 540x960 mpegts + rejeicao de entrada invalida, 0 gpuErrors)",
+      "stream_overlay_1_hevc_720p": "passed (decoded=75, submitted=74, superseded=1, completed=74, unavailable=0, gpuErrors=0)"
+    },
+    "permissions_installed_app": {
+      "app": "~/Applications/Stream.app",
+      "accessibility": false,
+      "screenCapture": false,
+      "note": "screenCapture havia sido validado como true antes da recompilacao do StreamClient; apos a atualizacao assinada do bundle local, macOS 27 exige reconfirmacao da permissao se o CDHash mudar, e acessibilidade segue false sob Controle do Dispositivo e Acesso a Dados."
+    }
+  },
+  "ios_ipados": {
+    "additive_ffis_integrated": [
+      "stream_gamepad (4 slots GCController com latch de foco + faixa virtual opcional Gamepad >= 44x44 pt)",
+      "evento binario 25 [slot, left, right] rumble via GCDeviceHaptics / CoreHaptics (teto 500 ms, cancelado em pausa, blur, troca para Observador, desconexao do controle e encerramento)",
+      "stream_key_scancode (GCKeyboard USB HID -> PC Set 1 em sessoes DTP1 desktop, excluindo as 7 teclas legadas W/A/S/D/Space/E/F, com contagem de referencias e soltura em desconexao/neutralizacao)",
+      "stream_camera_virtual (JPEG 640x360, 4..=65535 B, SOI FF D8, degraus de qualidade 0.72/0.45/0.20, sob consentimento/revogacao CAMERA sincronizado com captureLock + VirtualCameraGate, alem da previa 160x90 BGRA)"
+    ],
+    "unit_tests": [
+      "GamepadBridgeTest: OK",
+      "ScancodeMapTest: OK (verificado contra GCKeyCode.rawValue)",
+      "VirtualCameraFrameTest: OK (inclui encode/decode CoreImage 640x360 JPEG)",
+      "InputStateTest: OK",
+      "PlaybackStatsTest: OK",
+      "StreamOverlayTest: OK",
+      "TextMailboxTest: OK",
+      "SessionBitrateTest, RegistrationTest, DiscoveryTest, PreferencesTest, ProfileTest, AppCatalogTest, EnergyLogTest: OK (via macos/validate.sh)",
+      "test_device_build.py: 4/4 OK"
+    ],
+    "builds": {
+      "swift_compiler_warnings": 0,
+      "iphonesimulator_debug": "OK",
+      "iphoneos_release_unsigned": "OK",
+      "iphoneos_release_signed_apple_development": "OK (codesign --verify --deep --strict + entitlements + perfil verificado)"
+    },
+    "physical_device_installed": {
+      "model": "iPhone 18 Pro Max",
+      "bundle_id": "local.stream.mobile",
+      "status": "installed_updated_with_overlay"
+    },
+    "physical_devices_detected_sanitized": [
+      { "model": "iPad Air 13-inch (M4)", "state": "available (paired)" },
+      { "model": "iPhone 16", "state": "available (paired)" },
+      { "model": "iPhone 18 Pro Max", "state": "available (paired)" },
+      { "model": "iPhone 15", "state": "available (paired)" }
+    ],
+    "iphone_18_pro_simulator": {
+      "h264": "480 frames decoded, Metal 426/426 0 err (31 skipped, 60 fps), PCM 384000/370800",
+      "hevc_ipv6_economy": "480 frames decoded, Metal 231/231 0 err (15 skipped, limit 30 fps), PCM 384000/364680",
+      "fallback": "480 frames decoded (H264), Metal 451/451 0 err (31 skipped, 60 fps), PCM 384000/368280"
+    },
+    "iphone_se_3_simulator": {
+      "session_ui": {
+        "controls_overlay_and_virtual_gamepad": "passed (21811 blocks; overlay flutuante session.rate/session.target, toggle Gamepad, gamepad.A e gamepad.LT >= 44x44 pt, pressao/toque e ocultacao na pausa)",
+        "direct": "passed (4367 blocks)",
+        "resume": "passed (4 sessions)",
+        "catalog": "passed ([5126, 2396, 5374] blocks; 6 eventos de catalogo verificados)",
+        "catalog_denied": "passed ([1387] blocks)",
+        "text": "passed (['allowed', 'answered', 'video'])",
+        "text_denied": "passed (['video'])"
+      },
+      "home_tests": "10/10 passed",
+      "offline_catalog_ui_test": "passed"
+    },
+    "ipad_pro_13_m5_simulator": {
+      "h264": "480 frames decoded, Metal 397/397 0 err (40 skipped, 60 fps), PCM 384000/363840",
+      "hevc_ipv6_economy": "480 frames decoded, Metal 225/225 0 err (18 skipped, limit 30 fps), PCM 384000/369120",
+      "session_ui_controls_and_virtual_gamepad": "passed (44869 blocks)",
+      "home_tests": "10/10 passed"
+    }
+  },
+  "android": {
+    "gradle_test_debug_unit_test": "BUILD SUCCESSFUL (inclui SessionDiagnosticsTest.artemisOverlayIncludesCodecResolutionFpsDecodeAndHealth)"
+  },
+  "web_and_safari": {
+    "npm_build_deterministic": true,
+    "web_built_app_js_sha256": "53d4aad59b6facdd844205364997526ed782e8af08110351126bbcc7533cf2ee",
+    "chrome_macos_release": {
+      "extras_test_mjs": "12/12 passed (inclui Artemis HUD click-through, atalho Ctrl+Alt+Shift+O e ocultacao no leave; 0 page errors, 0 external requests)",
+      "browser_test_mjs": "18/18 passed",
+      "input_test_mjs": "7/7 passed",
+      "browser_turn_py": "19/19 passed (7005 TURN datagrams, 4856533 bytes, 8 allocations, 4 channels)",
+      "roadmap_test_mjs": "passed (360px and 1280px)",
+      "darwin_note": "Chrome headless no macOS com Tailscale ativo gerou apenas candidatos mDNS (.local, network-cost 999) sem resolucao local; testes diretos usaram --disable-features=WebRtcHideLocalIpsWithMdns no harness Darwin, enquanto browser-turn.py passou sem modificacao."
+    },
+    "firefox_playwright": "binario firefox-1497 ausente no cache local de Playwright",
+    "webkit_playwright": "cache local contem webkit-2388 (webkit-2227 incompleto)",
+    "real_safari_harness": "macos/test-safari-real.py",
+    "real_safari_status": "remote_automation_enabled_9_of_11_before_display_sleep",
+    "safari_version": "27.2"
+  },
+  "limitations": [
+    "Permissoes TCC de ~/Applications/Stream.app (Gravacao da Tela apos recompilacao do bundle e Acessibilidade sob Controle do Dispositivo e Acesso a Dados) precisam estar ativas para captura real ScreenCaptureKit, injecao real e revogacao ao vivo (F05).",
+    "Safari real 27.2 chegou a 9/11 passos com Permitir Automacao Remota ativo; execucao completa 11/11 requer a tela do Mac desperta e sem oclusao (H02).",
+    "Recompilacao MSVC de windows/native.cpp (windows/build.cmd) para o novo HUD D3D11VA depende da maquina Windows.",
+    "Interoperabilidade Windows <-> Mac via Tailscale aguarda o host estar compartilhando ativamente na maquina Windows.",
+    "C05, C11 e D08 permanecem pendentes de LAN fisica cabeada (RTT/MTU de VPN nao substitui baseline de LAN)."
+  ],
+  "pending_human_steps": [
+    "Reconfirmar Gravacao da Tela e conferir Controle do Dispositivo e Acesso a Dados para ~/Applications/Stream.app em Ajustes do Sistema > Privacidade e Seguranca.",
+    "Manter a tela do Mac desperta durante `python3 macos/test-safari-real.py` para concluir 11/11 no Safari 27.2 real.",
+    "Iniciar o compartilhamento no Windows (modo normal ou convidado) para executar os testes de interoperabilidade Windows <-> Mac via Tailscale.",
+    "Recompilar o player nativo Windows (`windows/build.cmd`) na maquina Windows para empacotar a atualizacao do HUD D3D11VA."
+  ]
+}

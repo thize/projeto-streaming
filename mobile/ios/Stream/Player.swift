@@ -38,6 +38,10 @@ final class Player: NSObject, MTKViewDelegate {
         let snapshot = lock.withLock { stats }
         return snapshot.summary(at: ProcessInfo.processInfo.systemUptime)
     }
+    var overlayMetrics: PlaybackOverlayMetrics {
+        let snapshot = lock.withLock { stats }
+        return snapshot.overlay(at: ProcessInfo.processInfo.systemUptime)
+    }
     #if DEBUG && targetEnvironment(simulator)
     private let probe = ProcessInfo.processInfo.environment["STREAM_AUDIO_PROBE"] == "1"
     private var decodedVideo = 0
@@ -205,12 +209,17 @@ final class Player: NSObject, MTKViewDelegate {
             sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
             sampleSizeArray: [frame.count], sampleBufferOut: &sample) == noErr, let sample else { return }
         let codec = vps.isEmpty ? "H.264" : "HEVC"
+        let started = ProcessInfo.processInfo.systemUptime
         VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [weak self] status, _, image, _, _ in
             guard let self, status == noErr, let image else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let decodeMs = max(0, (now - started) * 1000)
             self.lock.withLock {
+                let replaced = self.latest != nil && self.lastDrawn != self.generation
                 self.generation &+= 1
                 self.latest = image
                 self.latestCodec = codec
+                self.stats.recordDecoded(at: now, decodeMs: decodeMs, supersededPrevious: replaced)
                 #if DEBUG && targetEnvironment(simulator)
                 if self.probe { self.decodedVideo += 1 }
                 #endif

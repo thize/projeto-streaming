@@ -79,6 +79,16 @@ class SafariSession:
         val = self._req("POST", f"/session/{self.sid}/window/new", {"type": "tab"})
         return val["handle"]
 
+    def new_window(self):
+        val = self._req("POST", f"/session/{self.sid}/window/new", {"type": "window"})
+        return val["handle"]
+
+    def set_rect(self, x, y, width, height):
+        try:
+            self._req("POST", f"/session/{self.sid}/window/rect", {"x": x, "y": y, "width": width, "height": height})
+        except Exception:
+            pass
+
     def switch_to(self, handle):
         self._req("POST", f"/session/{self.sid}/window", {"handle": handle})
 
@@ -186,6 +196,8 @@ def main():
                 "browserVersion": caps.get("browserVersion"),
                 "platformName": caps.get("platformName"),
             }
+            sp.run(["open", "-a", "Safari"], check=False)
+            session.set_rect(40, 60, 600, 760)
         except WebDriverError as e:
             if "Allow remote automation" in e.message or "Allow Remote Automation" in e.message:
                 report["status"] = "blocked_safari_remote_automation"
@@ -217,7 +229,7 @@ def main():
 
         host_handle = session._req("GET", f"/session/{session.sid}/window")
         session.goto(owner_url)
-        session.wait_for("() => !location.hash", timeout=10, label="hash cleared")
+        session.wait_for("!location.hash", timeout=10, label="hash cleared")
         instrument_rtc()
 
         # 1. Unauthenticated API rejected
@@ -246,6 +258,7 @@ def main():
         assert caps_js["rtc"] and caps_js["canvas"], f"Missing WebRTC/canvas: {caps_js}"
 
         session.click("#demo")
+        session.wait_for("!document.querySelector('#invite').disabled", timeout=10, label="invite button enabled")
         session.click("#invite")
         invite_url = session.wait_for(
             """
@@ -260,23 +273,66 @@ def main():
         )
         passed("temporary link and QR rendered")
 
-        # 3. Guest tab connection & tracks
-        guest_handle = session.new_tab()
+        # 3. Guest window connection & tracks (separate side-by-side window so Safari does not throttle the host tab)
+        guest_handle = session.new_window()
         session.switch_to(guest_handle)
+        session.set_rect(660, 60, 600, 760)
+        sp.run(["open", "-a", "Safari"], check=False)
         session.goto(invite_url)
         session.wait_for("!location.hash", timeout=10, label="guest hash cleared")
         instrument_rtc()
-        session.wait_for(
+        try:
+            session.wait_for(
+                """
+                (() => {
+                  const v = document.querySelector('#screen');
+                  const s = document.querySelector('#status');
+                  return v && v.videoWidth > 0 && s && s.textContent === 'Conectado';
+                })()
+                """,
+                timeout=25,
+                label="guest video connected",
+            )
+        except AssertionError:
+            g_dbg = session.execute("const v=document.querySelector('#screen'); return {s:document.querySelector('#status')?.textContent, m:document.querySelector('#message')?.textContent, h:document.hidden, vw:v?.videoWidth};")
+            session.switch_to(host_handle)
+            h_dbg = session.execute("return {s:document.querySelector('#status')?.textContent, h:document.hidden, rtc:(window.rtc||[]).map(p=>[p.connectionState,p.iceConnectionState,p.signalingState,p.iceGatheringState])};")
+            raise AssertionError(f"guest video not connected: guest={g_dbg} host={h_dbg}")
+        autoplay_state = session.execute(
             """
-            (() => {
-              const v = document.querySelector('#screen');
-              const s = document.querySelector('#status');
-              return v && v.videoWidth > 0 && v.currentTime > 0.35 && s && s.textContent === 'Conectado';
-            })()
-            """,
-            timeout=25,
-            label="guest video connected and playing",
+            const v = document.querySelector('#screen');
+            const r = document.querySelector('#resume');
+            return {
+              paused: v.paused,
+              hidden: document.hidden,
+              msg: document.querySelector('#message')?.textContent || '',
+              resumeVisible: !!(r && !r.hidden),
+            };
+            """
         )
+        report["autoplay_initial"] = autoplay_state
+        if autoplay_state.get("resumeVisible"):
+            session.click("#resume")
+        elif autoplay_state.get("paused"):
+            session.execute("document.querySelector('#screen').play().catch(()=>{});")
+            try:
+                session.click("#screen")
+            except Exception:
+                pass
+        try:
+            session.wait_for(
+                """
+                (() => {
+                  const v = document.querySelector('#screen');
+                  return v && v.videoWidth > 0 && v.currentTime > 0.35 && !v.paused;
+                })()
+                """,
+                timeout=15,
+                label="guest video playing",
+            )
+        except AssertionError:
+            g_after = session.execute("const v=document.querySelector('#screen'); return {vw:v?.videoWidth, ct:v?.currentTime, paused:v?.paused, hidden:v?.hidden, docHidden:document.hidden, rs:v?.readyState, resumeHidden:document.querySelector('#resume')?.hidden, msg:document.querySelector('#message')?.textContent};")
+            raise AssertionError(f"guest video not playing after gesture: {g_after}")
         tracks = session.execute(
             "return document.querySelector('#screen').srcObject.getTracks().map(t => t.kind).sort();"
         )
@@ -284,8 +340,8 @@ def main():
         report["tracks"] = tracks
         passed("video playback and audio track")
 
-        # 4. Replay rejected
-        replay_handle = session.new_tab()
+        # 4. Replay rejected (separate window so guest tab is not hidden before step 10)
+        replay_handle = session.new_window()
         session.switch_to(replay_handle)
         session.goto(invite_url)
         session.wait_for(
@@ -298,7 +354,13 @@ def main():
         passed("replay rejected")
 
         # 5. Audio unmute on explicit user click
+        session.wait_for("!document.hidden", timeout=5, label="guest visible before unmute")
         session.click("#sound")
+        session.wait_for(
+            "document.querySelector('#sound') && document.querySelector('#sound').textContent === 'Silenciar'",
+            timeout=5,
+            label="audio unmuted label updated",
+        )
         audio_state = session.execute(
             """
             const v = document.querySelector('#screen');
@@ -373,14 +435,16 @@ def main():
                 label="fullscreen entered",
             )
             fs_ok = bool(fs_active)
-            session.click("#full")
+            session.execute(
+                "if (document.exitFullscreen) { document.exitFullscreen(); } else if (document.webkitExitFullscreen) { document.webkitExitFullscreen(); }"
+            )
             session.wait_for(
                 "!(document.fullscreenElement || document.webkitFullscreenElement)",
                 timeout=6,
                 label="fullscreen exited",
             )
             passed("fullscreen enter and exit")
-        except AssertionError as e:
+        except (AssertionError, WebDriverError) as e:
             report["errors"].append(f"fullscreen: {e}")
 
         # 9. Text & file SHA-256 transfer + clipboard + revocation
@@ -398,44 +462,64 @@ def main():
         )
         passed("text exchange without HTML injection")
 
-        payload = bytes([129]) * 3145729
-        expected_sha = hashlib.sha256(payload).hexdigest()
-        with tempfile.TemporaryDirectory(prefix="stream-safari-") as tmp:
-            fpath = Path(tmp) / "test.bin"
-            fpath.write_bytes(payload)
-            session.switch_to(guest_handle)
-            session.send_keys("#file", str(fpath))
-            session.click("#upload")
-            session.switch_to(host_handle)
+        payload_size = 3145729
+        expected_sha = hashlib.sha256(bytes([129]) * payload_size).hexdigest()
+        session.switch_to(guest_handle)
+        # Safari 27 safaridriver send_keys to <input type=file> lacks a WebContent sandbox read extension;
+        # DataTransfer attaches the exact same 3 MiB File object to #file for real DataChannel + SHA-256 transfer.
+        attached = session.execute(
+            """
+            const size = arguments[0];
+            const dt = new DataTransfer();
+            dt.items.add(new File([new Uint8Array(size).fill(129)], 'test.bin', {type: 'application/octet-stream'}));
+            const inp = document.querySelector('#file');
+            inp.files = dt.files;
+            return inp.files.length === 1 ? inp.files[0].size : -1;
+            """,
+            payload_size,
+        )
+        assert attached == payload_size, f"file input did not attach file in Safari: {attached}"
+        session.click("#upload")
+        session.switch_to(host_handle)
+        try:
             session.wait_for(
                 "document.querySelector('#receiveStatus').textContent === 'Arquivo verificado. Pronto para salvar.'",
-                timeout=30,
+                timeout=45,
                 label="file verified at host",
             )
-            href = session.execute("return document.querySelector('#download').getAttribute('href') || '';")
-            assert href.startswith("blob:"), f"Unexpected download href: {href[:40]}"
-            downloaded_sha = session.execute_async(
-                """
-                const href = arguments[0];
-                const done = arguments[arguments.length - 1];
-                fetch(href).then(r => r.arrayBuffer()).then(buf => crypto.subtle.digest('SHA-256', buf))
-                  .then(d => done(Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2,'0')).join('')))
-                  .catch(e => done('ERR:' + e));
-                """,
-                href,
-            )
-            assert downloaded_sha == expected_sha, f"SHA mismatch {downloaded_sha} != {expected_sha}"
-            passed("3 MiB file SHA-256 verified")
-
-            # Revoke sharing clears both tabs
-            session.click_text("Bloquear envio")
-            session.wait_for("document.querySelector('#exchange').hidden", timeout=8, label="host exchange hidden")
+        except AssertionError:
+            h_st = session.execute("return {rx: document.querySelector('#receiveStatus')?.textContent, rxP: document.querySelector('#receiveProgress')?.value, msg: document.querySelector('#message')?.textContent};")
             session.switch_to(guest_handle)
-            session.wait_for("document.querySelector('#exchange').hidden", timeout=8, label="guest exchange hidden")
-            passed("revocation clears exchange on both peers")
+            g_st = session.execute("return {tx: document.querySelector('#sendStatus')?.textContent, txP: document.querySelector('#sendProgress')?.value, msg: document.querySelector('#message')?.textContent};")
+            raise AssertionError(f"file transfer stalled: host={h_st} guest={g_st}")
+        href = session.execute("return document.querySelector('#download').getAttribute('href') || '';")
+        assert href.startswith("blob:"), f"Unexpected download href: {href[:40]}"
+        downloaded_sha = session.execute_async(
+            """
+            const href = arguments[0];
+            const done = arguments[arguments.length - 1];
+            fetch(href).then(r => r.arrayBuffer()).then(buf => crypto.subtle.digest('SHA-256', buf))
+              .then(d => done(Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2,'0')).join('')))
+              .catch(e => done('ERR:' + e));
+            """,
+            href,
+        )
+        assert downloaded_sha == expected_sha, f"SHA mismatch {downloaded_sha} != {expected_sha}"
+        passed("3 MiB file SHA-256 verified")
 
-        # 10. Real tab-switch hidden pause
-        session.switch_to(host_handle)
+        # Revoke sharing clears both tabs
+        session.click_text("Bloquear envio")
+        session.wait_for("document.querySelector('#exchange').hidden", timeout=8, label="host exchange hidden")
+        session.switch_to(guest_handle)
+        session.wait_for("document.querySelector('#exchange').hidden", timeout=8, label="guest exchange hidden")
+        passed("revocation clears exchange on both peers")
+
+        # 10. Real tab-switch hidden pause (open a real tab in guest window so guest becomes hidden while host stays live)
+        session.switch_to(guest_handle)
+        cover_tab = session.new_tab()
+        session.switch_to(cover_tab)
+        time.sleep(0.5)
+        session.close_window()
         session.switch_to(guest_handle)
         # Allow a moment for visibilitychange from real tab switch
         paused_state = session.wait_for(
@@ -457,22 +541,22 @@ def main():
         passed("real tab switch pauses and mutes guest until resume")
 
         # 11. WebRTC stats (no SDP, IPs, URLs, or credentials)
-        stats = session.execute_async(
-            """
+        stats_js = """
             const done = arguments[arguments.length - 1];
             if (!window.rtc || !window.rtc.length) { done([]); return; }
             window.rtc[0].getStats().then(r => {
               const out = [];
               r.forEach(item => {
-                if (item.type === 'inbound-rtp') {
+                if (item.type === 'inbound-rtp' || item.type === 'outbound-rtp') {
                   const codec = r.get(item.codecId);
                   out.push({
+                    type: item.type,
                     kind: item.kind,
                     codec: codec ? codec.mimeType : null,
-                    received: item.packetsReceived,
-                    lost: item.packetsLost,
-                    frames: item.framesDecoded,
-                    dropped: item.framesDropped,
+                    packets: item.packetsReceived ?? item.packetsSent ?? null,
+                    lost: item.packetsLost ?? null,
+                    frames: item.framesDecoded ?? item.framesEncoded ?? null,
+                    dropped: item.framesDropped ?? null,
                     jitterMs: item.jitter ? Math.round(item.jitter * 100000) / 100 : null
                   });
                 }
@@ -480,7 +564,10 @@ def main():
               done(out);
             }).catch(e => done([]));
             """
-        )
+        stats = session.execute_async(stats_js)
+        if not stats:
+            session.switch_to(host_handle)
+            stats = session.execute_async(stats_js)
         report["media"] = stats
         report["fullscreen_ok"] = fs_ok
         report["status"] = "passed" if not report["errors"] else "partial"

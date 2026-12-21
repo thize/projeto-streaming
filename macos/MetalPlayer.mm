@@ -29,6 +29,11 @@ static void installInput(NSWindow *window){
             if(desktopInput)return desktopKey(window,e)?nil:e;
             if(e.type==NSEventTypeFlagsChanged)return e;
             bool down=e.type==NSEventTypeKeyDown;
+            const auto local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
+            if(down&&!e.isARepeat&&e.keyCode==31&&(e.modifierFlags&local)==local){
+                toggleOverlayState();
+                return nil;
+            }
             if(down&&e.keyCode==53){[window close];return nil;}
             if(mic&&down&&!e.isARepeat&&e.keyCode==100){
                 muted=!muted;
@@ -169,6 +174,10 @@ static std::atomic_bool done=false;
 static std::atomic_int failure=0;
 static unsigned decoded=0, replaced=0, submitted=0, unavailable=0;
 static std::atomic_uint completed{0}, gpuErrors{0};
+static std::atomic<uint64_t> streamBytes{0};
+static std::atomic<uint32_t> decodeUsEma{0};
+static std::atomic<int> activeCodecId{0};
+static std::atomic<bool> activeHdr{false};
 static bool closed=false;
 // Consumes the decoder's retained reference, even when close races delivery.
 static bool enqueueFrame(CVPixelBufferRef pixel){
@@ -218,6 +227,7 @@ static void decode(bool mkv, MTKView *view){
         }
         auto params=container->streams[video]->codecpar;
         if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)return 5;
+        activeCodecId.store(params->codec_id,std::memory_order_relaxed);
         if(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_VIDEOTOOLBOX,nullptr,nullptr,0)<0)return 6;
         codec=avcodec_alloc_context3(decoder);
         if(!codec||avcodec_parameters_to_context(codec,params)<0)return 7;
@@ -231,12 +241,18 @@ static void decode(bool mkv, MTKView *view){
             const int status=av_read_frame(container,packet);
             if(status<0&&status!=AVERROR_EOF)return 9;
             if(status>=0&&packet->stream_index!=video){av_packet_unref(packet);continue;}
+            if(status>=0&&packet->size>0)streamBytes.fetch_add(uint64_t(packet->size),std::memory_order_relaxed);
+            const CFTimeInterval decStart=CACurrentMediaTime();
             int rc=avcodec_send_packet(codec,status<0?nullptr:packet);
             av_packet_unref(packet);
             if(rc<0)return 10;
             while((rc=avcodec_receive_frame(codec,frame))>=0){
                 if(frame->format!=AV_PIX_FMT_VIDEOTOOLBOX||!frame->data[3])return 11;
+                const uint32_t us=(uint32_t)fmin(500000.0,fmax(0.0,(CACurrentMediaTime()-decStart)*1e6));
+                const uint32_t prevUs=decodeUsEma.load(std::memory_order_relaxed);
+                decodeUsEma.store(prevUs?(prevUs*7+us*3)/10:us,std::memory_order_relaxed);
                 const bool hdr=frame->color_trc==AVCOL_TRC_SMPTE2084||frame->color_trc==AVCOL_TRC_ARIB_STD_B67;
+                activeHdr.store(hdr,std::memory_order_relaxed);
                 if(hdr && !CVBufferHasAttachment((CVPixelBufferRef)frame->data[3],kCVImageBufferTransferFunctionKey)){
                     CVBufferSetAttachment((CVPixelBufferRef)frame->data[3],kCVImageBufferTransferFunctionKey,
                         frame->color_trc==AVCOL_TRC_SMPTE2084?kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ:kCVImageBufferTransferFunction_ITU_R_2100_HLG,kCVAttachmentMode_ShouldPropagate);
@@ -341,7 +357,178 @@ static void decode(bool mkv, MTKView *view){
     if(more)requestDraw(view);
 }
 @end
+
+enum class OverlayHealth : int { Good = 0, Warn = 1, Bad = 2 };
+
+struct NetTelemetry {
+    bool valid = false;
+    double rttMs = 0;
+    uint32_t kbps = 0;
+    uint32_t delivered = 0;
+    uint32_t lost = 0;
+    uint32_t recovered = 0;
+    uint32_t nacks = 0;
+    uint32_t late = 0;
+};
+
+struct OverlaySnapshot {
+    int codecId = 0;
+    int width = 0;
+    int height = 0;
+    bool hdr = false;
+    double rxFps = 0;
+    double renderFps = 0;
+    double bitrateKbps = 0;
+    double decodeMs = 0;
+    unsigned superseded = 0;
+    unsigned supersededDelta = 0;
+    unsigned unavailable = 0;
+    unsigned gpuErrors = 0;
+    NetTelemetry net{};
+};
+
+static const char *overlayCodecName(int id) {
+    if (id == AV_CODEC_ID_HEVC) return "HEVC";
+    if (id == AV_CODEC_ID_AV1) return "AV1";
+    if (id == AV_CODEC_ID_H264) return "H.264";
+    return "VideoToolbox";
+}
+
+static double overlayLossPercent(const NetTelemetry &net) {
+    if (!net.valid) return 0.0;
+    const double total = double(net.delivered) + double(net.lost);
+    return total > 0.0 ? (double(net.lost) * 100.0 / total) : 0.0;
+}
+
+static OverlayHealth overlayHealth(const OverlaySnapshot &s) {
+    const double loss = overlayLossPercent(s.net);
+    if (s.gpuErrors > 0 || (s.net.valid && (loss >= 2.0 || s.net.rttMs >= 80.0)) || s.decodeMs >= 16.0)
+        return OverlayHealth::Bad;
+    if ((s.net.valid && (loss >= 0.5 || s.net.rttMs >= 35.0)) || s.decodeMs >= 8.0 || s.supersededDelta >= 5)
+        return OverlayHealth::Warn;
+    return OverlayHealth::Good;
+}
+
+static NSString *formatOverlayKbps(double kbps) {
+    if (kbps <= 0.5) return @"—";
+    if (kbps >= 1000.0) return [NSString stringWithFormat:@"%.1f Mbps", kbps / 1000.0];
+    return [NSString stringWithFormat:@"%.0f kbps", kbps];
+}
+
+static NSString *formatOverlayLines(const OverlaySnapshot &s) {
+    NSString *res = (s.width > 0 && s.height > 0)
+        ? [NSString stringWithFormat:@"%d×%d", s.width, s.height]
+        : @"aguardando";
+    NSString *rate = formatOverlayKbps(s.net.valid && s.net.kbps > 0 ? double(s.net.kbps) : s.bitrateKbps);
+    NSString *dec = s.decodeMs > 0.005 ? [NSString stringWithFormat:@"%.1f ms", s.decodeMs] : @"—";
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"STREAM  ·  %s  ·  %@  ·  %@  ·  Metal",
+        overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR"]];
+    [lines addObject:[NSString stringWithFormat:@"FPS     %.1f rx  ·  %.1f tela", s.rxFps, s.renderFps]];
+    [lines addObject:[NSString stringWithFormat:@"Taxa    %@  ·  Dec %@", rate, dec]];
+    if (s.net.valid) {
+        [lines addObject:[NSString stringWithFormat:@"Rede    %.1f ms RTT  ·  Perda %.1f%%  ·  FEC %u  ·  NACK %u",
+            s.net.rttMs, overlayLossPercent(s.net), s.net.recovered, s.net.nacks]];
+    }
+    [lines addObject:[NSString stringWithFormat:@"Fila    Subst %u  ·  Indisp %u  ·  GPU %u",
+        s.superseded, s.unavailable, s.gpuErrors]];
+    [lines addObject:@"Ctrl+Alt+Shift+O alterna overlay"];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+static bool parseNetTelemetry(const uint8_t *buf, size_t len, NetTelemetry &out) {
+    if (len != 28) return false;
+    auto u32 = [&](size_t off) -> uint32_t {
+        uint32_t raw = 0;
+        memcpy(&raw, buf + off, 4);
+        return ntohl(raw);
+    };
+    out.valid = true;
+    out.rttMs = double(u32(0)) / 1000.0;
+    out.kbps = u32(4);
+    out.delivered = u32(8);
+    out.lost = u32(12);
+    out.recovered = u32(16);
+    out.nacks = u32(20);
+    out.late = u32(24);
+    return true;
+}
+
+@interface OverlayHUDView : NSView
+@property(strong) NSView *dot;
+@property(strong) NSTextField *label;
+-(void)applySnapshot:(const OverlaySnapshot &)snapshot;
+@end
+
+@implementation OverlayHUDView
+-(instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.043 green:0.059 blue:0.090 alpha:0.80] CGColor];
+    self.layer.cornerRadius = 10;
+    self.layer.borderWidth = 1;
+    self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.15] CGColor];
+
+    _dot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 8, 8)];
+    _dot.translatesAutoresizingMaskIntoConstraints = NO;
+    _dot.wantsLayer = YES;
+    _dot.layer.cornerRadius = 4;
+    _dot.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.43 green:0.90 blue:0.67 alpha:1.0] CGColor];
+    [self addSubview:_dot];
+
+    _label = [NSTextField wrappingLabelWithString:@"STREAM  ·  Metal\nAguardando vídeo…"];
+    _label.translatesAutoresizingMaskIntoConstraints = NO;
+    _label.editable = NO;
+    _label.selectable = NO;
+    _label.bezeled = NO;
+    _label.drawsBackground = NO;
+    _label.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    _label.textColor = [NSColor colorWithWhite:0.96 alpha:0.96];
+    [self addSubview:_label];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_dot.widthAnchor constraintEqualToConstant:8],
+        [_dot.heightAnchor constraintEqualToConstant:8],
+        [_dot.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:11],
+        [_dot.topAnchor constraintEqualToAnchor:self.topAnchor constant:13],
+        [_label.leadingAnchor constraintEqualToAnchor:_dot.trailingAnchor constant:8],
+        [_label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+        [_label.topAnchor constraintEqualToAnchor:self.topAnchor constant:9],
+        [_label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-9]
+    ]];
+    return self;
+}
+-(NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+-(void)applySnapshot:(const OverlaySnapshot &)snapshot {
+    const OverlayHealth h = overlayHealth(snapshot);
+    NSColor *tone = h == OverlayHealth::Bad
+        ? [NSColor colorWithSRGBRed:1.0 green:0.42 blue:0.42 alpha:1.0]
+        : (h == OverlayHealth::Warn
+            ? [NSColor colorWithSRGBRed:1.0 green:0.82 blue:0.40 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.43 green:0.90 blue:0.67 alpha:1.0]);
+    _dot.layer.backgroundColor = tone.CGColor;
+    _label.stringValue = formatOverlayLines(snapshot);
+}
+@end
 #ifndef STREAM_METAL_TEST
+static OverlayHUDView *overlayHud = nil;
+static NetTelemetry latestNet{};
+static void drainStatsSocket() {
+    static const char *value = getenv("STREAM_STATS_FD");
+    static int fd = value ? atoi(value) : -1;
+    if (fd < 3) return;
+    uint8_t buf[28];
+    for (int i = 0; i < 16 && recv(fd, buf, sizeof(buf), MSG_DONTWAIT) == 28; ++i) {
+        parseNetTelemetry(buf, sizeof(buf), latestNet);
+    }
+}
+static void syncOverlayVisibility() {
+    if (overlayHud) overlayHud.hidden = !overlayVisible;
+}
 int main(){
     @autoreleasepool{
         [NSApplication sharedApplication];
@@ -360,7 +547,56 @@ int main(){
         renderer.queue=[gpu newCommandQueue];
         renderer.context=[CIContext contextWithMTLDevice:gpu options:@{kCIContextCacheIntermediates:@NO}];
         view.delegate=renderer;window.delegate=renderer;window.contentView=view;
-        window.title=@"Stream · Metal";installInput(window);[window center];[window makeKeyAndOrderFront:nil];
+        window.title=@"Stream · Metal";installInput(window);
+
+        overlayVisible = enabledFlag("STREAM_OVERLAY");
+        overlayHud = [[OverlayHUDView alloc] initWithFrame:NSZeroRect];
+        overlayHud.hidden = !overlayVisible;
+        [view addSubview:overlayHud];
+        [NSLayoutConstraint activateConstraints:@[
+            [overlayHud.topAnchor constraintEqualToAnchor:view.topAnchor constant:12],
+            [overlayHud.leadingAnchor constraintEqualToAnchor:view.leadingAnchor constant:12]
+        ]];
+        onOverlayToggle = syncOverlayVisibility;
+
+        __block CFTimeInterval prevTick = CACurrentMediaTime();
+        __block unsigned prevDecoded = 0, prevCompleted = 0, prevSuperseded = 0;
+        __block uint64_t prevBytes = 0;
+        [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull) {
+            drainStatsSocket();
+            const CFTimeInterval now = CACurrentMediaTime();
+            const double dt = fmax(0.25, now - prevTick);
+            unsigned curDecoded = 0, curSuperseded = 0;
+            {
+                std::lock_guard<std::mutex> guard(gate);
+                curDecoded = decoded;
+                curSuperseded = replaced;
+            }
+            const unsigned curCompleted = completed.load(std::memory_order_relaxed);
+            const uint64_t curBytes = streamBytes.load(std::memory_order_relaxed);
+            OverlaySnapshot snap{};
+            snap.codecId = activeCodecId.load(std::memory_order_relaxed);
+            snap.width = int(videoSize.width);
+            snap.height = int(videoSize.height);
+            snap.hdr = activeHdr.load(std::memory_order_relaxed);
+            snap.rxFps = double(curDecoded - prevDecoded) / dt;
+            snap.renderFps = double(curCompleted - prevCompleted) / dt;
+            snap.bitrateKbps = double(curBytes - prevBytes) * 8.0 / (dt * 1000.0);
+            snap.decodeMs = double(decodeUsEma.load(std::memory_order_relaxed)) / 1000.0;
+            snap.superseded = curSuperseded;
+            snap.supersededDelta = curSuperseded - prevSuperseded;
+            snap.unavailable = unavailable;
+            snap.gpuErrors = gpuErrors.load(std::memory_order_relaxed);
+            snap.net = latestNet;
+            prevTick = now;
+            prevDecoded = curDecoded;
+            prevCompleted = curCompleted;
+            prevSuperseded = curSuperseded;
+            prevBytes = curBytes;
+            if (overlayVisible && overlayHud) [overlayHud applySnapshot:snap];
+        }];
+
+        [window center];[window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         std::thread(decode,getenv("STREAM_CONTAINER_MKV")!=nullptr,view).detach();
         [NSApp run];

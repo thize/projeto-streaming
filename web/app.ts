@@ -1,7 +1,23 @@
 const $ = <T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 const input=(id:string)=>$<HTMLInputElement>(id)
 const button=(id:string)=>$<HTMLButtonElement>(id)
-const screen=$<HTMLVideoElement>("screen"), canvas=$<HTMLCanvasElement>("scene")
+const screen=$<HTMLVideoElement>("screen"), canvas=$<HTMLCanvasElement>("scene"), stage=$("stage")
+const hud=$("hud"), hudBody=$("hud-body")
+let hudVisible=false
+function setHudVisible(show:boolean){
+    hudVisible=show&&!ended
+    hud.hidden=!hudVisible
+    button("hud-toggle").setAttribute("aria-pressed",hudVisible?"true":"false")
+}
+function formatBitrate(kbps:number){
+    if(!Number.isFinite(kbps)||kbps<=0.5)return "—"
+    return kbps>=1000?(kbps/1000).toFixed(1)+" Mbps":Math.round(kbps)+" kbps"
+}
+function shortCodec(mime:string){
+    const raw=mime.split("/").pop()?.toUpperCase()||""
+    if(raw==="H264")return "H.264"
+    return raw||"WebRTC"
+}
 const fragment=new URLSearchParams(location.hash.slice(1))
 const owner=fragment.has("host")
 let token=fragment.get(owner?"host":"guest") || ""
@@ -410,6 +426,8 @@ function leave(){
     source?.getTracks().forEach(t=>t.stop())
     void audio?.close()
     screen.srcObject=null
+    setHudVisible(false)
+    hudBody.textContent="STREAM · Aguardando vídeo…"
     $("resume").hidden=true
     for(const id of ["exchange","owner","guest","web-extras","guest-media","owner-media","catalog-box"])$(id).hidden=true
     if(qrObject)URL.revokeObjectURL(qrObject)
@@ -428,7 +446,7 @@ function pauseViewing(){
     $("sound").textContent="Ouvir áudio"
     button("sound").disabled=button("full").disabled=true
     $("resume").hidden=false
-    if(document.fullscreenElement===screen)void document.exitFullscreen().catch(()=>{})
+    if(document.fullscreenElement===screen||document.fullscreenElement===stage)void document.exitFullscreen().catch(()=>{})
 }
 function updateControl(id:string){
     if(!owner||id&&!peers.get(id)?.connected())return
@@ -514,6 +532,7 @@ class Peer{
     cancelVersion=0
     previous=""
     private usage=new Map<string,number>()
+    private prevVideoSample?:{at:number,bytes:number,frames:number,timeSec:number,dropped:number}
     private relayOnly=false
     private negotiationTimer:number
     private disconnectTimer?:number
@@ -809,6 +828,9 @@ class Peer{
         const report=await this.pc.getStats()
         if(this.closed)return
         let route=this.relayOnly?"Relay":"ICE",metric="",codec="",selected=""
+        let rttMs:number|undefined,videoKbps=0,fps=0,totalFrames=0,dropped=0,droppedDelta=0
+        let jitterMs:number|undefined,lossPct:number|undefined,decodeMs:number|undefined
+        let frameW=screen.videoWidth||0,frameH=screen.videoHeight||0
         report.forEach(item=>{
             if(item.type==="transport"&&item.selectedCandidatePairId)selected=item.selectedCandidatePairId
         })
@@ -825,7 +847,10 @@ class Peer{
                 relayed=this.relayOnly||[local?.candidateType,remote?.candidateType].includes("relay")
                 route=relayed?"Relay":"Direta"
                 route+=" · "+[local?.candidateType,remote?.candidateType,local?.protocol].filter(Boolean).join("/")
-                if(item.currentRoundTripTime!=null)route+=" · "+Math.round(item.currentRoundTripTime*1000)+" ms RTT"
+                if(item.currentRoundTripTime!=null){
+                    rttMs=item.currentRoundTripTime*1000
+                    route+=" · "+Math.round(rttMs)+" ms RTT"
+                }
                 if(owner)pairBytes+=delta(item)
             }
             // Firefox may omit transport counters. Track each layer separately
@@ -835,7 +860,29 @@ class Peer{
                 payloadBytes+=delta(item)
             if(item.type===(owner?"outbound-rtp":"inbound-rtp")&&item.kind==="video"){
                 codec=report.get(item.codecId)?.mimeType||""
-                metric=(item.framesPerSecond||0)+" fps · "+(item.framesDecoded??item.framesEncoded??0)+" quadros"
+                fps=item.framesPerSecond||0
+                totalFrames=item.framesDecoded??item.framesEncoded??0
+                metric=fps+" fps · "+totalFrames+" quadros"
+                if(item.frameWidth&&item.frameHeight){frameW=item.frameWidth;frameH=item.frameHeight}
+                const nowMs=item.timestamp||performance.now()
+                const curBytes=owner?(item.bytesSent||0):(item.bytesReceived||0)
+                const curTimeSec=owner?(item.totalEncodeTime||0):(item.totalDecodeTime||0)
+                dropped=item.framesDropped||0
+                if(this.prevVideoSample&&nowMs>this.prevVideoSample.at){
+                    const dtSec=(nowMs-this.prevVideoSample.at)/1000
+                    const dBytes=Math.max(0,curBytes-this.prevVideoSample.bytes)
+                    videoKbps=dBytes*8/(dtSec*1000)
+                    const dFrames=Math.max(0,totalFrames-this.prevVideoSample.frames)
+                    const dTime=Math.max(0,curTimeSec-this.prevVideoSample.timeSec)
+                    if(dFrames>0&&dTime>0)decodeMs=(dTime/dFrames)*1000
+                    droppedDelta=Math.max(0,dropped-this.prevVideoSample.dropped)
+                }
+                this.prevVideoSample={at:nowMs,bytes:curBytes,frames:totalFrames,timeSec:curTimeSec,dropped}
+                if(item.jitter!=null)jitterMs=item.jitter*1000
+                if(!owner&&(item.packetsReceived!=null||item.packetsLost!=null)){
+                    const rx=Math.max(0,item.packetsReceived||0),lost=Math.max(0,item.packetsLost||0)
+                    lossPct=rx+lost>0?(lost*100)/(rx+lost):0
+                }
             }
         })
         const added=transportBytes||pairBytes||payloadBytes
@@ -845,6 +892,30 @@ class Peer{
             return
         }
         $("metrics").textContent=[route,codec,metric].filter(Boolean).join(" · ")
+        if(hudVisible){
+            const health=(rttMs!==undefined&&rttMs>=80)||(lossPct!==undefined&&lossPct>=2)||(decodeMs!==undefined&&decodeMs>=16)
+                ?"bad"
+                :((rttMs!==undefined&&rttMs>=35)||(lossPct!==undefined&&lossPct>=0.5)||(decodeMs!==undefined&&decodeMs>=8)||droppedDelta>=5
+                    ?"warn"
+                    :"good")
+            hud.dataset.health=health
+            const res=frameW>0&&frameH>0?`${frameW}×${frameH}`:"aguardando"
+            const procLabel=owner?"Enc":"Dec"
+            const procVal=decodeMs!==undefined?`${decodeMs.toFixed(1)} ms`:"—"
+            const netParts=[
+                rttMs!==undefined?`${rttMs.toFixed(1)} ms RTT`:null,
+                jitterMs!==undefined?`Jitter ${jitterMs.toFixed(1)} ms`:null,
+                lossPct!==undefined?`Perda ${lossPct.toFixed(1)}%`:null,
+            ].filter(Boolean)
+            const lines=[
+                `STREAM  ·  ${shortCodec(codec)}  ·  ${res}  ·  ${relayed?"TURN Relay":"Direta"}`,
+                `FPS     ${fps.toFixed(1)} fps  ·  Quadros ${totalFrames}  ·  Desc ${dropped}`,
+                `Taxa    ${formatBitrate(videoKbps)}  ·  ${procLabel} ${procVal}`,
+                `Rede    ${netParts.length?netParts.join("  ·  "):route}`,
+                `Ctrl+Alt+Shift+O alterna overlay`,
+            ]
+            hudBody.textContent=lines.join("\n")
+        }
     }
 }
 // A list fetched before revocation can arrive even after the server confirms it.
@@ -976,6 +1047,10 @@ screen.onpointermove=e=>{
 screen.onpointerup=screen.onpointercancel=screen.onlostpointercapture=e=>{
     if(drag===e.pointerId)resetInput()
 }
+screen.onclick=()=>{
+    if(owner||ended||viewingPaused||document.hidden||!screen.paused||!screen.srcObject)return
+    void screen.play().then(()=>{if($("message").textContent==="Toque para reproduzir")message("")}).catch(()=>{})
+}
 screen.onblur=resetInput
 window.addEventListener("blur",()=>{resetInput();screen.blur()})
 window.addEventListener("focus",syncGamepadLoop)
@@ -1016,8 +1091,20 @@ click("resume",async()=>{
     $("resume").hidden=true
     syncGamepadLoop()
 })
+window.addEventListener("keydown",e=>{
+    if(ended||e.repeat||e.isComposing)return
+    if(e.ctrlKey&&e.altKey&&e.shiftKey&&(e.code==="KeyO"||e.key.toLowerCase()==="o")){
+        e.preventDefault()
+        setHudVisible(!hudVisible)
+        for(const p of peers.values())if(p.connected())void p.metrics()
+    }
+})
+click("hud-toggle",()=>{
+    setHudVisible(!hudVisible)
+    for(const p of peers.values())if(p.connected())void p.metrics()
+})
 click("sound",async()=>{if(viewingPaused||document.hidden)return;screen.muted=!screen.muted;await screen.play();$("sound").textContent=screen.muted?"Ouvir áudio":"Silenciar"})
-click("full",()=>document.fullscreenElement?document.exitFullscreen():screen.requestFullscreen())
+click("full",()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen())
 click("leave",leave)
 click("paste",async()=>{
     const peer=peers.get(recipient)

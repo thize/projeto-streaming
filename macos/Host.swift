@@ -3,8 +3,60 @@ import Darwin
 import Security
 import UniformTypeIdentifiers
 
+private enum HostTheme {
+    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
+                green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255,
+                alpha: 1
+            )
+        }
+    }
+    static let canvas = dynamic(0xe9edf2, 0x12171e)
+    static let card = dynamic(0xffffff, 0x1a2029)
+    static let soft = dynamic(0xf5f7fa, 0x242d39)
+    static let accentSoft = dynamic(0xecf4ff, 0x213248)
+    static let line = dynamic(0xdce1e7, 0x39424e)
+    static let text = dynamic(0x202731, 0xedf3fb)
+    static let dim = dynamic(0x55616f, 0xb1bfce)
+    static let blue = dynamic(0x0965c9, 0x2875d7)
+    static let ok = dynamic(0x147047, 0x6ee6ac)
+}
+
+private final class HostSurface: NSView {
+    var fill: NSColor { didSet { needsDisplay = true } }
+    var border: NSColor? { didSet { needsDisplay = true } }
+    var radius: CGFloat { didSet { needsDisplay = true } }
+
+    init(frame: NSRect, fill: NSColor, border: NSColor? = nil, radius: CGFloat = 0) {
+        self.fill = fill
+        self.border = border
+        self.radius = radius
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = fill.cgColor
+            layer.cornerRadius = radius
+            if let border {
+                layer.borderColor = border.cgColor
+                layer.borderWidth = 1
+            } else {
+                layer.borderWidth = 0
+            }
+        }
+    }
+}
+
 final class HostPanel: NSObject, NSWindowDelegate {
-    let window = NSWindow(contentRect: NSMakeRect(0, 0, 470, 646),
+    let window = NSWindow(contentRect: NSMakeRect(0, 0, 510, 646),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let returnAudio = NSPopUpButton()
     private let access = NSPopUpButton()
@@ -192,13 +244,21 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private let quality = NSPopUpButton()
     private let adjustment = NSTextField(wrappingLabelWithString:"")
     private var sessionTarget: Int?
+    private let hostTabs = NSSegmentedControl(labels: ["Este PC", "Acessos", "Vídeo e recursos"], trackingMode: .selectOne, target: nil, action: nil)
+    private let hostBadge = NSTextField(labelWithString: "● Desligado")
+    private let summaryAccess = NSTextField(labelWithString: "")
+    private let summaryVideo = NSTextField(labelWithString: "")
+    private let summaryExtras = NSTextField(labelWithString: "")
+    private let footerHint = NSTextField(labelWithString: "Rede local · UDP 4343")
+    private var tabGroups: [[NSView]] = [[], [], []]
+    private var statusCard: HostSurface?
 
     private func resetAdjustment(active: Bool = false) {
         sessionTarget = active && quality.indexOfSelectedItem == 0 ? Self.profiles[0].kbps : nil
         adjustment.isHidden = true
         adjustment.stringValue = ""
-        caption.frame = NSMakeRect(24,189,422,50)
-        state.frame = NSMakeRect(24,123,422,64)
+        caption.frame = NSMakeRect(34, 196, 442, 50)
+        state.frame = NSMakeRect(34, 124, 442, 68)
     }
 
     // apple.rs reports a new encoder target, not measured network throughput.
@@ -215,8 +275,8 @@ final class HostPanel: NSObject, NSWindowDelegate {
         default: return
         }
         sessionTarget = next
-        caption.frame = NSMakeRect(24,202,422,39)
-        state.frame = NSMakeRect(24,161,422,40)
+        caption.frame = NSMakeRect(34, 208, 442, 38)
+        state.frame = NSMakeRect(34, 162, 442, 42)
         adjustment.stringValue = "Meta de vídeo nesta sessão · \(old) → \(next) kbps\n" + reason
         adjustment.isHidden = false
     }
@@ -229,44 +289,190 @@ final class HostPanel: NSObject, NSWindowDelegate {
         e["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         return e
     }
+    @objc private func switchHostTab() {
+        let active = max(0, min(tabGroups.count - 1, hostTabs.selectedSegment))
+        for (i, group) in tabGroups.enumerated() {
+            let hide = i != active
+            for view in group { view.isHidden = hide }
+        }
+    }
+    @objc private func jumpToAccess() { hostTabs.selectedSegment = 1; switchHostTab() }
+    @objc private func jumpToVideo() { hostTabs.selectedSegment = 2; switchHostTab() }
+
+    private func refreshHostChrome() {
+        let accessMode = access.titleOfSelectedItem ?? "Aparelhos registrados"
+        let deviceLabel = devices.titleOfSelectedItem ?? "Sem registros"
+        summaryAccess.stringValue = "Acesso: \(accessMode) · \(deviceLabel)"
+        let profileLabel = quality.titleOfSelectedItem ?? ""
+        let codecLabel = codec.titleOfSelectedItem ?? "H.264"
+        summaryVideo.stringValue = "Vídeo: \(codecLabel) · \(profileLabel)"
+        var extras = [String]()
+        if sound.state == .on { extras.append("Áudio do sistema") }
+        if text.state == .on { extras.append("Texto") }
+        if camera.state == .on { extras.append("Prévia de câmera") }
+        if returnAudio.indexOfSelectedItem > 0 { extras.append("Voz do aparelho") }
+        if !urls.isEmpty { extras.append("\(urls.count) apps na biblioteca") }
+        summaryExtras.stringValue = extras.isEmpty
+            ? "Recursos opcionais: nenhum ativo"
+            : "Ativos: " + extras.joined(separator: " · ")
+
+        let ip = address.titleOfSelectedItem ?? "Rede local"
+        footerHint.stringValue = "\(ip) · UDP 4343"
+        let pairing = !code.stringValue.isEmpty
+        statusCard?.fill = pairing ? HostTheme.accentSoft : HostTheme.soft
+        statusCard?.border = pairing ? HostTheme.blue : HostTheme.line
+        if pairing {
+            hostBadge.stringValue = "● Aguardando código"
+            hostBadge.textColor = HostTheme.blue
+        } else if process != nil {
+            hostBadge.stringValue = "● Compartilhando"
+            hostBadge.textColor = HostTheme.ok
+        } else {
+            hostBadge.stringValue = "● Desligado"
+            hostBadge.textColor = HostTheme.dim
+        }
+        start.bezelColor = process != nil ? .systemRed : HostTheme.blue
+    }
+
     override init() {
         super.init()
         window.isReleasedWhenClosed = false
         window.title = "Compartilhar este Mac"
         window.delegate = self
-        let title = NSTextField(labelWithString: "Rede local")
+
+        let root = window.contentView!
+        let canvas = HostSurface(frame: root.bounds, fill: HostTheme.canvas)
+        let topBarBg = HostSurface(frame: NSMakeRect(0, 588, 510, 58), fill: HostTheme.card)
+        let topLine = HostSurface(frame: NSMakeRect(0, 588, 510, 1), fill: HostTheme.line)
+        let footerBg = HostSurface(frame: NSMakeRect(0, 0, 510, 56), fill: HostTheme.card)
+        let footerLine = HostSurface(frame: NSMakeRect(0, 55, 510, 1), fill: HostTheme.line)
+        let sCard = HostSurface(frame: NSMakeRect(20, 66, 470, 190), fill: HostTheme.soft, border: HostTheme.line, radius: 9)
+        statusCard = sCard
+        for bg in [canvas, topBarBg, topLine, footerBg, footerLine, sCard] { root.addSubview(bg) }
+
+        func label(_ text: String, size: CGFloat = 12, weight: NSFont.Weight = .regular, color: NSColor = HostTheme.dim) -> NSTextField {
+            let field = NSTextField(labelWithString: text)
+            field.font = .systemFont(ofSize: size, weight: weight)
+            field.textColor = color
+            field.lineBreakMode = .byTruncatingTail
+            return field
+        }
+
+        // Header na linha y == 596 (exatamente 3 subviews diretas nessa coordenada).
+        let title = NSTextField(labelWithString: "Este Mac")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
+        title.textColor = HostTheme.text
+        let permissions = NSButton(title:"Permissões…",target:self,action:#selector(showPermissions))
+        permissions.toolTip = "Verificar Gravação de Tela e Acessibilidade"
+        roomButton.target = self
+        roomButton.action = #selector(createRoom)
+
+        hostTabs.selectedSegment = 0
+        hostTabs.target = self
+        hostTabs.action = #selector(switchHostTab)
+        hostBadge.alignment = .right
+        hostBadge.font = .systemFont(ofSize: 12, weight: .semibold)
+        hostBadge.textColor = HostTheme.dim
+
         codec.addItems(withTitles:["H.264", "HEVC", "HEVC 10 bits"])
+        codec.target = self; codec.action = #selector(updateOptions)
         quality.addItems(withTitles: Self.profiles.map(\.title))
+        quality.target = self; quality.action = #selector(updateOptions)
+        display.target = self; display.action = #selector(updateOptions)
+        address.target = self; address.action = #selector(updateOptions)
         access.addItems(withTitles:["Aparelhos registrados", "Senha temporária · ver", "Senha permanente · ver"])
         access.target = self; access.action = #selector(updateOptions)
         configure.target = self; configure.action = #selector(setPassword)
         target.target = self; target.action = #selector(updateOptions)
         isolate.target = self; isolate.action = #selector(updateOptions)
-        caption.textColor = .secondaryLabelColor
+        sound.target = self; sound.action = #selector(updateOptions)
+        text.target = self; text.action = #selector(updateOptions)
+        camera.target = self; camera.action = #selector(updateOptions)
+        devices.target = self; devices.action = #selector(updateOptions)
+        caption.textColor = HostTheme.dim
+        caption.font = .systemFont(ofSize: 12)
+        state.textColor = HostTheme.text
+        state.font = .systemFont(ofSize: 12.5, weight: .medium)
         adjustment.font = .systemFont(ofSize:12,weight:.medium)
+        adjustment.textColor = HostTheme.blue
         adjustment.setAccessibilityLabel("Ajuste automático de vídeo")
         adjustment.isHidden = true
-        roomButton.target = self
-        roomButton.action = #selector(createRoom)
-        let permissions = NSButton(title:"Permissões…",target:self,action:#selector(showPermissions))
-        permissions.toolTip = "Verificar Gravação de Tela e Acessibilidade"
-        let rows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (title,24,596,138,30), (permissions,166,596,142,32), (roomButton,312,596,138,32), (returnAudio,20,560,430,30), (access,20,522,272,30), (configure,294,522,156,30), (address,20,486,430,30),
-            (display,20,450,430,30), (quality,20,414,292,30), (codec,314,414,136,30),
-            (devices,20,376,210,30), (enroll,235,379,220,25),
-            (isolate,24,314,420,26),
-            (target,20,344,430,30), (sound,24,279,240,25), (text,285,279,160,25), (send,327,83,122,33), (receive,205,83,117,33),
-            (camera,24,245,220,26), (library,250,242,200,32),
-            (adjustment,24,122,422,38), (caption,24,189,422,50), (allowControl,24,197,422,30), (state,24,123,422,64), (preview,24,66,100,56),
-            (code,24,80,187,41), (deny,222,83,102,33), (approve,327,83,122,33),
-            (revoke,20,20,155,34), (rename,177,20,86,34), (start,270,20,180,34)
+
+        // Cards de cada aba (UX do Protótipo 1 + UI compacta do Protótipo 2).
+        let pcCard1 = HostSurface(frame: NSMakeRect(20, 390, 470, 148), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let pcCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 114), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let pcTitle1 = label("Rede local e alvo", size: 13, weight: .semibold, color: HostTheme.text)
+        let pcTitle2 = label("Resumo ativo", size: 13, weight: .semibold, color: HostTheme.text)
+        let jumpAccess = NSButton(title: "Acessos →", target: self, action: #selector(jumpToAccess))
+        let jumpVideo = NSButton(title: "Vídeo →", target: self, action: #selector(jumpToVideo))
+        summaryAccess.font = .systemFont(ofSize: 12); summaryAccess.textColor = HostTheme.dim; summaryAccess.lineBreakMode = .byTruncatingTail
+        summaryVideo.font = .systemFont(ofSize: 12); summaryVideo.textColor = HostTheme.dim; summaryVideo.lineBreakMode = .byTruncatingTail
+        summaryExtras.font = .systemFont(ofSize: 11.5); summaryExtras.textColor = HostTheme.dim; summaryExtras.lineBreakMode = .byTruncatingTail
+
+        let accCard1 = HostSurface(frame: NSMakeRect(20, 420, 470, 118), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let accCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 144), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let accTitle1 = label("Entrada sem registro ou por vínculo", size: 13, weight: .semibold, color: HostTheme.text)
+        let accHint = NSTextField(wrappingLabelWithString: "Senhas de convidado liberam apenas visualização por sessão e não registram o aparelho.")
+        accHint.font = .systemFont(ofSize: 11.5); accHint.textColor = HostTheme.dim
+        let accTitle2 = label("Aparelhos registrados nas Chaves", size: 13, weight: .semibold, color: HostTheme.text)
+
+        let vidCard1 = HostSurface(frame: NSMakeRect(20, 408, 470, 130), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let vidCard2 = HostSurface(frame: NSMakeRect(20, 266, 470, 132), fill: HostTheme.card, border: HostTheme.line, radius: 9)
+        let vidTitle1 = label("Tela e codificação", size: 13, weight: .semibold, color: HostTheme.text)
+        let vidTitle2 = label("Áudio, câmera e texto", size: 13, weight: .semibold, color: HostTheme.text)
+
+        footerHint.font = .systemFont(ofSize: 12)
+        footerHint.textColor = HostTheme.dim
+
+        let fixedRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (title, 20, 596, 150, 30), (permissions, 180, 596, 146, 32), (roomButton, 336, 596, 154, 32),
+            (hostTabs, 20, 548, 326, 28), (hostBadge, 354, 552, 136, 20),
+            (adjustment, 34, 118, 442, 40), (caption, 34, 196, 442, 50), (allowControl, 34, 204, 442, 28),
+            (state, 34, 124, 442, 68), (preview, 34, 74, 100, 56),
+            (code, 34, 76, 196, 38), (receive, 230, 78, 118, 32), (send, 354, 78, 124, 32),
+            (deny, 244, 78, 104, 32), (approve, 354, 78, 124, 32),
+            (footerHint, 20, 18, 276, 20), (start, 304, 12, 186, 32)
         ]
-        for (view,x,y,w,h) in rows {
-            view.frame = NSMakeRect(x,y,w,h)
-            window.contentView?.addSubview(view)
+        let pcRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (pcCard1, 20, 390, 470, 148), (pcTitle1, 34, 512, 300, 18),
+            (address, 32, 476, 446, 28), (target, 32, 442, 446, 28),
+            (isolate, 34, 406, 254, 24), (library, 294, 402, 184, 30),
+            (pcCard2, 20, 266, 470, 114), (pcTitle2, 34, 354, 260, 18),
+            (summaryAccess, 34, 326, 326, 18), (jumpAccess, 366, 321, 112, 26),
+            (summaryVideo, 34, 296, 326, 18), (jumpVideo, 366, 291, 112, 26),
+            (summaryExtras, 34, 274, 444, 16)
+        ]
+        let accRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (accCard1, 20, 420, 470, 118), (accTitle1, 34, 512, 340, 18),
+            (access, 32, 474, 286, 28), (configure, 324, 474, 154, 28),
+            (accHint, 34, 432, 444, 34),
+            (accCard2, 20, 266, 470, 144), (accTitle2, 34, 384, 320, 18),
+            (devices, 32, 346, 224, 28), (enroll, 264, 348, 214, 24),
+            (rename, 34, 286, 108, 32), (revoke, 150, 286, 168, 32)
+        ]
+        let vidRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (vidCard1, 20, 408, 470, 130), (vidTitle1, 34, 512, 300, 18),
+            (display, 32, 474, 446, 28), (quality, 32, 432, 304, 28), (codec, 342, 432, 136, 28),
+            (vidCard2, 20, 266, 470, 132), (vidTitle2, 34, 372, 300, 18),
+            (returnAudio, 32, 336, 446, 28), (sound, 34, 304, 236, 24),
+            (text, 280, 304, 198, 24), (camera, 34, 276, 236, 24)
+        ]
+        for (i, group) in [pcRows, accRows, vidRows].enumerated() {
+            for (view, x, y, w, h) in group {
+                view.frame = NSMakeRect(x, y, w, h)
+                root.addSubview(view)
+                tabGroups[i].append(view)
+            }
         }
+        for (view, x, y, w, h) in fixedRows {
+            view.frame = NSMakeRect(x, y, w, h)
+            root.addSubview(view)
+        }
+
         code.font = .monospacedDigitSystemFont(ofSize: 26, weight: .semibold)
+        code.textColor = HostTheme.blue
+        approve.bezelColor = HostTheme.blue
+        start.bezelColor = HostTheme.blue
         for button in [start, revoke, approve, deny] { button.target = self }
         library.target = self; library.action = #selector(chooseApps)
         preview.imageScaling = .scaleProportionallyUpOrDown
@@ -279,14 +485,17 @@ final class HostPanel: NSObject, NSWindowDelegate {
         allowControl.toolTip = "O vínculo permite controlar o app escolhido no Mac também em sessões futuras. Para retirar esse acesso, revogue o vínculo."
         approve.action = #selector(answer(_:))
         deny.action = #selector(answer(_:))
+        switchHostTab()
         window.center()
         clear()
+        refreshHostChrome()
     }
     @objc private func chooseApps() {
         guard process == nil else { return }
         if !urls.isEmpty {
             identities.removeAll(); urls = []
             library.title = "Escolher apps…"
+            refreshHostChrome()
             return
         }
         let panel = NSOpenPanel()
@@ -304,6 +513,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         identities = selected
         urls = apps
         library.title = "Remover apps (\(urls.count))"
+        refreshHostChrome()
     }
     struct AppInstance: Equatable {
         let pid: pid_t
@@ -627,6 +837,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         caption.isHidden = false
         code.stringValue = ""
         approve.isHidden = true; deny.isHidden = true
+        refreshHostChrome()
     }
     @objc private func updateOptions() {
         let idle = process == nil
@@ -650,6 +861,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         display.isEnabled = idle; quality.isEnabled = idle; codec.isEnabled = idle
         enroll.isEnabled = idle && !guest && devices.numberOfItems > 0 && devices.numberOfItems < 8 && revoke.isEnabled
         if !enroll.isEnabled { enroll.state = .off }
+        refreshHostChrome()
     }
     func open() {
         if window.attachedSheet != nil { window.makeKeyAndOrderFront(nil); return }
@@ -966,6 +1178,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
             state.stringValue = "Pedido de \(parts[1]). Confira o código no outro aparelho. " +
                 (canControl ? "Por padrão, só visualização. A escolha vale para sessões futuras." : "O vínculo permite apenas visualizar.")
             approve.isHidden = false; deny.isHidden = false
+            refreshHostChrome()
             // The service has a 60-second approval timeout. Discard stale UI before it expires.
             let deadline = DispatchTime.now() + 50
             requestDeadline = deadline

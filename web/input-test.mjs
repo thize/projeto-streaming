@@ -24,7 +24,7 @@ try{
         for(const dir of ["Downloads","Documents","Desktop","Library/Application Support/Firefox/Profiles","Library/Caches/Firefox/Profiles"])
             await mkdir(join(home,dir),{recursive:true})
     }
-    browser=await engine.launch({headless:true,env,...(engine===chromium?{channel:name,args:["--mute-audio","--disable-renderer-backgrounding","--disable-background-timer-throttling"]}:{})})
+    browser=await engine.launch({headless:true,env,...(engine===chromium?{channel:name,args:["--mute-audio","--disable-renderer-backgrounding","--disable-background-timer-throttling",...(process.platform==="darwin"?["--disable-features=WebRtcHideLocalIpsWithMdns"]:[])]}:{})})
     const ctx=await browser.newContext({viewport:{width:1280,height:800}})
     ctx.setDefaultTimeout(15000)
     const errors=[]

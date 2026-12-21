@@ -29,7 +29,7 @@ try{
     browser=await runner.launch({headless:true,env,
         ...(runner===firefox&&process.env.STREAM_TURN?.startsWith("turn:127.0.0.1:")?
             {firefoxUserPrefs:{"media.peerconnection.ice.loopback":true}}:{}),
-        ...(runner===chromium?{channel:engine,args:["--autoplay-policy=no-user-gesture-required","--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows","--mute-audio"]}:{})})
+        ...(runner===chromium?{channel:engine,args:["--autoplay-policy=no-user-gesture-required","--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows","--mute-audio",...(process.platform==="darwin"?["--disable-features=WebRtcHideLocalIpsWithMdns"]:[])]}:{})})
     result.version=browser.version()
     const ctx=await browser.newContext({acceptDownloads:true,viewport:{width:1280,height:800}})
     async function page(target,stall=false){

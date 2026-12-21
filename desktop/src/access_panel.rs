@@ -1,5 +1,5 @@
-use super::Lobby;
-use gpui::{AnyElement, Context, div, prelude::*, rgb};
+use super::{Lobby, Theme};
+use gpui::{AnyElement, Context, FontWeight, div, prelude::*, rgb};
 use std::process::Command;
 #[derive(Clone, serde::Deserialize)]
 pub struct Peer {
@@ -110,7 +110,7 @@ impl Lobby {
     }
 }
 impl Panel {
-    pub fn render(&self, lobby: &Lobby, cx: &mut Context<Lobby>) -> AnyElement {
+    pub fn render(&self, lobby: &Lobby, theme: Theme, cx: &mut Context<Lobby>) -> AnyElement {
         let who = self.peers.get(self.selected);
         let id = who.map_or_else(
             || "Sem seleção".into(),
@@ -148,53 +148,142 @@ impl Panel {
                 cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| s.act(&e.keystroke.key, cx)),
             )
             .size_full()
-            .bg(rgb(0x101720))
-            .text_color(rgb(0xf3f8ff))
+            .bg(rgb(theme.canvas))
+            .text_color(rgb(theme.text))
             .flex()
             .flex_col()
-            .p_6()
-            .gap_3()
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(0x65ddba))
-                    .child("STREAM   /   ESTE COMPUTADOR"),
-            )
-            .child(div().text_2xl().child("Clientes autorizados"))
-            .child(
-                div()
-                    .rounded_lg()
-                    .bg(rgb(0x234754))
-                    .p_3()
-                    .child(id)
-                    .child(div().text_sm().child(profile)),
-            )
-            .child(div().text_sm().child(if self.pending {
-                "Revogar o acesso deste cliente e encerrar a sessão?".to_owned()
-            } else {
-                self.message.clone()
-            }))
-            .child(
-                div()
+                    .bg(rgb(theme.card))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .px_4()
+                    .py_3()
                     .flex()
-                    .gap_2()
-                    .children(buttons.into_iter().map(|(key, label)| {
+                    .items_center()
+                    .justify_between()
+                    .child(
                         div()
-                            .id(key)
-                            .p_2()
-                            .text_sm()
-                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Stream"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.dim))
+                                    .child("/ Clientes autorizados"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("access-back-top")
                             .cursor_pointer()
-                            .bg(rgb(if key == "enter" { 0x993f3f } else { 0x243341 }))
-                            .child(label)
-                            .on_click(cx.listener(move |s, _, _, cx| s.act(key, cx)))
-                    })),
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(theme.soft))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .hover(move |s| s.bg(rgb(theme.hover)))
+                            .child("Voltar")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("p", cx))),
+                    ),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xa9bace))
-                    .child("X revogar ou cancelar   ·   Enter confirmar   ·   Esc voltar"),
+                div().flex_1().p_4().child(
+                    div()
+                        .bg(rgb(theme.card))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .rounded_lg()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Clientes autorizados"),
+                        )
+                        .child(
+                            div()
+                                .rounded_md()
+                                .bg(rgb(if self.pending {
+                                    theme.danger_soft
+                                } else {
+                                    theme.accent_soft
+                                }))
+                                .border_1()
+                                .border_color(rgb(if self.pending {
+                                    theme.danger
+                                } else {
+                                    theme.line
+                                }))
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(id))
+                                .child(div().text_xs().text_color(rgb(theme.dim)).child(profile)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(if self.pending {
+                                    theme.danger
+                                } else {
+                                    theme.dim
+                                }))
+                                .child(if self.pending {
+                                    "Revogar o acesso deste cliente e encerrar a sessão?".to_owned()
+                                } else {
+                                    self.message.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .border_t_1()
+                                .border_color(rgb(theme.line))
+                                .pt_3()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(buttons.into_iter().map(|(key, label)| {
+                                    let is_danger = key == "enter" || (key == "x" && !self.pending);
+                                    div()
+                                        .id(key)
+                                        .px_3()
+                                        .py_2()
+                                        .text_sm()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(rgb(theme.line))
+                                        .bg(rgb(if is_danger {
+                                            theme.danger_soft
+                                        } else {
+                                            theme.soft
+                                        }))
+                                        .text_color(rgb(if is_danger {
+                                            theme.danger
+                                        } else {
+                                            theme.text
+                                        }))
+                                        .hover(move |s| s.bg(rgb(theme.hover)))
+                                        .child(label)
+                                        .on_click(cx.listener(move |s, _, _, cx| s.act(key, cx)))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme.dim))
+                                .child("X revogar ou cancelar  ·  Enter confirmar  ·  Esc voltar"),
+                        ),
+                ),
             )
             .into_any_element()
     }

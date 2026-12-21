@@ -76,12 +76,13 @@ struct PlayerInput {
                 for(int i=2;i>=0;i--)if(auto code=chords[w-'1'][i])key(0,code);
                 return;
             }
-            if(down&&local&&(w=='Q'||w=='M'||w=='D'||w==VK_F8)){
+            if(down&&local&&(w=='Q'||w=='M'||w=='D'||w=='O'||w==VK_F8)){
                 if(l&(1L<<30))return;
                 key(2);
                 if(w=='Q')PostQuitMessage(0);
                 if(w=='M')grab(h,!grabbed);
                 if(w=='D')ShowWindow(h,SW_MINIMIZE);
+                if(w=='O')metrics.toggle(h);
                 if(w==VK_F8&&microphone)muted=!muted;
                 return;
             }

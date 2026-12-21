@@ -111,6 +111,7 @@ struct Home: View {
     @AppStorage("controlOrder") private var order = "0123456"
     @AppStorage("controlHeight") private var height = 46.0
     @AppStorage("economy") private var economy = false
+    @AppStorage("streamOverlay") private var defaultOverlay = false
     @AppStorage("favorites") private var favorites = ""
     @State private var address = ""
     @State private var macAddress = ""
@@ -337,6 +338,8 @@ struct Home: View {
                     }
                     Section("Sessão") {
                         Toggle("Ouvir áudio do computador", isOn: $model.audio)
+                        Toggle("Overlay de estatísticas na tela", isOn: $defaultOverlay)
+                            .accessibilityIdentifier("session.overlay.default")
                         Toggle("Economizar bateria", isOn: $economy)
                         Text("Limita a exibição a 30 quadros por segundo. O app também reduz a taxa quando o sistema economiza energia ou o aparelho aquece.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -449,6 +452,7 @@ struct SessionView: View {
     @AppStorage("controlHeight") private var height = 46.0
     @ObservedObject var model: Model
     @AppStorage("economy") private var economy = false
+    @AppStorage("streamOverlay") private var defaultOverlay = false
     @State private var thermal = ProcessInfo.processInfo.thermalState.rawValue
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var fps: Int {
@@ -466,29 +470,26 @@ struct SessionView: View {
     @State private var reading = 0.0
     @State private var diagnostics = false
     @State private var controls = false
+    @State private var virtualGamepad = false
+    @State private var virtualButtons: UInt16 = 0
+    @State private var virtualLT = false
+    @State private var virtualRT = false
     func stopAiming() {
         motion.stopGyroUpdates()
         reading = 0
         aiming = false
     }
-    @State private var pad = DeviceInput<GCController>()
     @State private var typing = DeviceInput<GCKeyboard>()
+    private func updateInputSuppression() {
+        model.inputSuppressed = editing || browsing || phase != .active
+    }
+    private func clearVirtualGamepad() {
+        virtualButtons = 0
+        virtualLT = false
+        virtualRT = false
+        model.inputBridge.releaseVirtualGamepad(worker: model.worker)
+    }
     private func readHardware() -> HardwareInput {
-        var nextPad = pad
-        let game = nextPad.sample(GCController.controllers().filter { $0.extendedGamepad != nil }) { controller in
-            var sample = HardwareInput()
-            guard let g = controller.extendedGamepad else { return sample }
-            sample.directions(horizontal:g.leftThumbstick.xAxis.value,vertical:g.leftThumbstick.yAxis.value)
-            sample.directions(horizontal:g.dpad.xAxis.value,vertical:g.dpad.yAxis.value)
-            if g.buttonA.isPressed { sample.keys |= 16 }
-            if g.buttonX.isPressed { sample.keys |= 32 }
-            if g.buttonY.isPressed { sample.keys |= 64 }
-            if g.rightTrigger.isPressed { sample.clicks |= 1 }
-            if g.leftTrigger.isPressed { sample.clicks |= 2 }
-            sample.dx = HardwareInput.delta(g.rightThumbstick.xAxis.value)
-            sample.dy = HardwareInput.delta(-g.rightThumbstick.yAxis.value)
-            return sample
-        }
         var nextTyping = typing
         let physical = nextTyping.sample(GCKeyboard.coalesced.map { [$0] } ?? []) { device in
             var sample = HardwareInput()
@@ -499,12 +500,12 @@ struct SessionView: View {
             }
             return sample
         }
-        if nextPad != pad { pad = nextPad }
         if nextTyping != typing { typing = nextTyping }
-        return game.combiningKeys(physical)
+        return physical
     }
     func pollInput() {
-        guard phase == .active, !model.isPaused, !editing, !browsing, model.role != "Observador", !model.role.isEmpty else { return }
+        guard phase == .active, !model.isPaused, !editing, !browsing, model.role != "Observador", !model.role.isEmpty, let worker = model.worker else { return }
+        model.inputBridge.pollPhysicalGamepads(worker: worker)
         let sample = readHardware()
         var moved = false
         if !direct, model.role == "Desktop" {
@@ -543,10 +544,11 @@ struct SessionView: View {
         stream_input(worker.ptr, x, y, clicks, held, direct ? 1 : 0)
     }
     func neutralize() {
-        pad.reset()
         typing.reset()
         padEpoch &+= 1
         keys = 0; buttons = 0; previousHeld = 0
+        virtualButtons = 0; virtualLT = false; virtualRT = false
+        model.inputBridge.neutralize(worker: model.worker, sendDesktopRelease: model.role == "Desktop", teardownHaptics: false)
         if let worker = model.worker, !model.role.isEmpty {
             stream_input(worker.ptr, x, y, 0, 0, direct ? 1 : 0)
         }
@@ -555,6 +557,7 @@ struct SessionView: View {
         neutralize()
         stopAiming()
         controls = false
+        virtualGamepad = false
         diagnostics = false
         immersive = false
         model.pauseSession()
@@ -572,10 +575,31 @@ struct SessionView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(immersive)
         .persistentSystemOverlays(immersive ? .hidden : .automatic)
+        .onAppear {
+            diagnostics = defaultOverlay
+            updateInputSuppression()
+            model.inputBridge.attachKeyboard(model: model)
+        }
         .onChange(of:phase) { _, state in
+            updateInputSuppression()
             if state != .active { stopAiming(); neutralize() }
         }
-        .onDisappear { stopAiming() }
+        .onDisappear {
+            model.inputSuppressed = true
+            stopAiming()
+            neutralize()
+            model.inputBridge.detachKeyboard()
+            model.inputBridge.stopRumble()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect).receive(on: RunLoop.main)) { note in
+            model.inputBridge.keyboardConnected(note.object as? GCKeyboard, model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect).receive(on: RunLoop.main)) { note in
+            model.inputBridge.keyboardDisconnected(note.object as? GCKeyboard, model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect).receive(on: RunLoop.main)) { note in
+            model.inputBridge.controllerDisconnected(note.object as? GCController, worker: model.worker, canSend: model.canAcceptInput)
+        }
     }
     private var liveSession: some View {
         VStack(spacing: 0) {
@@ -605,22 +629,11 @@ struct SessionView: View {
                     Button("Pausar neste aparelho",systemImage:"pause.fill") { pause() }
                         .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                     Button("Tela cheia",systemImage:"arrow.up.left.and.arrow.down.right") {
-                        neutralize(); diagnostics = false; controls = false; immersive = true
+                        neutralize(); controls = false; virtualGamepad = false; immersive = true
                     }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                 }
                 Button(model.role.isEmpty ? "Cancelar" : "Sair") { model.stop() }.frame(minHeight: 44)
             }.padding(.horizontal)
-            }
-            if diagnostics {
-                let state = ["normal","moderado","alto","crítico"].indices.contains(thermal) ? ["normal","moderado","alto","crítico"][thermal] : "indisponível"
-                Text("\(model.codec) · \(Int(model.dimensions.width)) × \(Int(model.dimensions.height)) · Recebido \(model.bitrate.isEmpty ? "…" : model.bitrate) · Limite de \(fps) fps · Estado térmico \(state)").font(.caption)
-                if let target = model.videoTarget {
-                    Text(target.description)
-                        .font(.caption.monospacedDigit())
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("session.target")
-                }
-                if let player = model.worker?.player { PlaybackMetrics(player: player, measurement:model.energy) }
             }
             if !model.catalog.names.isEmpty || !model.previewState.isEmpty {
                 HStack {
@@ -687,6 +700,21 @@ struct SessionView: View {
                     .allowsHitTesting(model.role != "Observador")
                     .onChange(of:geo.size) { _,_ in neutralize() }
                     .onChange(of:model.dimensions) { old,_ in if direct && old != .zero { neutralize() } }
+                    if diagnostics {
+                        StreamOverlayView(
+                            player: player,
+                            codec: model.codec,
+                            dimensions: model.dimensions,
+                            bitrate: model.bitrate,
+                            rtt: model.rtt,
+                            fpsLimit: fps,
+                            thermal: thermal,
+                            videoTarget: model.videoTarget,
+                            measurement: model.energy
+                        )
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
                     if immersive {
                         Button("Mostrar barra da sessão",systemImage:"arrow.down.right.and.arrow.up.left") {
                             neutralize(); immersive = false
@@ -697,11 +725,56 @@ struct SessionView: View {
                     if model.dimensions == .zero { ProgressView("Aguardando vídeo…").frame(maxWidth: .infinity, maxHeight: .infinity) }
                 }
                 if controls && model.role != "Observador" {
-                    if !direct && model.role == "Desktop" && motion.isGyroAvailable {
-                        Button(aiming ? "Desligar giroscópio" : "Usar giroscópio") {
-                            if aiming { stopAiming() }
-                            else { motion.gyroUpdateInterval = 0.025; motion.startGyroUpdates(); aiming = true }
+                    HStack(spacing: 12) {
+                        if !direct && model.role == "Desktop" && motion.isGyroAvailable {
+                            Button(aiming ? "Desligar giroscópio" : "Usar giroscópio") {
+                                if aiming { stopAiming() }
+                                else { motion.gyroUpdateInterval = 0.025; motion.startGyroUpdates(); aiming = true }
+                            }.font(.caption).frame(minHeight: 32)
                         }
+                        Button(virtualGamepad ? "Ocultar gamepad" : "Gamepad") {
+                            virtualGamepad.toggle()
+                            if !virtualGamepad { clearVirtualGamepad() }
+                        }
+                        .font(.caption)
+                        .frame(minHeight: 32)
+                        .accessibilityIdentifier("session.gamepad.toggle")
+                    }.padding(.top, 4)
+                    if virtualGamepad {
+                        let padHeight = max(44.0, height)
+                        VStack(spacing: 5) {
+                            HStack(spacing: 5) {
+                                HoldKey(name: "LB", held: virtualButtons & GamepadButton.lb != 0, label: "Botão LB", identifier: "gamepad.LB") { pressed in
+                                    guard model.canAcceptInput, let worker = model.worker else { return }
+                                    if pressed { virtualButtons |= GamepadButton.lb } else { virtualButtons &= ~GamepadButton.lb }
+                                    model.inputBridge.setVirtualButton(GamepadButton.lb, down: pressed, worker: worker)
+                                }.frame(maxWidth: .infinity).frame(height: padHeight)
+                                HoldKey(name: "LT", held: virtualLT, label: "Gatilho LT", identifier: "gamepad.LT") { pressed in
+                                    guard model.canAcceptInput, let worker = model.worker else { return }
+                                    virtualLT = pressed
+                                    model.inputBridge.setVirtualTrigger(left: true, down: pressed, worker: worker)
+                                }.frame(maxWidth: .infinity).frame(height: padHeight)
+                                HoldKey(name: "RT", held: virtualRT, label: "Gatilho RT", identifier: "gamepad.RT") { pressed in
+                                    guard model.canAcceptInput, let worker = model.worker else { return }
+                                    virtualRT = pressed
+                                    model.inputBridge.setVirtualTrigger(left: false, down: pressed, worker: worker)
+                                }.frame(maxWidth: .infinity).frame(height: padHeight)
+                                HoldKey(name: "RB", held: virtualButtons & GamepadButton.rb != 0, label: "Botão RB", identifier: "gamepad.RB") { pressed in
+                                    guard model.canAcceptInput, let worker = model.worker else { return }
+                                    if pressed { virtualButtons |= GamepadButton.rb } else { virtualButtons &= ~GamepadButton.rb }
+                                    model.inputBridge.setVirtualButton(GamepadButton.rb, down: pressed, worker: worker)
+                                }.frame(maxWidth: .infinity).frame(height: padHeight)
+                            }
+                            HStack(spacing: 5) {
+                                ForEach([("A", GamepadButton.a), ("B", GamepadButton.b), ("X", GamepadButton.x), ("Y", GamepadButton.y)], id: \.0) { label, bit in
+                                    HoldKey(name: label, held: virtualButtons & bit != 0, label: "Botão " + label, identifier: "gamepad." + label) { pressed in
+                                        guard model.canAcceptInput, let worker = model.worker else { return }
+                                        if pressed { virtualButtons |= bit } else { virtualButtons &= ~bit }
+                                        model.inputBridge.setVirtualButton(bit, down: pressed, worker: worker)
+                                    }.frame(maxWidth: .infinity).frame(height: padHeight)
+                                }
+                            }
+                        }.padding(.horizontal, 8).padding(.top, 4)
                     }
                     HStack(spacing: 5) {
                         ForEach(order.compactMap { $0.wholeNumberValue }.filter { $0 < 7 }, id: \.self) { i in
@@ -725,10 +798,23 @@ struct SessionView: View {
             }
         }
         .onChange(of: model.role) { _, role in
-            if role == "Observador" || role == "Controle" { immersive = false; controls = false; neutralize() }
+            if role == "Observador" || role == "Controle" { immersive = false; controls = false; virtualGamepad = false; neutralize() }
         }
-        .onChange(of: controls) { _, shown in if !shown { stopAiming() } }
-        .onChange(of: editing) { _, shown in if shown { stopAiming(); neutralize() } }
+        .onChange(of: controls) { _, shown in
+            if !shown {
+                stopAiming()
+                virtualGamepad = false
+                clearVirtualGamepad()
+            }
+        }
+        .onChange(of: editing) { _, shown in
+            updateInputSuppression()
+            if shown { stopAiming(); neutralize() }
+        }
+        .onChange(of: browsing) { _, shown in
+            updateInputSuppression()
+            if shown { stopAiming(); neutralize() }
+        }
         .sheet(isPresented: $browsing) {
             CatalogPanel(catalog: model.catalog, submit: model.requestApp)
         }
@@ -773,21 +859,5 @@ private struct PausedSession: View {
                 }.scrollBounceBehavior(.basedOnSize)
             }
         }
-    }
-}
-
-private struct PlaybackMetrics: View {
-    let player: Player
-    @ObservedObject var measurement: EnergyRecording
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let level = UIDevice.current.batteryLevel
-            let battery = level < 0 ? "" : " · Bateria \(Int((level*100).rounded()))%"
-            Text(player.playbackSummary + battery + (measurement.recording ? " · Medindo autonomia" : ""))
-                .font(.caption.monospacedDigit())
-                .accessibilityIdentifier("session.rate")
-        }
-        .onAppear { measurement.metricsVisible(true) }
-        .onDisappear { measurement.metricsVisible(false) }
     }
 }

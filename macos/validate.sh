@@ -45,6 +45,16 @@ swiftc mobile/ios/Stream/AppCatalog.swift mobile/ios/AppCatalogTest.swift -o tar
 target/test-ios-catalog
 swiftc mobile/ios/Stream/EnergyLog.swift mobile/ios/EnergyLogTest.swift -o target/test-ios-energy
 target/test-ios-energy
+swiftc mobile/ios/Stream/GamepadBridge.swift mobile/ios/GamepadBridgeTest.swift -o target/test-ios-gamepad
+target/test-ios-gamepad
+swiftc mobile/ios/Stream/ScancodeMap.swift mobile/ios/ScancodeMapTest.swift -framework GameController -o target/test-ios-scancode
+target/test-ios-scancode
+swiftc mobile/ios/Stream/VirtualCameraFrame.swift mobile/ios/VirtualCameraFrameTest.swift -framework CoreImage -framework ImageIO -o target/test-ios-virtual-camera
+target/test-ios-virtual-camera
+swiftc mobile/ios/Stream/PlaybackStats.swift mobile/ios/PlaybackStatsTest.swift -o target/test-ios-playback-stats
+target/test-ios-playback-stats
+swiftc mobile/ios/Stream/PlaybackStats.swift mobile/ios/Stream/StreamOverlayModel.swift mobile/ios/StreamOverlayTest.swift -o target/test-ios-overlay
+target/test-ios-overlay
 python3 ferramentas/m2-dxgi-test.py
 python3 ferramentas/g08-field-test.py
 python3 macos/test-guest.py --synthetic

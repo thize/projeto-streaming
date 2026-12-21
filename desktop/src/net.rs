@@ -883,6 +883,15 @@ pub(crate) async fn client_with_status(
         } else {
             (None, None)
         };
+    #[cfg(target_os = "macos")]
+    let (stats_tx, stats_rx) = if !headless && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+    {
+        let (a, b) = std::os::unix::net::UnixDatagram::pair()?;
+        a.set_nonblocking(true)?;
+        (Some(a), Some(b))
+    } else {
+        (None, None)
+    };
     let mut player = media::sink(
         headless,
         matches!(&ok, b"MKV1" | b"RMK1"),
@@ -891,7 +900,10 @@ pub(crate) async fn client_with_status(
         microphone,
         desktop,
         #[cfg(target_os = "macos")]
-        output,
+        media::MacSockets {
+            feedback: output,
+            telemetry: stats_rx,
+        },
     )?;
     #[cfg(windows)]
     if !headless
@@ -994,6 +1006,8 @@ pub(crate) async fn client_with_status(
     let mut end = None;
     health.stage(Stage::Receive);
     let mut report = 1000;
+    #[cfg(target_os = "macos")]
+    let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
     let mut sequence = 0u32;
     let mut heard = false;
     let done = async {
@@ -1115,6 +1129,24 @@ pub(crate) async fn client_with_status(
         if now >= report {
             sequence = sequence.wrapping_add(1);
             c.send_datagram(crate::adaptive::feedback(sequence, &r.stats))?;
+            #[cfg(target_os = "macos")]
+            if let Some(socket) = stats_tx.as_ref() {
+                let dt_ms = now.saturating_sub(last_report_ms).max(1);
+                let delta_bytes = r.stats.bytes.saturating_sub(last_bytes);
+                let kbps = (delta_bytes.saturating_mul(8) / dt_ms).min(u32::MAX as u64) as u32;
+                last_report_ms = now;
+                last_bytes = r.stats.bytes;
+                let rtt_us = c.rtt().as_micros().min(u32::MAX as u128) as u32;
+                let mut payload = [0u8; 28];
+                payload[0..4].copy_from_slice(&rtt_us.to_be_bytes());
+                payload[4..8].copy_from_slice(&kbps.to_be_bytes());
+                payload[8..12].copy_from_slice(&r.stats.delivered.to_be_bytes());
+                payload[12..16].copy_from_slice(&r.stats.lost.to_be_bytes());
+                payload[16..20].copy_from_slice(&r.stats.recovered.to_be_bytes());
+                payload[20..24].copy_from_slice(&r.stats.nacks.to_be_bytes());
+                payload[24..28].copy_from_slice(&r.stats.late.to_be_bytes());
+                let _ = socket.send(&payload);
+            }
             eprintln!("{} ms RTT {:?} {:?}", now, c.rtt(), r.stats);
             report = now + 1000
         }

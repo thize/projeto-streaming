@@ -47,6 +47,7 @@ struct Input {
     AVCodecContext *codec=nullptr;
     AVPacket *packet=av_packet_alloc();
     int video=-1;
+    std::atomic<int> codecId{0};
     bool raw=false;
     int64_t sequence=0;
     bool trace=getenv("STREAM_TRACE")!=nullptr;
@@ -86,6 +87,7 @@ struct Input {
             video=0;
             decoder=id==3?avcodec_find_decoder_by_name("av1"):avcodec_find_decoder(id==1?AV_CODEC_ID_H264:AV_CODEC_ID_HEVC);
             if(!decoder)throw std::runtime_error("RAW1 decoder");
+            codecId.store(id==3?AV_CODEC_ID_AV1:(id==1?AV_CODEC_ID_H264:AV_CODEC_ID_HEVC),std::memory_order_relaxed);
             codec=avcodec_alloc_context3(decoder);
             if(!codec)throw std::bad_alloc();
         }else{
@@ -108,6 +110,7 @@ struct Input {
         auto params=file->streams[video]->codecpar;
         if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)
             throw std::runtime_error("unsupported codec");
+        codecId.store(params->codec_id,std::memory_order_relaxed);
         if(params->codec_id==AV_CODEC_ID_AV1)decoder=avcodec_find_decoder_by_name("av1");
         if(!decoder)throw std::runtime_error("decoder missing");
         codec=avcodec_alloc_context3(decoder);
@@ -180,7 +183,7 @@ static void decode(Input& input,Mailbox& box){
                     av_frame_free(&f);throw std::runtime_error("expected D3D11 texture");
                 }
                 if(input.trace)fprintf(stderr,"DEC %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
-                if(metrics.enabled)metrics.decode.add(start);
+                if(metrics.enabled||metrics.visible)metrics.recordDecode(start);
                 box.put(f);
             }
             if(eof)break;
@@ -192,6 +195,14 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
 #ifdef STREAM_DXGI_LAB
     if(m2::lab.key(h,msg,w,l))return 0;
 #endif
+    if(msg==WM_CTLCOLORSTATIC){
+        if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
+    }
+    if(!controls.desktop&&msg==WM_KEYDOWN&&w=='O'&&!(l&(1L<<30))&&
+       (GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&(GetKeyState(VK_MENU)&0x8000)){
+        metrics.toggle(h);
+        return 0;
+    }
     controls.event(h,msg,w,l);
     if(controls.desktop&&(msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP||msg==WM_SYSCHAR))return 0;
     if(msg==WM_CLOSE||(!controls.desktop&&msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
@@ -212,7 +223,7 @@ struct Output{
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11VideoProcessorOutputView> view;
     AVD3D11VADeviceContext *gpu=nullptr;
-    void init(AVBufferRef *device,AVFrame* frame){
+    void init(AVBufferRef *device,AVFrame* frame,int codecId){
         width=frame->width;height=frame->height;
         gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
         if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
@@ -259,6 +270,7 @@ struct Output{
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
         DX(gpu->video_device->CreateVideoProcessorOutputView(target.Get(),enumerator.Get(),&ov,&view));
         ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
+        metrics.setVideo(codecId,width,height);
         metrics.init(hwnd,adapter.Get());
         controls.init(hwnd);
         D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
@@ -334,7 +346,7 @@ extern "C" __declspec(dllexport) int stream_play(){
             AVFrame* f=box.take(t);
             if(!f){if(last)break;continue;}
             if(metrics.enabled)metrics.queue.add(t);
-            if(!output.hwnd)output.init(input.device,f);
+            if(!output.hwnd)output.init(input.device,f,input.codecId.load(std::memory_order_relaxed));
 #ifdef STREAM_DXGI_LAB
             if(!shown)m2::lab.start(input.raw);
 #endif
@@ -343,7 +355,8 @@ extern "C" __declspec(dllexport) int stream_play(){
             ownsSlot=false;av_frame_free(&f);++shown;
             auto duration=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
             if(durations.size()<60000)durations.push_back(duration);else durations[shown%60000]=duration;
-            if(metrics.enabled){metrics.total.add(t);metrics.tick(shown,box.drops.load(),duration);}
+            if(metrics.enabled)metrics.total.add(t);
+            if(metrics.enabled||metrics.visible)metrics.tick(shown,box.drops.load(),duration);
             if(delay)Sleep(delay);
         }
     }catch(const std::exception& e){fprintf(stderr,"present: %s\n",e.what());fflush(stderr);ExitProcess(2);}

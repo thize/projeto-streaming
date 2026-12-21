@@ -302,8 +302,19 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         if (dropped == 0) return report
         return report + "\nDescartes à espera de quadro-chave: ${packets.waitingDrops} · resgates: ${packets.rescuedKeys}"
     }
+    internal fun overlayMetrics(): Pair<SessionDiagnostics.Health, String> =
+        diagnostics.overlay(
+            android.os.SystemClock.elapsedRealtime(),
+            videoCodec,
+            rendered,
+            limited,
+            packets.dropped,
+            packets.waitingDrops,
+            packets.rescuedKeys
+        )
     private val params = ParameterSets()
     private var frame = 0L
+    private var lastSubmitNs = 0L
     private val pairing = PairingWrite()
     @Volatile private var stopped = false
     fun cancel() {
@@ -431,6 +442,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         }
         if (stopped) return
         decoder.getInputBuffer(slot)!!.apply { clear(); put(data) }
+        lastSubmitNs = System.nanoTime()
         decoder.queueInputBuffer(slot,0,data.size,frame++ * 16667,0)
         pending++
         drain(decoder)
@@ -503,6 +515,10 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                 notify(9, output.getInteger(MediaFormat.KEY_WIDTH).toString() + "x" + output.getInteger(MediaFormat.KEY_HEIGHT))
             } else if (index >= 0) {
                 val frameAvailable = info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                if (frameAvailable && lastSubmitNs > 0L) {
+                    val elapsedMs = (System.nanoTime() - lastSubmitNs) / 1_000_000.0
+                    diagnostics.recordDecodeMs(elapsedMs.coerceIn(0.0, 250.0))
+                }
                 if (frameAvailable && pending > 0) pending--
                 if (paused && frameAvailable) hiddenFrames++
                 val visible = frameAvailable && !paused && bound === output && bound?.surface?.isValid == true

@@ -65,7 +65,28 @@ int main(){
         assert(decoded==replaced+submitted+unavailable);
         renderer.lastImage=nil;
         [renderer.context clearCaches];
+
+        // Verify Artemis HUD overlay formatting, telemetry parser, health states, and click-through hitTest.
+        uint8_t packet[28]={};
+        auto put32=[&](size_t off,uint32_t v){uint32_t be=htonl(v);memcpy(packet+off,&be,4);};
+        put32(0,12400);put32(4,6200);put32(8,998);put32(12,2);put32(16,4);put32(20,1);put32(24,0);
+        NetTelemetry net{};
+        assert(!parseNetTelemetry(packet,27,net));
+        assert(parseNetTelemetry(packet,28,net)&&net.valid);
+        assert(fabs(net.rttMs-12.4)<0.01&&net.kbps==6200&&net.delivered==998&&net.lost==2&&net.recovered==4&&net.nacks==1);
+        OverlaySnapshot snap{};
+        snap.codecId=AV_CODEC_ID_HEVC;snap.width=1920;snap.height=1080;snap.hdr=true;
+        snap.rxFps=60.0;snap.renderFps=59.9;snap.decodeMs=1.4;snap.net=net;
+        assert(overlayHealth(snap)==OverlayHealth::Good);
+        NSString *text=formatOverlayLines(snap);
+        assert([text containsString:@"HEVC"]&&[text containsString:@"1920×1080"]&&[text containsString:@"HDR"]);
+        assert([text containsString:@"6.2 Mbps"]&&[text containsString:@"12.4 ms RTT"]&&[text containsString:@"FEC 4"]);
+        snap.net.rttMs=42.0;assert(overlayHealth(snap)==OverlayHealth::Warn);
+        snap.gpuErrors=1;assert(overlayHealth(snap)==OverlayHealth::Bad);
+        OverlayHUDView *hud=[[OverlayHUDView alloc] initWithFrame:NSMakeRect(0,0,260,100)];
+        [hud applySnapshot:snap];
+        assert([hud hitTest:NSMakePoint(10,10)]==nil);
     }
     assert(released==104);
-    puts("OK Metal 3 idle resizes, unavailable drawable retry, 104/104 buffers released");
+    puts("OK Metal 3 idle resizes, unavailable drawable retry, 104/104 buffers released, Artemis HUD click-through");
 }

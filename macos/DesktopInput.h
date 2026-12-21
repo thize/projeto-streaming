@@ -1,5 +1,10 @@
 // Window-local input only. Desktop sessions use an ordered 24-byte record stream.
-static bool desktopInput, grabbed, paused;
+static bool desktopInput, grabbed, paused, overlayVisible;
+static void (*onOverlayToggle)() = nullptr;
+static void toggleOverlayState() {
+    overlayVisible = !overlayVisible;
+    if (onOverlayToggle) onOverlayToggle();
+}
 static uint32_t padSequence[4];
 static __weak GCController *controllers[4];
 static bool attached[4];
@@ -48,7 +53,7 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
     const uint8_t scan=pcScan[k];
     const auto flags=e.modifierFlags;
     const auto local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
-    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==3||k==2||k==100)){
+    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==3||k==2||k==31||k==100)){
         if(e.isARepeat)return true;
         keyReport(2);
         switch(k){
@@ -61,6 +66,7 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
             case 46: if(!paused)grabMouse(!grabbed);break;
             case 3: [window toggleFullScreen:nil];break;
             case 2: [window miniaturize:nil];break;
+            case 31: toggleOverlayState();break;
             case 100: if(mic)muted=!muted;break;
             default:return false;
         }
@@ -224,8 +230,13 @@ static void padsInput(bool active){
 // Explicit commands for shortcuts intercepted by macOS before the window sees them.
 @interface RemoteCommands : NSObject
 -(void)sendShortcut:(NSMenuItem*)sender;
+-(void)toggleOverlay:(id)sender;
 @end
 @implementation RemoteCommands
+-(void)toggleOverlay:(id)sender{
+    (void)sender;
+    toggleOverlayState();
+}
 -(void)sendShortcut:(NSMenuItem*)sender{
     if(!desktopInput||paused||!NSApp.keyWindow)return;
     static constexpr uint8_t commands[][3]={
@@ -242,6 +253,9 @@ static void commandMenu(){
     static RemoteCommands *target=[RemoteCommands new];
     NSMenu *bar=[NSMenu new];
     NSMenu *appMenu=[NSMenu new];
+    NSMenuItem *ov=[appMenu addItemWithTitle:@"Overlay de estatísticas  ·  Ctrl+Alt+Shift+O" action:@selector(toggleOverlay:) keyEquivalent:@""];
+    ov.target=target;
+    [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Encerrar transmissão" action:@selector(terminate:) keyEquivalent:@""];
     [bar addItemWithTitle:@"Stream" action:nil keyEquivalent:@""].submenu=appMenu;
     NSMenu *commands=[[NSMenu alloc] initWithTitle:@"Enviar ao Windows"];

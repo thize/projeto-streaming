@@ -30,6 +30,9 @@ mod touch;
 mod update;
 #[cfg(windows)]
 mod video;
+#[cfg(all(test, windows))]
+#[allow(dead_code)]
+mod virtual_camera;
 mod web;
 use anyhow::Result;
 #[tokio::main(flavor = "current_thread")]

@@ -6,6 +6,8 @@ import UIKit
 struct HoldKey: UIViewRepresentable {
     let name: String
     let held: Bool
+    var label: String? = nil
+    var identifier: String? = nil
     let update: (Bool) -> Void
 
     final class Key: UIButton {
@@ -59,7 +61,8 @@ struct HoldKey: UIViewRepresentable {
     func updateUIView(_ view: Key, context: Context) {
         view.onState = update
         view.setTitle(name,for:.normal)
-        view.accessibilityLabel = name == "␣" ? "Espaço" : "Tecla " + name
+        view.accessibilityLabel = label ?? (name == "␣" ? "Espaço" : "Tecla " + name)
+        view.accessibilityIdentifier = identifier
         view.backgroundColor = held ? .systemBlue : .secondarySystemBackground
     }
     static func dismantleUIView(_ view: Key, coordinator: ()) {

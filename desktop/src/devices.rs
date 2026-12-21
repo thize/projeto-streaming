@@ -502,7 +502,7 @@ impl Devices {
             format!("Permitido • {}   →", items.join(", "))
         }
     }
-    pub fn render(&self, cx: &mut Context<Lobby>) -> gpui::AnyElement {
+    pub fn render(&self, theme: Theme, cx: &mut Context<Lobby>) -> gpui::AnyElement {
         let mic = if self.mic > 0 {
             &self.outputs[self.mic - 1]
         } else if self.outputs.is_empty() {
@@ -543,190 +543,295 @@ impl Devices {
             _ => "nenhum catálogo".into(),
         };
         let on = |v| if v { "permitir" } else { "desligado" };
-        let rows = [
-            format!("Texto nos dois sentidos • {}", on(self.clip)),
-            format!("Webcam do cliente na janela • {}", on(self.camera)),
-            format!("Enviar som do PC • {}", on(self.sound)),
-            format!("Reproduzir voz do cliente em • {mic}"),
-            format!("Tela • {display}"),
-            format!(
-                "Webcam em apps via OBS • {}",
-                if self.registered {
-                    on(self.apps)
-                } else {
-                    "não registrada"
-                }
+        let rows: [(&str, String, bool); 9] = [
+            ("Texto nos dois sentidos", on(self.clip).into(), self.clip),
+            (
+                "Webcam do cliente na janela",
+                on(self.camera).into(),
+                self.camera,
             ),
-            format!("Modo temporário da tela • {mode_label}"),
-            format!("Cortina de privacidade • {cover_label}"),
-            format!("Biblioteca autorizada (EXT1) • {catalog_status}"),
+            ("Enviar som do PC", on(self.sound).into(), self.sound),
+            ("Reproduzir voz do cliente em", mic.into(), self.mic > 0),
+            ("Tela capturada", display.into(), self.screen > 0),
+            (
+                "Webcam em apps via OBS",
+                if self.registered {
+                    on(self.apps).into()
+                } else {
+                    "não registrada".into()
+                },
+                self.registered && self.apps,
+            ),
+            (
+                "Modo temporário da tela",
+                mode_label,
+                self.display_mode > 0 && !self.screens.is_empty(),
+            ),
+            (
+                "Cortina de privacidade",
+                cover_label,
+                self.cover > 0 && self.cover_screens.len() >= 2,
+            ),
+            (
+                "Biblioteca autorizada (EXT1)",
+                catalog_status,
+                self.catalog_enabled && self.catalog_count > 0,
+            ),
         ];
         div()
             .size_full()
-            .bg(rgb(0x101720))
-            .text_color(rgb(0xf3f8ff))
+            .bg(rgb(theme.canvas))
+            .text_color(rgb(theme.text))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
-            .child(div().text_xl().child("Dispositivos do host"))
-            .child(
-                div().text_xs().text_color(rgb(0xa9bace)).child(
-                    "Acesso pausado. Permissões valem para reconexões do dispositivo autorizado até fechar ou alterar.",
-                ),
-            )
-            .children(rows.into_iter().enumerate().map(|(i, label)| {
-                div()
-                    .id(i)
-                    .cursor_pointer()
-                    .rounded_md()
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .bg(rgb(0x243341))
-                    .hover(|s| s.bg(rgb(0x326275)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let d = &mut s.devices;
-                        match i {
-                            0 => d.clip = !d.clip,
-                            1 => d.camera = !d.camera,
-                            2 => d.sound = !d.sound,
-                            3 => d.mic = (d.mic + 1) % (d.outputs.len() + 1),
-                            4 => {
-                                d.screen = (d.screen + 1) % (d.screens.len() + 1);
-                                if d.cover != 0
-                                    && d.cover_screens
-                                        .get(d.cover - 1)
-                                        .is_some_and(|(k, _)| {
-                                            Some(k.as_str()) == d.captured_screen_key()
-                                        })
-                                {
-                                    d.cover = 0;
-                                }
-                            }
-                            5 => d.apps = d.registered && !d.apps,
-                            6 => {
-                                d.display_mode = if d.screens.is_empty() {
-                                    0
-                                } else {
-                                    (d.display_mode + 1) % DISPLAY_MODES.len()
-                                };
-                            }
-                            7 => d.cycle_cover(),
-                            _ => {
-                                if d.catalog_path.is_some() && d.catalog_count > 0 {
-                                    d.catalog_enabled = !d.catalog_enabled;
-                                } else {
-                                    d.catalog_enabled = false;
-                                    d.notice = Some("Adicione um .exe ou carregue um catálogo válido.");
-                                }
-                            }
-                        }
-                        cx.notify()
-                    }))
-            }))
             .child(
                 div()
+                    .bg(rgb(theme.card))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .px_4()
+                    .py_3()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .id("catalog-use")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .bg(rgb(0x243341))
-                            .hover(|s| s.bg(rgb(0x326275)))
-                            .child("Usar catálogo (colar caminho)")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                let raw = cx
-                                    .read_from_clipboard()
-                                    .and_then(|i| i.text())
-                                    .unwrap_or_default();
-                                s.devices.use_catalog(&raw);
-                                cx.notify();
-                            })),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Stream"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.dim))
+                                    .child("/ Dispositivos do host"),
+                            ),
                     )
                     .child(
                         div()
-                            .id("catalog-add")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .bg(rgb(0x243341))
-                            .hover(|s| s.bg(rgb(0x326275)))
-                            .child("Adicionar .exe (colar caminho)")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                let raw = cx
-                                    .read_from_clipboard()
-                                    .and_then(|i| i.text())
-                                    .unwrap_or_default();
-                                s.devices.add_catalog_exe(&raw);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("restore-display")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .bg(rgb(0x873743))
-                            .child("Restaurar tela")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.devices.restore_display();
-                                cx.notify();
-                            })),
+                            .text_xs()
+                            .text_color(rgb(theme.dim))
+                            .child("● Acesso pausado durante edição"),
                     ),
             )
-            .when_some(self.notice, |d, text| {
-                d.child(div().text_xs().text_color(rgb(0xffc88b)).child(text))
-            })
-            .child(div().text_xs().text_color(rgb(0xa9bace)).child(
-                "Clique para alternar. Texto novo pode incluir senhas. Para microfone virtual escolha CABLE Input. Cortina nunca cobre a tela capturada.",
-            ))
             .child(
                 div()
+                    .flex_1()
+                    .p_4()
                     .flex()
-                    .gap_2()
+                    .flex_col()
+                    .gap_3()
                     .child(
                         div()
-                            .id("apply")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .text_sm()
-                            .bg(rgb(0x246858))
-                            .child("Aplicar e ativar acesso")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.devices.editing = false;
-                                s.available();
-                                cx.notify()
-                            })),
+                            .bg(rgb(theme.card))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .rounded_lg()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rows.into_iter().enumerate().map(|(i, (title, value, active))| {
+                                div()
+                                    .id(i)
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .bg(rgb(if active { theme.accent_soft } else { theme.soft }))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .child(title)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if active {
+                                                theme.link
+                                            } else {
+                                                theme.dim
+                                            }))
+                                            .child(value),
+                                    )
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        let d = &mut s.devices;
+                                        match i {
+                                            0 => d.clip = !d.clip,
+                                            1 => d.camera = !d.camera,
+                                            2 => d.sound = !d.sound,
+                                            3 => d.mic = (d.mic + 1) % (d.outputs.len() + 1),
+                                            4 => {
+                                                d.screen =
+                                                    (d.screen + 1) % (d.screens.len() + 1);
+                                                if d.cover != 0
+                                                    && d.cover_screens
+                                                        .get(d.cover - 1)
+                                                        .is_some_and(|(k, _)| {
+                                                            Some(k.as_str())
+                                                                == d.captured_screen_key()
+                                                        })
+                                                {
+                                                    d.cover = 0;
+                                                }
+                                            }
+                                            5 => d.apps = d.registered && !d.apps,
+                                            6 => {
+                                                d.display_mode = if d.screens.is_empty() {
+                                                    0
+                                                } else {
+                                                    (d.display_mode + 1) % DISPLAY_MODES.len()
+                                                };
+                                            }
+                                            7 => d.cycle_cover(),
+                                            _ => {
+                                                if d.catalog_path.is_some()
+                                                    && d.catalog_count > 0
+                                                {
+                                                    d.catalog_enabled = !d.catalog_enabled;
+                                                } else {
+                                                    d.catalog_enabled = false;
+                                                    d.notice = Some(
+                                                        "Adicione um .exe ou carregue um catálogo válido.",
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        cx.notify()
+                                    }))
+                            }))
+                            .child(
+                                div()
+                                    .pt_2()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("catalog-use")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(theme.soft))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .hover(move |s| s.bg(rgb(theme.hover)))
+                                            .child("Usar catálogo (colar caminho)")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                let raw = cx
+                                                    .read_from_clipboard()
+                                                    .and_then(|i| i.text())
+                                                    .unwrap_or_default();
+                                                s.devices.use_catalog(&raw);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("catalog-add")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(theme.soft))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .hover(move |s| s.bg(rgb(theme.hover)))
+                                            .child("Adicionar .exe (colar caminho)")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                let raw = cx
+                                                    .read_from_clipboard()
+                                                    .and_then(|i| i.text())
+                                                    .unwrap_or_default();
+                                                s.devices.add_catalog_exe(&raw);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("restore-display")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(theme.danger_soft))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .text_color(rgb(theme.danger))
+                                            .child("Restaurar tela")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.devices.restore_display();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when_some(self.notice, |d, text| {
+                                d.child(
+                                    div()
+                                        .rounded_md()
+                                        .bg(rgb(theme.warn_soft))
+                                        .px_3()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(theme.warn))
+                                        .child(text),
+                                )
+                            })
+                            .child(div().text_xs().text_color(rgb(theme.dim)).child(
+                                "Clique nas linhas para alternar. Para microfone virtual escolha CABLE Input. Cortina nunca cobre a tela capturada.",
+                            )),
                     )
                     .child(
                         div()
-                            .id("back")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .text_sm()
-                            .bg(rgb(0x243341))
-                            .child("Voltar com acesso pausado")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.devices.editing = false;
-                                cx.notify()
-                            })),
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("back")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .bg(rgb(theme.card))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .child("Voltar com acesso pausado")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.devices.editing = false;
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("apply")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(theme.blue))
+                                    .text_color(rgb(theme.on_blue))
+                                    .hover(move |s| s.bg(rgb(theme.blue_hover)))
+                                    .child("Aplicar e ativar acesso")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.devices.editing = false;
+                                        s.available();
+                                        cx.notify()
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()

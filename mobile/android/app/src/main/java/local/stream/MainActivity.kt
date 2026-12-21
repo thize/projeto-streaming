@@ -72,6 +72,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private external fun wake(mac: String): Boolean
     private var keyBar: LinearLayout? = null
     private var gamepadToggle: Button? = null
+    private var overlayToggle: Button? = null
     private var gamepadStrip: LinearLayout? = null
     private var desktopSession = false
     private var observing = false
@@ -843,20 +844,29 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             gamepadToggle = action("Controle") {
                 gamepadStrip?.let { strip -> strip.isVisible = !strip.isVisible }
             }.also { it.isVisible = false; addView(it) }
+            overlayToggle = action("Overlay") { toggleOverlay() }.also { it.isVisible = false; addView(it) }
         }) })
         val container = FrameLayout(this)
         root.addView(container, LinearLayout.LayoutParams(-1,0,1f))
         val view = SurfaceView(this)
         surface = view
         container.addView(view,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
-        diagnosticsPanel = label("", 14f).apply {
+        diagnosticsPanel = label("", 11.5f).apply {
             visibility = View.GONE
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0xdd101820.toInt())
-            setOnClickListener { visibility = View.GONE }
-            val scroll = ScrollView(this@MainActivity)
-            scroll.addView(this)
-            container.addView(scroll,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START))
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xF5F1F5F9.toInt())
+            setPadding(dp(10), dp(8), dp(12), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xCC0B0F17.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(1, 0x28FFFFFF)
+            }
+            isClickable = false
+            isFocusable = false
+            val params = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(10), dp(10), dp(10), dp(10))
+            }
+            container.addView(this, params)
         }
         container.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> resize() }
         view.holder.addCallback(object: SurfaceHolder.Callback {
@@ -1024,9 +1034,32 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         }
     }
 
+    private fun renderOverlay(source: Worker) {
+        val panel = diagnosticsPanel ?: return
+        val (health, text) = source.overlayMetrics()
+        val span = android.text.SpannableString(text)
+        if (text.isNotEmpty()) {
+            val dotColor = when (health) {
+                SessionDiagnostics.Health.BAD -> 0xFFFF6B6B.toInt()
+                SessionDiagnostics.Health.WARN -> 0xFFFFD166.toInt()
+                SessionDiagnostics.Health.GOOD -> 0xFF6EE6AC.toInt()
+            }
+            span.setSpan(android.text.style.ForegroundColorSpan(dotColor), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        panel.text = span
+    }
+
+    private fun toggleOverlay(explicit: Boolean? = null) {
+        val panel = diagnosticsPanel ?: return
+        val show = explicit ?: !panel.isVisible
+        if (show) worker?.let { renderOverlay(it) }
+        panel.isVisible = show
+        prefs.edit { putBoolean("stream_overlay", show) }
+    }
+
     private fun refreshMetrics(source: Worker) {
         val session = source.diagnostics
-        diagnosticsPanel?.takeIf { it.isVisible }?.text = source.metrics()
+        if (diagnosticsPanel?.isVisible == true) renderOverlay(source)
         val rtt = session.rtt ?: return
         val line = getString(R.string.metrics,
             if (observing) getString(R.string.observer) else source.ip, rtt, session.bitrate.summary(),
@@ -1080,18 +1113,15 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 refreshText()
                 keyBar?.isVisible = !observing
                 gamepadToggle?.isVisible = !observing
+                overlayToggle?.isVisible = true
+                if (kind == 4 && prefs.getBoolean("stream_overlay", false)) {
+                    renderOverlay(source)
+                    diagnosticsPanel?.isVisible = true
+                }
                 if (observing) gamepadStrip?.isVisible = false
                 status.text = text
                 if (!absolute && desktopSession && sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)!=null) gyro?.visibility=View.VISIBLE
-                status.setOnClickListener {
-                    diagnosticsPanel?.let { panel ->
-                        if (panel.isVisible) panel.isVisible = false
-                        else {
-                            panel.text = source.metrics()
-                            panel.isVisible = true
-                        }
-                    }
-                }
+                status.setOnClickListener { toggleOverlay() }
             }
             7 -> {
                 source.frameLimit = frameLimit(source)
@@ -1143,7 +1173,11 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 micButton?.visibility = if (text=="on" && source.voiceAllowed) View.VISIBLE else View.GONE
                 if (text != "on") Toast.makeText(this,"Microfone indisponível ou recusado",Toast.LENGTH_LONG).show()
             }
-            9 -> { val (w,h) = text.split("x"); ratio = w.toFloat()/h.toFloat(); resize() }
+            9 -> {
+                source.diagnostics.resolution = text.replace("x", "×")
+                val (w,h) = text.split("x"); ratio = w.toFloat()/h.toFloat(); resize()
+                if (diagnosticsPanel?.isVisible == true) renderOverlay(source)
+            }
         }
     }
     private fun sendKey(event: KeyEvent): Boolean {

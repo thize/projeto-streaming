@@ -458,6 +458,11 @@ pub fn source(
     let portal = None;
     Ok((c.arg("pipe:1").spawn()?, portal))
 }
+#[cfg(target_os = "macos")]
+pub struct MacSockets {
+    pub feedback: Option<std::os::unix::net::UnixDatagram>,
+    pub telemetry: Option<std::os::unix::net::UnixDatagram>,
+}
 pub fn sink(
     headless: bool,
     mkv: bool,
@@ -465,7 +470,7 @@ pub fn sink(
     raw: bool,
     mic: bool,
     desktop: bool,
-    #[cfg(target_os = "macos")] feedback: Option<std::os::unix::net::UnixDatagram>,
+    #[cfg(target_os = "macos")] sockets: MacSockets,
 ) -> Result<Child> {
     ensure!(
         !raw || cfg!(windows) && !headless && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
@@ -516,17 +521,26 @@ pub fn sink(
     #[cfg(target_os = "macos")]
     if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
         let mut proc = Command::new(env::current_exe()?.with_file_name("metal-player"));
-        proc.env_remove("STREAM_RUMBLE_FD");
-        if let Some(socket) = feedback.as_ref() {
-            use std::os::fd::AsRawFd;
-            let fd = socket.as_raw_fd();
+        proc.env_remove("STREAM_RUMBLE_FD")
+            .env_remove("STREAM_STATS_FD");
+        use std::os::fd::AsRawFd;
+        let rumble_fd = sockets.feedback.as_ref().map(|s| s.as_raw_fd());
+        let stats_fd = sockets.telemetry.as_ref().map(|s| s.as_raw_fd());
+        if let Some(fd) = rumble_fd {
             proc.env("STREAM_RUMBLE_FD", fd.to_string());
+        }
+        if let Some(fd) = stats_fd {
+            proc.env("STREAM_STATS_FD", fd.to_string());
+        }
+        if rumble_fd.is_some() || stats_fd.is_some() {
             // SAFETY: only async-signal-safe fcntl between fork and exec. Clear
-            // CLOEXEC on this single private socket in the player child only.
+            // CLOEXEC on these private sockets in the player child only.
             unsafe {
                 proc.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
+                    for fd in [rumble_fd, stats_fd].into_iter().flatten() {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
                     }
                     Ok(())
                 });
