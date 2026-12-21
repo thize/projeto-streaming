@@ -254,13 +254,14 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private var uiBuilt = false
     var process: Process?
     var stage = ""
+    private var lastErrorLine = ""
     var unsaved = false
     let options = [
         "Ouvir som do computador",
         "Enviar microfone • F8",
         "Sincronizar texto (clipboard)",
         "Webcam prévia (160×90)",
-        "Exigir tela selecionada no host",
+        "Exigir monitor específico no host",
         "Controles Xbox (até 4)",
         "Vibração",
         "Webcam via OBS (640×360)"
@@ -1010,6 +1011,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         preferencesView.addSubview(options[6])
 
         options[4].frame = NSMakeRect(38, 236, 524, 22)
+        options[4].toolTip = "Recusa a conexão se o Host estiver usando a tela principal padrão."
         options[4].target = self; options[4].action = #selector(optionChanged)
         preferencesView.addSubview(options[4])
 
@@ -1286,12 +1288,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             firstLine = code
         }
 
-        let p = Process(), input = Pipe(), output = Pipe()
+        let p = Process(), input = Pipe(), output = Pipe(), errPipe = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
         p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record)
         p.environment = ProcessInfo.processInfo.environment.merging(sessionEnvironment()) { _, new in new }
         p.standardInput = input
         p.standardOutput = output
+        p.standardError = errPipe
         do { try p.run() } catch {
             show("Falha ao iniciar o cliente. " + error.localizedDescription, error: true)
             return
@@ -1302,6 +1305,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         process = p
         notes.removeAll()
         detail.stringValue = ""
+        lastErrorLine = ""
         rebuildSavedList()
         let nearby = token.isHidden
         nearbyEndpoint = nearby ? destination.endpoint : nil
@@ -1319,6 +1323,38 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let shouldSendInitial = !token.isHidden || useHostPassword.state == .on
         if guest.state == .on { token.stringValue = "" }
         if useHostPassword.state == .on { hostPasswordField.stringValue = "" }
+        let errGroup = DispatchGroup()
+        errGroup.enter()
+        DispatchQueue.global().async {
+            defer { errGroup.leave() }
+            var errBuffer = Data()
+            while true {
+                let chunk = errPipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                errBuffer.append(chunk)
+                while let end = errBuffer.firstIndex(of: 10) {
+                    let line = String(decoding: errBuffer[..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    errBuffer.removeSubrange(...end)
+                    if !line.isEmpty && !line.contains("Stats {") {
+                        let clipped = String(line.prefix(160))
+                        DispatchQueue.main.async {
+                            if clipped.hasPrefix("Error:") || self.lastErrorLine.isEmpty || !self.lastErrorLine.hasPrefix("Error:") {
+                                self.lastErrorLine = clipped
+                            }
+                        }
+                    }
+                }
+            }
+            let tail = String(decoding: errBuffer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty && !tail.contains("Stats {") {
+                let clipped = String(tail.prefix(160))
+                DispatchQueue.main.async {
+                    if clipped.hasPrefix("Error:") || self.lastErrorLine.isEmpty || !self.lastErrorLine.hasPrefix("Error:") {
+                        self.lastErrorLine = clipped
+                    }
+                }
+            }
+        }
         DispatchQueue.global().async {
             if shouldSendInitial {
                 try? input.fileHandleForWriting.write(contentsOf: initialData)
@@ -1336,6 +1372,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 }
             }
             p.waitUntilExit()
+            errGroup.wait()
             DispatchQueue.main.async { self.finish(p.terminationStatus == 0) }
         }
     }
@@ -1447,7 +1484,15 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         case "connecting": message = "Sem resposta de \(ip.stringValue). Confira o IP e a rede."
         case "certificate": message = "O certificado do host mudou. Tente conectar novamente."
         case "auth": message = "Falha na autenticação. Confira as permissões no Host."
+        case "authenticated": message = "Pareamento aceito, mas não foi possível iniciar a captura ou o player. Confira as permissões no Host."
+        case "negotiating":
+            message = options[4].state == .on
+                ? "O Host está usando a tela padrão. Desmarque \"Exigir monitor específico no host\" em ⚙ Config."
+                : "O Host recusou os recursos extras solicitados na negociação."
         default: message = "A conexão não pôde ser concluída."
+        }
+        if detail.stringValue.isEmpty && !lastErrorLine.isEmpty {
+            detail.stringValue = lastErrorLine
         }
         show(message, error: true)
     }

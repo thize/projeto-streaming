@@ -77,6 +77,13 @@ enum ClientTest {
         client.stage = "connected"
         client.finish(false)
         precondition(client.options[1].state == .on && client.options[2].state == .on)
+
+        client.options[4].state = .on
+        client.stage = "negotiating"
+        client.finish(false)
+        precondition(client.status.stringValue.contains("Exigir monitor específico no host"))
+        precondition(!client.status.stringValue.contains("A conexão não pôde ser concluída."))
+        client.stage = ""
         let sessionEnv = client.sessionEnvironment()
         precondition(sessionEnv["STREAM_CLIPBOARD"] == "1")
         precondition(sessionEnv["STREAM_MIC"] == "1")
