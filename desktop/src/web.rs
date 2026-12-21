@@ -55,6 +55,7 @@ struct Room {
     host: String,
     guests: Vec<Guest>,
     ice: Value,
+    catalog: Option<Arc<Mutex<crate::extras::HostCatalog>>>,
 }
 type Shared = Arc<Mutex<Room>>;
 #[derive(Deserialize, Default)]
@@ -100,6 +101,32 @@ impl Room {
                 "revoke" => {
                     self.guests.retain(|g| g.id != req.id);
                     return Ok(json!({}));
+                }
+                "catalog" => {
+                    let Some(catalog) = self.catalog.as_ref() else {
+                        return Ok(json!({
+                            "names": [],
+                            "state": {
+                                "v": 1,
+                                "running": [],
+                                "owned": [],
+                                "result": "unavailable",
+                                "index": -1
+                            }
+                        }));
+                    };
+                    let mut guard = catalog
+                        .lock()
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let names: Value = guard
+                        .names_json()
+                        .ok()
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let (state_raw, _) = guard.snapshot("state", -1);
+                    let state: Value = serde_json::from_str(&state_raw)
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    return Ok(json!({"names": names, "state": state}));
                 }
                 _ => {}
             }
@@ -201,6 +228,16 @@ pub async fn run(addr: SocketAddr) -> Result<()> {
         !relay || std::env::var("STREAM_TURN").is_ok(),
         "relay requer TURN"
     );
+    let catalog = if std::env::var("STREAM_LIBRARY").as_deref() == Ok("1") {
+        match std::env::var_os("STREAM_CATALOG_FILE") {
+            Some(path) if !path.is_empty() => Some(Arc::new(Mutex::new(
+                crate::extras::HostCatalog::load(std::path::Path::new(&path))?,
+            ))),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let host = key();
     println!("{base}/#host={host}");
     let room = Room {
@@ -208,6 +245,7 @@ pub async fn run(addr: SocketAddr) -> Result<()> {
         host,
         guests: vec![],
         ice: json!({"iceServers":servers,"iceTransportPolicy":if relay{"relay"}else{"all"}}),
+        catalog,
     };
     let app=Router::new().route("/",get(||async{Html(include_str!("../../web/index.html"))}))
 .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("../../web/built/app.js"))}))
@@ -232,6 +270,7 @@ mod tests {
             host: "owner".into(),
             guests: vec![],
             ice: json!({}),
+            catalog: None,
         };
         let now = Instant::now();
         let req = |op: &str| Request {
@@ -259,5 +298,30 @@ mod tests {
         )
         .unwrap();
         assert!(r.call(session, req("poll"), now).is_err())
+    }
+
+    #[test]
+    fn catalog_is_owner_only_and_read_only() {
+        let mut r = Room {
+            base: "http://localhost".into(),
+            host: "owner".into(),
+            guests: vec![],
+            ice: json!({}),
+            catalog: None,
+        };
+        let now = Instant::now();
+        let req = |op: &str| Request {
+            op: op.into(),
+            ..Default::default()
+        };
+        assert!(r.call("anonymous", req("catalog"), now).is_err());
+        r.call("owner", req("invite"), now).unwrap();
+        let g = r.guests[0].token.clone();
+        let login = r.call(&g, req("join"), now).unwrap();
+        let session = login["token"].as_str().unwrap();
+        assert!(r.call(session, req("catalog"), now).is_err());
+        let empty = r.call("owner", req("catalog"), now).unwrap();
+        assert_eq!(empty["names"], json!([]));
+        assert_eq!(empty["state"]["v"], 1);
     }
 }

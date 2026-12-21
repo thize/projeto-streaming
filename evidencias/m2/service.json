@@ -3,11 +3,11 @@
   "revoked": true,
   "stale_refused": true,
   "stats": {
-    "delivered": 2513,
+    "delivered": 2510,
     "recovered": 0,
     "lost": 0,
     "late": 0,
-    "bytes": 2833724,
+    "bytes": 2830904,
     "nacks": 0
   }
 }

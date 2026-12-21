@@ -602,7 +602,7 @@
     },
     "test_appimage_cli": {
       "exit_code": 0,
-      "line": "/Users/gigio/Documents/projetos/projeto-streaming/runs/linux/Stream-CLI-aarch64.AppImage 5c3c20faa7c949daad86e7a1990fd393e5d0a156f4be3b2fef210a68449bbe27 {'delivered': 1801, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 2031528, 'nacks': 0}"
+      "line": "runs/linux/Stream-CLI-aarch64.AppImage 5c3c20faa7c949daad86e7a1990fd393e5d0a156f4be3b2fef210a68449bbe27 {'delivered': 1801, 'recovered': 0, 'lost': 0, 'late': 0, 'bytes': 2031528, 'nacks': 0}"
     },
     "test_wayland_vulkan_cage": {
       "exit_code": 0,

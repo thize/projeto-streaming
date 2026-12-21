@@ -21,4 +21,6 @@
     <string name="video_control">Vídeo remoto. Clique na posição atual do cursor.</string>
     <string name="favorite_computer">Computador favorito</string>
     <string name="touchpad_control">Touchpad remoto. Toque para clicar. Toque com dois dedos para o botão direito. Segure e deslize para arrastar.</string>
+    <string name="measure_next">Medir próxima sessão · bateria, brilho, temperatura e quadros a cada 30 s. Salve o CSV antes de fechar o app.</string>
+    <string name="catalog_unavailable">Biblioteca indisponível</string>
 </resources>

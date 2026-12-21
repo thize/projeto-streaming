@@ -26,7 +26,8 @@ def trial(binary, fec, drop):
 
 
 def main():
-    binary = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT / "target/release/stream"
+    default_bin = ROOT / ("target/release/stream.exe" if os.name == "nt" else "target/release/stream")
+    binary = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else default_bin
     trials = [trial(binary, 0, False)]
     for level in (0, 1, 2):
         trials.append(trial(binary, level, True))

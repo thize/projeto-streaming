@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
 import {readFileSync} from 'node:fs'
 const data=JSON.parse(readFileSync(new URL('../planejamento.json',import.meta.url)))
+const isDone=t=>t.status==='concluída'
+const isImplemented=t=>isDone(t)||t.implemented===true||(t.implemented!==false&&Boolean(t.implementation&&!/^coleta disponível/i.test(t.implementation.trim())))
+const isLocalChecked=t=>isDone(t)||Boolean(t.localCheck&&t.localCheck.trim())
+const pct=(count,total)=>total?(100*count/total).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'0%'
 const browser=await chromium.launch({headless:true,channel:process.env.CHROME_CHANNEL || 'chrome'})
 try{
  for(const width of [360,1280]){
@@ -12,9 +16,15 @@ try{
   for(const tv of [false,true,false]){
    await page.locator('#tv').setChecked(tv)
    const tasks=data.flatMap(m=>m.tasks).filter(t=>tv||t.area!=='TV')
-   const n=tasks.filter(t=>t.status==='concluída').length
+   const impl=tasks.filter(isImplemented).length
+   const local=tasks.filter(isLocalChecked).length
+   const n=tasks.filter(isDone).length
    assert.equal(await page.locator('article').count(),tasks.length)
-   assert.equal(await page.locator('#metrics b').nth(1).textContent(),n+' / '+tasks.length)
+   assert.equal(await page.locator('#metrics > div').count(),6)
+   assert.equal(await page.locator('#metrics b').nth(0).textContent(),pct(impl,tasks.length))
+   assert.equal(await page.locator('#metrics b').nth(1).textContent(),pct(local,tasks.length))
+   assert.equal(await page.locator('#metrics b').nth(2).textContent(),pct(n,tasks.length))
+   assert.equal(await page.locator('#metrics b').nth(3).textContent(),n+' / '+tasks.length)
    assert.equal(await page.locator('#progress button').count(),data.filter(m=>m.tasks.some(t=>tasks.includes(t))).length)
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
   }

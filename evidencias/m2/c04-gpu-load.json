@@ -1,0 +1,161 @@
+{
+  "hardware": {
+    "name": "NVIDIA GeForce RTX 4070 SUPER",
+    "driver": "621.47",
+    "pstate": "P0",
+    "clock_gr_mhz": 2505,
+    "clock_mem_mhz": 10501,
+    "power_w": 28.94,
+    "gpu_util_pct": 5,
+    "enc_util_pct": 1
+  },
+  "workload": "D3D11 moving 3D-textured motion.exe + capture.exe gfxcapture NV12 h264_nvenc 60fps CBR (8000->4500->8000 kbps + IDR)",
+  "warmup_runs": 1,
+  "measured_runs": 5,
+  "summary_capture_to_packet_ms": {
+    "median_p50": 1.613,
+    "median_p95": 4.285,
+    "median_p99": 4.89,
+    "max_p99": 5.206
+  },
+  "total_bframes": 0,
+  "passed": true,
+  "trials": [
+    {
+      "trial": 1,
+      "frames": 385,
+      "elapsed_s": 8.102,
+      "fps": 47.52,
+      "bframes": 0,
+      "keyframes": 7,
+      "rate_updates": [
+        "reopen",
+        "reopen"
+      ],
+      "capture_to_packet_ms": {
+        "samples": 355,
+        "p50": 1.617,
+        "p95": 4.369,
+        "p99": 4.89,
+        "max": 22.119
+      },
+      "gpu": {
+        "pstates": [
+          "P0"
+        ],
+        "avg_power_w": 29.42,
+        "max_enc_util_pct": 2
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "frames": 366,
+      "elapsed_s": 8.074,
+      "fps": 45.33,
+      "bframes": 0,
+      "keyframes": 7,
+      "rate_updates": [
+        "reopen",
+        "reopen"
+      ],
+      "capture_to_packet_ms": {
+        "samples": 336,
+        "p50": 1.613,
+        "p95": 4.434,
+        "p99": 5.206,
+        "max": 22.875
+      },
+      "gpu": {
+        "pstates": [
+          "P0"
+        ],
+        "avg_power_w": 29.48,
+        "max_enc_util_pct": 2
+      },
+      "passed": true
+    },
+    {
+      "trial": 3,
+      "frames": 361,
+      "elapsed_s": 8.081,
+      "fps": 44.67,
+      "bframes": 0,
+      "keyframes": 7,
+      "rate_updates": [
+        "reopen",
+        "reopen"
+      ],
+      "capture_to_packet_ms": {
+        "samples": 331,
+        "p50": 1.692,
+        "p95": 4.285,
+        "p99": 4.477,
+        "max": 24.144
+      },
+      "gpu": {
+        "pstates": [
+          "P0"
+        ],
+        "avg_power_w": 28.62,
+        "max_enc_util_pct": 2
+      },
+      "passed": true
+    },
+    {
+      "trial": 4,
+      "frames": 362,
+      "elapsed_s": 8.059,
+      "fps": 44.92,
+      "bframes": 0,
+      "keyframes": 7,
+      "rate_updates": [
+        "reopen",
+        "reopen"
+      ],
+      "capture_to_packet_ms": {
+        "samples": 332,
+        "p50": 1.603,
+        "p95": 1.952,
+        "p99": 5.171,
+        "max": 20.753
+      },
+      "gpu": {
+        "pstates": [
+          "P0"
+        ],
+        "avg_power_w": 29.42,
+        "max_enc_util_pct": 2
+      },
+      "passed": true
+    },
+    {
+      "trial": 5,
+      "frames": 361,
+      "elapsed_s": 8.083,
+      "fps": 44.66,
+      "bframes": 0,
+      "keyframes": 7,
+      "rate_updates": [
+        "reopen",
+        "reopen"
+      ],
+      "capture_to_packet_ms": {
+        "samples": 331,
+        "p50": 1.599,
+        "p95": 1.905,
+        "p99": 4.411,
+        "max": 19.985
+      },
+      "gpu": {
+        "pstates": [
+          "P0"
+        ],
+        "avg_power_w": 29.39,
+        "max_enc_util_pct": 2
+      },
+      "passed": true
+    }
+  ],
+  "note": "Local Windows D3D11 GPU workload test (capture-to-packet, zero B-frames, dynamic bitrate + IDR). Real AAA game FPS impact remains separate field validation."
+}

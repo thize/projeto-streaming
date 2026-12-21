@@ -5,7 +5,7 @@
 *{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#142a30;font:16px/1.5 "Segoe UI",sans-serif}header{background:#102d35;color:white;padding:38px 0 32px}
 main,.wrap{width:min(1170px,92%);margin:auto}h1{font-size:clamp(28px,4vw,46px);line-height:1.1;letter-spacing:-1px;margin:12px 0}p{margin:6px 0 12px}
 header p{color:#c2dadd}.tag{font:600 12px monospace;letter-spacing:2px;color:#73e8cb}
-#metrics{display:flex;gap:40px;flex-wrap:wrap;font-size:14px;color:#bcd5d7;margin-top:25px}#metrics b{display:block;color:#88f4d4;font-size:30px;line-height:1.1}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:18px 24px;font-size:14px;color:#bcd5d7;margin-top:25px}#metrics>div{min-width:0}#metrics b{display:block;color:#88f4d4;font-size:30px;line-height:1.1}
 nav{display:flex;gap:16px;flex-wrap:wrap;padding:18px 0;font-size:14px}a{color:#126759;text-underline-offset:4px}
 form{display:flex;gap:10px;flex-wrap:wrap;align-items:end}label{display:grid;gap:5px;font-weight:600;font-size:13px;min-width:0}label:first-child{flex:1;min-width:180px}
 input,select,button{border:1px solid #bacbca;background:white;padding:10px;border-radius:6px;font:inherit;color:inherit;max-width:100%;height:42px}button{background:#194b51;color:white;cursor:pointer;font-size:14px}
@@ -14,26 +14,30 @@ summary{padding:18px;cursor:pointer;color:#173942;font-size:17px;font-weight:650
 .intro{padding:0 20px 13px;font-size:15px;color:#466269}article{display:grid;grid-template-columns:155px 1fr;gap:16px;padding:16px 20px;border-top:1px solid #e1ebeb}
 article p{margin:4px 0;font-size:14px;color:#405a5d}article small{font-size:13px;color:#546a6e}code{font-size:14px;color:#145d54;font-weight:bold}
 .mark{background:#d6f5eb;border-radius:5px;padding:2px 6px;color:#125845;font-size:12px;display:inline-block;margin-top:5px}h3{font-size:16px;margin:0;font-weight:600}footer{padding-bottom:48px}
-@media(max-width:760px){article{grid-template-columns:1fr;gap:6px}summary span{float:none;display:block}#metrics{gap:18px}label{flex:1 1 42%}label:first-child{flex:1 1 100%}}
+@media(max-width:760px){article{grid-template-columns:1fr;gap:6px}summary span{float:none;display:block}#metrics{gap:16px}#metrics b{font-size:26px}label{flex:1 1 42%}label:first-child{flex:1 1 100%}}
 @media print{nav,form,button,footer{display:none}details,article{overflow:visible}article{break-inside:avoid}}
 #scope{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
 #scope h2{font-size:21px;margin:0}#scope label{display:flex;align-items:center;gap:9px}
 #scope input{height:19px;width:19px;accent-color:#145d54}
 #progress{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:9px;margin:16px 0 24px}
-#progress button{background:white;color:#142a30;text-align:left;height:auto;display:grid;gap:7px;padding:13px;border:1px solid #c8d9d7;border-radius:10px}
+#progress button{background:white;color:#142a30;text-align:left;height:auto;display:grid;gap:7px;padding:13px;border:1px solid #c8d9d7;border-radius:10px;min-width:0;width:100%}
 #progress button:hover,#progress button[aria-pressed=true]{border-color:#107d6b;background:#eafff7}
 #progress b{font-size:14px}#progress small{font-size:13px;color:#35565b}
 #progress .checked{font-weight:600;color:#13598a}
-#progress strong{float:right;margin-left:8px;color:#145d54}
+#progress strong{float:right;margin-left:8px;color:#145d54;font-weight:600}
+#progress .bars{display:grid;gap:5px}
+#progress .mrow{display:grid;grid-template-columns:112px 1fr 48px;align-items:center;gap:8px;font-size:12px;color:#35565b}
+#progress .mrow em{font-style:normal;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;color:#142a30}
 #progress .bar{height:6px;border-radius:4px;background:#dfe8e7;overflow:hidden}
 .bar i{display:block;height:100%;background:#117669}
+.bar i.impl{background:#2b6cb0}.bar i.local{background:#0e7490}.bar i.real{background:#117669}
 #scopeNote{font-size:14px;color:#425d62}
 article{overflow-wrap:anywhere}
-@media(max-width:760px){select,input{min-width:0;width:100%}#metrics>div{min-width:42%}}
+@media(max-width:760px){select,input{min-width:0;width:100%}}
 </style>
 <header><div class="wrap"><div class="tag">PROJETO DE STREAMING &nbsp; / &nbsp; ENGENHARIA</div><h1>Roadmap de implementação</h1><p>Acompanhe o aceite por etapa e abra cada uma para ver o que falta.</p><div id="metrics"></div></div></header>
 <main>
-<nav><a href="docs/30-guia-rapido.md">Guia rápido</a><a href="docs/28-validacao-local.md">Resultados dos testes</a><a href="docs/26-entrega.md">Entrega</a><a href="docs/20-player.md">Player</a><a href="docs/21-lan.md">LAN</a><a href="docs/22-rede.md">Rede</a><a href="docs/23-windows.md">Windows</a><a href="docs/24-macos.md">macOS</a><a href="docs/25-web.md">WebRTC</a><a href="README.md">Índice</a><a href="docs/02-arquitetura.md">Arquitetura</a><a href="docs/06-validacao.md">Validação</a><a href="docs/07-roadmap.md">Estimativas</a><a href="docs/08-backlog.md">Backlog</a></nav>
+<nav><a href="docs/30-guia-rapido.md">Guia rápido</a><a href="docs/28-validacao-local.md">Resultados dos testes</a><a href="docs/31-validacao-windows.md">Windows (atual)</a><a href="docs/26-entrega.md">Entrega</a><a href="docs/20-player.md">Player</a><a href="docs/21-lan.md">LAN</a><a href="docs/22-rede.md">Rede</a><a href="docs/23-windows.md">Windows</a><a href="docs/24-macos.md">macOS</a><a href="docs/25-web.md">WebRTC</a><a href="README.md">Índice</a><a href="docs/02-arquitetura.md">Arquitetura</a><a href="docs/06-validacao.md">Validação</a><a href="docs/07-roadmap.md">Estimativas</a><a href="docs/08-backlog.md">Backlog</a></nav>
 <div id="scope"><h2>Progresso por etapa</h2><label><input type="checkbox" id="tv">Incluir TV</label></div>
 <p id="scopeNote"></p><div id="progress"></div>
 <form id="filters" onsubmit="return false">
@@ -52,26 +56,38 @@ const $=id=>document.getElementById(id);
 const ready=t=>['pendente','em andamento'].includes(t.status)&&t.deps.every(d=>ids.get(d).status==='concluída');
 function el(parent,tag,text,cls=''){const e=document.createElement(tag);if(text)e.textContent=text;e.className=cls;parent.append(e);return e}
 const done=t=>t.status==='concluída';
+const isImplemented=t=>done(t)||t.implemented===true||(t.implemented!==false&&Boolean(t.implementation&&!/^coleta disponível/i.test(t.implementation.trim())));
+const isLocalChecked=t=>done(t)||Boolean(t.localCheck&&t.localCheck.trim());
 const underway=t=>t.status==='em andamento';
-const pct=(count,total)=>(100*count/total).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+const pct=(count,total)=>total?(100*count/total).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'0%';
 let stages=[],scope=[];
+function addBar(parent,label,count,total,cls){
+ const row=el(parent,'span','','mrow');
+ el(row,'span',label);
+ const bar=el(row,'span','','bar');
+ el(bar,'i','',cls).style.width=(total?100*count/total:0)+'%';
+ el(row,'em',pct(count,total));
+}
 function progress(){
  const tv=$('tv').checked;
  stages=roadmap.map(m=>({...m,title:!tv&&m.id==='M6B'?'iPadOS':m.title,tasks:m.tasks.filter(t=>tv||t.area!=='TV')})).filter(m=>m.tasks.length);
  scope=stages.flatMap(m=>m.tasks);
- const n=scope.filter(done).length;
+ const impl=scope.filter(isImplemented).length,local=scope.filter(isLocalChecked).length,n=scope.filter(done).length;
  $('metrics').replaceChildren();
- for(const [v,t] of [[pct(n,scope.length),'Aceite completo'],[n+' / '+scope.length,'Tarefas concluídas'],[scope.filter(underway).length,'Em andamento'],[scope.filter(t=>t.status==='pendente').length,'Pendentes'],[scope.filter(ready).length,'Podem avançar']]){
+ for(const [v,t] of [[pct(impl,scope.length),'Implementação'],[pct(local,scope.length),'Validação local'],[pct(n,scope.length),'Homologação real'],[n+' / '+scope.length,'Homologadas'],[scope.filter(underway).length,'Em andamento'],[scope.filter(ready).length,'Podem avançar']]){
   const m=el($('metrics'),'div');el(m,'b',String(v));el(m,'span',t)
  }
- $('scopeNote').textContent=(tv?'Roadmap completo. ':'Meta sem TV. ')+
- 'Cada tarefa tem o mesmo peso. Só conta como concluída após cumprir todos os critérios. Uma etapa com 0% pode ter recursos funcionando em teste.';
+ $('scopeNote').textContent=(tv?'Roadmap completo (com TV). ':'Meta sem TV. ')+
+ 'Cada tarefa tem o mesmo peso em três leituras: Implementação (código ou recurso implementado), Validação local (ensaios locais, sintéticos ou emulados reproduzíveis) e Homologação real (aceite formal completo em hardware e ambiente final).';
  $('progress').replaceChildren();
  for(const m of stages){
-  const tasks=m.tasks,n=tasks.filter(done).length;
+  const tasks=m.tasks,implCount=tasks.filter(isImplemented).length,localCount=tasks.filter(isLocalChecked).length,n=tasks.filter(done).length;
   const card=el($('progress'),'button');card.dataset.phase=m.id;
-  const title=el(card,'b');el(title,'strong',pct(n,tasks.length)+' de aceite');el(title,'span',m.title);
-  const bar=el(card,'span','','bar');el(bar,'i').style.width=100*n/tasks.length+'%';
+  const title=el(card,'b');el(title,'strong',tasks.length+' tarefas');el(title,'span',m.title);
+  const bars=el(card,'span','','bars');
+  addBar(bars,'Implementação',implCount,tasks.length,'impl');
+  addBar(bars,'Validação local',localCount,tasks.length,'local');
+  addBar(bars,'Homologação real',n,tasks.length,'real');
   el(card,'small',n+' de '+tasks.length+' concluídas · '+tasks.filter(underway).length+' em andamento');
   const checks=tasks.filter(t=>t.localCheck).length;
   if(checks)el(card,'small',checks+' de '+tasks.length+' com teste local documentado','checked');

@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use gpui::{
     App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
@@ -10,6 +11,149 @@ mod quick;
 mod session_state;
 mod virtual_camera;
 use lobby_profiles::{Host, Library};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuestMode {
+    Temporary,
+    Fixed,
+}
+
+struct GuestJoinForm {
+    addr: Option<SocketAddr>,
+    password: String,
+    show_password: bool,
+    error: Option<&'static str>,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct ClientCatalog {
+    mask: u8,
+    nonce: Option<String>,
+    names: Vec<String>,
+    running: Vec<usize>,
+    owned: Vec<usize>,
+    last_result: Option<String>,
+    last_index: Option<i32>,
+}
+
+impl ClientCatalog {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+    fn set_extras(&mut self, mask: u8, nonce: &str) {
+        self.mask = mask;
+        self.nonce = Some(nonce.to_owned());
+        if mask & 16 == 0 {
+            self.names.clear();
+            self.running.clear();
+            self.owned.clear();
+            self.last_result = None;
+            self.last_index = None;
+        }
+    }
+    fn apply_frame(&mut self, data: &[u8]) -> bool {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else {
+            return false;
+        };
+        match value {
+            serde_json::Value::Array(items) => {
+                if items.len() > 24 {
+                    return false;
+                }
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return false;
+                    };
+                    if s.is_empty()
+                        || s.len() > 64
+                        || s.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+                    {
+                        return false;
+                    }
+                    names.push(s.to_owned());
+                }
+                self.names = names;
+                self.running.retain(|&i| i < self.names.len());
+                self.owned.retain(|&i| i < self.names.len());
+                true
+            }
+            serde_json::Value::Object(map) => {
+                if map.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
+                    return false;
+                }
+                let parse_indices = |key: &str| -> Option<Vec<usize>> {
+                    let arr = map.get(key)?.as_array()?;
+                    let mut out = Vec::with_capacity(arr.len());
+                    for v in arr {
+                        let raw = v.as_u64()?;
+                        let idx = usize::try_from(raw).ok()?;
+                        if idx >= 24 || (!self.names.is_empty() && idx >= self.names.len()) {
+                            return None;
+                        }
+                        if !out.contains(&idx) {
+                            out.push(idx);
+                        }
+                    }
+                    Some(out)
+                };
+                let Some(running) = parse_indices("running") else {
+                    return false;
+                };
+                let Some(owned) = parse_indices("owned") else {
+                    return false;
+                };
+                let result = map
+                    .get("result")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let index = match map.get("index").and_then(serde_json::Value::as_i64) {
+                    Some(i) if (-1..24).contains(&i) => {
+                        if i >= 0 && !self.names.is_empty() && (i as usize) >= self.names.len() {
+                            return false;
+                        }
+                        Some(i as i32)
+                    }
+                    _ => return false,
+                };
+                self.running = running;
+                self.owned = owned;
+                self.last_result = result;
+                self.last_index = index;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn command_line(&self, byte: u8) -> Option<String> {
+        if self.mask & 16 == 0 || !(byte < 24 || (32..56).contains(&byte)) {
+            return None;
+        }
+        let idx = usize::from(byte % 32);
+        if idx >= self.names.len() {
+            return None;
+        }
+        if byte >= 32 && !self.owned.contains(&idx) {
+            return None;
+        }
+        let nonce = self.nonce.as_deref()?;
+        Some(format!("{nonce} 16 {}", B64.encode([byte])))
+    }
+}
+
+fn generate_guest_password() -> Option<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let rng = SystemRandom::new();
+    let mut bytes = [0u8; 12];
+    rng.fill(&mut bytes).ok()?;
+    let pass: String = bytes
+        .into_iter()
+        .map(|b| ALPHABET[(b as usize) & 31] as char)
+        .collect();
+    stream_access::valid(&pass).then_some(pass)
+}
+
 fn playing(hosts: &[SocketAddr]) -> Vec<SocketAddr> {
     hosts
         .iter()
@@ -24,6 +168,13 @@ struct Lobby {
     focus: gpui::FocusHandle,
     selected: usize,
     mic: bool,
+    client_clip: bool,
+    client_library: bool,
+    client_catalog: ClientCatalog,
+    client_cmd: Option<std::sync::mpsc::SyncSender<String>>,
+    guest_mode: Option<GuestMode>,
+    guest_password: Option<String>,
+    guest_join: Option<GuestJoinForm>,
     panel: Option<access_panel::Panel>,
     status: String,
     routes: Vec<SocketAddr>,
@@ -38,7 +189,182 @@ struct Lobby {
     result: Option<std::sync::mpsc::Receiver<bool>>,
 }
 impl Lobby {
+    fn clear_grants_fields(
+        mic: &mut bool,
+        client_clip: &mut bool,
+        client_library: &mut bool,
+        client_catalog: &mut ClientCatalog,
+        guest_join: &mut Option<GuestJoinForm>,
+    ) {
+        *mic = false;
+        *client_clip = false;
+        *client_library = false;
+        client_catalog.clear();
+        if let Some(form) = guest_join.as_mut() {
+            form.password.clear();
+        }
+    }
+    fn clear_grants(&mut self) {
+        Self::clear_grants_fields(
+            &mut self.mic,
+            &mut self.client_clip,
+            &mut self.client_library,
+            &mut self.client_catalog,
+            &mut self.guest_join,
+        );
+    }
+    fn clear_guest_host(&mut self) {
+        if let Some(pw) = self.guest_password.as_mut() {
+            pw.clear();
+        }
+        self.guest_password = None;
+        self.guest_mode = None;
+    }
+    fn close_guest_join(&mut self) {
+        self.clear_grants();
+        self.guest_join = None;
+    }
+    fn start_guest(&mut self, mode: GuestMode, password: String) {
+        if !stream_access::valid(&password) {
+            self.status = "Use de 12 a 128 caracteres ASCII sem espaços.".into();
+            return;
+        }
+        self.clear_grants();
+        self.clear_guest_host();
+        self.request = None;
+        self.devices.clear();
+        self.listener = None;
+        let addr = self.routes[self.route];
+        let flag = match mode {
+            GuestMode::Temporary => "temporary",
+            GuestMode::Fixed => "fixed",
+        };
+        match quick::Share::configured(addr, "available", &[("STREAM_GUEST", flag.to_owned())]) {
+            Ok(mut host) => {
+                if host.reply(&password).is_ok() {
+                    self.guest_mode = Some(mode);
+                    self.guest_password = Some(password);
+                    self.listener = Some(host);
+                    self.availability = match mode {
+                        GuestMode::Temporary => "Convidado (senha temporária) • só visualizar",
+                        GuestMode::Fixed => "Convidado (senha fixa) • só visualizar",
+                    }
+                    .into();
+                    self.status = "Modo convidado ativo (somente visualização, sem cofre).".into();
+                } else {
+                    self.availability = "Falha ao enviar senha de convidado".into();
+                }
+            }
+            Err(_) => {
+                self.availability = "Não foi possível abrir stream.exe".into();
+            }
+        }
+    }
+    fn send_catalog_cmd(&mut self, byte: u8) {
+        if let Some(line) = self.client_catalog.command_line(byte)
+            && let Some(tx) = self.client_cmd.as_ref()
+            && tx.try_send(line).is_err()
+        {
+            self.status = "Canal ocupado. Tente novamente.".into();
+        }
+    }
+    fn submit_guest_join(&mut self, cx: &mut Context<Self>) {
+        if self.result.is_some() {
+            return;
+        }
+        let Some(form) = self.guest_join.as_mut() else {
+            return;
+        };
+        let Some(addr) = form.addr else {
+            form.error = Some("Escolha um PC próximo ou cole um IPv4 privado válido.");
+            cx.notify();
+            return;
+        };
+        if !stream_access::valid(&form.password) {
+            form.error = Some("Use de 12 a 128 caracteres ASCII sem espaços.");
+            cx.notify();
+            return;
+        }
+        let mut password = std::mem::take(&mut form.password);
+        self.guest_join = None;
+        self.clear_grants();
+        let mut target = self.library.hosts[0].clone();
+        target.address = addr;
+        target.paired = None;
+        target.listen = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let launched = launch(
+            &target,
+            false,
+            false,
+            false,
+            LaunchMode::Guest(password.clone()),
+            Some(tx),
+        );
+        password.clear();
+        match launched {
+            Ok((result, _)) => {
+                self.status = format!("Conectando como convidado a {}…", addr.ip());
+                self.progress = Some(rx);
+                self.result = Some(result);
+                self.client_cmd = None;
+            }
+            Err(_) => self.status = "Falha ao iniciar o cliente convidado.".into(),
+        }
+        cx.notify();
+    }
+    fn guest_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => {
+                self.close_guest_join();
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                self.submit_guest_join(cx);
+                return;
+            }
+            "backspace" => {
+                if let Some(form) = self.guest_join.as_mut() {
+                    form.password.pop();
+                    form.error = None;
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if event.keystroke.modifiers.control
+            || event.keystroke.modifiers.platform
+            || event.keystroke.modifiers.alt
+        {
+            return;
+        }
+        let text = event
+            .keystroke
+            .key_char
+            .as_deref()
+            .or((key.len() == 1).then_some(key));
+        if let Some(raw) = text
+            && let Some(form) = self.guest_join.as_mut()
+        {
+            let mut changed = false;
+            for b in raw.bytes() {
+                if b.is_ascii_graphic() && form.password.len() < 128 {
+                    form.password.push(b as char);
+                    changed = true;
+                }
+            }
+            if changed {
+                form.error = None;
+                cx.notify();
+            }
+        }
+    }
     fn available(&mut self) {
+        self.clear_grants();
+        self.clear_guest_host();
         self.request = None;
         self.devices.clear();
         self.listener = None;
@@ -59,12 +385,17 @@ impl Lobby {
         target.address = addr;
         target.paired = None;
         target.listen = true;
+        let mic = self.mic;
+        let clip = self.client_clip;
+        let library = self.client_library;
+        self.clear_grants();
         let (tx, rx) = std::sync::mpsc::channel();
-        match launch(&target, std::mem::take(&mut self.mic), None, Some(tx)) {
-            Ok(result) => {
+        match launch(&target, mic, clip, library, LaunchMode::Connect, Some(tx)) {
+            Ok((result, cmd_tx)) => {
                 self.status = format!("Conectando a {}…", addr.ip());
                 self.progress = Some(rx);
                 self.result = Some(result);
+                self.client_cmd = cmd_tx;
             }
             Err(_) => self.status = "Falha ao iniciar o cliente.".into(),
         }
@@ -81,11 +412,126 @@ impl Lobby {
         match key {
             "enable" if self.sharing.is_none() => self.available(),
             "disable" => {
+                self.clear_grants();
+                self.clear_guest_host();
                 self.devices.clear();
                 self.listener = None;
                 self.request = None;
                 self.availability = "Acesso pausado".into();
             }
+            "guest-temp"
+                if std::env::args_os().len() == 1
+                    && cfg!(windows)
+                    && self.request.is_none()
+                    && self.sharing.is_none() =>
+            {
+                if let Some(pass) = generate_guest_password() {
+                    self.start_guest(GuestMode::Temporary, pass);
+                } else {
+                    self.status = "Falha ao gerar senha de convidado.".into();
+                }
+            }
+            "guest-fixed"
+                if std::env::args_os().len() == 1
+                    && cfg!(windows)
+                    && self.request.is_none()
+                    && self.sharing.is_none() =>
+            {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                let pass = text.trim();
+                if stream_access::valid(pass) {
+                    self.start_guest(GuestMode::Fixed, pass.to_owned());
+                } else {
+                    self.status =
+                        "Copie uma senha fixa válida (12 a 128 ASCII sem espaços).".into();
+                }
+            }
+            "guest-copy" => {
+                if let Some(pass) = self.guest_password.clone() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(pass));
+                    self.status = "Senha de convidado copiada.".into();
+                }
+            }
+            "guest-rotate" => {
+                if self.guest_mode == Some(GuestMode::Temporary)
+                    && let Some(host) = self.listener.as_mut()
+                    && let Some(next) = generate_guest_password()
+                    && host.reply(&next).is_ok()
+                {
+                    if let Some(old) = self.guest_password.as_mut() {
+                        old.clear();
+                    }
+                    self.guest_password = Some(next);
+                    self.availability = "Convidado • nova senha pronta".into();
+                }
+            }
+            "guest-join"
+                if std::env::args_os().len() == 1
+                    && self.request.is_none()
+                    && self.sharing.is_none()
+                    && self.result.is_none() =>
+            {
+                self.clear_grants();
+                self.guest_join = Some(GuestJoinForm {
+                    addr: self.nearby.first().copied(),
+                    password: String::new(),
+                    show_password: false,
+                    error: None,
+                });
+            }
+            "guest-cancel" => self.close_guest_join(),
+            "guest-paste-ip" => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                if let Some(addr) = quick::parse_lan_ip(text.trim()) {
+                    let changed = self
+                        .guest_join
+                        .as_ref()
+                        .is_some_and(|g| g.addr != Some(addr));
+                    if changed {
+                        self.clear_grants();
+                    }
+                    if let Some(form) = self.guest_join.as_mut() {
+                        form.addr = Some(addr);
+                        form.error = None;
+                    }
+                } else if let Some(form) = self.guest_join.as_mut() {
+                    form.error = Some("Copie um IPv4 privado válido (ex.: 192.168.1.50).");
+                }
+            }
+            "guest-paste-pw" => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                let pass = text.trim();
+                if let Some(form) = self.guest_join.as_mut() {
+                    if stream_access::valid(pass) {
+                        form.password.clear();
+                        form.password.push_str(pass);
+                        form.error = None;
+                    } else {
+                        form.error = Some("Senha inválida (12 a 128 ASCII sem espaços).");
+                    }
+                }
+            }
+            "guest-toggle-pw" => {
+                if let Some(form) = self.guest_join.as_mut() {
+                    form.show_password = !form.show_password;
+                }
+            }
+            "guest-clear-pw" => {
+                if let Some(form) = self.guest_join.as_mut() {
+                    form.password.clear();
+                    form.error = None;
+                }
+            }
+            "guest-submit" => return self.submit_guest_join(cx),
             "allow" | "desktop" | "deny" => {
                 if let Some(code) = self.request.take()
                     && let Some(host) = self.listener.as_mut()
@@ -102,13 +548,40 @@ impl Lobby {
             "enter"
                 if std::env::args_os().len() == 1
                     && self.panel.is_none()
+                    && self.guest_join.is_none()
                     && self.request.is_none()
                     && !self.nearby.is_empty() =>
             {
                 return self.join(self.nearby[0], cx);
             }
             "enter" if self.request.is_some() && self.panel.is_none() => return,
+            "clip" if self.result.is_none() && std::env::args_os().len() == 1 => {
+                self.client_clip = !self.client_clip;
+            }
+            "library" if self.result.is_none() && std::env::args_os().len() == 1 => {
+                self.client_library = !self.client_library;
+            }
+            "ip" if std::env::args_os().len() == 1
+                && self.request.is_none()
+                && self.sharing.is_none() =>
+            {
+                if self.result.is_some() {
+                    return;
+                }
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                if let Some(addr) = quick::parse_lan_ip(text.trim()) {
+                    return self.join(addr, cx);
+                }
+                self.clear_grants();
+                self.status =
+                    "Copie um IPv4 privado válido (ex.: 192.168.1.50) e tente novamente.".into();
+            }
             "network" if self.sharing.is_none() => {
+                self.clear_grants();
+                self.clear_guest_host();
                 self.route = (self.route + 1) % self.routes.len();
                 if self.listener.is_some() {
                     self.available()
@@ -116,12 +589,14 @@ impl Lobby {
                 self.status = "Endereço alterado.".into();
             }
             "demo" | "screen" if self.sharing.is_none() => {
+                self.clear_grants();
                 if key == "screen" && !self.confirm {
                     self.confirm = true;
                     self.status =
                         "A tela inteira ficará visível. Clique novamente para confirmar.".into();
                 } else {
                     self.confirm = false;
+                    self.clear_guest_host();
                     self.devices.clear();
                     self.listener = None;
                     self.request = None;
@@ -165,6 +640,7 @@ impl Lobby {
         cx.notify();
     }
     fn poll(&mut self, cx: &mut Context<Self>) {
+        let mut crashed = false;
         if let Some(host) = &mut self.listener {
             loop {
                 match host.lines.try_recv() {
@@ -185,8 +661,30 @@ impl Lobby {
                                     cx.notify();
                                     continue;
                                 }
+                                ["display-unavailable"] => {
+                                    self.status = "Modo de tela ou cortina indisponível. Revise em Dispositivos.".into();
+                                    cx.notify();
+                                    continue;
+                                }
                                 ["voice-ready"] => format!("{} • Voz autorizada", self.availability),
                                 ["available"] => "Disponível para solicitações".into(),
+                                ["guest"] => "Convidado pronto • só visualizar".into(),
+                                ["guest-active"] => "Convidado conectado • só visualizar".into(),
+                                ["guest-denied"] => "Tentativa de convidado recusada".into(),
+                                ["expired"] => {
+                                    if self.guest_mode == Some(GuestMode::Temporary)
+                                        && let Some(next) = generate_guest_password()
+                                    {
+                                        if let Some(old) = self.guest_password.as_mut() {
+                                            old.clear();
+                                        }
+                                        let _ = host.reply(&next);
+                                        self.guest_password = Some(next);
+                                        "Senha expirada • nova senha pronta".into()
+                                    } else {
+                                        "Sessão de convidado expirada".into()
+                                    }
+                                }
                                 ["pad-unavailable"]=>"Xbox indisponível • Confira o ViGEmBus. Tela, teclado e mouse ativos.".into(),
                                 ["desktop"]=>"Autorizado • Tela, teclado, mouse e controles".into(),
                                 ["streaming-desktop",ip]=>format!("Controle completo em uso por {ip}"),
@@ -202,21 +700,63 @@ impl Lobby {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
-                        self.devices.clear();
-                        self.listener = None;
-                        self.request = None;
-                        self.availability = "Indisponível • Verifique UDP 4343 e 4344".into();
-                        cx.notify();
+                        crashed = true;
                         break;
                     }
                 }
             }
+        }
+        if (crashed
+            || self
+                .listener
+                .as_mut()
+                .and_then(quick::Share::exited)
+                .is_some())
+            && self.availability != "Acesso pausado"
+        {
+            self.clear_guest_host();
+            self.devices.clear();
+            self.request = None;
+            self.listener = None;
+            self.availability = "Acesso pausado".into();
+            self.status =
+                "Serviço encerrado inesperadamente. Clique em Ativar acesso para retomar.".into();
+            cx.notify();
         }
         if let Some(host) = &mut self.listener {
             self.devices.poll(host, cx);
         }
         if let Some(rx) = &self.progress {
             for line in rx.try_iter() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                match parts.as_slice() {
+                    ["extras", mask, nonce] => {
+                        if let Ok(m) = mask.parse::<u8>() {
+                            self.client_catalog.set_extras(m, nonce);
+                            cx.notify();
+                        }
+                        continue;
+                    }
+                    ["extra", "1", data] if self.client_catalog.mask & 1 != 0 => {
+                        if let Ok(bytes) = B64.decode(data)
+                            && (1..=16384).contains(&bytes.len())
+                            && !bytes.contains(&0)
+                            && let Ok(text) = String::from_utf8(bytes)
+                        {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                        continue;
+                    }
+                    ["extra", "16", data] if self.client_catalog.mask & 16 != 0 => {
+                        if let Ok(bytes) = B64.decode(data)
+                            && self.client_catalog.apply_frame(&bytes)
+                        {
+                            cx.notify();
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 self.status = match line.strip_prefix("compare ") {
                     Some(code) => format!("Confira {code} no Windows e autorize o acesso."),
                     None if line == "mic-on" => "Microfone autorizado".into(),
@@ -282,11 +822,19 @@ impl Lobby {
             .into();
             self.progress = None;
             self.result = None;
+            self.client_cmd = None;
+            self.clear_grants();
             cx.notify();
         }
     }
     fn normal(&mut self, key: &str, cx: &mut Context<Self>) {
         if key == "p" || self.panel.is_some() {
+            self.clear_grants();
+            if self.guest_mode.is_some() {
+                self.clear_guest_host();
+                self.listener = None;
+                self.availability = "Acesso pausado".into();
+            }
             self.access_action(key, cx);
             return;
         }
@@ -312,24 +860,34 @@ impl Lobby {
                         target.listen = true;
                         token = Some(code.to_owned());
                     } else {
+                        self.clear_grants();
                         self.status =
                             "Copie um convite do host e clique em Colar e conectar.".into();
                         cx.notify();
                         return;
                     }
                 }
+                let mic = self.mic;
+                let clip = self.client_clip;
+                let library = self.client_library;
+                self.clear_grants();
                 if session_state::active(target.address) {
                     self.status = "Sessão já aberta.".into();
                 } else {
-                    match launch(&target, self.mic, token, None) {
-                        Ok(result) => {
+                    let mode = match token {
+                        Some(code) => LaunchMode::Invite(code),
+                        None if target.paired.is_some() => LaunchMode::Paired,
+                        None => LaunchMode::Play,
+                    };
+                    match launch(&target, mic, clip, library, mode, None) {
+                        Ok((result, _)) => {
                             self.result = Some(result);
+                            self.client_cmd = None;
                             self.status = format!("Abrindo sessão em {}…", target.address);
                         }
                         Err(_) => self.status = "Não foi possível abrir o player.".into(),
                     }
                 }
-                self.mic = false;
             }
             "m" if self.result.is_none() && (cfg!(windows) || std::env::args_os().len() != 1) => {
                 self.mic = !self.mic
@@ -364,9 +922,175 @@ impl Lobby {
             _ => return,
         }
         if matches!(key, "up" | "down") {
-            self.mic = false
+            self.clear_grants();
         }
         cx.notify();
+    }
+    fn render_guest_join(&self, form: &GuestJoinForm, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let masked = if form.show_password {
+            form.password.clone()
+        } else {
+            "•".repeat(form.password.len())
+        };
+        let target_label = form
+            .addr
+            .map_or_else(|| "nenhum IP selecionado".into(), |a| a.ip().to_string());
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| s.guest_key(event, cx)))
+            .size_full()
+            .bg(rgb(0x101720))
+            .text_color(rgb(0xf3f8ff))
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x65ddba))
+                    .child("STREAM   /   CONVIDADO"),
+            )
+            .child(div().text_xl().child("Entrar com senha (só visualizar)"))
+            .child(
+                div().text_xs().text_color(rgb(0xa9bace)).child(
+                    "Sem cofre, sem controle e sem extras (áudio/texto/biblioteca desligados).",
+                ),
+            )
+            .children(self.nearby.iter().take(3).enumerate().map(|(i, &addr)| {
+                let selected = form.addr == Some(addr);
+                div()
+                    .id(("guest-pc", i))
+                    .flex()
+                    .justify_between()
+                    .cursor_pointer()
+                    .rounded_md()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .bg(rgb(if selected { 0x20584f } else { 0x243341 }))
+                    .hover(|s| s.bg(rgb(0x286d60)))
+                    .child(format!("Windows   •   {}", addr.ip()))
+                    .child(if selected { "Selecionado" } else { "Escolher" })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let changed = s.guest_join.as_ref().is_some_and(|g| g.addr != Some(addr));
+                        if changed {
+                            s.clear_grants();
+                        }
+                        if let Some(g) = s.guest_join.as_mut() {
+                            g.addr = Some(addr);
+                            g.error = None;
+                        }
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("guest-paste-ip")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0x243341))
+                            .hover(|s| s.bg(rgb(0x326275)))
+                            .child("Usar IP colado")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("guest-paste-ip", cx))),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x65ddba))
+                            .child(format!("Destino: {target_label}")),
+                    ),
+            )
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(rgb(0x243341))
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .child(if masked.is_empty() {
+                        "Digite a senha (12–128 ASCII sem espaços)".to_owned()
+                    } else {
+                        masked
+                    }),
+            )
+            .child(
+                div().flex().gap_2().children(
+                    [
+                        ("guest-paste-pw", "Colar senha"),
+                        (
+                            "guest-toggle-pw",
+                            if form.show_password {
+                                "Ocultar"
+                            } else {
+                                "Mostrar"
+                            },
+                        ),
+                        ("guest-clear-pw", "Limpar"),
+                    ]
+                    .into_iter()
+                    .map(|(id, label)| {
+                        div()
+                            .id(id)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0x243341))
+                            .hover(|s| s.bg(rgb(0x326275)))
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
+                    }),
+                ),
+            )
+            .when_some(form.error, |d, err| {
+                d.child(div().text_xs().text_color(rgb(0xffc88b)).child(err))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("guest-submit")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .bg(rgb(0x246858))
+                            .child("Entrar (só visualizar)")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("guest-submit", cx))),
+                    )
+                    .child(
+                        div()
+                            .id("guest-cancel")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .bg(rgb(0x873743))
+                            .child("Cancelar")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("guest-cancel", cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0xa9bace))
+                    .child("Enter entrar   ·   Backspace apagar   ·   Esc cancelar"),
+            )
+            .into_any_element()
     }
 }
 impl Render for Lobby {
@@ -377,6 +1101,9 @@ impl Render for Lobby {
         }
         if let Some(panel) = &self.panel {
             return panel.render(self, cx);
+        }
+        if let Some(form) = &self.guest_join {
+            return self.render_guest_join(form, cx);
         }
         let picked = &self.library.hosts[self.selected];
         let simple = std::env::args_os().len() == 1;
@@ -413,6 +1140,15 @@ impl Render for Lobby {
             }
             buttons
         };
+        let catalog_note = match self.client_catalog.last_result.as_deref() {
+            Some("opened") => Some("Aberto"),
+            Some("resumed") => Some("Retomado"),
+            Some("closed") => Some("Encerrado"),
+            Some("denied") => Some("Recusado"),
+            Some("unavailable") => Some("Indisponível"),
+            Some("failed") => Some("Falhou"),
+            _ => None,
+        };
         div()
             .track_focus(&self.focus)
             .on_key_down(
@@ -423,29 +1159,230 @@ impl Render for Lobby {
             .text_color(rgb(0xf3f8ff))
             .flex()
             .flex_col()
-            .p_6()
-            .gap_3()
+            .when(simple, |d| d.p_4().gap_2())
+            .when(!simple, |d| d.p_6().gap_3())
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(0x65ddba))
                     .child("STREAM   /   REDE LOCAL"),
             )
-            .when(simple && self.request.is_none(),|d|d
-                .child(div().text_2xl().child("Computadores próximos"))
-                .when(cfg!(windows) && self.result.is_none(),|d|d.child(div().id("voice").cursor_pointer().text_sm()
-                    .text_color(rgb(if self.mic {0xffc88b}else{0x65ddba}))
-                    .child(if self.mic {"Microfone padrão • enviar na próxima conexão"}else{"Microfone padrão • desligado"})
-                    .on_click(cx.listener(|s,_,_,cx|s.act("m",cx)))))
-                .when(self.nearby.is_empty(),|d|d.child(div().text_sm().child("Buscando na rede… Abra o launcher no Windows para aparecer aqui.")))
-                .children(self.nearby.iter().take(3).enumerate().map(|(i,&addr)|{
-                    div().id(("pc",i)).flex().justify_between().cursor_pointer().rounded_lg().p_3()
-                    .bg(rgb(0x20584f)).hover(|s|s.bg(rgb(0x286d60)))
-                    .child(format!("Windows   •   {}",addr.ip())).child("Conectar  →")
-                    .on_click(cx.listener(move|s,_,_,cx|s.join(addr,cx)))
-                }))
-                .child(div().text_sm().text_color(rgb(0x65ddba)).child(self.status.clone()))
-                .child(div().text_2xl().child("Este computador")))
+            .when(simple && self.request.is_none(), |d| {
+                d.child(div().text_2xl().child("Computadores próximos"))
+                    .when(self.result.is_none(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .when(cfg!(windows), |d| {
+                                    d.child(
+                                        div()
+                                            .id("voice")
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(if self.mic {
+                                                0xffc88b
+                                            } else {
+                                                0x65ddba
+                                            }))
+                                            .child(if self.mic {
+                                                "Microfone padrão • enviar na próxima conexão"
+                                            } else {
+                                                "Microfone padrão • desligado"
+                                            })
+                                            .on_click(cx.listener(|s, _, _, cx| s.act("m", cx))),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("client-clip")
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(if self.client_clip {
+                                            0xffc88b
+                                        } else {
+                                            0x65ddba
+                                        }))
+                                        .child(if self.client_clip {
+                                            "Texto na próxima conexão • permitir"
+                                        } else {
+                                            "Texto na próxima conexão • desligado"
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| s.act("clip", cx))),
+                                )
+                                .child(
+                                    div()
+                                        .id("client-library")
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(if self.client_library {
+                                            0xffc88b
+                                        } else {
+                                            0x65ddba
+                                        }))
+                                        .child(if self.client_library {
+                                            "Biblioteca na próxima conexão • permitir"
+                                        } else {
+                                            "Biblioteca na próxima conexão • desligado"
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| s.act("library", cx))),
+                                ),
+                        )
+                    })
+                    .when(
+                        self.result.is_some() && !self.client_catalog.names.is_empty(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .rounded_md()
+                                    .bg(rgb(0x243341))
+                                    .p_2()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_sm()
+                                            .text_color(rgb(0x65ddba))
+                                            .child("Biblioteca do host")
+                                            .when_some(catalog_note, |r, note| {
+                                                r.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(0xffc88b))
+                                                        .child(note),
+                                                )
+                                            }),
+                                    )
+                                    .child(div().flex().flex_wrap().gap_2().children(
+                                        self.client_catalog.names.iter().enumerate().map(
+                                            |(idx, name)| {
+                                                let running =
+                                                    self.client_catalog.running.contains(&idx);
+                                                let owned =
+                                                    self.client_catalog.owned.contains(&idx);
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .rounded_md()
+                                                    .bg(rgb(0x101720))
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_xs()
+                                                    .child(name.clone())
+                                                    .child(
+                                                        div()
+                                                            .id(("cat-open", idx))
+                                                            .cursor_pointer()
+                                                            .rounded_md()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .bg(rgb(0x246858))
+                                                            .child(if running {
+                                                                "Retomar"
+                                                            } else {
+                                                                "Abrir"
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    s.send_catalog_cmd(idx as u8);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .when(owned, |item| {
+                                                        item.child(
+                                                            div()
+                                                                .id(("cat-stop", idx))
+                                                                .cursor_pointer()
+                                                                .rounded_md()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .bg(rgb(0x873743))
+                                                                .child("Encerrar")
+                                                                .on_click(cx.listener(
+                                                                    move |s, _, _, cx| {
+                                                                        s.send_catalog_cmd(
+                                                                            32 + idx as u8,
+                                                                        );
+                                                                        cx.notify();
+                                                                    },
+                                                                )),
+                                                        )
+                                                    })
+                                            },
+                                        ),
+                                    )),
+                            )
+                        },
+                    )
+                    .when(self.nearby.is_empty(), |d| {
+                        d.child(div().text_sm().child(
+                            "Buscando na rede… Abra o launcher no Windows para aparecer aqui.",
+                        ))
+                    })
+                    .children(self.nearby.iter().take(3).enumerate().map(|(i, &addr)| {
+                        div()
+                            .id(("pc", i))
+                            .flex()
+                            .justify_between()
+                            .cursor_pointer()
+                            .rounded_lg()
+                            .px_3()
+                            .py_2()
+                            .bg(rgb(0x20584f))
+                            .hover(|s| s.bg(rgb(0x286d60)))
+                            .child(format!("Windows   •   {}", addr.ip()))
+                            .child("Conectar  →")
+                            .on_click(cx.listener(move |s, _, _, cx| s.join(addr, cx)))
+                    }))
+                    .when(self.sharing.is_none(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("ip")
+                                        .cursor_pointer()
+                                        .rounded_md()
+                                        .p_2()
+                                        .text_sm()
+                                        .bg(rgb(0x243341))
+                                        .hover(|s| s.bg(rgb(0x326275)))
+                                        .child("Conectar por IP")
+                                        .on_click(cx.listener(|s, _, _, cx| s.act("ip", cx))),
+                                )
+                                .when(self.result.is_none(), |r| {
+                                    r.child(
+                                        div()
+                                            .id("guest-join")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .p_2()
+                                            .text_sm()
+                                            .bg(rgb(0x243341))
+                                            .hover(|s| s.bg(rgb(0x326275)))
+                                            .child("Entrar com senha")
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.act("guest-join", cx)),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x65ddba))
+                            .child(self.status.clone()),
+                    )
+                    .child(div().text_2xl().child("Este computador"))
+            })
             .child(
                 div()
                     .flex()
@@ -496,6 +1433,92 @@ impl Render for Lobby {
                 ),
             )
             .when(simple && cfg!(windows) && self.request.is_none() && self.sharing.is_none(),|d|d
+                .when(self.guest_mode.is_none(), |g| {
+                    g.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .id("guest-temp")
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(0x65ddba))
+                                    .child("Convidado: senha temporária")
+                                    .on_click(cx.listener(|s, _, _, cx| s.act("guest-temp", cx))),
+                            )
+                            .child(
+                                div()
+                                    .id("guest-fixed")
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(0x65ddba))
+                                    .child("Senha fixa (colar)")
+                                    .on_click(cx.listener(|s, _, _, cx| s.act("guest-fixed", cx))),
+                            ),
+                    )
+                })
+                .when_some(self.guest_mode, |g, mode| {
+                    let pw = self.guest_password.clone().unwrap_or_default();
+                    g.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .rounded_md()
+                            .bg(rgb(0x243341))
+                            .px_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0xffc88b))
+                                    .child(format!("Senha: {pw}")),
+                            )
+                            .child(
+                                div()
+                                    .id("guest-copy")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(0x246858))
+                                    .child("Copiar senha")
+                                    .on_click(cx.listener(|s, _, _, cx| s.act("guest-copy", cx))),
+                            )
+                            .when(mode == GuestMode::Temporary, |row| {
+                                row.child(
+                                    div()
+                                        .id("guest-rotate")
+                                        .cursor_pointer()
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .bg(rgb(0x20584f))
+                                        .child("Nova senha")
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.act("guest-rotate", cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("guest-stop")
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(0x873743))
+                                    .child("Encerrar convidado")
+                                    .on_click(cx.listener(|s, _, _, cx| s.act("disable", cx))),
+                            ),
+                    )
+                })
                 .child(div().id("devices").cursor_pointer().text_sm().text_color(rgb(0x65ddba)).child(format!("{} • abrir pausa o acesso",self.devices.summary()))
                     .on_click(cx.listener(|s,_,_,cx|{s.act("disable",cx);s.devices.open();cx.notify()})))
                 .when_some(self.devices.notice, |d,text|d.child(div().text_sm().child(text)))
@@ -537,7 +1560,7 @@ impl Render for Lobby {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.selected != i {
-                            this.mic = false;
+                            this.clear_grants();
                         }
                         this.selected = i;
                         this.act("enter", cx)
@@ -581,12 +1604,25 @@ impl Render for Lobby {
             ).into_any_element()
     }
 }
+enum LaunchMode {
+    Connect,
+    Guest(String),
+    Invite(String),
+    Paired,
+    Play,
+}
+type Launched = (
+    std::sync::mpsc::Receiver<bool>,
+    Option<std::sync::mpsc::SyncSender<String>>,
+);
 fn launch(
     host: &Host,
     mic: bool,
-    token: Option<String>,
+    client_clip: bool,
+    client_library: bool,
+    mode: LaunchMode,
     progress: Option<std::sync::mpsc::Sender<String>>,
-) -> std::io::Result<std::sync::mpsc::Receiver<bool>> {
+) -> std::io::Result<Launched> {
     let exe =
         std::env::current_exe()?.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Command::new(&exe);
@@ -609,17 +1645,55 @@ fn launch(
             cmd.env("STREAM_NATIVE", "1");
         }
     }
-    cmd.env("STREAM_NEARBY_EXTRAS", "0");
-    if progress.is_some() {
-        cmd.arg("connect")
-            .arg(host.address.to_string())
-            .env("STREAM_MOUSE", "absolute")
-            .env("STREAM_NATIVE", "1")
-            .stdout(std::process::Stdio::piped());
-    } else if let Some(id) = &host.paired {
-        cmd.arg("paired").arg(host.address.to_string()).arg(id);
+    let is_connect = matches!(mode, LaunchMode::Connect);
+    let is_guest = matches!(mode, LaunchMode::Guest(_));
+    if (client_clip || client_library) && is_connect {
+        cmd.env("STREAM_NEARBY_EXTRAS", "1")
+            .env("STREAM_CLIPBOARD", if client_clip { "1" } else { "0" })
+            .env("STREAM_LIBRARY", if client_library { "1" } else { "0" });
     } else {
-        cmd.arg("play").arg(host.address.to_string());
+        cmd.env("STREAM_NEARBY_EXTRAS", "0")
+            .env("STREAM_CLIPBOARD", "0")
+            .env("STREAM_LIBRARY", "0");
+    }
+    let mut initial_stdin = None;
+    match mode {
+        LaunchMode::Connect => {
+            cmd.arg("connect")
+                .arg(host.address.to_string())
+                .env("STREAM_MOUSE", "absolute")
+                .env("STREAM_NATIVE", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+        }
+        LaunchMode::Guest(pass) => {
+            cmd.arg("play")
+                .arg(host.address.to_string())
+                .env("STREAM_UI_VIEW", "1")
+                .env("STREAM_MIC", "0")
+                .env("STREAM_NEARBY_EXTRAS", "0")
+                .env("STREAM_CLIPBOARD", "0")
+                .env("STREAM_LIBRARY", "0")
+                .env("STREAM_MOUSE", "off")
+                .stdin(std::process::Stdio::piped());
+            if progress.is_some() {
+                cmd.stdout(std::process::Stdio::piped());
+            }
+            initial_stdin = Some(format!("pw:{pass}"));
+        }
+        LaunchMode::Invite(code) => {
+            cmd.arg("play")
+                .arg(host.address.to_string())
+                .stdin(std::process::Stdio::piped());
+            initial_stdin = Some(code);
+        }
+        LaunchMode::Paired => {
+            let id = host.paired.as_deref().unwrap_or_default();
+            cmd.arg("paired").arg(host.address.to_string()).arg(id);
+        }
+        LaunchMode::Play => {
+            cmd.arg("play").arg(host.address.to_string());
+        }
     }
     if host.overlay {
         cmd.env("STREAM_OVERLAY", "1");
@@ -627,20 +1701,36 @@ fn launch(
     if host.listen {
         cmd.env("STREAM_LISTEN", "1");
     }
-    cmd.env("STREAM_MIC", if mic { "1" } else { "0" });
-    quick::quiet(&mut cmd);
-    if token.is_some() {
-        cmd.stdin(std::process::Stdio::piped());
+    if !is_guest {
+        cmd.env("STREAM_MIC", if mic { "1" } else { "0" });
     }
+    quick::quiet(&mut cmd);
     let mut child = cmd.spawn()?;
+    let (cmd_tx, cmd_rx) = if is_connect {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(16);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    if let Some(mut pipe) = child.stdin.take() {
+        use std::io::Write;
+        if let Some(mut first) = initial_stdin {
+            let _ = writeln!(pipe, "{first}");
+            first.clear();
+            let _ = pipe.flush();
+        }
+        if let Some(commands) = cmd_rx {
+            std::thread::spawn(move || {
+                for line in commands {
+                    if writeln!(pipe, "{line}").is_err() || pipe.flush().is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        use std::io::Write;
-        if let Some(mut pipe) = child.stdin.take()
-            && let Some(code) = token
-        {
-            let _ = writeln!(pipe, "{code}");
-        }
         if let (Some(out), Some(events)) = (child.stdout.take(), progress) {
             use std::io::BufRead;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
@@ -649,7 +1739,7 @@ fn launch(
         }
         let _ = tx.send(child.wait().is_ok_and(|v| v.success()));
     });
-    Ok(rx)
+    Ok((rx, cmd_tx))
 }
 fn main() -> anyhow::Result<()> {
     let library = Library::load(&std::env::args().skip(1).collect::<Vec<_>>())?;
@@ -762,6 +1852,13 @@ fn main() -> anyhow::Result<()> {
                                 if this
                                     .update(cx, move |s, cx| {
                                         if s.nearby != list {
+                                            if s.result.is_none()
+                                                && s.guest_join.is_none()
+                                                && !s.nearby.is_empty()
+                                                && s.nearby.first() != list.first()
+                                            {
+                                                s.clear_grants();
+                                            }
                                             s.nearby = list;
                                             cx.notify()
                                         }
@@ -789,6 +1886,13 @@ fn main() -> anyhow::Result<()> {
                         focus,
                         selected: 0,
                         mic: false,
+                        client_clip: false,
+                        client_library: false,
+                        client_catalog: ClientCatalog::default(),
+                        client_cmd: None,
+                        guest_mode: None,
+                        guest_password: None,
+                        guest_join: None,
                         panel: None,
                         routes: quick::routes(),
                         route: 0,
@@ -810,4 +1914,85 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_password_passes_access_validation() {
+        for _ in 0..16 {
+            let pw = generate_guest_password().expect("generated password");
+            assert_eq!(pw.len(), 12);
+            assert!(stream_access::valid(&pw));
+        }
+    }
+
+    #[test]
+    fn client_catalog_parses_and_rejects_invalid_frames() {
+        let mut cat = ClientCatalog::default();
+        cat.set_extras(16, "42");
+        assert!(cat.apply_frame(br#"["alpha","beta"]"#));
+        assert_eq!(cat.names, vec!["alpha", "beta"]);
+        assert!(
+            cat.apply_frame(br#"{"v":1,"running":[0],"owned":[0],"result":"opened","index":0}"#)
+        );
+        assert_eq!(cat.running, vec![0]);
+        assert_eq!(cat.owned, vec![0]);
+        assert_eq!(cat.last_result.as_deref(), Some("opened"));
+        assert_eq!(cat.last_index, Some(0));
+        assert_eq!(
+            cat.command_line(0),
+            Some(format!("42 16 {}", B64.encode([0])))
+        );
+        assert_eq!(
+            cat.command_line(32),
+            Some(format!("42 16 {}", B64.encode([32])))
+        );
+        // Unowned index 1 cannot be stopped.
+        assert!(cat.command_line(33).is_none());
+        // Out-of-range commands and frames must be rejected.
+        assert!(cat.command_line(2).is_none());
+        assert!(cat.command_line(24).is_none());
+        assert!(!cat.apply_frame(br#"["bad/path"]"#));
+        assert!(
+            !cat.apply_frame(br#"{"v":2,"running":[],"owned":[],"result":"state","index":-1}"#)
+        );
+        assert!(
+            !cat.apply_frame(br#"{"v":1,"running":[2],"owned":[],"result":"state","index":-1}"#)
+        );
+        assert!(
+            !cat.apply_frame(br#"{"v":1,"running":[],"owned":[99],"result":"state","index":-1}"#)
+        );
+        assert!(!cat.apply_frame(br#"{"v":1,"running":[],"owned":[],"result":"state","index":2}"#));
+        assert!(
+            !cat.apply_frame(br#"{"v":1,"running":[],"owned":[],"result":"state","index":-2}"#)
+        );
+        cat.clear();
+        assert!(cat.names.is_empty());
+        assert!(cat.nonce.is_none());
+        assert_eq!(cat.mask, 0);
+    }
+
+    #[test]
+    fn clear_grants_resets_temporary_permissions_and_guest_password() {
+        let mut mic = true;
+        let mut clip = true;
+        let mut lib = true;
+        let mut cat = ClientCatalog::default();
+        cat.set_extras(16, "99");
+        cat.apply_frame(br#"["alpha"]"#);
+        let mut guest_join = Some(GuestJoinForm {
+            addr: None,
+            password: "SecretPassword123".into(),
+            show_password: true,
+            error: None,
+        });
+        Lobby::clear_grants_fields(&mut mic, &mut clip, &mut lib, &mut cat, &mut guest_join);
+        assert!(!mic && !clip && !lib);
+        assert!(cat.names.is_empty());
+        assert!(cat.nonce.is_none());
+        assert!(guest_join.unwrap().password.is_empty());
+    }
 }

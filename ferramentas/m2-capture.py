@@ -44,7 +44,7 @@ try:
     pid=wt.DWORD()
     ct.windll.user32.GetWindowThreadProcessId(wt.HWND(hwnd),ct.byref(pid))
     assert pid.value==scene.pid
-    opts=f'hwnd={hwnd}:capture_cursor=0:max_framerate=60:width=-2:height=-2'
+    opts=f'hwnd={hwnd}:capture_cursor=0:max_framerate=120:width=-2:height=-2'
     video=Path('target/m2-resize.h264' if resize else 'target/m2-recovery.h264')
     if codec_id!=1:video=video.with_suffix('.hevc' if codec_id==2 else '.obu')
     with (out/'capture.log').open('wb') as log, video.open('wb') as f:

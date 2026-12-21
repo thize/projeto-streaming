@@ -2,9 +2,9 @@
   "codec": "h264",
   "motion": false,
   "packet_gap_ms": [
-    281.961,
-    282.12,
-    17.676
+    384.537,
+    364.488,
+    33.165
   ],
   "generation_keys": [
     1,
@@ -20,7 +20,7 @@
   ],
   "early_restart": true,
   "source": "synthetic WGC",
-  "frames": 335,
+  "frames": 274,
   "adapt": true,
   "nv12": true,
   "sizes": [
@@ -39,12 +39,11 @@
     166,
     175,
     206,
-    266,
-    326
+    266
   ],
   "encode_ms": [
-    1.5057,
-    2.7209,
-    3.0859
+    1.6128,
+    4.1477,
+    4.4986
   ]
 }

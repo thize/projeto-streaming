@@ -1,8 +1,8 @@
 {
-  "delivered": 3780,
+  "delivered": 3764,
   "recovered": 0,
   "lost": 0,
   "late": 0,
-  "bytes": 4263088,
+  "bytes": 4245416,
   "nacks": 0
 }

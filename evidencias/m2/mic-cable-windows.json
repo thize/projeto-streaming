@@ -1,0 +1,30 @@
+{
+  "driver": "VB-Audio Virtual Cable",
+  "cable_input": "CABLE Input (VB-Audio Virtual Cable)",
+  "waveout_device": {
+    "id": 1,
+    "name": "CABLE Input (VB-Audio Virtual C"
+  },
+  "cable_output": "CABLE Output (VB-Audio Virtual Cable)",
+  "stream_opus_test": {
+    "exit_code": 0,
+    "pulses_hit": 5,
+    "counters": "audio_frames=26496 underruns=0 overflow_blocks=0 output_changes=0 pending_blocks=4 longest_callback=1056 silent_frames=0"
+  },
+  "cable_loopback_440hz": {
+    "rms_silence_before": 61.93,
+    "peak_silence_before": 392,
+    "rms_active_signal": 10282.06,
+    "peak_active_signal": 14868,
+    "rms_silence_after_stop": 32.28,
+    "peak_silence_after_stop": 110,
+    "snr_db": 44.4
+  },
+  "ambiguous_vb_audio_count": 2,
+  "ambiguous_endpoints": [
+    "CABLE Input (VB-Audio Virtual Cable)",
+    "Voicemeeter AUX Input (VB-Audio Voicemeeter VAIO)"
+  ],
+  "passed": true,
+  "note": "stream.exe audio-test verifies WASAPI Opus playback onto exact CABLE Input endpoint (0 underruns). Continuous 440 Hz tone verifies VB-CABLE Input->Output routing and immediate silence after stop. Full live voice-app call remains field validation."
+}

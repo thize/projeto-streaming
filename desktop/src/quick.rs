@@ -27,6 +27,11 @@ pub fn routes() -> Vec<SocketAddr> {
     list.push("127.0.0.1:4343".parse().unwrap());
     list
 }
+pub fn parse_lan_ip(text: &str) -> Option<SocketAddr> {
+    let ip: Ipv4Addr = text.parse().ok()?;
+    let addr = SocketAddr::from((ip, 4343));
+    stream_access::lan::local(addr).then_some(addr)
+}
 pub fn split(text: &str) -> Option<(SocketAddr, &str)> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     let (addr, token) = text.trim().strip_prefix("stream://")?.split_once('/')?;
@@ -71,6 +76,9 @@ impl Share {
         })?;
         Ok(this)
     }
+    pub fn exited(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
     pub fn reply(&mut self, line: &str) -> std::io::Result<()> {
         self.commands
             .try_send(line.to_owned())
@@ -93,6 +101,12 @@ impl Share {
             if key.to_string_lossy().starts_with("STREAM_") {
                 cmd.env_remove(key);
             }
+        }
+        if std::env::var("STREAM_RESUME").as_deref() == Ok("1") {
+            cmd.env("STREAM_RESUME", "1");
+        }
+        if let Some(dir) = sanitize_report_dir(std::env::var_os("STREAM_REPORT_DIR")) {
+            cmd.env("STREAM_REPORT_DIR", dir);
         }
         if mode == "available" && std::env::var("STREAM_CPU_FALLBACK").as_deref() == Ok("1") {
             cmd.env("STREAM_ENCODER", "libx264").env("STREAM_FPS", "30");
@@ -149,11 +163,90 @@ impl Drop for Share {
         let _ = self.child.wait();
     }
 }
+fn sanitize_report_dir(raw: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    let raw = raw?;
+    let text = raw.to_str()?.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let path = std::path::Path::new(text);
+    if path.components().any(|c| {
+        matches!(c, std::path::Component::ParentDir)
+            || matches!(
+                c,
+                std::path::Component::Prefix(p)
+                    if !matches!(
+                        p.kind(),
+                        std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                    )
+            )
+    }) {
+        return None;
+    }
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_dir())
+        .map(|_| std::ffi::OsString::from(text))
+}
 #[test]
 fn invalid_link() {
     assert!(split("stream://127.0.0.1:4343/not.valid").is_none());
     assert!(!private(Ipv4Addr::new(8, 8, 8, 8)));
     assert!(private(Ipv4Addr::new(100, 110, 60, 42)));
+}
+#[test]
+fn lan_ip_validation() {
+    assert_eq!(
+        parse_lan_ip("192.168.1.50"),
+        Some("192.168.1.50:4343".parse().unwrap())
+    );
+    assert_eq!(
+        parse_lan_ip("10.0.0.5"),
+        Some("10.0.0.5:4343".parse().unwrap())
+    );
+    assert_eq!(
+        parse_lan_ip("127.0.0.1"),
+        Some("127.0.0.1:4343".parse().unwrap())
+    );
+    assert_eq!(
+        parse_lan_ip("100.64.0.1"),
+        Some("100.64.0.1:4343".parse().unwrap())
+    );
+    for invalid in [
+        "",
+        "0.0.0.0",
+        "8.8.8.8",
+        "100.128.0.1",
+        "169.254.1.1",
+        "224.0.0.1",
+        "255.255.255.255",
+        " 192.168.1.50",
+        "192.168.1.50 ",
+        "192.168.1.50\n",
+        "192.168.1.50 junk",
+        "192.168.1.50:4343",
+        "::1",
+        "localhost",
+        "host.local",
+    ] {
+        assert!(parse_lan_ip(invalid).is_none(), "{invalid}");
+    }
+}
+#[test]
+fn report_dir_sanitization() {
+    let dir = std::env::temp_dir().join(format!("stream-qtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(
+        sanitize_report_dir(Some(dir.as_os_str().to_owned())),
+        Some(dir.as_os_str().to_owned())
+    );
+    assert!(sanitize_report_dir(Some("../rel".into())).is_none());
+    assert!(sanitize_report_dir(Some("".into())).is_none());
+    assert!(sanitize_report_dir(Some("bad\ndir".into())).is_none());
+    let missing = dir.join("missing");
+    assert!(sanitize_report_dir(Some(missing.into_os_string())).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
 #[ignore = "run next to the distribution stream executable"]

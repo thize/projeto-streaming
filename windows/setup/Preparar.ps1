@@ -1,9 +1,11 @@
 # Windows PowerShell 5.1 x64. No registry changes or system-wide PATH edits.
 [CmdletBinding()]
 param([ValidateSet('Menu','Tudo','Video','Monitor','Audio','Camera','Xbox','Verificar','Cache')][string]$Acao='Menu',
-      [string]$Cache=(Join-Path $PSScriptRoot 'downloads'))
+      [string]$Cache='')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (!$Cache) { $Cache = Join-Path $ScriptDir 'downloads' }
 $packages = @{
     'ffmpeg.zip'=@('https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip','d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898')
     'vdd.zip'=@('https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip','9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066')
@@ -11,6 +13,19 @@ $packages = @{
     'cable.zip'=@('https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip','bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90')
     'obs.exe'=@('https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64-Installer.exe','700be33c01468c2a1e43820bbcc49ba914f570f0f82250022bb680fba43b2a67')
     'vigem.exe'=@('https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe','89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a')
+}
+function Get-Sha256Hex([string]$Path){
+    $full=(Resolve-Path -LiteralPath $Path).ProviderPath
+    $sha=[System.Security.Cryptography.SHA256]::Create()
+    $stream=$null
+    try {
+        $stream=[System.IO.File]::OpenRead($full)
+        $bytes=$sha.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($bytes)).Replace('-','').ToLowerInvariant()
+    } finally {
+        if($null -ne $stream){$stream.Dispose()}
+        if($null -ne $sha){$sha.Dispose()}
+    }
 }
 function Get-PackageFile([string]$Name){
     $url,$digest=$packages[$Name]
@@ -22,15 +37,18 @@ function Get-PackageFile([string]$Name){
         $part="$path.$([guid]::NewGuid()).part"
         try {
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $part
-            if((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ne $digest){throw "SHA-256 divergente em $Name"}
+            if((Get-Sha256Hex $part) -ne $digest){throw "SHA-256 divergente em $Name"}
             Move-Item -LiteralPath $part -Destination $path
         } finally { if(Test-Path -LiteralPath $part){Remove-Item -LiteralPath $part} }
     }
-    if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $digest){throw "SHA-256 divergente. Remova apenas $path e tente novamente."}
+    if((Get-Sha256Hex $path) -ne $digest){throw "SHA-256 divergente. Remova apenas $path e tente novamente."}
     Write-Host "SHA-256 OK  $Name"
     return $path
 }
 function Assert-Signature([string]$Path){
+    if(!(Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue) -and $PSVersionTable.PSEdition -ne 'Core'){
+        Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    }
     $sig=Get-AuthenticodeSignature -LiteralPath $Path
     if($sig.Status -ne 'Valid'){throw "Assinatura nao validada em $Path ($($sig.Status))"}
     Write-Host "Assinado por $($sig.SignerCertificate.Subject)"
@@ -48,13 +66,19 @@ function Get-Inventory {
     $video='Registry::HKEY_CLASSES_ROOT\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance'
     $camera=Test-Path -LiteralPath $video
     if($camera){$camera=[bool](Get-ChildItem -LiteralPath $video | Where-Object {$_.GetValue('FriendlyName') -eq 'OBS Virtual Camera'})}
-    $monitor=@($devices | Where-Object {$_.HardwareID -contains 'Root\MttVDD' -or $_.HardwareID -contains 'MttVDD'})
+    $mttvdd=@($devices | Where-Object {$_.HardwareID -contains 'Root\MttVDD' -or $_.HardwareID -contains 'MttVDD'})
+    $monitor=@($devices | Where-Object {
+        $_.HardwareID -contains 'Root\MttVDD' -or
+        $_.HardwareID -contains 'MttVDD' -or
+        $_.HardwareID -contains 'root\sudomaker\sudovda' -or
+        ($_.Class -eq 'Display' -and $_.FriendlyName -match 'SudoMaker Virtual Display')
+    })
     $audio=@($devices | Where-Object {$_.Class -eq 'AudioEndpoint' -and $_.Status -eq 'OK' -and $_.FriendlyName -match 'VB-Audio Virtual Cable|CABLE (Input|Output)'})
     $bus=@($devices | Where-Object {$_.FriendlyName -match 'ViGEm|Virtual Gamepad Emulation'})
     [pscustomobject]@{
         Video=!( @($required | Where-Object {!(Test-Path -LiteralPath (Join-Path $native $_))}).Count )
         Monitor=[bool]($monitor | Where-Object Status -eq 'OK')
-        MonitorRegistrado=($monitor.Count -gt 0)
+        MonitorRegistrado=($mttvdd.Count -gt 0)
         Audio=([bool]($audio | Where-Object InstanceId -match 'MMDEVAPI\\\{0\.0\.0\.') -and [bool]($audio | Where-Object InstanceId -match 'MMDEVAPI\\\{0\.0\.1\.'))
         Camera=$camera
         Xbox=[bool]($bus | Where-Object Status -eq 'OK')
@@ -77,7 +101,7 @@ function Install-Component([string]$Name){
                 foreach($item in $required){
                     $file=Join-Path $bin $item
                     $dest=Join-Path $native $item
-                    if((Test-Path -LiteralPath $dest) -and (Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $file).Hash){
+                    if((Test-Path -LiteralPath $dest) -and (Get-Sha256Hex $dest) -ne (Get-Sha256Hex $file)){
                         throw "Versao diferente em $dest. Extraia o Stream em uma nova pasta."
                     }
                     if(!(Test-Path -LiteralPath $dest)){Copy-Item -LiteralPath $file -Destination $dest}

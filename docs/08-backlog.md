@@ -4,7 +4,12 @@
 
 Gerado a partir de [planejamento.json](../planejamento.json). Para atualizar, edite o JSON e execute `node ferramentas/gerar.mjs`. O campo status aceita pendente, em andamento, bloqueada ou concluída. Use reason para impedimento e evidence para a evidência de entrega. A conclusão exige pré-requisitos concluídos.
 
-**Podem avançar agora** — C03.
+| Escopo | Tarefas | Implementação | Validação local | Homologação real |
+| --- | ---: | ---: | ---: | ---: |
+| Meta sem TV | 70 | 63 / 70 (90%) | 70 / 70 (100%) | 17 / 70 (24,3%) |
+| Roadmap completo (com TV) | 74 | 63 / 74 (85,1%) | 70 / 74 (94,6%) | 17 / 74 (23%) |
+
+**Podem avançar agora** — C05.
 
 ## M0 · Fundação e contratos
 
@@ -140,21 +145,23 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 
 ### C03 · Capturar monitor via DXGI e converter na GPU para NV12
 
-- [ ] P0 · Host · em andamento
+- [x] P0 · Host · concluída
 - Dependências — C01, B02
 - Aceite — Exibir padrão de teste correto com cursor e recuperar a duplicação após mudança de modo
-- Implementação — implementada, aceite pendente. O host confere o nome GDI e a identidade do monitor ao reabrir a captura, solicita o cursor e limita as tentativas após falhas. A rota passou no teste isolado do Mac. Falta validar DXGI e NVENC no Windows físico. O laboratório Windows opcional exporta uma faixa RGB do vídeo com PTS. O verificador compara as barras e a máscara do cursor antes e depois da mudança. Ensaios sintéticos e compilação cruzada passaram no Mac.
-- Validação externa — Trocar modo físico durante duplicação DXGI e conferir cursor e cores.
-- Evidência — DXGI por identidade. WGC sintética com reinício antes do primeiro quadro, verificação de sete cores e redimensionamento em evidencias/m2/resize/early/capture.json. Relatório de gerações via campo.ps1. evidencias/m2/capture-route-mac.json evidencias/local-mobile/validacao-115.json
+- Implementação — validada no Windows (DXGI Desktop Duplication + conversão GPU NV12 + NVENC RAW1). O host revalida nome GDI e identidade da saída após reinício, preserva índice DXGI/rota e exibe cursor sem duplicação. Nota: revalidar em monitor físico externo quando disponível.
+- Validação local — DXGI A->B->A real no Windows (2880x1800@60 -> 2160x1350@60 -> 2880x1800@60): reinício com route=0 preservado, gap_ms=623,594 e 592,307, erro RGB máx 2/1/2 de 255, cursor único em 7/7 barras nas 3 fases (máscaras 14x18 B=90 W=72 e 17x23 B=128 W=61), encoded=2636 == presented=2630 + superseded=6, lost=0. Nota: \\.\DISPLAY5 é SudoMaker Virtual Display Adapter (única saída ativa no host).
+- Validação externa — Revalidar opcionalmente em painel físico dedicado (neste host a única saída ativa foi SudoMaker Virtual Display Adapter).
+- Evidência — evidencias/m2/c03-windows-dxgi.json (m2-dxgi.py --visual exit=0, 21/21 faixas RGB, RTX 4070 SUPER driver 621.47, SudoMaker Virtual Display Adapter \\.\DISPLAY5). stream.exe=662a0536..., capture.exe=496bf5a2..., stream_video.dll=9e063a28...
 
 ### C04 · Integrar NVENC de baixo atraso, bitrate manual, frame de recuperação e telemetria
 
-- [ ] P0 · Vídeo · em andamento
+- [x] P0 · Vídeo · concluída
 - Dependências — C03
 - Aceite — Produzir H.264 reproduzível sem B-frames e medir captura até pacote sob carga
-- Implementação — implementada, aceite pendente
-- Validação externa — Medir com carga de jogo.
-- Evidência — NVENC, ajuste dinâmico e reabertura de contingência. Comando fragmentado, IDR e 335 quadros sem B em evidencias/m2/resize/early/capture.json.
+- Implementação — validada no Windows com carga D3D11 (NVENC H.264 sem B-frames, IDR forçado, bitrate dinâmico/reopen e telemetria captura->pacote).
+- Validação local — 5/5 execuções sob carga D3D11 (motion.exe + capture.exe h264_nvenc 60 fps CBR 8000->4500->8000 kbps + IDR): 0 B-frames via ffprobe, mediana P50=1,613 ms, P95=4,285 ms, P99=4,89 ms. Corrigido throttle WGC (~45 fps -> 59+ fps) com folga max_framerate=2x em media.rs/m2-capture.py e timeBeginPeriod(1) em capture.cpp: TEST_PROFILE=cycle 708 quadros (CBR exato 6000/4500/3000 kbps, encode P50/P95/P99=1,38/2,07/4,47 ms, erro RGB máx 5); m2-profile static 708, reopen 709 e dynamic 709 quadros.
+- Validação externa — Medir impacto de FPS em jogo AAA real (1% lows) em comparação ao jogo sem streaming.
+- Evidência — evidencias/m2/c04-gpu-load.json (5/5 rodadas + warmup sob carga D3D11 motion.exe, RTX 4070 SUPER P0 2505 MHz ~29 W, total_bframes=0, captura->pacote mediana P50=1,613 ms / P95=4,285 ms / P99=4,89 ms) e evidencias/m2/capture.json. evidencias/m2/profile/cycle/capture.json evidencias/m2/profile/summary.json
 
 ### C05 · Transportar vídeo RTP protegido em LAN com MTU, sequência, fragmentação e reagrupar por prazo
 
@@ -162,8 +169,9 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — A06, C02, C04, B03
 - Aceite — Dois PCs mantêm vídeo por 30 min. Reordenação, duplicatas e wrap não corrompem sessão
 - Implementação — implementada, aceite pendente
+- Validação local — QUIC/RTP1 em loopback Windows validado via validar.ps1, wire-test.py (3911 kbps <= 4500) e m3-repair.py (4/4 modos com lost=0, wrap/reordenação/duplicatas).
 - Validação externa — Dois PCs em LAN por 30 min.
-- Evidência — RTP1 sobre QUIC, prazo, reordenação e wrap testados. Ver evidencias/m2/rtp.json.
+- Evidência — evidencias/m2/rtp.json, evidencias/m3/repair-windows.json e docs/31-validacao-windows.md.
 
 ### C06 · Adicionar loopback WASAPI, Opus de 5 ms, stream independente e sincronização
 
@@ -171,8 +179,9 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — C02, B04, C05
 - Aceite — Áudio permanece durante perda temporária de vídeo e troca de dispositivo
 - Implementação — implementada, aceite pendente
+- Validação local — Windows player-audio.py (audio_frames=297696, underruns=0, overflow=0, silent_frames=0) e m1-av.py (15/15 pulsos, 2 trocas Realtek<->CABLE Input, delta 14,7..29,7 ms).
 - Validação externa — Trocar saída durante perda de vídeo em LAN.
-- Evidência — Captura independente com reabertura e sequência contínua. Ocultação de perdas curtas pelo Opus. Conversão de taxa Float32 de 16 a 192 kHz em desktop/src/rate.rs.
+- Evidência — evidencias/m1/av/report.json e docs/31-validacao-windows.md.
 
 ### C07 · Implementar mouse relativo cumulativo, cursor absoluto, teclado, foco e escape local
 
@@ -180,8 +189,9 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — C02, C05
 - Aceite — Simular perda, duplicata e desconexão. Nenhuma tecla presa e deslocamento total correto
 - Implementação — implementada, aceite pendente
+- Validação local — Testes unitários Rust de perda/duplicatas/reordenação/blur/watchdog (125/125 offline) + m4-input.py (simulated, 2 contatos, soltura independente, 3 snapshots de perda de foco).
 - Validação externa — Verificar foco, precisão e soltura no jogo.
-- Evidência — Mouse relativo acumulado e absoluto, sequências independentes, foco e soltura. Simulação de perda, duplicatas, expiração, reordenação e nova tentativa após falha em evidencias/desktop/input-tests.log.
+- Evidência — evidencias/desktop/input-tests.log, docs/31-validacao-windows.md e testes em engine/desktop.
 
 ### C08 · Conectar gamepad físico a dispositivo virtual compatível já disponível no host
 
@@ -189,8 +199,9 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — C07
 - Aceite — Partida reconhece botões e analógicos. Remoção e reconexão não deixam dispositivos órfãos
 - Implementação — implementada, aceite pendente
+- Validação local — ViGEmBus real no Windows (stream.exe pad-test 4): pad=0..3, xinput=0..3, feedback=true nos 4 controles, released=4 e zero dispositivos PnP órfãos. Primeira tentativa registrou erro transitório win error: 483 em ViGEm ready.
 - Validação externa — Remover e conectar controles físicos durante partida.
-- Evidência — XInput, quatro slots ViGEm e rumble.
+- Evidência — evidencias/m4/vigem-pad-test.json e docs/31-validacao-windows.md.
 
 ### C09 · Implementar captura mono, mute, indicador, permissão e endpoint de retorno no host
 
@@ -198,17 +209,19 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — C06
 - Aceite — App de voz recebe fala e observa silêncio imediato ao mutar ou revogar. Testar endpoint com nome ambíguo
 - Implementação — implementada, aceite pendente
+- Validação local — VB-Audio Virtual Cable real no Windows: stream.exe audio-test em CABLE Input (5/5 pulsos, underruns=0) + loopback contínuo 440 Hz CABLE Input->Output (RMS 61,93 -> 10.282,06, SNR 44,4 dB -> 32,28 após parada) e detecção de 2 endpoints VB-Audio ambíguos.
 - Validação externa — Validar no aplicativo de voz.
-- Evidência — Microfone mono negociado, F8, destino explícito e descarte de áudio pendente.
+- Evidência — evidencias/m2/mic-cable-windows.json e docs/31-validacao-windows.md.
 
 ### C10 · Criar catálogo mínimo de jogos e desktop com iniciar, retomar e sair
 
 - [ ] P0 · Produto · em andamento
 - Dependências — B05, C02, C07
 - Aceite — Iniciar, desconectar, retornar ao mesmo processo e fechar somente com autorização
-- Implementação — A biblioteca do Mac envia o estado de até 24 aplicativos aos celulares. Abrir, retomar e encerrar exigem confirmação no Mac. Um aplicativo temporário real retomou o mesmo PID e encerrou normalmente. Um processo preexistente permaneceu protegido.
+- Implementação — Catálogo autorizado EXT1 LIBRARY (STREAM_LIBRARY=1 + STREAM_CATALOG_FILE) implementado no host Windows (agent.rs, extras.rs, net.rs, nearby.rs) e agora exposto no launcher GPUI Windows (devices.rs: validação, adição de .exe, toggle e options acoplados; launcher.rs: client_library, correção do pipe de stdin em launch() e tira inline Abrir/Retomar/Encerrar) e em visualização somente leitura owner-only no servidor web (web.rs op="catalog"). Biblioteca do Mac continua validada.
+- Validação local — Testes QUIC Rust host_catalog_schema_cap_and_no_path_leak e host_catalog_quic_launch_reconnect_resume_protect_and_close passaram no Windows, mais testes unitários GPUI (catalog_options_require_both_vars_and_valid_file e client_catalog_parses_and_rejects_invalid_frames), web extras-test.mjs (Chrome e Edge sem vazamento de caminhos) e macos/test-library.sh.
 - Validação externa — Jogar, desconectar e retomar com o mesmo processo.
-- Evidência — macos/test-library.sh, mobile/src/integration.rs e docs/28-validacao-local.md
+- Evidência — macos/test-library.sh, mobile/src/integration.rs, evidencias/m7/clipboard-windows.json e docs/31-validacao-windows.md.
 
 ### C11 · Executar partida em dois PCs, interromper rede e serviço e comparar baseline local
 
@@ -216,8 +229,9 @@ Host e cliente em PCs distintos com vídeo, áudio e controle. Completar uma par
 - Dependências — A05, B06, C08, C09, C10
 - Aceite — Anexar vídeo de validação ou traço, relatório por etapa e lista de limitações sem perda de estado
 - Implementação — coleta disponível, ensaio físico pendente
+- Validação local — m2-field-test.py (campo.ps1 RAW1 loopback com scene.exe) passou no Windows com delivered=3060, lost=0, late=0. Soak local de 180 s (NVENC+FEC) entregou 130.185 blocos com lost=0 e RSS estável (271,92..272,42 MiB).
 - Validação externa — Partida em dois PCs com interrupção e comparação local.
-- Evidência — Roteiro campo.ps1 executado em loopback em ambos os lados, ver evidencias/m2/field.json. Referência local opcional via m3-field.py.
+- Evidência — evidencias/m2/field.json, evidencias/windows/soak-180s.json e docs/31-validacao-windows.md.
 
 ## M3 · Qualidade de rede e estabilidade
 
@@ -229,7 +243,8 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — C11
 - Aceite — Mesmo perfil e seed reproduzem as condições dentro da tolerância registrada
 - Implementação — implementada, aceite pendente
-- Evidência — Roteador virtual determinístico e UDP loopback. Três repetições por perfil com 2.400 pacotes, inclusive sob saturação. evidencias/m3/repeatability.json e evidencias/m3/resume-mac.json.
+- Validação local — m3-repeatability.py executado no Windows: 2.400 pacotes x 3 repetições em ideal, limitado, interrupcao_curta e saturation com tolerância de 1 ns (relógio virtual).
+- Evidência — evidencias/m3/repeatability.json e docs/31-validacao-windows.md.
 
 ### D02 · Adicionar feedback de entrega, estimador de banda, pacing e prioridade por classe
 
@@ -237,8 +252,9 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D01
 - Aceite — Upload limitado não bloqueia teclado, gamepad ou áudio e os bytes totais respeitam o teto
 - Implementação — implementada, aceite pendente Em 12 sessões QUIC locais o teto de 4.500 kbps foi respeitado. Reduzir o alvo para 1.500 kbps melhorou o tempo sob restrição. Medições em docs/28-validacao-local.md.
+- Validação local — wire-test.py revalidado no Windows: teto de 4.500 kbps respeitado em ambos os modos (reliable=3.774 kbps, rtp=3.911 kbps, lost=0).
 - Validação externa — Repetir com jogo, voz e controle simultâneos sob congestionamento e medir bytes no roteador.
-- Evidência — Regulação pelo total UDP de QUIC e cabeçalhos IP, com prioridade e reserva de áudio. Com teto de 4500 kbps, 3833 e 3955 kbps em evidencias/desktop/wire.json.
+- Evidência — evidencias/desktop/wire.json e docs/31-validacao-windows.md.
 
 ### D03 · Implementar NACK, retransmissão seletiva e atualização de referências
 
@@ -246,7 +262,8 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D02
 - Aceite — Reenvios vencidos são evitados e pedidos repetidos não provocam rajada de keyframes
 - Implementação — O receptor conta 35 ms desde a primeira evidência da lacuna e solicita até três reparos com intervalo mínimo de 10 ms. O transmissor descarta dados expirados e limita pedidos de quadro-chave. Falta medir sob condições físicas. Cada codificador direto recebe seus próprios pedidos de quadro-chave. Rajadas são agrupadas e o intervalo mínimo é de 500 ms.
-- Evidência — Reenvio seletivo com prazo e IDR limitado. Testes desktop/src/policy.rs. evidencias/local-mobile/validacao-112.json
+- Validação local — m3-repair.py revalidado no Windows (4/4 modos FEC/NACK com lost=0, RTX recuperou 45 quedas via 45 NACKs) + testes Rust de prazo e limite de IDR.
+- Evidência — evidencias/m3/repair-windows.json e desktop/src/policy.rs.
 
 ### D04 · Adicionar FEC Reed–Solomon adaptativo com limite de tempo e memória
 
@@ -254,7 +271,8 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D02
 - Aceite — Reconstruir blocos recuperáveis, rejeitar paridade inválida e limitar custo em congestionamento
 - Implementação — Até duas paridades por grupo, com nível mantido até completar o grupo. A recuperação rejeita preenchimento inválido e cruza as duas paridades quando resta uma lacuna. Duplicatas não reiniciam o trabalho de reparo.
-- Evidência — Código GF(256) com até duas paridades e CRC. Testes de pares de apagamentos.
+- Validação local — m3-repair.py no Windows (FEC=1: 42 recuperados + 3 NACKs, lost=0; FEC=2: 42 recuperados + 3 NACKs, lost=0) + 10 testes unitários GF(256)/CRC em engine/src/packet.rs.
+- Evidência — evidencias/m3/repair-windows.json e engine/src/packet.rs.
 
 ### D05 · Comparar sem reparo, FEC, RTX e híbrido com a mesma banda total
 
@@ -262,7 +280,8 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D03, D04
 - Aceite — Curvas de qualidade, bytes e frames úteis por prazo justificam o padrão por perfil
 - Implementação — implementada, aceite pendente
-- Evidência — Matriz de 20 comparações com orçamento idêntico em docs/22-rede.md.
+- Validação local — Matriz de 20 comparações determinísticas de orçamento idêntico (docs/22-rede.md) + validar.ps1 Windows (limpo/rtx/hibrido todos lost=0).
+- Evidência — docs/22-rede.md, evidencias/m3/matrix.json e docs/31-validacao-windows.md.
 
 ### D06 · Reconectar com nova geração, retomada autenticada e snapshot dos dispositivos
 
@@ -270,8 +289,9 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D02, C10
 - Aceite — Interrupção de 10 s não duplica entrada, jogo ou sessão. Rota nova recalibra o estimador
 - Implementação — implementada, aceite pendente QUIC em loopback retomou em uma nova geração após corte total de 10 segundos. O catálogo retomou o mesmo processo sintético. Ainda faltam entradas físicas, disputa, mudança de rota e uma partida real. A retomada manual usa o cadastro salvo. O Mac confere também o certificado anterior. O núcleo móvel sinaliza a queda após autenticação e separa esse evento de cancelamento e convite inválido.
+- Validação local — m3-router.py revalidado no Windows com blecaute total de 10 s: retomou em geração 0->1, primeiro datagrama grande em 1,509 s, delivered=3.767, lost=0.
 - Validação externa — Repetir com jogo e dispositivos ativos.
-- Evidência — evidencias/m3/resume-mac.json, evidencias/local-mobile/bridge-termination.json e docs/28-validacao-local.md
+- Evidência — evidencias/m3/resume-mac.json, evidencias/local-mobile/bridge-termination.json e docs/31-validacao-windows.md.
 
 ### D07 · Ativar perfis, histerese, ajuste dinâmico de qualidade e explicação das mudanças
 
@@ -279,7 +299,8 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D05, D06
 - Aceite — Rede oscilante não causa troca constante. Configuração temporária não sobrescreve perfil salvo
 - Implementação — implementada, aceite pendente. O Mac informa a meta e o motivo do ajuste por sessão. Silêncio acima de três segundos reinicia a medição e a contagem de amostras consecutivas. Testes cobrem oscilação, limites e recuperação.
-- Evidência — Histerese e atualização dinâmica de bitrate RAW1. Troca H.264 a 17,245 ms entre pacotes. Medições de três codecs e desvios em evidencias/m2/profile/cycle/rates.json. evidencias/local-mobile/validacao-117.json
+- Validação local — Testes unitários Rust de histerese/silêncio (adaptive.rs, policy.rs), m2-capture TEST_PROFILE=cycle (708 quadros, 5 trocas dynamic/reopen exatas 6000/4500/3000 kbps, erro RGB máx 5), m2-profile (static 708, reopen 709, dynamic 709 quadros) e testes Mac de meta e motivo.
+- Evidência — evidencias/m2/profile/cycle/rates.json, evidencias/local-mobile/validacao-117.json e docs/31-validacao-windows.md. evidencias/m2/profile/summary.json evidencias/m2/profile/cycle/capture.json
 
 ### D08 · Medir botão até pixel, áudio e estabilidade em LAN e Wi-Fi
 
@@ -287,8 +308,9 @@ Beta LAN e perfil para redes variáveis. Selecionar política de recuperação c
 - Dependências — D07
 - Aceite — Publicar P50, P95, P99, margem de erro e resultados de oito horas por cenário de referência
 - Implementação — coleta disponível, ensaio físico pendente
+- Validação local — m3-field-test.py revalidado no Windows (4/4 testes sintéticos OK para percentis P50/P95/P99 com intervalos bootstrap). Coleta física de 8 h em LAN/Wi-Fi com sensor pendente.
 - Validação externa — Oito horas por cenário LAN e Wi-Fi com sensor externo.
-- Evidência — Análise por ID, P50/P95/P99 com margens empíricas e limiares de amostragem. Quatro testes sintéticos em evidencias/m3/m3-field-test.log. Aguardando dados físicos.
+- Evidência — evidencias/m3/m3-field-test.log e docs/31-validacao-windows.md.
 
 ## M4 · Desktop Windows completo
 
@@ -300,8 +322,9 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — C11, D08
 - Aceite — Testar caminhos em NVIDIA, Intel e AMD reais. Fallback informa custo e motivo
 - Implementação — implementada, aceite pendente
+- Validação local — stream.exe probe no Windows (RTX 4070 SUPER): libx264, h264_nvenc, hevc_nvenc, av1_nvenc e h264_mf OK; AMF/QSV/hevc_mf/av1_mf corretamente reportados indisponíveis neste hardware. WGC (gfxcapture) validado em m2-capture.py.
 - Validação externa — Comparar no hardware Intel e AMD.
-- Evidência — Backend Media Foundation e diagnóstico de cópias e conversão, além de NVENC, AMF e QSV.
+- Evidência — runs/encoders.json, evidencias/m2/c04-gpu-load.json e docs/31-validacao-windows.md.
 
 ### E02 · Negociar HEVC, AV1, 10 bits, SDR e conversão HDR
 
@@ -309,8 +332,9 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — E01, B03
 - Aceite — Comparar cor, legibilidade e qualidade com bitrate fixo. Formato não suportado recua corretamente
 - Implementação — HEVC Main no iOS, iPadOS e Android. Comparação SDR a 4 Mbps em VideoToolbox. Faltam validações de AV1 e HDR físico.
+- Validação local — Sonda Windows RTX 4070 SUPER (4 Mbps SDR 1080p60 + D3D11VA): H.264 8-bit 38,94 dB, HEVC Main 38,63 dB, HEVC Main10 P010 38,64 dB, AV1 8-bit 31,91 dB, AV1 10-bit 31,95 dB; PQ HDR e conversão PQ->SDR (hable) OK. Mac rodada 122: SDR 4 Mbps VideoToolbox H.264 48,85 dB, HEVC Main 50,04 dB, Main10 49,99 dB.
 - Validação externa — Cena HDR com monitor compatível.
-- Evidência — Negociação de formato, retorno a H.264, HEVC 10 bits e conversão PQ para SDR. Comparação SDR e reprodução móvel em evidencias/local-mobile/fidelidade-sdr.json e codecs.json.
+- Evidência — evidencias/m4/codecs-d3d12va-windows.json, evidencias/local-mobile/fidelidade-sdr.json e docs/31-validacao-windows.md. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### E03 · Implementar benchmark automático e cache por GPU, driver, tela, codec e resolução
 
@@ -318,16 +342,18 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — E02, D07
 - Aceite — Reprovar encoder que falha no P99 e invalidar cache ao trocar driver
 - Implementação — implementada, aceite pendente
-- Evidência — Seletor por P99 e cache por driver, tela e configuração em ferramentas/auto-encoder.py.
+- Validação local — auto-encoder.py revalidado no Windows (1920x1080@60 h264): selecionou h264_nvenc (p99=6,39 ms <= 16,67 ms) e reutilizou exatamente o mesmo hash de cache 652b3c61... na segunda execução.
+- Evidência — evidencias/m4/auto-encoder-windows.json e docs/31-validacao-windows.md.
 
 ### E04 · Integrar monitor virtual, resolução, refresh, ultrawide e privacidade
 
 - [ ] P1 · Dispositivos · em andamento
 - Dependências — C11, D08
 - Aceite — Falha induzida em cada etapa restaura saída física e respeita mudança manual do usuário
-- Implementação — implementada, aceite pendente
+- Implementação — Monitor virtual temporário, lease de modo (display-worker) e cortina de privacidade (capture.exe --cover) integrados no launcher GPUI Windows (devices.rs: presets de modo com auto-resolução de STREAM_DISPLAY_KEY, exclusão da tela capturada na cortina, ação Restaurar tela; display.rs: CREATE_NO_WINDOW; net.rs: display-unavailable). Restauração garantida em falha/EOF/encerramento.
+- Validação local — E04 display-worker testado em \\.\DISPLAY5 (2880x1800@60 -> 2160x1350@60 -> EOF abrupto -> restauração automática 2880x1800@60, exit=0), m4-cover.py (close_ms=8,6, eof_ms=111,7) e teste unitário GPUI display_mode_autoresolves_key_and_cover_excludes_captured.
 - Validação externa — Validar modos e rollback em telas físicas e virtuais.
-- Evidência — Reserva de saída por identidade, diário, restauração por processo auxiliar e cobertura visual opcional. Prévia em evidencias/m4/preview.json.
+- Evidência — evidencias/m4/display-rollback-windows.json, evidencias/m4/preview.json e docs/31-validacao-windows.md.
 
 ### E05 · Validar pacote de gamepad, microfone virtual, permissões e opção sem driver
 
@@ -335,8 +361,9 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — C08, C09, D08
 - Aceite — Instalar e remover em máquina limpa, testar recusa e manter funções independentes
 - Implementação — implementada, aceite pendente
+- Validação local — ferramentas/dispositivos.ps1 confirmou ViGEmBus e VB-CABLE. Preparar.ps1 atualizado com Get-Sha256Hex (.NET), guarda de PSModulePath e reconhecimento de SudoMaker Virtual Display Adapter (sem confundir MonitorRegistrado com MttVDD), validado em Windows PowerShell 5.1 e PowerShell 7 (dist/local e ZIP limpo). OBS Virtual Camera validada ponta a ponta real (QUIC EXT1 kind 8 -> OBSVirtualCamVideo -> DirectShow OBS 33.0.3 -> FFmpeg 9.1 dshow: 15 publicados, 5 lidos, max_rgb_error=4/255, trava exclusiva e liberação limpa).
 - Validação externa — Instalação, remoção e recusa em máquina limpa.
-- Evidência — Inventário e verificação de assinatura e hash em ferramentas/dispositivos.ps1.
+- Evidência — evidencias/m4/dispositivos-windows.json, evidencias/m4/obs-vcam-windows.json e docs/31-validacao-windows.md. evidencias/m4/obs-vcam-e2e-windows.json
 
 ### E06 · Suportar múltiplos gamepads, feedback, touchpad, caneta e sensores negociados
 
@@ -344,8 +371,9 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — E05
 - Aceite — Quatro controles mantêm índices e vibração corretos após reconexão
 - Implementação — implementada, aceite pendente
+- Validação local — ViGEmBus 4 slots reais (pad=0..3, feedback=true, released=4, 0 órfãos após erro transitório 483 na 1ª tentativa), m4-input.py (2 contatos, giroscópio simulado, 3 snapshots de perda de foco), FFI Android gamepad/rumble/scancode ligado via JNI/Kotlin com testes JUnit e Gamepad API + vibrationActuator validados em Chrome e Edge.
 - Validação externa — Validar quatro controles, vibração e caneta físicos.
-- Evidência — Quatro slots XInput, vibração, caneta e dois contatos no Windows. SDL3 opcional converte movimento e touchpad em mouse. Simulação em evidencias/m4/contacts.json.
+- Evidência — evidencias/m4/vigem-pad-test.json, evidencias/m4/contacts.json e docs/31-validacao-windows.md.
 
 ### E07 · Implementar surround, canais por saída, AEC, ganho e redução de ruído opcionais
 
@@ -353,17 +381,19 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — C09, D05, D08
 - Aceite — Verificar mapa por canal, downmix, Bluetooth e ausência de eco duplicado
 - Implementação — implementada, aceite pendente
+- Validação local — Testes unitários Rust de mapa de canais Opus multistream 5.1/7.1, downmix estéreo e cancelamento adaptativo de eco sintético (desktop/src/mix.rs) + roteamento real VB-CABLE (44,4 dB SNR, underruns=0).
 - Validação externa — Testar saídas 5.1, 7.1, Bluetooth e eco acústico.
-- Evidência — Opus multistream, mapa de canais, redução estéreo, cancelamento adaptativo de eco, ganho e porta de ruído em desktop/src/mix.rs.
+- Evidência — evidencias/m2/mic-cable-windows.json, desktop/src/mix.rs e docs/31-validacao-windows.md.
 
 ### E08 · Finalizar biblioteca, favoritos, overlay, perfis, mDNS, WOL e painel de permissões
 
 - [ ] P1 · Desktop · em andamento
 - Dependências — D07, E04
 - Aceite — Fluxo completo por controle, teclado e mouse. Diagnóstico exportado sem conteúdo pessoal
-- Implementação — Biblioteca móvel com estado de execução, retorno de aprovação ou recusa e confirmação de encerramento. A sessão usa o mesmo alvo de controle ao abrir outro aplicativo.
+- Implementação — Launcher GPUI Windows preservando layout compacto Theme 0: múltiplos pares (até 8), modo convidado SPAKE2 (ativar senha temporária/fixa no host e "Entrar com senha" no cliente sem vínculo persistente via stream play), biblioteca EXT1 LIBRARY (configurar/publicar no host e listar/abrir/encerrar no cliente com pipe de stdin corrigido), lease/cortina display-worker com Restaurar tela, rótulo neutro "Webcam do cliente na janela", toggle explícito de texto e limpeza de acessos por destino.
+- Validação local — m4-access.py passou no launcher.exe recompilado (metadata_only, cancelamento e revogação). design/ux/validar.cjs (1280/360) e design/visual/check.cjs (0..9) passaram no Chrome Windows. 13/13 testes unitários do launcher (incluindo convidado SPAKE2, catálogo, display/cortina e clear_grants).
 - Validação externa — Testar descoberta, despertar e controle em LAN.
-- Evidência — GPUI com biblioteca, favoritos, voz, atalhos, WOL, DNS-SD e painel de permissões com revogação confirmada. Ver evidencias/m4/access.json.
+- Evidência — evidencias/m4/access.json e docs/31-validacao-windows.md.
 
 ### E09 · Executar matriz Windows e ensaios de 120/144 Hz, HDR, VRR e saída 4K nativa
 
@@ -371,8 +401,9 @@ Candidato Windows com múltiplos fabricantes e dispositivos virtuais. Validar in
 - Dependências — D08, E03, E06, E07, E08
 - Aceite — Publicar lista exata de combinações aprovadas, limitações, impacto no jogo e rollback testado
 - Implementação — coleta disponível, ensaio físico pendente
+- Validação local — m4-matrix.py reexecutado em máquina ociosa na RTX 4070 SUPER (9/18 dentro do orçamento: 1080p60/120 todos os codecs, 1080p144 HEVC/AV1 e 4K60 AV1; 1080p144 H.264 p99=7,137 ms, 4K60 H.264/HEVC p99=17,522/19,563 ms e 4K120/144 reprovados). Sem alteração física de HDR/VRR.
 - Validação externa — Ensaiar tela 4K, VRR, HDR e restauração.
-- Evidência — 12 de 18 combinações de encoder dentro do orçamento em evidencias/m4/matrix.json. A tela física não foi alterada.
+- Evidência — evidencias/m4/matrix.json e docs/31-validacao-windows.md.
 
 ## M5A · macOS
 
@@ -384,8 +415,9 @@ Host e cliente macOS. Validar as quatro combinações entre Windows e macOS.
 - Dependências — C11, E09
 - Aceite — Validar escala Retina, liberação de superfícies e troca de áudio em Apple Silicon
 - Implementação — Cliente AppKit, launcher GPUI, player Metal e VideoToolbox compilados em Apple Silicon. Reprodução sintética e controle local exercitados. A geometria do ponteiro e do vídeo foi verificada por leitura de pixels em 18 cenários Metal de 1× e 2×. O player aguarda o último comando da GPU e registra falhas e quadros substituídos. A janela do Mac oferece diagnóstico com prévia e exportação local de 20 cenários simulados. Os modos de acesso restringem os recursos enviados ao cliente. A reconexão local confere o certificado e o cadastro antes de reabrir o vídeo. O teste em IPv6 com fonte sintética e cofre temporário chegou ao Metal. O teclado distingue teclas físicas com o mesmo código remoto. O player libera os controles na pausa e separa uma troca de dispositivo de uma simples reordenação. Cobertura com periféricos simulados. O player VideoToolbox inicia pelo cabeçalho quando o codec já é conhecido. O Metal recebe uma solicitação de desenho ao chegar um quadro, com fila limitada a dois e expiração do anterior após 16,7 ms. O controle continua sendo consultado pelo relógio da tela. Ao mudar o tamanho da janela com a imagem parada, o player redesenha o último quadro e registra o redesenho separadamente. O cliente vincula os acessos temporários ao destino e permite limpar microfone, câmeras e texto antes de conectar.
+- Validação local — Rodada 122 no Apple M5: validate.sh exit 0, 11/11 Metal repeat-5 (0 gpuErrors), 4/4 croma (4:2:0 e H.264 4:4:4 integral), Core Audio troca ao vivo (505.344 frames, underruns=0) e loopback RTP (3.131 entregues, lost=0). TCC de ~/Applications/Stream.app estava false.
 - Validação externa — Validar input físico, áudio e escala Retina em outra máquina.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-118.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### F05 · Implementar host ScreenCaptureKit, VideoToolbox, permissões e assinatura
 
@@ -393,8 +425,9 @@ Host e cliente macOS. Validar as quatro combinações entre Windows e macOS.
 - Dependências — F04, D07
 - Aceite — Revogar captura ou input durante sessão é detectado. Rodar com cliente de outro SO. Testar os quatro pares de host e cliente Windows/macOS
 - Implementação — Painel por monitor e aplicativo, até oito registros, senhas, câmera, biblioteca e voz. H.264 e HEVC de 8 e 10 bits com ajuste de taxa durante captura. O painel consulta permissões de tela e controle separadamente e orienta a recuperação pelo usuário. O perfil Rede limitada configura até 720p, 30 fps e alvo de 1,5 Mbps no painel. O painel detecta perda de captura e, no modo de controle, de Acessibilidade. As transições foram testadas com sinais simulados. O auxiliar libera comandos ao perder foco e impede que uma tecla mantida seja reativada até a soltura. Sessões para o mesmo processo aguardam o encerramento do auxiliar anterior. A biblioteca rejeita respostas atrasadas após renovação e preserva a identidade dos processos confirmados ao reconectar, inclusive com encerramento em andamento. O painel de salas verifica permissões a cada meio segundo e antes de transferir o controle. Revogação simulada interrompe o serviço e limpa a sala. O painel do Mac pede autorização por aparelho, começa em visualização e limita o controle ao aplicativo em execução. Pedidos vencem em 50 segundos e a revogação pede confirmação. O Mac invalida a lista de aparelhos quando falha a atualização. Uma alteração entre a seleção e a revogação exige nova confirmação. Se o serviço local não atender ao pedido de saída, o painel envia SIGTERM ao processo original após um segundo. O painel identifica a mudança de meta automática, o valor anterior e o motivo. A sessão direta anuncia a meta aos clientes compatíveis. O host verifica permissão, processo e canal ao confirmar o envio ou a cópia de texto. Uma confirmação antiga perde a validade quando a sessão muda.
+- Validação local — Rodada 122 no Apple M5: assinatura Apple Development (codesign --verify --deep --strict OK), update.swift 15 falhas injetadas OK, instalar/restaurar/reinstalar em ~/Applications/Stream.app OK e update sandbox Ed25519 OK. Sem Developer ID/notarização e sem TCC ativo.
 - Validação externa — Validar Acessibilidade e revogação de permissões macOS, além dos quatro pares Windows e Mac.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-119.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-119.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ## M7 · Web, internet e colaboração
 
@@ -406,17 +439,19 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - Dependências — C11, A06, F05
 - Aceite — Cliente H.264/Opus abre com QR temporário. Nenhum gateway ocioso na sessão exclusivamente nativa
 - Implementação — implementada, aceite pendente
+- Validação local — stream.exe web (PROFILE=release) validado em Chrome e Edge no Windows: requisição sem auth 401, QR/link temporário de 2 min, replay recusado e encerramento sem gateway ocioso.
 - Validação externa — Conectar por QR de outro dispositivo via HTTPS.
-- Evidência — Servidor sob demanda com QR temporário. H.264 e Opus em Chrome e Edge. Ver evidencias/m7.
+- Evidência — evidencias/m7/ e docs/31-validacao-windows.md.
 
 ### H02 · Criar cliente HTML, CSS e TypeScript com DataChannels, gestos e tela cheia
 
 - [ ] P1 · Web · em andamento
 - Dependências — H01
 - Aceite — Chrome, Firefox e Safari homologados por recurso, incluindo restrições de áudio e teclado
-- Implementação — implementada, aceite pendente No convidado, a aba oculta pausa e esconde o vídeo, silencia a saída e bloqueia entradas até retomada explícita. Testado no Chrome, Firefox e WebKit.
+- Implementação — implementada, aceite pendente No convidado, a aba oculta pausa e esconde o vídeo, silencia a saída e bloqueia entradas até retomada explícita. Testado no Chrome, Firefox e WebKit. Cliente Web (web/app.ts) agora inclui Gamepad API + vibrationActuator (neutralização em blur/hidden/revogação/saída), câmera/microfone opt-in (getUserMedia apenas sob clique explícito, com parada imediata dos tracks) e visualização somente leitura de catálogo fora de #peers.
+- Validação local — Chrome e Edge (msedge) no Windows passaram 18/18 browser-test.mjs, 7/7 input-test.mjs, 19/19 browser-turn.py e 11/11 extras-test.mjs (zero erros, zero requisições externas), além de Chrome/Firefox/WebKit no Mac. Safari real 27.2 pendente.
 - Validação externa — Validar Safari, gestos, áudio e tela cheia.
-- Evidência — Chrome, Firefox e WebKit passaram diretamente e com TURN no Mac. Evidências em evidencias/local-mobile/*-direct47.json e *-relay48.json.
+- Evidência — evidencias/local-mobile/ e docs/31-validacao-windows.md.
 
 ### H03 · Adicionar IPv6, VPN, descoberta de rota direta, ICE/STUN e diagnóstico de NAT
 
@@ -424,8 +459,9 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - Dependências — H01, D06
 - Aceite — Conexão em redes distintas e VPN, registrar rota sem expor segredos. Explicar quando relay for necessário
 - Implementação — IPv4 privado, IPv6 local, salas e pareamento nativos. ICE, STUN e TURN no navegador. Testes locais em evidencias/local-mobile/room-ipv6.json e isolated-ipv6.json.
+- Validação local — browser-turn.py (relay TURN local autenticado em loopback) passou 19/19 etapas em Chrome (10.108 datagramas) e Edge (10.048 datagramas) no Windows, além de IPv6 local no Mac.
 - Validação externa — Verificar VPN, NAT e relay em redes distintas.
-- Evidência — Consulta de rota IPv4 e IPv6, diagnóstico ICE, STUN, TURN opcional e política de relay. Ver docs/25-web.md. Relay TURN autenticado em loopback em evidencias/m7/lab-webrtc-30.json.
+- Evidência — evidencias/m7/lab-webrtc-30.json, evidencias/local-mobile/room-ipv6.json e docs/31-validacao-windows.md.
 
 ### H04 · Implementar clipboard e arquivos com limites, integridade, cancelamento e autorização
 
@@ -433,8 +469,9 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - Dependências — H02, D02
 - Aceite — Negar destino inválido, revogar compartilhamento e manter jogo sob transferência concorrente
 - Implementação — implementada, aceite pendente. Na sessão nativa, recusar texto mantém o vídeo ativo. O canal permanece aberto até a confirmação do último quadro. Mensagens consecutivas são entregues em ordem nos dois sentidos.
+- Validação local — WebRTC Chrome e Edge no Windows passaram texto, transferência SHA-256 3 MiB, revogação em voo, rejeição de nomes reservados/corrompidos e cancelamento. Testes Rust EXT1 Windows validaram texto UTF-8 até 16 KiB e rejeição de excesso/nulo.
 - Validação externa — Verificar cadência com jogo em primeiro plano.
-- Evidência — Chrome, Firefox e WebKit em conexões diretas e via TURN local. Envio em ambos os sentidos, revogação durante envio, rejeição de blocos antigos e corrompidos, descarte de colagem tardia e cancelamento com vídeo simultâneo. Chrome também expirou um arquivo incompleto. Ver evidencias/local-mobile/web-109.json. evidencias/local-mobile/validacao-119.json
+- Evidência — evidencias/m7/clipboard-windows.json, evidencias/local-mobile/web-109.json e docs/31-validacao-windows.md.
 
 ### H05 · Adicionar observador e troca de cliente com concessão exclusiva de input
 
@@ -442,8 +479,9 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - Dependências — D06, E04, F05
 - Aceite — Um cliente perde controle antes do outro ganhar. Falha de handoff permite recuperar o anterior
 - Implementação — Painel de salas no Mac, dois a quatro vínculos, troca de controle e remoção individual. Teste local de retorno após falha em evidencias/local-mobile/room-lan.json. Durante a retirada, o painel bloqueia o controle para aquele registro. A sala fecha se o serviço não confirmar em cinco segundos. Na simulação com a CLI do Mac, uma falha de transferência devolveu o controle ao participante anterior em 1.662 ms.
+- Validação local — m7-room.py revalidado no Windows: concessão exclusiva, recusa do observador, revogação ao vivo e recuperação de falha de handoff em 1.605 ms (lost=0).
 - Validação externa — Interromper e devolver a sessão em dois aparelhos.
-- Evidência — Concessão exclusiva por sala web ou nativa. Recusa do observador, revogação e recuperação após falha em 1616 ms em evidencias/m7/room.json. evidencias/local-mobile/validacao-116.json
+- Evidência — evidencias/m7/room.json, evidencias/local-mobile/validacao-116.json e docs/31-validacao-windows.md.
 
 ### H06 · Comparar WebRTC e via nativa no laboratório de rede e auditar dados expostos
 
@@ -451,8 +489,9 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - Dependências — H03, H04, H05, D08
 - Aceite — Relatório justifica manter ou consolidar transportes. Sem acesso externo não autorizado
 - Implementação — QUIC e WebRTC com TURN local comparados no Mac. Chrome, Firefox e WebKit passaram pelo fluxo de colaboração direto e com TURN.
+- Validação local — Comparações locais QUIC vs WebRTC com TURN no Mac e validação direta+TURN em Chrome e Edge no Windows; falta sensor físico e Safari real.
 - Validação externa — Comparar por sensor e validar Safari real e redes externas.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/.
+- Evidência — docs/28-validacao-local.md, docs/31-validacao-windows.md e evidencias/local-mobile/.
 
 ## M6A · Android e iOS
 
@@ -464,6 +503,7 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — A03, C11, F05, H06
 - Aceite — Teste de criação e destruição repetida sem callback após liberação nem crash na rotação
 - Implementação — Biblioteca Rust ARM64 para Android, iOS e simulador, ABI C e JNI. Testes de cancelamento e transporte. Teste em C no Mac com 500 sessões, cancelamento durante espera na rede, validação dos retornos e observação de chamadas tardias após o encerramento.
+- Validação local — No Mac, 18 sessões da interface C cobriram cancelamento antes, durante e depois da conexão, inclusive com uma chamada de vídeo em andamento. Nenhuma chamada chegou após a liberação.
 - Validação externa — Validar rotações, pressão de memória e destruição em aparelhos reais.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-118.json
 
@@ -473,17 +513,19 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G01
 - Aceite — Conectar em aparelho real, testar decoder com e sem low latency e troca de superfície
 - Implementação — Cliente Kotlin com ajustes em Compose, SurfaceView, MediaCodec, Oboe, AudioTrack de reserva, AudioRecord, Keystore, prévia de câmera, texto, catálogo, senha, Wake-on-LAN e opção de importar ajustes. A reprodução preserva a sessão ao recriar a superfície, solicita baixa latência quando disponível e limita a fila pela idade e quantidade de quadros. O acesso manual descarta o convite ao cancelar. Perfis locais por computador registrado com favorito, nome, som e ponteiro. Pausa local, tratamento de foco de áudio, retomada manual depois de desconectar fones e fila de vídeo limitada a 8 MiB. O formulário bloqueia senhas com espaços ou fora do intervalo ASCII aceito pelo host. O emulador retomou uma sessão registrada após segundo plano e descartou a sugestão na saída, na dispensa e após revogação. A lista diferencia aplicativos já abertos daqueles que o Stream pode pedir para fechar. A instrumentação do emulador cobre cancelamento, recusa, fechamento e host antigo. O emulador utilizou o canal QUIC da biblioteca em duas sessões, confirmou abertura e retomada e recusou o segundo aplicativo. O host sem biblioteca gerou indicação de indisponibilidade. O Android sincroniza a revogação de sensores e a liberação da sessão na ponte JNI. O painel mostra duração ativa, FPS e pico térmico. O relatório opcional é exportado pelo seletor de arquivos do Android. O Android oferece aprovação por IP, senha opcional e convite recolhido. A troca de modo limpa as credenciais. O cadastro e a conexão por convite passaram no emulador. O Android preserva um quadro-chave com menos de 250 ms e suas dependências se couberem na fila. O painel discrimina descartes à espera de quadro-chave e resgates. Ao sair para segundo plano, o app limpa o diálogo e as opções temporárias. O diagnóstico separa a taxa recebida da meta de vídeo informada pelo computador e exibe o motivo da mudança. A revisão de texto no Android é vinculada à sessão e à mensagem exibida. Uma nova mensagem exige nova revisão. É possível desativar a troca localmente até reconectar. A tela inicial resume os acessos da próxima conexão. Se houver algum, o cliente pede confirmação com o IP e a lista de recursos. Senha de visualização e retomada descartam esses acessos.
+- Validação local — Emulador Mac (rodada 120): 300/300 quadros em quatro sessões estabilizadas. Build Android ARM64 no Windows atualizado com JNI de stream_gamepad/evento 25, stream_key_scancode e stream_camera_virtual: 137/137 testes JUnit debug (24 suítes), 0 erros e 0 avisos de lint em código Kotlin (9 avisos de versão em build.gradle.kts), APKs debug e release sem assinatura comercial gerados.
 - Validação externa — Validar aparelho físico, baixa latência ligada e desligada, troca de superfície, áudio e microfone. Repetir a reprodução sob carga.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-119.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-119.json docs/31-validacao-windows.md
 
 ### G03 · Adicionar toque relativo e absoluto, editor de controles, sensores e gamepad
 
 - [ ] P1 · Android · em andamento
 - Dependências — G02, D07
 - Aceite — Gesto simultâneo, headset, background, permissão negada e troca de Wi-Fi funcionam
-- Implementação — Touchpad, toque direto, editor de ordem, giroscópio, gatilhos de teclado e eixos de controle. Sensores físicos ainda não validados. Teclas físicas e na tela combinam pressões independentes. Desconectar um dispositivo libera as entradas dele. Testes unitários cobrem repetição, aliases e desconexão. Pausar libera botões e teclas e impede envio de comandos até a retomada. Eixos analógicos de controles distintos são combinados com velocidade limitada. Ao perder foco, a sessão limpa toques e comandos. A ponte descarta amostras pendentes de sensores revogados, sem interromper texto e comandos autorizados.
+- Implementação — Touchpad, toque direto, editor de ordem, giroscópio, gatilhos de teclado e eixos de controle. Sensores físicos ainda não validados. Teclas físicas e na tela combinam pressões independentes. Desconectar um dispositivo libera as entradas dele. Testes unitários cobrem repetição, aliases e desconexão. Pausar libera botões e teclas e impede envio de comandos até a retomada. Eixos analógicos de controles distintos são combinados com velocidade limitada. Ao perder foco, a sessão limpa toques e comandos. A ponte descarta amostras pendentes de sensores revogados, sem interromper texto e comandos autorizados. APIs FFI aditivas stream_gamepad (envio + evento 25 rumble/vibração), stream_key_scancode (teclado físico Set 1 sem duplicar WASD/Space/E/F) e stream_camera_virtual (JPEG 640x360 sob consentimento/revogação CAMERA além da prévia 160x90) expostas em bridge.c e ligadas em Worker.kt, Preview.kt e MainActivity.kt (incluindo GamepadBridge.kt, ScancodeMap.kt, VirtualCameraFrame.kt e faixa virtual opcional Controle).
+- Validação local — 137/137 testes JUnit Android passaram no Windows (incluindo GamepadBridgeTest, ScancodeMapTest e VirtualCameraFrameTest), 0 avisos de lint Kotlin, além dos testes prévios de touchpad/foco no emulador Mac.
 - Validação externa — Conferir gestos simultâneos, headset, controle, sensores, segundo plano, permissão negada e troca de Wi-Fi no aparelho.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-118.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-118.json docs/31-validacao-windows.md
 
 ### G05 · Criar app SwiftUI, ponte, VideoToolbox, Metal, áudio e microfone
 
@@ -491,8 +533,9 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G01
 - Aceite — Jogar em iPhone real com mudanças de orientação e interrupção de áudio
 - Implementação — SwiftUI, Metal, VideoToolbox, Opus em TS e datagramas, interrupção e retomada, câmera, texto, catálogo, senha, Chaves e Wake-on-LAN. Testes com áudio real decodificado no simulador e saída silenciada. O cartão de conexão usa o favorito e permite personalizar o nome, o som e o ponteiro por computador. O Metal evita reapresentar o mesmo quadro quando a área de vídeo não mudou. Mac e iOS compartilham a validação de credenciais. XCUITest cobre o bloqueio de uma senha com espaço no fim. A transferência de ajustes tem prévia e opção de desfazer. A ordem personalizada foi verificada durante uma sessão após reiniciar o cliente. A retomada exige o cadastro salvo e exclui convites e senhas. Câmera, microfone, biblioteca e texto ficam desligados ao reconectar. O catálogo diferencia abrir, retomar e solicitar o encerramento. O cliente recusa respostas com índices inválidos e descarta a opção de encerrar após atualização inconsistente. A biblioteca usa autorizações por sessão. O simulador abriu um aplicativo sintético, perdeu acesso na reconexão sem permissão e o retomou após nova autorização. Acesso indisponível, lista vazia e atraso na entrega possuem mensagens distintas. A interrupção de áudio revoga o microfone separadamente da câmera. A sessão ignora aprovações tardias após a revogação. Ajustes de autonomia permitem medir uma sessão e salvar ou descartar o relatório. O monitoramento da bateria e o bloqueio automático são restaurados ao final. O iOS distingue registro ausente de Chaves indisponíveis. Para um computador conhecido sem chave, exige esquecer o registro local antes de fazer novo pedido. Se a gravação nas Chaves terminar antes do cancelamento, o iOS mantém o computador visível para remoção. O menu de contexto agora também oferece Esquecer. O diagnóstico distingue registro ilegível de bloqueio das Chaves. O diagnóstico distingue taxa recebida e meta de vídeo do computador. O teste de controles confere o valor e o motivo no simulador compacto. O iOS exige nova revisão para copiar uma mensagem substituída. Pausa e perda de foco invalidam o editor. É possível desativar a troca localmente até reconectar. A tela inicial resume os acessos da próxima conexão. Se houver algum, o cliente pede confirmação com o IP e a lista de recursos. Senha de visualização e retomada descartam esses acessos.
+- Validação local — Rodada 122 no Mac: build iOS simulator debug, iphoneos release unsigned e signed Apple Development OK; iPhone 18 Pro simulator (H.264 480 frames, HEVC IPv6 economia 480, fallback 480); iPhone SE 3 simulator (10/10 HomeTests + session_ui controls/direct/transfer/resume/catalog/text OK).
 - Validação externa — Jogar no iPhone físico e testar áudio, interrupções, aquecimento e orientação.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-119.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-119.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### G06 · Adicionar teclado, controles virtuais, Game Controller e retomada
 
@@ -500,8 +543,9 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G05, D07
 - Aceite — Testar multitouch, controle físico, chamada e reconexão sem vazamento de recursos
 - Implementação — Controles reordenáveis, altura ajustável, teclado, Game Controller, giroscópio e reconexão manual. Interrupção da captura em segundo plano. Controles independentes com cancelamento, modo de tela cheia e retorno à barra da sessão. XCUITest no iPhone SE cobre orientação, controles e saída com notificação ao host. Pausa local em ambas as orientações, proteção da imagem ao ficar inativo e bloqueio de entradas físicas mantidas até a liberação. Suporte ao direcional do controle. O controle ativo permanece estável ao mudar a ordem dos dispositivos. Teclado e gamepad têm bloqueios independentes. A troca de controle exige soltar os botões que já estavam pressionados. No modo touchpad, um toque clica com o botão esquerdo, dois dedos acionam o direito e uma pressão longa inicia o arraste. XCUITest verificou os eventos locais em sessão sintética no iPhone SE. A pausa revoga ambos os sensores. Reconectar o áudio após a retirada do dispositivo requer ação manual. A retomada no iOS consulta as Chaves antes de iniciar o transporte e encerra as permissões temporárias da sessão anterior. No iOS, a retomada preserva o atalho após nova interrupção de transporte recuperável. Passar ao segundo plano encerra a entrada manual e descarta permissões da próxima sessão. No toque direto, o arraste começa somente dentro do vídeo. Ao sair, o cliente solta o botão e exige um novo toque.
+- Validação local — Rodada 122 no Mac: 10/10 HomeTests e controles/retomada passaram nos simuladores iPad Pro 13 M5 e iPhone SE 3. Integração dos novos FFIs de mobile/Stream.h no Swift iOS aguarda pull.
 - Validação externa — Conferir multitoque, chamadas, acessórios e retorno do segundo plano em aparelho real.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### G08 · Executar testes térmicos, de bateria e de input físico em Android e iOS
 
@@ -509,8 +553,9 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G03, G06, E06
 - Aceite — Documentar por aparelho a taxa sustentada, ganho do modo econômico e sessão de oito horas
 - Implementação — Indicadores locais de latência, bitrate e estado térmico. No Android também há consulta de bateria. No iOS, limite automático de apresentação de 60, 30 ou 15 fps conforme estado térmico e economia, média de submissões ao Metal, duração e bateria no diagnóstico. Limite de 30 fps verificado no simulador. No Android, apresentação limitada a 30 fps por economia ou alerta térmico severo e 15 fps em estado crítico. A simulação de 60 fps mede separadamente descartes da fila e quadros omitidos pelo limite. Os clientes oferecem medição opcional em memória e exportação CSV com perfil, tempo, quadros, bateria, estado térmico, carga, interrupções e brilho. O analisador local compara os perfis e informa lacunas e dados ausentes. A validação física continua pendente. O Android emulado exportou cinco leituras em 107,593 segundos com 3.104 quadros. Esta amostra curta não comprova autonomia. O resumo do iOS calcula a taxa de quadros distintos concluídos pelo Metal e identifica falhas de amostragem.
+- Validação local — Ambos os apps geraram amostras de autonomia em CSV (Android emulado 107,6 s; rodada 122 iPhone 18 Pro simulator 36,452 s, 2.084 quadros, 57,17 fps sem bateria física). Sessões curtas não comprovam autonomia de 8 h em aparelho físico.
 - Validação externa — Medir oito horas por aparelho e comparar bateria e temperatura nos perfis automático e econômico.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-118.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ## M8 · Distribuição estável e suporte
 
@@ -521,9 +566,10 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - [ ] P1 · Infra · em andamento
 - Dependências — C11, A05, H06, G08
 - Aceite — Recusar pacote alterado, atualizar versão anterior e voltar após falha sem perder perfis
-- Implementação — Pacotes locais com manifesto e inventário. Atualização local do Mac com manifesto Ed25519 por canal, validação de versão e recuperação testada em pasta isolada. Builds Release ARM64 sem assinatura para iOS e Android, com verificação de integridade e alinhamento das bibliotecas do APK e AAB. O instalador local do Mac troca as versões de forma atômica. Interrupções forçadas antes e depois da troca mantiveram uma versão válida e o perfil.
+- Implementação — Pacote Windows unificado (pacote.ps1 e pack.py --native) + manifesto assinado Ed25519 compatível com macOS (desktop/src/update.rs, stream update-keygen/sign/verify) + atualizador/rollback atômico PowerShell 5.1+ (windows/setup/Atualizar.ps1). Chaves oficiais/assinatura comercial seguem pendentes.
+- Validação local — test-windows-update.py 12/12 cenários no Windows; pacote.ps1 (Get-Sha256Hex .NET, zero DLLs/EXEs FFmpeg no ZIP) extraído em pasta limpa com SHA256SUMS.txt OK e check lost=0; Preparar.ps1 -Acao Verificar OK em Windows PowerShell 5.1 e PowerShell 7. Rodada 122 Mac: distribute.sh + update.swift 15 falhas + rollback real em ~/Applications/Stream.app OK.
 - Validação externa — Faltam chaves oficiais, assinatura de distribuição, notarização e validação das atualizações nos outros sistemas.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json
+- Evidência — evidencias/windows/update-rollback.json, docs/31-validacao-windows.md e evidencias/local-mobile/validacao-112.json. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### I02 · Revisar identidade, rede, drivers, IPC, permissões, dependências e privacidade
 
@@ -531,8 +577,9 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - Dependências — H06, E05, I01
 - Aceite — Sem achado bloqueador aberto e com inventário de redistribuição por artefato
 - Implementação — Inventário local das árvores Rust por alvo e bibliotecas nativas, verificação de assinatura e ensaios de recusa e revogação. O Mac exige consentimento separado para controle em cada novo registro. No iOS, cancelar a conexão impede a gravação tardia da chave. As duas plataformas móveis limitam gravações de registro a uma por tentativa e descartam permissões antigas. No Mac, a retirada tem prazo de confirmação e não encerra uma sessão substituta.
+- Validação local — ferramentas/inventory.py adaptado e executado no Windows gerando evidencias/windows/inventory.json (Windows-x64: 330 crates, engine: 15, stream-access: 55, mobile-windows: 60, Android: 55, zero caminhos pessoais) + diagnose sem vazamento de segredos + testes de revogação/escopo por destino.
 - Validação externa — Revisar licenças de redistribuição, dependências nativas, credenciais, permissões e drivers antes da publicação.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json
+- Evidência — evidencias/windows/inventory.json, evidencias/windows/update-rollback.json e docs/31-validacao-windows.md.
 
 ### I03 · Executar matriz final, ensaio de 24 h por candidato e 72 h no desktop de referência
 
@@ -540,8 +587,9 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - Dependências — F05, E09, G08, H06, I01
 - Aceite — Relatório identifica cada versão, configuração, consumo, falha e motivo de exclusão
 - Implementação — Ensaios sintéticos de 120 segundos e matriz de testes no Mac, simuladores Apple, emulador Android e navegadores. O ensaio de 24 h anterior expirou aos 6.703 s de transmissão. O coletor passou a registrar intervalos de amostragem e carga, separar falhas e impedir duas execuções no mesmo diretório. O relatório de ensaio distingue resultados parciais e finais, calcula percentis de RTT e aponta lacunas de amostragem.
+- Validação local — Soak local Windows de 180 s (NVENC+FEC, demo sintética): 130.185 blocos entregues, lost=0, late=0, nacks=0, RSS P50=271,92 MiB / máx=272,42 MiB. Não conta como aceite de 24 h ou 72 h.
 - Validação externa — Faltam matriz física e estabilidade de 24 e 72 horas.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-117.json
+- Evidência — evidencias/windows/soak-180s.json, evidencias/local-mobile/validacao-117.json e docs/31-validacao-windows.md.
 
 ### I04 · Preparar guia de instalação, recuperação, privacidade, controle, diagnóstico e notas
 
@@ -549,8 +597,9 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - Dependências — I02, I03
 - Aceite — Usuário novo instala, joga, revoga, exporta relatório e desinstala sem recorrer ao desenvolvedor
 - Implementação — Guia de desenvolvimento, privacidade, permissões e recuperação manual em docs/27-mobile.md. Guia de instalação, primeira partida, revogação, relatório e desinstalação em docs/30-guia-rapido.md.
+- Validação local — Guias atualizados com Atualizar.ps1 (rollback por ID), multi-peer/convidado Windows e roteiro de retomada; validação ponta a ponta por usuário novo em instalação limpa permanece pendente.
 - Validação externa — Validar instalação limpa e recuperação por versão em cada sistema.
-- Evidência — macos/distribute.sh, docs/27-mobile.md e docs/28-validacao-local.md.
+- Evidência — docs/30-guia-rapido.md, docs/31-validacao-windows.md e windows/setup/CONTINUAR.md.
 
 ### I05 · Publicar por lotes após aprovação de release e monitorar regressões
 
@@ -558,8 +607,9 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - Dependências — I04
 - Aceite — Simulação de rollback aprovada, limites de pausa definidos e canal anterior recuperável
 - Implementação — Restauração por ID com verificação de integridade, cópia da versão atual e reversão automática em caso de falha. Critérios de pausa definidos.
+- Validação local — Rollback atômico testado localmente no macOS (rodada 122: update.swift 15 falhas + instalar/--restore/reinstalar + Ed25519 sandbox OK) e no Windows (test-windows-update.py 12/12).
 - Validação externa — Aguardar aprovação de release, assinatura de distribuição, canal anterior e ensaio por lote.
-- Evidência — macos/test-update.py e docs/28-validacao-local.md.
+- Evidência — evidencias/windows/update-rollback.json e macos/test-update.py. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ## M5B · Linux e Steam Deck
 
@@ -571,8 +621,9 @@ Completar a cobertura desktop após a versão 1.0. Homologar nove combinações 
 - Dependências — C11, I05
 - Aceite — Rodar em X11 e Wayland com indicação de cópia ou importação DMA-BUF
 - Implementação — CLI Linux ARM64 compilada e executada na máquina virtual. Decodificação H.264 e Opus via FFmpeg. Seleção VA-API e CUDA e integração com Secret Service implementadas. Player opcional SDL3/Vulkan com cópia pela CPU, leitura de pixels e reprodução QUIC em X11 com Lavapipe.
+- Validação local — CLI Linux ARM64 e player SDL3/Vulkan validados em VM Debian no Mac (evidencias/local-mobile/linux-arm64.json e rodada 122: X11 e Wayland/Cage com Lavapipe CPU e upload CPU); WSL sem distro instalada neste host Windows.
 - Validação externa — Validar GPUI, áudio, controles, Wayland e GPU física. Falta importação DMA-BUF.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json.
+- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### F02 · Implementar host PipeWire, seleção de tela, KMS/X11 opcionais e encode por GPU
 
@@ -580,8 +631,9 @@ Completar a cobertura desktop após a versão 1.0. Homologar nove combinações 
 - Dependências — F01, D07
 - Aceite — Negar portal e reiniciar compositor sem travar. Jogar em cliente Windows
 - Implementação — Seletor de monitor ou janela via XDG Desktop Portal e PipeWire, sem persistência. Modo X11 local e opções VA-API e NVENC. Falha sem portal verificada em Linux.
+- Validação local — Seletor Portal/PipeWire com rejeição de ausência testado em Linux ARM64 virtualizado no Mac; rodada 122 registrou mock-portal/pipewiresrc iniciando, mas sem WirePlumber não houve entrega de quadros ao stream verify (parcial).
 - Validação externa — Validar seleção e revogação no compositor, reconexão e aceleração por GPU.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json.
+- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### F03 · Preparar AppImage, testes de dependências e perfil Steam Deck
 
@@ -589,8 +641,9 @@ Completar a cobertura desktop após a versão 1.0. Homologar nove combinações 
 - Dependências — F02
 - Aceite — Instalar em distribuição limpa. Retomar pelo Gamescope sem teclado e medir consumo
 - Implementação — AppImage da CLI ARM64 montado e executado em Debian virtualizado, sem FUSE. Receita gráfica, verificação de dependências e perfil SteamOS.
+- Validação local — AppImage CLI ARM64 (5c3c20fa...) montado e executado em Debian virtualizado sem FUSE no Mac (rodada 122: delivered=1801, lost=0 em X11 e Wayland/Cage).
 - Validação externa — Validar o pacote gráfico em distribuição limpa e no Steam Deck.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json.
+- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### F06 · Executar interoperabilidade entre três hosts e três clientes desktop
 
@@ -598,6 +651,7 @@ Completar a cobertura desktop após a versão 1.0. Homologar nove combinações 
 - Dependências — F03, F05, E09
 - Aceite — Relatório de nove combinações, fallback de codec, reconexão, instalação e desinstalação
 - Implementação — Mac para Mac em loopback. Linux ARM64 em loopback e comunicação Mac para Linux e Linux para Mac por virtio, com H.264 e Opus. Compilação cruzada do núcleo para Windows GNU.
+- Validação local — Pares virtuais Mac<->Mac, Linux<->Linux e Mac<->Linux por virtio executados no Mac; matriz física de 9 combinações entre 3 SOs permanece pendente.
 - Validação externa — Executar a matriz em três sistemas físicos com conexões entre máquinas.
 - Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json.
 
@@ -623,8 +677,9 @@ Entregar Android TV, Google TV, tvOS e homologar iPadOS. Validar cada dispositiv
 - Dependências — G06, F06
 - Aceite — Validar orientação, áudio, teclado, multitouch, autonomia e sessão de oito horas em iPad real
 - Implementação — Cliente universal no simulador iPad Pro de 13 polegadas com vídeo, áudio, interrupção simulada, troca de rota, retomada e revogação independente. XCUITest cobre inclusão manual, senha, rotação, ajustes e persistência do perfil no simulador. O teste em sala IPv6 também verifica comandos concluídos pelo Metal. O iPad simulado decodificou 480 quadros por sessão em H.264 sobre IPv6 e HEVC sobre IPv4, com pausa e retomada.
+- Validação local — Rodada 122 no simulador iPad Pro 13 M5: H.264 (480 frames), HEVC IPv6 economia (480), fallback (480), 10/10 HomeTests e session_ui (controls/direct/resume) OK. iPad físico pendente.
 - Validação externa — Validar iPad físico, multitarefa e acessórios.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json
+- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-mac-rodada122.json
 
 ## M9 · Expansões condicionadas
 
@@ -648,6 +703,7 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 - Dependências — H06, I02, G04, G07, G09
 - Aceite — Fallback sob NAT restritivo com rota visível, sem relay aberto e sem degradação das sessões LAN
 - Implementação — Medição de consumo TURN, limite agregado e custo estimado por sessão no navegador. Cota e encerramento automático testados com Chrome, Firefox e WebKit no relay local.
+- Validação local — Relay TURN local autenticado com cota e encerramento automático validado em Chrome e Edge no Windows (browser-turn.py) e Chrome/Firefox/WebKit no Mac.
 - Validação externa — Validar a troca de rota sob NAT restritivo e comparar com os registros do provedor.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/.
 
@@ -657,8 +713,9 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 - Dependências — E09, G04, G07, G09
 - Aceite — Aceitar separadamente apenas com qualidade, estabilidade e ganho reproduzível. Reabrir HEVC 4K
 - Implementação — Amostras curtas de HEVC 4K e 8K, 720p a 240 fps e Main 10 no VideoToolbox. O pedido 4:4:4 resultou em 4:2:0. Em H.264 gerado por libx264, o decodificador do Mac entregou o plano de cor 4:4:4 em resolução integral ao Metal. A estabilidade e o ganho físico continuam sem aceite.
+- Validação local — Sonda Windows RTX 4070 SUPER (driver 621.47): d3d12va H.264/HEVC 1080p OK; erro -22 em d3d12va HEVC 4K isolado como bug de alinhamento de altura no FFmpeg 8.1 (PATH) para conformance_window_flag=1 (coded_height=2176 vs 2160). No FFmpeg 9.1 (SDK do projeto), todos os 4 modos d3d12va HEVC 4K (Main/Main10, SW e saída d3d12) passaram com rc=0. d3d11va segue padrão estável. Rodada 122 Mac: HEVC 4K/8K Main10 e 720p240 OK (4:4:4 VideoToolbox retornou yuv420p).
 - Validação externa — Validar tela e latência reais, codec 4:4:4 e D3D12VA em equipamento compatível.
-- Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. macos/test-chroma.py e evidencias/local-mobile/validacao-113.json
+- Evidência — evidencias/m4/codecs-d3d12va-windows.json, evidencias/local-mobile/validacao-113.json e docs/31-validacao-windows.md.
 
 ### J05 · Adicionar streams independentes, isolamento de dispositivos e controle de admissão
 
@@ -666,6 +723,7 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 - Dependências — H05, I03, G04, G07, G09
 - Aceite — Sobrecarga de um cliente não prejudica os demais nem cruza áudio ou controle
 - Implementação — Sala compartilhada com controle exclusivo e clientes móveis. O painel do Mac oferece sala compartilhada ou fontes independentes por um único endereço, com reserva de banda para até quatro aparelhos. Vídeo e áudio sintéticos distintos validados com um cliente suspenso. A captura simultânea de dois apps foi recusada pelo macOS.
+- Validação local — Sala compartilhada e concessão exclusiva revalidadas no Windows (m7-room.py, 4 clientes lógicos, lost=0) + fontes sintéticas isoladas testadas no Mac.
 - Validação externa — Validar fontes de vídeo e áudio distintas com dispositivos físicos.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/.
 
@@ -675,6 +733,7 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 - Dependências — I04, G04, G07, G09
 - Aceite — Preferências sincronizam sem chaves ou permissões e a sessão offline continua funcionando
 - Implementação — Transferência manual de preferências com formato fechado entre clientes móveis, biblioteca autorizada e inicialização local com confirmação. Prévia e desfazer no iOS. O teste cruzou 20.160 códigos nas duas direções entre Swift e Kotlin. O iPhone simulado retomou os controles importados em uma sessão QUIC local. O Android manteve os ajustes após reinício e recusou códigos inválidos sem mudar permissões.
+- Validação local — Interoperabilidade cruzada Swift<->Kotlin (20.160 códigos válidos, 20.374 inválidos recusados) e catálogo autorizado EXT1 LIBRARY agora também implementado e testado no host Windows.
 - Validação externa — Testar a transferência entre aparelhos físicos e a abertura de aplicativos autorizados.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/.
 
@@ -684,5 +743,6 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 - Dependências — H06, G04, G07, G09
 - Aceite — Antes de implementar, registrar custo, limitações, licenças e matriz de clientes legados
 - Implementação — Decisão de manter o protocolo independente. Avaliação do adaptador e critérios de reabertura no relatório de validação.
+- Validação local — Decisão arquitetural registrada em docs/28-validacao-local.md (manter protocolo independente sem importar código legado).
 - Validação externa — Reavaliar apenas se surgir um requisito de interoperabilidade legado.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/.

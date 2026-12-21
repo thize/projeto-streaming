@@ -34,6 +34,31 @@ JNIEXPORT void JNICALL Java_local_stream_Worker_runSession(JNIEnv *env, jobject 
 JNIEXPORT void JNICALL Java_local_stream_Worker_input(JNIEnv *env, jobject obj, jlong handle, jint x, jint y, jint buttons, jint keys, jboolean absolute) {
     stream_input((Session *)handle,x,y,buttons,keys,absolute);
 }
+JNIEXPORT jboolean JNICALL Java_local_stream_Worker_gamepad(JNIEnv *env, jobject obj, jlong handle, jint slot, jint buttons, jint lt, jint rt, jint lx, jint ly, jint rx, jint ry) {
+    if (!handle || slot < 0 || slot > 3) return JNI_FALSE;
+    if (lt < 0) lt = 0; else if (lt > 255) lt = 255;
+    if (rt < 0) rt = 0; else if (rt > 255) rt = 255;
+    if (lx < -32768) lx = -32768; else if (lx > 32767) lx = 32767;
+    if (ly < -32768) ly = -32768; else if (ly > 32767) ly = 32767;
+    if (rx < -32768) rx = -32768; else if (rx > 32767) rx = 32767;
+    if (ry < -32768) ry = -32768; else if (ry > 32767) ry = 32767;
+    return stream_gamepad((Session *)handle, (uint8_t)slot, (uint16_t)(buttons & 0xFFFF),
+        (uint8_t)lt, (uint8_t)rt, (int16_t)lx, (int16_t)ly, (int16_t)rx, (int16_t)ry) == 1;
+}
+JNIEXPORT jboolean JNICALL Java_local_stream_Worker_keyScancode(JNIEnv *env, jobject obj, jlong handle, jint scan, jboolean extended, jboolean pressed) {
+    if (!handle || scan <= 0 || scan > 0x70) return JNI_FALSE;
+    return stream_key_scancode((Session *)handle, (uint16_t)scan, extended ? 1 : 0, pressed ? 1 : 0) == 1;
+}
+JNIEXPORT jboolean JNICALL Java_local_stream_Worker_cameraVirtual(JNIEnv *env, jobject obj, jlong handle, jbyteArray jpeg) {
+    if (!handle || !jpeg) return JNI_FALSE;
+    jsize length = (*env)->GetArrayLength(env, jpeg);
+    if (length < 4 || length > 65535) return JNI_FALSE;
+    jbyte *data = (*env)->GetByteArrayElements(env, jpeg, NULL);
+    if (!data) return JNI_FALSE;
+    int result = stream_camera_virtual((Session *)handle, (const uint8_t *)data, length);
+    (*env)->ReleaseByteArrayElements(env, jpeg, data, JNI_ABORT);
+    return result == 1;
+}
 JNIEXPORT void JNICALL Java_local_stream_Worker_stop(JNIEnv *env, jobject obj, jlong handle) {
     stream_stop((Session *)handle);
 }

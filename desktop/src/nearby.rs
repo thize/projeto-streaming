@@ -25,6 +25,7 @@ const HELLO: &[u8] = b"STREAM-CERT-1";
 const ID: &str = "desktop-mouse";
 #[cfg(target_os = "macos")]
 const ID: &str = "mac-screen";
+const MAX_PEERS: usize = 8;
 const WAIT: Duration = Duration::from_secs(60);
 
 use stream_access::lan::bind_for;
@@ -150,6 +151,14 @@ pub async fn host(addr: SocketAddr) -> Result<()> {
         result=serve(addr,&mut commands)=>result,
     }
 }
+fn guest_mode(value: Option<&str>) -> bool {
+    matches!(value, Some("temporary" | "fixed"))
+}
+
+fn guest_backoff(failures: u32) -> Duration {
+    Duration::from_secs(1 << failures.min(4))
+}
+
 // Guest mode never loads the pairing vault and never shares an input lease.
 async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Result<()> {
     let socket = discovery_socket(addr).await?;
@@ -195,57 +204,63 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
             } else {
                 failures = failures.saturating_add(1);
                 println!("guest-denied");
-                tokio::time::sleep(Duration::from_secs(1 << failures.min(4))).await;
+                tokio::time::sleep(guest_backoff(failures)).await;
             }
         }
     };
     tokio::select! { result=handle=>result,result=advertise(&socket,addr,&id.cert,true)=>result }
 }
-fn registered(vault: &Vault) -> Result<Vec<(String, Identity)>> {
-    #[cfg(not(target_os = "macos"))]
-    return Ok(vault
-        .host(ID)
-        .ok()
-        .map(|id| (ID.to_owned(), id))
-        .into_iter()
-        .collect());
-    #[cfg(target_os = "macos")]
-    {
-        let mut peers: Vec<(String, Identity)> = Vec::new();
-        for row in vault.permissions()? {
-            let name = row["id"].as_str().context("registro inválido")?;
-            if name == ID
-                || name
-                    .strip_prefix("mac-screen-")
-                    .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                let id = vault.host(name)?;
-                ensure!(matches!(
-                    id.grants,
-                    Grants::View | Grants::Desktop | Grants::Mouse
-                ));
-                if let Some((_, first)) = peers.first() {
-                    ensure!(first.cert == id.cert, "certificados diferentes");
-                }
-                peers.push((name.to_owned(), id));
+fn is_peer_id(name: &str) -> bool {
+    name == ID
+        || name
+            .strip_prefix(ID)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+fn collect_registered<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    mut load: impl FnMut(&str) -> Result<Identity>,
+) -> Result<Vec<(String, Identity)>> {
+    let mut peers: Vec<(String, Identity)> = Vec::new();
+    for name in names {
+        if is_peer_id(name) {
+            let id = load(name)?;
+            ensure!(matches!(
+                id.grants,
+                Grants::View | Grants::Desktop | Grants::Mouse
+            ));
+            if let Some((_, first)) = peers.first() {
+                ensure!(first.cert == id.cert, "certificados diferentes");
             }
+            peers.push((name.to_owned(), id));
+            ensure!(peers.len() <= MAX_PEERS, "limite de aparelhos");
         }
-        Ok(peers)
     }
+    Ok(peers)
+}
+fn registered(vault: &Vault) -> Result<Vec<(String, Identity)>> {
+    let rows = vault.permissions()?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in &rows {
+        names.push(row["id"].as_str().context("registro inválido")?);
+    }
+    collect_registered(names, |name| vault.host(name))
+}
+fn enrollment_state(peer_count: usize, enroll: bool) -> Result<bool> {
+    let paired = peer_count > 0 && !enroll;
+    ensure!(paired || peer_count < MAX_PEERS, "limite de aparelhos");
+    Ok(paired)
 }
 async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Result<()> {
-    if cfg!(target_os = "macos")
-        && matches!(
-            std::env::var("STREAM_GUEST").as_deref(),
-            Ok("temporary" | "fixed")
-        )
-    {
+    if guest_mode(std::env::var("STREAM_GUEST").ok().as_deref()) {
         return guests(addr, commands).await;
+    }
+    if crate::extras::flags() & crate::extras::LIBRARY != 0 {
+        crate::extras::preload_catalog().await?;
     }
     let vault = Vault::local()?;
     let socket = discovery_socket(addr).await?;
-    let mut enroll =
-        cfg!(target_os = "macos") && std::env::var("STREAM_ENROLL").as_deref() == Ok("1");
+    let mut enroll = std::env::var("STREAM_ENROLL").as_deref() == Ok("1");
     loop {
         let mut peers = registered(&vault)?;
         let identity = match peers.first() {
@@ -256,8 +271,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
             identity.grants,
             Grants::View | Grants::Mouse | Grants::Desktop
         ));
-        let mut paired = !peers.is_empty() && !enroll;
-        ensure!(paired || peers.len() < 8, "limite de aparelhos");
+        let mut paired = enrollment_state(peers.len(), enroll)?;
         let mut records: Vec<_> = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
         // QUIC keeps a closing socket during the drain period. Retry only that bind error.
         let started = tokio::time::Instant::now();
@@ -519,6 +533,161 @@ mod tests {
                 matches!(action, "accept" | "desktop" | "view")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn registered_enumerates_legacy_and_multi_peers_and_ignores_unrelated() -> Result<()> {
+        let base = Identity::generate(Grants::Desktop)?;
+        let mut peer1 = base.clone();
+        peer1.grants = Grants::Mouse;
+        peer1.key = [7; 32];
+        let mut peer2 = base.clone();
+        peer2.grants = Grants::View;
+        peer2.key = [9; 32];
+
+        let p1_name = format!("{ID}-0123456789abcdef");
+        let p2_name = format!("{ID}-fedcba9876543210");
+        let other_platform = if ID == "mac-screen" {
+            "desktop-mouse-0123456789abcdef"
+        } else {
+            "mac-screen-0123456789abcdef"
+        };
+        let short_hex = format!("{ID}-0123456789abcde");
+        let bad_hex = format!("{ID}-0123456789abcdeg");
+
+        let peers = collect_registered(
+            [
+                "tablet",
+                other_platform,
+                &short_hex,
+                &bad_hex,
+                ID,
+                &p1_name,
+                &p2_name,
+            ],
+            |name| {
+                Ok(match name {
+                    n if n == ID => base.clone(),
+                    n if n == p1_name => peer1.clone(),
+                    n if n == p2_name => peer2.clone(),
+                    _ => anyhow::bail!("unexpected load {name}"),
+                })
+            },
+        )?;
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[0].0, ID);
+        assert_eq!(peers[1].0, p1_name);
+        assert_eq!(peers[2].0, p2_name);
+        Ok(())
+    }
+
+    #[test]
+    fn registered_enforces_grants_cert_equality_and_peer_cap() -> Result<()> {
+        let base = Identity::generate(Grants::Mouse)?;
+        let other = Identity::generate(Grants::Mouse)?;
+        let second = format!("{ID}-0000000000000001");
+
+        // Certificate mismatch across peers must fail.
+        let err = collect_registered([ID, second.as_str()], |name| {
+            Ok(if name == ID {
+                base.clone()
+            } else {
+                other.clone()
+            })
+        })
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("certificados diferentes"));
+
+        // Non-nearby grants must be rejected.
+        let mut bad_grant = base.clone();
+        bad_grant.grants = Grants::Voice;
+        assert!(collect_registered([ID], |_| Ok(bad_grant.clone())).is_err());
+
+        // Exactly 8 peers succeed; enrolling a 9th fails while serving existing 8 stays paired.
+        let names: Vec<String> = (0..8)
+            .map(|i| {
+                if i == 0 {
+                    ID.to_owned()
+                } else {
+                    format!("{ID}-{i:016x}")
+                }
+            })
+            .collect();
+        let eight = collect_registered(names.iter().map(String::as_str), |_| Ok(base.clone()))?;
+        assert_eq!(eight.len(), 8);
+        assert!(enrollment_state(8, false)?);
+        assert!(enrollment_state(8, true).is_err());
+        assert!(!enrollment_state(3, true)?);
+
+        // > 8 peers in vault is also rejected.
+        let ninth = format!("{ID}-0000000000000008");
+        let mut nine_names = names;
+        nine_names.push(ninth);
+        let err_cap =
+            collect_registered(nine_names.iter().map(String::as_str), |_| Ok(base.clone()));
+        assert!(err_cap.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guest_mode_isolation_view_only_and_backoff() -> Result<()> {
+        assert!(guest_mode(Some("temporary")));
+        assert!(guest_mode(Some("fixed")));
+        assert!(!guest_mode(Some("1")));
+        assert!(!guest_mode(Some("")));
+        assert!(!guest_mode(None));
+
+        assert_eq!(guest_backoff(0), Duration::from_secs(1));
+        assert_eq!(guest_backoff(1), Duration::from_secs(2));
+        assert_eq!(guest_backoff(2), Duration::from_secs(4));
+        assert_eq!(guest_backoff(3), Duration::from_secs(8));
+        assert_eq!(guest_backoff(4), Duration::from_secs(16));
+        assert_eq!(guest_backoff(10), Duration::from_secs(16));
+
+        // Guest identity is strictly View-only and receives zero extras permissions.
+        let id = Identity::generate(Grants::View)?;
+        assert!(id.grants == Grants::View);
+        assert!(!id.grants.input() && !id.grants.microphone());
+        assert_eq!(
+            crate::extras::negotiate(
+                crate::extras::TEXT
+                    | crate::extras::CAMERA
+                    | crate::extras::VIRTUAL
+                    | crate::extras::LIBRARY,
+                0
+            )?,
+            0
+        );
+        assert!(crate::extras::negotiate(crate::extras::SCREEN, 0).is_err());
+
+        // SPAKE2 guest exchange succeeds without touching Vault and rejects wrong passwords.
+        let (server, _, _) = net::server_with("127.0.0.1:0".parse()?, id.clone())?;
+        let mut client = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(id.cert.into())?;
+        client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+
+        let (pc, phone) = tokio::try_join!(
+            async { server.accept().await.unwrap().await },
+            client.connect(server.local_addr()?, "stream.local")?
+        )?;
+        let (h, c) = tokio::join!(
+            stream_access::guest(&pc, "guest-pass-1234", true),
+            stream_access::guest(&phone, "guest-pass-1234", false),
+        );
+        assert_eq!(h?, c?);
+
+        let (pc_bad, phone_bad) = tokio::try_join!(
+            async { server.accept().await.unwrap().await },
+            client.connect(server.local_addr()?, "stream.local")?
+        )?;
+        let (h_bad, c_bad) = tokio::join!(
+            stream_access::guest(&pc_bad, "guest-pass-1234", true),
+            stream_access::guest(&phone_bad, "wrong-password-1", false),
+        );
+        assert!(h_bad.is_err() && c_bad.is_err());
         Ok(())
     }
 }

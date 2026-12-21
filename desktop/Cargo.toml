@@ -18,6 +18,7 @@ rcgen="0.13"
 rustls={version="0.23",default-features=false,features=["ring","std"]}
 base64="0.22"
 rand="0.8"
+ring="0.17"
 socket2="0.6"
 subtle="2"
 

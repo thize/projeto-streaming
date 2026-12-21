@@ -1,0 +1,22 @@
+{
+  "sha256": "d33218fd7229392267dd65ebb365c0d4823f9563ac5f239a28b62761969bd373",
+  "seconds": 180,
+  "host": 0,
+  "client": 0,
+  "stats": {
+    "delivered": 130185,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 146848492,
+    "nacks": 0
+  },
+  "scope": "180s local Windows stability check (NVENC + FEC, synthetic demo). NOT 8h/24h/72h acceptance.",
+  "samples": 177,
+  "rss_mib": {
+    "min": 29.1,
+    "p50": 271.92,
+    "max": 272.42
+  },
+  "cpu_seconds_end": 22.062
+}

@@ -1,0 +1,11 @@
+{
+  "obs_vcam_registered": true,
+  "shared_memory_name": "OBSVirtualCamVideo",
+  "was_busy_before": false,
+  "created": true,
+  "reader_abi_ok": true,
+  "second_writer_rejected": true,
+  "released_cleanly": true,
+  "passed": true,
+  "note": "Verified real OBS Virtual Camera DirectShow CLSID registration and exclusive OBSVirtualCamVideo shared-memory ring ABI matching desktop/src/virtual_camera.rs. Full Zoom/Teams/OBS consumer test remains field validation."
+}

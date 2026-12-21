@@ -1,0 +1,25 @@
+{
+  "display_device": "\\\\.\\DISPLAY5",
+  "display_key": "80256a5964834bc34de472a3c338c0c90c35d57462c6d037ca396896b5243cc1",
+  "original_mode": [
+    2880,
+    1800,
+    60
+  ],
+  "worker_ready_line": "READY",
+  "mode_during_lease": [
+    2160,
+    1350,
+    60
+  ],
+  "mode_after_abrupt_eof": [
+    2880,
+    1800,
+    60
+  ],
+  "worker_exit": 0,
+  "worker_stderr": "",
+  "restore_cli_exit": 0,
+  "passed": true,
+  "note": "Tested display-worker mode lease and automatic rollback to original mode on simulated abrupt host EOF on SudoMaker Virtual Display Adapter \\\\.\\DISPLAY5."
+}

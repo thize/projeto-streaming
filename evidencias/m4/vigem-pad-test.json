@@ -1,0 +1,9 @@
+{
+  "slots_tested": 4,
+  "exit_code": 0,
+  "output": "pad=0 xinput=0 feedback=true\r\npad=1 xinput=1 feedback=true\r\npad=2 xinput=2 feedback=true\r\npad=3 xinput=3 feedback=true\r\nreleased=4",
+  "devices_before": 1,
+  "devices_after": 1,
+  "orphan_devices": [],
+  "passed": true
+}

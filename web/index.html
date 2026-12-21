@@ -28,6 +28,14 @@ input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input
 #download{display:block;margin-top:8px;padding:10px 0;line-height:1.45}
 #exchange button,#exchange input{min-height:44px}
 #exchange :focus-visible{outline:2px solid var(--green);outline-offset:3px}
+#web-extras,#catalog-box{padding:18px;background:#1a252e;border-radius:14px;margin-bottom:14px}
+#web-extras section{margin-top:12px;padding-top:12px;border-top:1px solid #364551}
+#web-extras progress{display:block;width:100%;height:12px;margin-top:8px;accent-color:var(--green)}
+#local-cam,#remote-cam{width:100%;max-width:240px;aspect-ratio:16/9;border-radius:8px;background:#05090a;object-fit:contain;margin-top:8px;display:block}
+.check{display:flex;align-items:center;gap:8px;margin-top:8px}
+#catalog-list{list-style:none;padding:0;margin:8px 0 0}
+#catalog-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #364551;font-size:14px;overflow-wrap:anywhere}
+.badge{padding:2px 8px;border-radius:20px;background:#21343a;color:var(--green);font-size:12px}
 @media(max-width:420px){#exchange .row button{flex:1 1 auto}}
 @media(max-width:840px){main{grid-template-columns:1fr}}
 </style></head><body>
@@ -78,4 +86,22 @@ input,textarea{width:100%;font-size:14px;margin:7px 0}label{font-size:14px}input
 <p>O link para salvar aparece após a verificação de integridade do arquivo recebido.</p>
 </section>
 </article>
+<div id="web-extras" hidden>
+<h2>Recursos opcionais</h2>
+<div id="guest-media" hidden>
+<div class="row"><button id="cam-opt" type="button">Câmera (opcional)</button><button id="mic-opt" type="button">Microfone (opcional)</button></div>
+<div id="local-cam-slot"></div>
+<div id="mic-meter-box" hidden><small id="mic-label">Nível do microfone</small><progress id="mic-meter" max="100" value="0" aria-labelledby="mic-label"></progress></div>
+</div>
+<div id="owner-media" hidden>
+<label class="check"><input type="checkbox" id="allow-media">Permitir prévia de câmera</label>
+<img id="remote-cam" hidden alt="Prévia opcional da câmera do convidado">
+<div id="gamepad-box" hidden><output id="gamepad-info"></output> <button id="test-rumble" type="button" hidden>Testar vibração</button></div>
+</div>
+</div>
+<div id="catalog-box" hidden>
+<h2>Catálogo (somente leitura)</h2>
+<label id="share-catalog-wrap" class="check" hidden><input type="checkbox" id="share-catalog">Compartilhar lista com convidados</label>
+<ul id="catalog-list"></ul>
+</div>
 </aside></main><script type="module" src="/app.js"></script></body></html>

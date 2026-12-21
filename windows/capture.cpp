@@ -24,8 +24,10 @@ static void check(int r,const char* op){
 #include "capture_route.h"
 #include "nv12.h"
 #include "curtain.h"
+#include <mmsystem.h>
 #pragma comment(lib,"gdi32.lib")
 #pragma comment(lib,"dxgi.lib")
+#pragma comment(lib,"winmm.lib")
 using Microsoft::WRL::ComPtr;
 // DDA uses the default D3D11 adapter. Never assume GDI display order is DXGI order.
 static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const wchar_t* identity=nullptr){
@@ -68,6 +70,11 @@ static double now(){return std::chrono::duration<double>(Clock::now().time_since
 int main(int argc,char** argv){
     if(argc==2&&!strcmp(argv[1],"--outputs"))return outputs();
     if(argc==3&&!strcmp(argv[1],"--cover"))return cover(argv[2]);
+    struct TimerPeriod {
+        bool ok;
+        TimerPeriod(){ ok = timeBeginPeriod(1) == TIMERR_NOERROR; }
+        ~TimerPeriod(){ if(ok) timeEndPeriod(1); }
+    } timer_period;
     if(argc!=7 || (strcmp(argv[1],"gfxcapture") && strcmp(argv[1],"ddagrab")))return 1;
     int fps=atoi(argv[4]),rate=atoi(argv[5]),limit=atoi(argv[6]);
     if(fps<15||fps>144||rate<500||rate>100000)return 1;

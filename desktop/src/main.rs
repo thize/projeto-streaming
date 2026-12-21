@@ -27,6 +27,7 @@ mod session_state;
 mod tools;
 #[cfg(windows)]
 mod touch;
+mod update;
 #[cfg(windows)]
 mod video;
 mod web;
@@ -135,6 +136,45 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             [a] if a == "check" => net::check().await,
+            [a, priv_path, pub_path] if a == "update-keygen" => {
+                update::keygen(priv_path.as_ref(), pub_path.as_ref())
+            }
+            [a, folder, channel, build, expires] if a == "update-sign" => update::sign(
+                folder.as_ref(),
+                channel,
+                build.parse()?,
+                expires.parse()?,
+                update::DEFAULT_ARCHIVE,
+            ),
+            [a, folder, channel, build, expires, archive] if a == "update-sign" => update::sign(
+                folder.as_ref(),
+                channel,
+                build.parse()?,
+                expires.parse()?,
+                archive,
+            ),
+            [a, folder, channel, pub_key, current_build] if a == "update-verify" => {
+                let build = update::verify(
+                    folder.as_ref(),
+                    channel,
+                    pub_key.as_ref(),
+                    current_build.parse()?,
+                    update::DEFAULT_ARCHIVE,
+                )?;
+                println!("{build}");
+                Ok(())
+            }
+            [a, folder, channel, pub_key, current_build, archive] if a == "update-verify" => {
+                let build = update::verify(
+                    folder.as_ref(),
+                    channel,
+                    pub_key.as_ref(),
+                    current_build.parse()?,
+                    archive,
+                )?;
+                println!("{build}");
+                Ok(())
+            }
             #[cfg(target_os = "linux")]
             [a, mode, addr] if a == "host" && mode == "portal" => linux::host(addr.parse()?).await,
             [a, mode, addr] if a == "host" => net::host(addr.parse()?, mode).await,

@@ -33,6 +33,7 @@ class Vault(context: Context) {
         cipher.updateAAD(ip.toByteArray())
         return Base64.encodeToString(cipher.iv + cipher.doFinal(data), Base64.NO_WRAP)
     }
+    @Suppress("UseKtx") // PairingWrite.save() requires Editor.commit()'s Boolean return value.
     internal fun save(ip: String, data: ByteArray, write: PairingWrite = PairingWrite()): Boolean {
         // Event 3 registers a new host. Never replace a competing or existing record.
         if (ip.isEmpty() || !pending.add(ip)) return false
@@ -67,6 +68,9 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private external fun stop(handle: Long)
     private external fun release(handle: Long)
     private external fun input(handle: Long,x: Int,y: Int,buttons: Int,keys: Int,absolute: Boolean)
+    private external fun gamepad(handle: Long, slot: Int, buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
+    private external fun keyScancode(handle: Long, scan: Int, extended: Boolean, pressed: Boolean): Boolean
+    private external fun cameraVirtual(handle: Long, jpeg: ByteArray): Boolean
     private external fun closeApp(handle: Long, index: Int): Boolean
     private external fun launch(handle: Long, index: Int): Boolean
     private external fun shareText(handle: Long, text: ByteArray): Boolean
@@ -80,6 +84,26 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     val voiceAllowed get() = !stopped && wantVoice && capture.allowed(CaptureGate.MIC)
     fun frame(data: ByteArray) {
         if (cameraAllowed) capture.submit(CaptureGate.CAMERA) { preview(it,data) }
+    }
+    internal fun virtualFrame(jpeg: ByteArray): Boolean {
+        if (!cameraAllowed || !VirtualCameraFrame.isValidJpeg(jpeg)) return false
+        var queued = false
+        capture.submit(CaptureGate.CAMERA) { h -> queued = cameraVirtual(h, jpeg) }
+        return queued
+    }
+    internal fun sendGamepad(snap: GamepadSnapshot): Boolean {
+        if (stopped || paused || snap.slot !in 0 until GamepadBridge.MAX_SLOTS) return false
+        var queued = false
+        capture.submit(0) { h ->
+            queued = gamepad(h, snap.slot, snap.buttons, snap.lt, snap.rt, snap.lx, snap.ly, snap.rx, snap.ry)
+        }
+        return queued
+    }
+    internal fun sendKeyScancode(sc: Scancode, pressed: Boolean): Boolean {
+        if (stopped || paused || sc.scan !in 1..0x70) return false
+        var queued = false
+        capture.submit(0) { h -> queued = keyScancode(h, sc.scan, sc.extended, pressed) }
+        return queued
     }
     fun showCamera() {
         if (cameraAllowed && ui.hasWindowFocus() && source == null) {
@@ -376,6 +400,10 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                     } else {
                         if (LOCAL_FIXTURES && fixtureAudio && hiddenFrames > 0) resumedPCM += data.size/4
                     }
+                }
+                25 -> {
+                    RumbleParser.parse(data)?.let { cmd -> ui.runOnUiThread { ui.rumble(this, cmd) } }
+                    return true
                 }
                 else -> notify(kind,data.decodeToString())
             }

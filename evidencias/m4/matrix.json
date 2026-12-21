@@ -8,10 +8,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.272,
-    "p95": 2.42,
-    "p99": 2.632,
-    "checksum": "55bb77cd13190a6737f50294bb39afbfbfcf7bc692b44a3a480227fd1c34a8bc"
+    "p50": 3.353,
+    "p95": 5.036,
+    "p99": 6.39,
+    "checksum": "652b3c61e404b467ecef3c041f48f07d0abf4d59229a42a74abb0412fe60278a"
   },
   {
     "encoder": "hevc_nvenc",
@@ -22,10 +22,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 3.06,
-    "p95": 3.234,
-    "p99": 3.453,
-    "checksum": "b52fab61f390210e23c3b04099f97d5eac3a44d997b354d3fcfe2f608c2ad26a"
+    "p50": 3.535,
+    "p95": 5.72,
+    "p99": 7.809,
+    "checksum": "732b266971af0f6bfe2abb2d21c8338fea7a187318f1e4d5b51f7dfd0a608282"
   },
   {
     "encoder": "av1_nvenc",
@@ -36,10 +36,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.181,
-    "p95": 2.314,
-    "p99": 2.386,
-    "checksum": "064a80e86f33b74697c30fd124f621f32421a2d4cbd99f9a30ee10489aade95a"
+    "p50": 3.047,
+    "p95": 4.919,
+    "p99": 5.784,
+    "checksum": "2433695862015e781b11c761b9e8250bf2abaca6ed96b99266a0285787b7a3ca"
   },
   {
     "encoder": "h264_nvenc",
@@ -50,10 +50,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.113,
-    "p95": 2.425,
-    "p99": 2.533,
-    "checksum": "618a363ac701f9a2ca12c67a122ff568d089b06abb0c03c5b7f37757ac0bc3d8"
+    "p50": 2.538,
+    "p95": 3.909,
+    "p99": 5.746,
+    "checksum": "56233996f3874a5cb204910e7ba5bbd32724ca822e4286cadbcbe229ae171a95"
   },
   {
     "encoder": "hevc_nvenc",
@@ -64,10 +64,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.862,
-    "p95": 2.98,
-    "p99": 3.223,
-    "checksum": "0a1c258779c45669950d54ed5178ac11c6235e78552a9beae84870478ebdf4de"
+    "p50": 3.768,
+    "p95": 5.448,
+    "p99": 8.076,
+    "checksum": "f7e3dab5cc9ab302b11aa9654556c584fdc60ba0d2a7c0d5c039c5e900b8e4a1"
   },
   {
     "encoder": "av1_nvenc",
@@ -78,10 +78,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.09,
-    "p95": 2.184,
-    "p99": 2.373,
-    "checksum": "3d9edd7cc5f9df80091401bd7d2c9233e1cbf2808c2d91cc8f334ef5ca970abc"
+    "p50": 2.809,
+    "p95": 5.099,
+    "p99": 6.751,
+    "checksum": "7e80d41ae512b6031c917f13ec37d30e10a406dc06f78b582837af3c0896447b"
   },
   {
     "encoder": "h264_nvenc",
@@ -91,11 +91,11 @@
     "physical_display_test": false,
     "hdr_test": false,
     "vrr_test": false,
-    "accepted": true,
-    "p50": 2.078,
-    "p95": 2.214,
-    "p99": 2.286,
-    "checksum": "4ff11f1e009ecd938b0fc7eadce4a0ca2b35820e76b5994a0fd15b664fb95172"
+    "accepted": false,
+    "p50": 3.077,
+    "p95": 4.868,
+    "p99": 7.137,
+    "checksum": "2c9b260619313efb618ed655c53d6261b94f496745ca202b58cc840d06bbf1e6"
   },
   {
     "encoder": "hevc_nvenc",
@@ -106,10 +106,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.904,
-    "p95": 3.11,
-    "p99": 3.293,
-    "checksum": "45a987264e489aa8f553e579441ff52f207fc86bb3b8fc69992d41df6e8eb06b"
+    "p50": 3.646,
+    "p95": 4.959,
+    "p99": 5.793,
+    "checksum": "1d8eeac6a733ad809941223a0bc67f473c81a1bc67dcaae1df389a83f6fa254e"
   },
   {
     "encoder": "av1_nvenc",
@@ -120,10 +120,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 2.011,
-    "p95": 2.12,
-    "p99": 2.17,
-    "checksum": "356e7d7fb4a0cf36798dff765efe6f6cf9156cac593736f8781ead4b9c4a71f3"
+    "p50": 3.001,
+    "p95": 4.792,
+    "p99": 6.341,
+    "checksum": "d332728ec2d0ccfc4c3c23a9598c528bd296a842eddf0d44b9a053da9b6ecc2a"
   },
   {
     "encoder": "h264_nvenc",
@@ -133,11 +133,11 @@
     "physical_display_test": false,
     "hdr_test": false,
     "vrr_test": false,
-    "accepted": true,
-    "p50": 8.334,
-    "p95": 8.702,
-    "p99": 8.914,
-    "checksum": "5da695b518aedfa3e423421aa7bf9ff983dd90337aa8bf9de214e0ea651d9d77"
+    "accepted": false,
+    "p50": 12.183,
+    "p95": 16.25,
+    "p99": 17.522,
+    "checksum": "7937770bb299f5117630be403c1b9516679f826d598c5fc500d8147c2cd05510"
   },
   {
     "encoder": "hevc_nvenc",
@@ -147,11 +147,11 @@
     "physical_display_test": false,
     "hdr_test": false,
     "vrr_test": false,
-    "accepted": true,
-    "p50": 11.381,
-    "p95": 11.626,
-    "p99": 11.726,
-    "checksum": "e10a49b1054cb026bc5245ad1b9f4594dffba8805e430ca3777afd615c0b2bb4"
+    "accepted": false,
+    "p50": 13.218,
+    "p95": 16.161,
+    "p99": 19.563,
+    "checksum": "ba6d4054af5ed039fa9e7a4359e4721d953fddf167229235e7095c5c587fe367"
   },
   {
     "encoder": "av1_nvenc",
@@ -162,10 +162,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": true,
-    "p50": 8.26,
-    "p95": 8.716,
-    "p99": 8.875,
-    "checksum": "fb58654f9a4ccf471ecdbd1e213383b907162425bbc888a3cf1e66238aa9b2a1"
+    "p50": 10.421,
+    "p95": 13.121,
+    "p99": 15.891,
+    "checksum": "a9419f70a1bf1d5ae2771c6653e341e5750462b7dcf380e15e39b9ff9c3fc21c"
   },
   {
     "encoder": "h264_nvenc",
@@ -176,10 +176,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 8.18,
-    "p95": 8.41,
-    "p99": 8.61,
-    "checksum": "6f5b68dabc0a3d253585c3bcab25cad3e22f597b8ef2b67babc025e2fdabb241"
+    "p50": 10.523,
+    "p95": 13.941,
+    "p99": 15.608,
+    "checksum": "b1bddaf22057fc2573cb38600fc75942bd83c0a3a88ebb6b21f42a87703ad4c6"
   },
   {
     "encoder": "hevc_nvenc",
@@ -190,10 +190,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 114.514,
-    "p95": 158.597,
-    "p99": 158.939,
-    "checksum": "a00a9c3527c31710d5a803a9867b300a31b127193a9e2665f402d2fe30c1b327"
+    "p50": 164.905,
+    "p95": 170.915,
+    "p99": 172.226,
+    "checksum": "38ee53edb773441ecd83c39a69229bb26e2d7c6c8edb3849c0bb560397cd1108"
   },
   {
     "encoder": "av1_nvenc",
@@ -204,10 +204,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 8.099,
-    "p95": 8.387,
-    "p99": 8.771,
-    "checksum": "261aa9c172b9507640e26d8e1e42430f6c7a656e39c401599986d0207b9f0d51"
+    "p50": 11.436,
+    "p95": 19.05,
+    "p99": 21.624,
+    "checksum": "cc542cfea057f27092b1f9434a60ee324d9107a94f4c9a539a3e3cb8ca3c25e6"
   },
   {
     "encoder": "h264_nvenc",
@@ -218,10 +218,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 8.485,
-    "p95": 9.226,
-    "p99": 9.819,
-    "checksum": "821ff96f201ce8f2bcdb6b8420763e693552bd280bc1680421862954b672634b"
+    "p50": 87.384,
+    "p95": 108.792,
+    "p99": 111.205,
+    "checksum": "89d0c031b9bcf28b15e26451ee270ec90e5dfc7bd46065c5f95cc765c6964bae"
   },
   {
     "encoder": "hevc_nvenc",
@@ -232,10 +232,10 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 153.39,
-    "p95": 155.084,
-    "p99": 155.713,
-    "checksum": "a563a4c02f304976215e0fb0b35e00f87f28da7f62390d61ad35c4ec823c6c64"
+    "p50": 167.842,
+    "p95": 174.334,
+    "p99": 177.158,
+    "checksum": "210b9ff74f73a00822aa07baa46fc52f87df488f96974d06b1e9d8e3d91d62da"
   },
   {
     "encoder": "av1_nvenc",
@@ -246,9 +246,9 @@
     "hdr_test": false,
     "vrr_test": false,
     "accepted": false,
-    "p50": 8.083,
-    "p95": 8.477,
-    "p99": 8.64,
-    "checksum": "7bbda144ea2e16cbcf05bc3f6f6a05697d3181490c4c0d160ef65dc691a6041b"
+    "p50": 74.498,
+    "p95": 92.886,
+    "p99": 93.636,
+    "checksum": "5c4d6eabdd1e11ef8dce427edf2fd3956a447d1cc1a0b69f82b60165804c06b2"
   }
 ]

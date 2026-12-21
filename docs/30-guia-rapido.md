@@ -39,6 +39,7 @@ Para retirar a autorização, selecione o aparelho no Mac e clique em **Revogar 
 - **Certificado alterado.** Confirme a identidade do Mac pessoalmente. Revogue o registro anterior, esqueça o endereço no celular e repita o registro. Se houver outros vínculos, pare o compartilhamento e marque **Registrar outro aparelho** antes de compartilhar novamente.
 - **Relatório local.** Na janela principal do Mac, clique em **Diagnóstico…**. Revise a prévia, clique em **Salvar JSON…** e escolha Documentos. Abra `Stream-diagnostico.json` para conferir os resultados. O teste simula 20 condições de rede e inclui dados do sistema e do executável. A conexão da partida não é medida. Nada é enviado automaticamente.
 - **Falha após atualização.** Encerre o Stream e execute `ls dist/local/rollback` na pasta do projeto. Escolha uma cópia conhecida com `Stream.zip` e `Stream.sha256`. Substitua `ID_DA_COPIA` pelo nome dessa subpasta em `bash macos/install-local.sh --restore ID_DA_COPIA`. Se não houver cópia, a restauração por ID está indisponível. Depois de restaurar, reabra o aplicativo em `~/Applications`, confira as permissões e teste a conexão. O perfil e as Chaves permanecem.
+- **No Windows x64.** Para atualizar com manifesto Ed25519 e backup automático, execute `.\Atualizar.ps1 -InstallDir <pasta> -UpdateDir <pacote> -Channel beta|stable -PublicKey <chave.pub>`. Para reverter uma atualização preservando `%LOCALAPPDATA%\stream`, use `.\Atualizar.ps1 -InstallDir <pasta> -Restore <ID_DA_COPIA>`. Consulte [os resultados Windows](31-validacao-windows.md).
 
 ## Desinstalar
 

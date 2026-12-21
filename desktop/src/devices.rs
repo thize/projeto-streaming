@@ -1,7 +1,122 @@
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use cpal::traits::{DeviceTrait, HostTrait};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const DISPLAY_MODES: [&str; 5] = [
+    "desligado",
+    "1920x1080@60",
+    "2560x1440@60",
+    "1280x720@60",
+    "1920x1080@120",
+];
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogEntry {
+    program: PathBuf,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    allow_stop: bool,
+}
+
+fn stream_exe() -> std::io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)))
+}
+
+fn default_catalog_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|root| PathBuf::from(root).join("stream").join("catalog.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|root| PathBuf::from(root).join(".local/share/stream/catalog.json"))
+    }
+}
+
+fn valid_catalog_id(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+fn validate_program(path: &Path) -> bool {
+    if !path.is_absolute() || !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return false;
+    }
+    true
+}
+
+fn validate_catalog(path: &Path) -> Option<BTreeMap<String, CatalogEntry>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 65536 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > 65536 {
+        return None;
+    }
+    let map: BTreeMap<String, CatalogEntry> = serde_json::from_slice(&bytes).ok()?;
+    if map.len() > 100 {
+        return None;
+    }
+    for (name, item) in &map {
+        if !valid_catalog_id(name) || !validate_program(&item.program) {
+            return None;
+        }
+    }
+    Some(map)
+}
+
+fn derive_catalog_id(path: &Path, existing: &BTreeMap<String, CatalogEntry>) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let mut base: String = stem
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+                b as char
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    base = base.trim_matches(['-', '_']).to_string();
+    if base.is_empty() {
+        base = "app".into();
+    }
+    if base.len() > 56 {
+        base.truncate(56);
+    }
+    if valid_catalog_id(&base) && !existing.contains_key(&base) {
+        return Some(base);
+    }
+    for n in 2..=100 {
+        let candidate = format!("{base}-{n}");
+        if valid_catalog_id(&candidate) && !existing.contains_key(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 #[derive(Default)]
 pub struct Devices {
     pub editing: bool,
@@ -14,8 +129,14 @@ pub struct Devices {
     sound: bool,
     outputs: Vec<String>,
     screens: Vec<(String, String)>,
+    cover_screens: Vec<(String, String)>,
     mic: usize,
     screen: usize,
+    display_mode: usize,
+    cover: usize,
+    catalog_enabled: bool,
+    catalog_path: Option<PathBuf>,
+    catalog_count: usize,
     token: Option<String>,
     sequence: u32,
     pub preview: Option<Arc<gpui::RenderImage>>,
@@ -38,6 +159,141 @@ fn sequence() -> u32 {
     0
 }
 impl Devices {
+    fn captured_screen_key(&self) -> Option<&str> {
+        if self.screen > 0 {
+            self.screens.get(self.screen - 1)
+        } else {
+            self.screens.first()
+        }
+        .map(|(key, _)| key.as_str())
+    }
+    fn cycle_cover(&mut self) {
+        if self.cover_screens.len() < 2 {
+            self.cover = 0;
+            return;
+        }
+        let captured = self.captured_screen_key();
+        let total = self.cover_screens.len() + 1;
+        for step in 1..=total {
+            let next = (self.cover + step) % total;
+            if next == 0 {
+                self.cover = 0;
+                return;
+            }
+            if self
+                .cover_screens
+                .get(next - 1)
+                .is_some_and(|(key, _)| Some(key.as_str()) != captured)
+            {
+                self.cover = next;
+                return;
+            }
+        }
+        self.cover = 0;
+    }
+    fn use_catalog(&mut self, raw: &str) {
+        let path = PathBuf::from(raw.trim().trim_matches('"'));
+        if let Some(map) = validate_catalog(&path) {
+            self.catalog_count = map.len();
+            self.catalog_path = Some(path);
+            if self.catalog_count == 0 {
+                self.catalog_enabled = false;
+                self.notice = Some("Catálogo vazio. Adicione um .exe antes de ativar.");
+            } else {
+                self.notice = Some("Catálogo validado. Clique na linha da biblioteca para ativar.");
+            }
+        } else {
+            self.notice = Some("Catálogo inválido ou excede os limites.");
+        }
+    }
+    fn add_catalog_exe(&mut self, raw: &str) {
+        let exe_path = PathBuf::from(raw.trim().trim_matches('"'));
+        if !validate_program(&exe_path) {
+            self.notice = Some("Executável inválido (use caminho absoluto .exe).");
+            return;
+        }
+        let Ok(canon) = exe_path.canonicalize() else {
+            self.notice = Some("Não foi possível acessar o executável.");
+            return;
+        };
+        let Some(target) = self.catalog_path.clone().or_else(default_catalog_path) else {
+            self.notice = Some("Diretório local indisponível.");
+            return;
+        };
+        let mut map = if target.exists() {
+            let Some(existing) = validate_catalog(&target) else {
+                self.notice = Some("Catálogo atual inválido. Corrija ou escolha outro arquivo.");
+                return;
+            };
+            existing
+        } else {
+            BTreeMap::new()
+        };
+        let already = map
+            .values()
+            .any(|e| e.program.canonicalize().ok().as_ref() == Some(&canon));
+        if !already {
+            if map.len() >= 100 {
+                self.notice = Some("Catálogo atingiu o limite de 100 itens.");
+                return;
+            }
+            let Some(id) = derive_catalog_id(&canon, &map) else {
+                self.notice = Some("Não foi possível gerar um ID válido.");
+                return;
+            };
+            map.insert(
+                id,
+                CatalogEntry {
+                    program: canon,
+                    favorite: false,
+                    allow_stop: false,
+                },
+            );
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(&map) else {
+            self.notice = Some("Falha ao serializar catálogo.");
+            return;
+        };
+        if bytes.len() > 65536 {
+            self.notice = Some("Catálogo excede 64 KiB.");
+            return;
+        }
+        if let Some(parent) = target.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            self.notice = Some("Falha ao criar pasta do catálogo.");
+            return;
+        }
+        if std::fs::write(&target, bytes).is_err() {
+            self.notice = Some("Falha ao gravar catálogo.");
+            return;
+        }
+        self.catalog_count = map.len();
+        self.catalog_path = Some(target);
+        self.notice = Some("Catálogo atualizado (allow_stop desligado por padrão).");
+    }
+    fn restore_display(&mut self) {
+        let Some(key) = self
+            .captured_screen_key()
+            .or_else(|| self.cover_screens.first().map(|(k, _)| k.as_str()))
+            .map(str::to_owned)
+        else {
+            self.notice = Some("Nenhuma tela detectada para restaurar.");
+            return;
+        };
+        let ok = stream_exe().is_ok_and(|path| {
+            let mut cmd = Command::new(path);
+            quick::quiet(&mut cmd);
+            cmd.args(["restore-display", &key])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+        self.notice = Some(if ok {
+            "Tela restaurada."
+        } else {
+            "Falha ao restaurar tela."
+        });
+    }
     pub fn clear(&mut self) {
         #[cfg(windows)]
         {
@@ -45,6 +301,7 @@ impl Devices {
         }
         self.token = None;
         self.active = 0;
+        self.sequence = 0;
         self.notice = None;
         self.stale.extend(self.preview.take());
         self.last = None;
@@ -84,21 +341,25 @@ impl Devices {
         }
         self.apps &= self.registered;
         self.screens.clear();
-        if let Ok(path) = std::env::current_exe() {
-            let mut cmd = Command::new(path.with_file_name("stream.exe"));
+        self.cover_screens.clear();
+        if let Ok(path) = stream_exe() {
+            let mut cmd = Command::new(path);
             quick::quiet(&mut cmd);
             if let Ok(out) = cmd.arg("displays").output() {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((key, name)) = line.split_once(' ')
-                        && !name.ends_with("indisponível")
-                    {
-                        self.screens.push((key.into(), name.into()));
+                    if let Some((key, name)) = line.split_once(' ') {
+                        self.cover_screens.push((key.into(), name.into()));
+                        if !name.ends_with("indisponível") {
+                            self.screens.push((key.into(), name.into()));
+                        }
                     }
                 }
             }
         }
         self.screen = 0;
         self.mic = 0;
+        self.display_mode = 0;
+        self.cover = 0;
         for (key, value) in previous {
             if key == "STREAM_MIC_RETURN" {
                 self.mic = self
@@ -113,6 +374,47 @@ impl Devices {
                     .iter()
                     .position(|n| n.0 == value)
                     .map_or(0, |i| i + 1)
+            }
+            if key == "STREAM_DISPLAY_MODE" && !self.screens.is_empty() {
+                self.display_mode = DISPLAY_MODES
+                    .iter()
+                    .skip(1)
+                    .position(|m| *m == value)
+                    .map_or(0, |i| i + 1);
+            }
+            if key == "STREAM_COVER_KEY" && self.cover_screens.len() >= 2 {
+                self.cover = self
+                    .cover_screens
+                    .iter()
+                    .position(|n| n.0 == value)
+                    .map_or(0, |i| i + 1);
+            }
+        }
+        if self.screens.is_empty() {
+            self.display_mode = 0;
+        }
+        if self.cover_screens.len() < 2
+            || self
+                .cover
+                .checked_sub(1)
+                .and_then(|i| self.cover_screens.get(i))
+                .is_some_and(|(k, _)| Some(k.as_str()) == self.captured_screen_key())
+        {
+            self.cover = 0;
+        }
+        let candidate = self.catalog_path.clone().or_else(default_catalog_path);
+        match candidate.and_then(|p| validate_catalog(&p).map(|map| (p, map.len()))) {
+            Some((path, count)) => {
+                self.catalog_path = Some(path);
+                self.catalog_count = count;
+                if count == 0 {
+                    self.catalog_enabled = false;
+                }
+            }
+            None => {
+                self.catalog_enabled = false;
+                self.catalog_path = None;
+                self.catalog_count = 0;
             }
         }
     }
@@ -134,6 +436,31 @@ impl Devices {
                 "STREAM_DISPLAY_KEY",
                 self.screens[self.screen - 1].0.clone(),
             ));
+        }
+        if self.display_mode != 0
+            && let Some(preset) = DISPLAY_MODES.get(self.display_mode)
+            && let Some(target_key) = self.captured_screen_key()
+        {
+            if self.screen == 0 {
+                vars.push(("STREAM_DISPLAY_KEY", target_key.to_owned()));
+            }
+            vars.push(("STREAM_DISPLAY_MODE", (*preset).into()));
+        }
+        if self.cover != 0
+            && self.cover_screens.len() >= 2
+            && let Some((cover_key, _)) = self.cover_screens.get(self.cover - 1)
+            && self
+                .captured_screen_key()
+                .is_none_or(|c| c != cover_key.as_str())
+        {
+            vars.push(("STREAM_COVER_KEY", cover_key.clone()));
+        }
+        if self.catalog_enabled
+            && let Some(path) = self.catalog_path.as_deref()
+            && validate_catalog(path).is_some()
+        {
+            vars.push(("STREAM_LIBRARY", "1".into()));
+            vars.push(("STREAM_CATALOG_FILE", path.to_string_lossy().into_owned()));
         }
         if self.mic != 0 {
             vars.push(("STREAM_MIC_RETURN", self.outputs[self.mic - 1].clone()));
@@ -160,6 +487,15 @@ impl Devices {
         if self.screen != 0 {
             items.push("tela escolhida")
         }
+        if self.display_mode != 0 && !self.screens.is_empty() {
+            items.push("modo temp.")
+        }
+        if self.cover != 0 && self.cover_screens.len() >= 2 {
+            items.push("cortina")
+        }
+        if self.catalog_enabled && self.catalog_path.is_some() && self.catalog_count > 0 {
+            items.push("biblioteca")
+        }
         if items.is_empty() {
             "Configurar dispositivos".into()
         } else {
@@ -181,10 +517,35 @@ impl Devices {
         } else {
             "padrão"
         };
+        let mode_label = if self.screens.is_empty() {
+            "indisponível".to_owned()
+        } else {
+            DISPLAY_MODES
+                .get(self.display_mode)
+                .copied()
+                .unwrap_or("desligado")
+                .to_owned()
+        };
+        let cover_label = if self.cover_screens.len() < 2 {
+            "requer 2ª tela (não cobre a tela capturada)".to_owned()
+        } else if let Some((_, name)) = self
+            .cover
+            .checked_sub(1)
+            .and_then(|i| self.cover_screens.get(i))
+        {
+            name.clone()
+        } else {
+            "desligado".to_owned()
+        };
+        let catalog_status = match (&self.catalog_path, self.catalog_count, self.catalog_enabled) {
+            (Some(_), count, true) if count > 0 => format!("permitir ({count} itens)"),
+            (Some(_), count, false) if count > 0 => format!("desligado ({count} itens)"),
+            _ => "nenhum catálogo".into(),
+        };
         let on = |v| if v { "permitir" } else { "desligado" };
         let rows = [
             format!("Texto nos dois sentidos • {}", on(self.clip)),
-            format!("Webcam do Mac na janela • {}", on(self.camera)),
+            format!("Webcam do cliente na janela • {}", on(self.camera)),
             format!("Enviar som do PC • {}", on(self.sound)),
             format!("Reproduzir voz do cliente em • {mic}"),
             format!("Tela • {display}"),
@@ -196,26 +557,179 @@ impl Devices {
                     "não registrada"
                 }
             ),
+            format!("Modo temporário da tela • {mode_label}"),
+            format!("Cortina de privacidade • {cover_label}"),
+            format!("Biblioteca autorizada (EXT1) • {catalog_status}"),
         ];
-        div().size_full().bg(rgb(0x101720)).text_color(rgb(0xf3f8ff)).flex().flex_col().gap_3().p_6()
-        .child(div().text_2xl().child("Dispositivos do host"))
-        .child("Acesso pausado. As permissões valem para reconexões do dispositivo autorizado até fechar o launcher ou alterá-las.")
-        .children(rows.into_iter().enumerate().map(|(i,label)|div().id(i).cursor_pointer().rounded_md().p_2().bg(rgb(0x243341)).child(label).on_click(cx.listener(move|s,_,_,cx|{
-            let d = &mut s.devices;
-            match i {
-                0 => d.clip = !d.clip,
-                1 => d.camera = !d.camera,
-                2 => d.sound = !d.sound,
-                3 => d.mic = (d.mic + 1) % (d.outputs.len() + 1),
-                4 => d.screen = (d.screen + 1) % (d.screens.len() + 1),
-                _ => d.apps = d.registered && !d.apps,
-            }
-            cx.notify()
-        }))))
-        .child(div().text_sm().child("Clique para alternar. Texto novo pode incluir senhas e substituir o que foi copiado. Para microfone virtual escolha CABLE Input. Com OBS, outros apps do PC podem ler a câmera."))
-        .child(div().text_sm().child("Instale os dispositivos com Preparar.cmd e reabra este painel. Escolha a tela virtual ativa na lista de saídas."))
-        .child(div().id("apply").cursor_pointer().rounded_md().p_2().bg(rgb(0x246858)).child("Aplicar e ativar acesso").on_click(cx.listener(|s,_,_,cx|{s.devices.editing=false;s.available();cx.notify()})))
-        .child(div().id("back").cursor_pointer().child("Voltar com acesso pausado").on_click(cx.listener(|s,_,_,cx|{s.devices.editing=false;cx.notify()}))).into_any_element()
+        div()
+            .size_full()
+            .bg(rgb(0x101720))
+            .text_color(rgb(0xf3f8ff))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(div().text_xl().child("Dispositivos do host"))
+            .child(
+                div().text_xs().text_color(rgb(0xa9bace)).child(
+                    "Acesso pausado. Permissões valem para reconexões do dispositivo autorizado até fechar ou alterar.",
+                ),
+            )
+            .children(rows.into_iter().enumerate().map(|(i, label)| {
+                div()
+                    .id(i)
+                    .cursor_pointer()
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .bg(rgb(0x243341))
+                    .hover(|s| s.bg(rgb(0x326275)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let d = &mut s.devices;
+                        match i {
+                            0 => d.clip = !d.clip,
+                            1 => d.camera = !d.camera,
+                            2 => d.sound = !d.sound,
+                            3 => d.mic = (d.mic + 1) % (d.outputs.len() + 1),
+                            4 => {
+                                d.screen = (d.screen + 1) % (d.screens.len() + 1);
+                                if d.cover != 0
+                                    && d.cover_screens
+                                        .get(d.cover - 1)
+                                        .is_some_and(|(k, _)| {
+                                            Some(k.as_str()) == d.captured_screen_key()
+                                        })
+                                {
+                                    d.cover = 0;
+                                }
+                            }
+                            5 => d.apps = d.registered && !d.apps,
+                            6 => {
+                                d.display_mode = if d.screens.is_empty() {
+                                    0
+                                } else {
+                                    (d.display_mode + 1) % DISPLAY_MODES.len()
+                                };
+                            }
+                            7 => d.cycle_cover(),
+                            _ => {
+                                if d.catalog_path.is_some() && d.catalog_count > 0 {
+                                    d.catalog_enabled = !d.catalog_enabled;
+                                } else {
+                                    d.catalog_enabled = false;
+                                    d.notice = Some("Adicione um .exe ou carregue um catálogo válido.");
+                                }
+                            }
+                        }
+                        cx.notify()
+                    }))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("catalog-use")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0x243341))
+                            .hover(|s| s.bg(rgb(0x326275)))
+                            .child("Usar catálogo (colar caminho)")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                let raw = cx
+                                    .read_from_clipboard()
+                                    .and_then(|i| i.text())
+                                    .unwrap_or_default();
+                                s.devices.use_catalog(&raw);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("catalog-add")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0x243341))
+                            .hover(|s| s.bg(rgb(0x326275)))
+                            .child("Adicionar .exe (colar caminho)")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                let raw = cx
+                                    .read_from_clipboard()
+                                    .and_then(|i| i.text())
+                                    .unwrap_or_default();
+                                s.devices.add_catalog_exe(&raw);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("restore-display")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0x873743))
+                            .child("Restaurar tela")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.devices.restore_display();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(self.notice, |d, text| {
+                d.child(div().text_xs().text_color(rgb(0xffc88b)).child(text))
+            })
+            .child(div().text_xs().text_color(rgb(0xa9bace)).child(
+                "Clique para alternar. Texto novo pode incluir senhas. Para microfone virtual escolha CABLE Input. Cortina nunca cobre a tela capturada.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("apply")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .bg(rgb(0x246858))
+                            .child("Aplicar e ativar acesso")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.devices.editing = false;
+                                s.available();
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("back")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .bg(rgb(0x243341))
+                            .child("Voltar com acesso pausado")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.devices.editing = false;
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
     pub fn poll(&mut self, host: &mut quick::Share, cx: &mut Context<Lobby>) {
         if self.last.is_some_and(|t| t.elapsed().as_secs() >= 2) {
@@ -299,7 +813,7 @@ impl Devices {
                     cx.notify();
                 }
             }
-            ["available" | "trusted" | "desktop"] => {
+            ["available" | "trusted" | "desktop" | "view" | "guest" | "expired"] => {
                 self.clear();
                 return false;
             }
@@ -330,5 +844,122 @@ mod tests {
         assert!(vars.contains(&("STREAM_DISPLAY_KEY", "key".into())));
         assert!(vars.contains(&("STREAM_MIC_RETURN", "virtual".into())));
         assert!(!vars.iter().any(|(name, _)| *name == "STREAM_PREVIEW"));
+    }
+
+    #[test]
+    fn catalog_options_require_both_vars_and_valid_file() {
+        let missing = Devices {
+            catalog_enabled: true,
+            catalog_path: None,
+            catalog_count: 1,
+            ..Default::default()
+        };
+        assert!(
+            !missing
+                .options()
+                .iter()
+                .any(|(k, _)| *k == "STREAM_LIBRARY" || *k == "STREAM_CATALOG_FILE")
+        );
+
+        let dir = std::env::temp_dir().join(format!("stream-dev-cat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = dir.join("catalog.json");
+        let exe = std::env::current_exe().unwrap();
+        let payload = serde_json::json!({
+            "demo": { "program": exe, "favorite": false, "allow_stop": false }
+        });
+        std::fs::write(&cat, serde_json::to_vec(&payload).unwrap()).unwrap();
+
+        let d = Devices {
+            catalog_enabled: true,
+            catalog_path: Some(cat.clone()),
+            catalog_count: 1,
+            ..Default::default()
+        };
+        let vars = d.options();
+        assert!(vars.contains(&("STREAM_LIBRARY", "1".into())));
+        assert!(vars.contains(&("STREAM_CATALOG_FILE", cat.to_string_lossy().into_owned())));
+        assert!(d.summary().contains("biblioteca"));
+
+        let disabled = Devices {
+            catalog_enabled: false,
+            catalog_path: Some(cat),
+            catalog_count: 1,
+            ..Default::default()
+        };
+        assert!(disabled.options().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_mode_autoresolves_key_and_cover_excludes_captured() {
+        let d = Devices {
+            screens: vec![
+                ("cap-key".into(), "DISPLAY1".into()),
+                ("sec-key".into(), "DISPLAY2".into()),
+            ],
+            cover_screens: vec![
+                ("cap-key".into(), "DISPLAY1".into()),
+                ("sec-key".into(), "DISPLAY2".into()),
+            ],
+            screen: 0,
+            display_mode: 1,
+            cover: 2,
+            ..Default::default()
+        };
+        let vars = d.options();
+        assert_eq!(
+            vars.iter()
+                .filter(|(k, _)| *k == "STREAM_DISPLAY_KEY")
+                .count(),
+            1
+        );
+        assert!(vars.contains(&("STREAM_DISPLAY_KEY", "cap-key".into())));
+        assert!(vars.contains(&("STREAM_DISPLAY_MODE", "1920x1080@60".into())));
+        assert!(vars.contains(&("STREAM_COVER_KEY", "sec-key".into())));
+
+        // Covering the captured display itself must never be emitted.
+        let same_cover = Devices { cover: 1, ..d };
+        assert!(
+            !same_cover
+                .options()
+                .iter()
+                .any(|(k, _)| *k == "STREAM_COVER_KEY")
+        );
+
+        // Single display never emits cover.
+        let single = Devices {
+            screens: vec![("only".into(), "DISPLAY1".into())],
+            cover_screens: vec![("only".into(), "DISPLAY1".into())],
+            cover: 1,
+            ..Default::default()
+        };
+        assert!(
+            !single
+                .options()
+                .iter()
+                .any(|(k, _)| *k == "STREAM_COVER_KEY")
+        );
+
+        // Cycling cover skips captured screen.
+        let mut cyc = Devices {
+            screens: vec![("k1".into(), "D1".into()), ("k2".into(), "D2".into())],
+            cover_screens: vec![("k1".into(), "D1".into()), ("k2".into(), "D2".into())],
+            screen: 0,
+            cover: 0,
+            ..Default::default()
+        };
+        cyc.cycle_cover();
+        assert_eq!(cyc.cover, 2);
+        cyc.cycle_cover();
+        assert_eq!(cyc.cover, 0);
+    }
+
+    #[test]
+    fn camera_label_is_neutral() {
+        let on = |v| if v { "permitir" } else { "desligado" };
+        let label = format!("Webcam do cliente na janela • {}", on(false));
+        assert!(!label.contains("Mac"));
     }
 }

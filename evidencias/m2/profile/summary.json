@@ -1,121 +1,67 @@
 {
   "static": {
     "late": {
-      "frames": 305,
-      "video_MHz": 1185,
-      "conversion_cpu_ms": 0.0274,
-      "encoder_ms": 5.6739,
-      "p50_ms": 5.7005,
-      "p95_ms": 6.3309,
-      "board_watts": 6.08
+      "frames": 308,
+      "video_MHz": 2025,
+      "conversion_cpu_ms": 0.0282,
+      "encoder_ms": 1.3531,
+      "p50_ms": 1.3823,
+      "p95_ms": 1.4248,
+      "board_watts": 29.36
     },
     "by_state": {
       "P0": {
-        "frames": 238,
+        "frames": 708,
         "video_MHz": 2025,
-        "conversion_cpu_ms": 0.0276,
-        "encoder_ms": 1.4536,
-        "p50_ms": 1.4846,
-        "p95_ms": 2.0952,
-        "board_watts": 27.92
-      },
-      "P5": {
-        "frames": 133,
-        "video_MHz": 1995,
-        "conversion_cpu_ms": 0.0269,
-        "encoder_ms": 2.8227,
-        "p50_ms": 2.8497,
-        "p95_ms": 4.0789,
-        "board_watts": 13.09
-      },
-      "P8": {
-        "frames": 334,
-        "video_MHz": 1185,
-        "conversion_cpu_ms": 0.0274,
-        "encoder_ms": 5.6171,
-        "p50_ms": 5.6484,
-        "p95_ms": 6.3023,
-        "board_watts": 6.08
+        "conversion_cpu_ms": 0.0281,
+        "encoder_ms": 1.3566,
+        "p50_ms": 1.3862,
+        "p95_ms": 1.5757,
+        "board_watts": 29.34
       }
     }
   },
   "reopen": {
     "late": {
       "frames": 309,
-      "video_MHz": 1185,
-      "conversion_cpu_ms": 0.0286,
-      "encoder_ms": 5.271,
-      "p50_ms": 5.2986,
-      "p95_ms": 6.0018,
-      "board_watts": 6.58
+      "video_MHz": 2025,
+      "conversion_cpu_ms": 0.0282,
+      "encoder_ms": 1.3341,
+      "p50_ms": 1.3638,
+      "p95_ms": 1.4385,
+      "board_watts": 29.23
     },
     "by_state": {
       "P0": {
-        "frames": 263,
+        "frames": 709,
         "video_MHz": 2025,
-        "conversion_cpu_ms": 0.0296,
-        "encoder_ms": 1.4707,
-        "p50_ms": 1.5108,
-        "p95_ms": 2.5304,
-        "board_watts": 27.9
-      },
-      "P5": {
-        "frames": 110,
-        "video_MHz": 1995,
-        "conversion_cpu_ms": 0.0275,
-        "encoder_ms": 2.6388,
-        "p50_ms": 2.6669,
-        "p95_ms": 3.0028,
-        "board_watts": 15.88
-      },
-      "P8": {
-        "frames": 336,
-        "video_MHz": 1185,
-        "conversion_cpu_ms": 0.0285,
-        "encoder_ms": 5.2757,
-        "p50_ms": 5.3085,
-        "p95_ms": 5.9864,
-        "board_watts": 6.61
+        "conversion_cpu_ms": 0.028,
+        "encoder_ms": 1.3418,
+        "p50_ms": 1.3719,
+        "p95_ms": 1.5748,
+        "board_watts": 29.36
       }
     }
   },
   "dynamic": {
     "late": {
-      "frames": 308,
-      "video_MHz": 1185,
-      "conversion_cpu_ms": 0.0281,
-      "encoder_ms": 5.3439,
-      "p50_ms": 5.3732,
-      "p95_ms": 5.9663,
-      "board_watts": 6.36
+      "frames": 309,
+      "video_MHz": 2025,
+      "conversion_cpu_ms": 0.0276,
+      "encoder_ms": 1.3416,
+      "p50_ms": 1.3709,
+      "p95_ms": 3.9341,
+      "board_watts": 29.24
     },
     "by_state": {
       "P0": {
-        "frames": 275,
+        "frames": 709,
         "video_MHz": 2025,
-        "conversion_cpu_ms": 0.0283,
-        "encoder_ms": 1.4692,
-        "p50_ms": 1.4997,
-        "p95_ms": 1.8853,
-        "board_watts": 28.02
-      },
-      "P5": {
-        "frames": 109,
-        "video_MHz": 1995,
-        "conversion_cpu_ms": 0.0272,
-        "encoder_ms": 2.7848,
-        "p50_ms": 2.8123,
-        "p95_ms": 3.0925,
-        "board_watts": 16.14
-      },
-      "P8": {
-        "frames": 324,
-        "video_MHz": 1185,
-        "conversion_cpu_ms": 0.0281,
-        "encoder_ms": 5.3158,
-        "p50_ms": 5.3465,
-        "p95_ms": 5.9509,
-        "board_watts": 6.37
+        "conversion_cpu_ms": 0.0276,
+        "encoder_ms": 1.5008,
+        "p50_ms": 1.5336,
+        "p95_ms": 3.9774,
+        "board_watts": 29.32
       }
     }
   }

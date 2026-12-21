@@ -277,8 +277,14 @@ async fn session_inner(
             request[0],
             if fixture {
                 demo_mask
-            } else if view_only || commands.is_none() {
+            } else if view_only {
                 0
+            } else if commands.is_none() {
+                if desktop && crate::extras::host_catalog_configured() {
+                    crate::extras::LIBRARY
+                } else {
+                    0
+                }
             } else {
                 crate::extras::flags()
             },
@@ -330,7 +336,11 @@ async fn session_inner(
         println!("voice-ready");
     }
     #[cfg(windows)]
-    let mut display = crate::display::Session::begin(mode)?;
+    let mut display = crate::display::Session::begin(mode).inspect_err(|_| {
+        if commands.is_some() {
+            println!("display-unavailable");
+        }
+    })?;
     let budget = std::env::var("STREAM_MAX_KBPS").map_or(Ok(0), |v| v.parse::<u32>())?;
     ensure!(
         budget == 0 || (500..=200000).contains(&budget),
@@ -995,7 +1005,9 @@ pub(crate) async fn client_with_status(
         tokio::select! {
             exit=player.wait()=>{
                 let exit=exit?;
-                if nearby && exit.success(){
+                if (nearby || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1"))
+                    && exit.success()
+                {
                     // The endpoint must outlive the close packet on short-lived runtimes.
                     status("player-closed");
                     ep.close(0u32.into(),b"viewer left");

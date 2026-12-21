@@ -19,7 +19,11 @@ android {
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
 }
 val rust by tasks.registering(Exec::class) {
-    commandLine("../../build-core.sh", "android")
+    if (System.getProperty("os.name").lowercase().contains("windows")) {
+        commandLine("python", "../../build-core.py", "android")
+    } else {
+        commandLine("python3", "../../build-core.py", "android")
+    }
 }
 tasks.named("preBuild") { dependsOn(rust) }
 

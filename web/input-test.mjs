@@ -10,10 +10,10 @@ import {tmpdir} from "node:os"
 import {chromium,firefox,webkit} from "playwright-core"
 
 const name=process.argv[2]||"chrome"
-const engine={chrome:chromium,firefox,webkit}[name]
+const engine={chrome:chromium,msedge:chromium,firefox,webkit}[name]
 assert.ok(engine)
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("STREAM_")))
-const exe=fileURLToPath(new URL("../target/debug/stream"+(process.platform==="win32"?".exe":""),import.meta.url))
+const exe=fileURLToPath(new URL("../target/"+(process.env.PROFILE||"debug")+"/stream"+(process.platform==="win32"?".exe":""),import.meta.url))
 const server=spawn(exe,["web","127.0.0.1:0"],{env,stdio:["ignore","pipe","inherit"]})
 let browser,home
 try{
@@ -24,7 +24,7 @@ try{
         for(const dir of ["Downloads","Documents","Desktop","Library/Application Support/Firefox/Profiles","Library/Caches/Firefox/Profiles"])
             await mkdir(join(home,dir),{recursive:true})
     }
-    browser=await engine.launch({headless:true,env,...(engine===chromium?{channel:"chrome",args:["--mute-audio","--disable-renderer-backgrounding","--disable-background-timer-throttling"]}:{})})
+    browser=await engine.launch({headless:true,env,...(engine===chromium?{channel:name,args:["--mute-audio","--disable-renderer-backgrounding","--disable-background-timer-throttling"]}:{})})
     const ctx=await browser.newContext({viewport:{width:1280,height:800}})
     ctx.setDefaultTimeout(15000)
     const errors=[]

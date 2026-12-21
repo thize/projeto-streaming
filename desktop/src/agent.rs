@@ -12,20 +12,23 @@ use tokio::sync::mpsc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(crate) struct Entry {
     program: PathBuf,
     #[serde(default)]
     favorite: bool,
     #[serde(default)]
     allow_stop: bool,
+    #[cfg(test)]
+    #[serde(skip)]
+    args: Vec<String>,
 }
 #[derive(Default)]
-struct Library {
+pub(crate) struct Library {
     apps: BTreeMap<String, Entry>,
     running: BTreeMap<String, Child>,
 }
 impl Library {
-    fn load(path: &Path) -> Result<Self> {
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         ensure!(path.metadata()?.len() <= 65536, "catálogo excede 64 KiB");
         let mut apps: BTreeMap<String, Entry> = serde_json::from_slice(&std::fs::read(path)?)?;
         ensure!(apps.len() <= 100, "máximo de 100 aplicativos");
@@ -56,24 +59,29 @@ impl Library {
             ..Default::default()
         })
     }
-    fn play(&mut self, id: &str) -> Result<u32> {
+    pub(crate) fn launch_or_resume(&mut self, id: &str) -> Result<(u32, bool)> {
         let entry = self.apps.get(id).context("ausente do catálogo")?;
         if let Some(child) = self.running.get_mut(id)
             && child.try_wait()?.is_none()
         {
-            return Ok(child.id());
+            return Ok((child.id(), true));
         }
-        let child = Command::new(&entry.program)
-            .current_dir(entry.program.parent().unwrap())
+        let mut cmd = Command::new(&entry.program);
+        cmd.current_dir(entry.program.parent().unwrap())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        #[cfg(test)]
+        cmd.args(&entry.args);
+        let child = cmd.spawn()?;
         let pid = child.id();
         self.running.insert(id.to_string(), child);
-        Ok(pid)
+        Ok((pid, false))
     }
-    fn stop(&mut self, id: &str) -> Result<()> {
+    fn play(&mut self, id: &str) -> Result<u32> {
+        self.launch_or_resume(id).map(|(pid, _)| pid)
+    }
+    pub(crate) fn stop(&mut self, id: &str) -> Result<()> {
         ensure!(
             self.apps.get(id).is_some_and(|e| e.allow_stop),
             "encerramento não autorizado"
@@ -89,8 +97,47 @@ impl Library {
         self.running.remove(id);
         Ok(())
     }
-    fn list(&mut self) {
+    pub(crate) fn refresh_running(&mut self) {
         self.running.retain(|_, p| matches!(p.try_wait(), Ok(None)));
+    }
+    pub(crate) fn is_running(&self, id: &str) -> bool {
+        self.running.contains_key(id)
+    }
+    pub(crate) fn allows_stop(&self, id: &str) -> bool {
+        self.apps.get(id).is_some_and(|e| e.allow_stop)
+    }
+    pub(crate) fn published_ids(&self) -> Vec<String> {
+        let mut items: Vec<_> = self
+            .apps
+            .iter()
+            .map(|(name, entry)| (!entry.favorite, name.as_str()))
+            .collect();
+        items.sort_unstable();
+        items
+            .into_iter()
+            .take(24)
+            .map(|(_, name)| name.to_owned())
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_test_args(&mut self, id: &str, args: &[&str]) {
+        if let Some(entry) = self.apps.get_mut(id) {
+            entry.args = args.iter().map(|s| (*s).to_owned()).collect();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn pid(&self, id: &str) -> Option<u32> {
+        self.running.get(id).map(Child::id)
+    }
+    #[cfg(test)]
+    pub(crate) fn kill_all(&mut self) {
+        for (_, mut child) in std::mem::take(&mut self.running) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    fn list(&mut self) {
+        self.refresh_running();
         for (name, entry) in &self.apps {
             println!(
                 "{} {} {}",
@@ -203,6 +250,7 @@ mod tests {
                 program: std::env::current_exe().unwrap(),
                 favorite: false,
                 allow_stop: false,
+                args: Vec::new(),
             },
         );
         let child = Command::new(std::env::current_exe().unwrap())

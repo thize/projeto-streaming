@@ -1,13 +1,19 @@
 package local.stream
 
 import androidx.core.content.edit
+import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.activity.result.contract.ActivityResultContracts
 
+import android.annotation.SuppressLint
 import android.app.*
 import android.hardware.*
 import android.hardware.input.InputManager
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.graphics.Color
 import android.view.*
@@ -43,9 +49,19 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     }
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (surface!=null && !paused && !observing && hasWindowFocus() && e.isFromSource(InputDevice.SOURCE_JOYSTICK) && e.action==MotionEvent.ACTION_MOVE) {
-            held.joystick(e.deviceId, e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y),
-                e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RZ), absolute)
-            worker?.send(x,y,buttons,keys,absolute)
+            gamepadSlots.onMotion(
+                deviceId = e.deviceId,
+                lx = e.getAxisValue(MotionEvent.AXIS_X),
+                ly = e.getAxisValue(MotionEvent.AXIS_Y),
+                rx = e.getAxisValue(MotionEvent.AXIS_Z),
+                ry = e.getAxisValue(MotionEvent.AXIS_RZ),
+                hatX = e.getAxisValue(MotionEvent.AXIS_HAT_X),
+                hatY = e.getAxisValue(MotionEvent.AXIS_HAT_Y),
+                lTrigger = e.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                rTrigger = e.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                brake = e.getAxisValue(MotionEvent.AXIS_BRAKE),
+                gas = e.getAxisValue(MotionEvent.AXIS_GAS),
+            )?.let { worker?.sendGamepad(it) }
             return true
         }
         return super.onGenericMotionEvent(e)
@@ -55,6 +71,9 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private external fun wake(mac: String): Boolean
     private var keyBar: LinearLayout? = null
+    private var gamepadToggle: Button? = null
+    private var gamepadStrip: LinearLayout? = null
+    private var desktopSession = false
     private var observing = false
     private var paused = false
     private var fixtureUnplug = false
@@ -224,17 +243,69 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private var x = 0
     private var y = 0
     private val held = HeldKeys()
+    private val heldScancodes = HeldScancodes()
+    private val gamepadSlots = GamepadSlots()
+    private var activeVibrator: Vibrator? = null
+    private val stopRumbleTask = Runnable { stopRumble() }
     private val keys get() = held.mask
     private var pointerActive = false
     private var touchpad: RemoteTouchpad? = null
+    private fun stopRumble() {
+        if (::root.isInitialized) root.removeCallbacks(stopRumbleTask)
+        runCatching { activeVibrator?.cancel() }
+        activeVibrator = null
+    }
+    private fun vibratorForSlot(slot: Int): Vibrator? {
+        val deviceId = gamepadSlots.deviceIdForSlot(slot)
+        if (deviceId != null && deviceId != GamepadBridge.VIRTUAL_DEVICE_ID) {
+            val device = InputDevice.getDevice(deviceId)
+            val deviceVibrator = if (Build.VERSION.SDK_INT >= 31) {
+                device?.vibratorManager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                device?.vibrator
+            }
+            if (deviceVibrator != null && deviceVibrator.hasVibrator()) return deviceVibrator
+        }
+        return if (Build.VERSION.SDK_INT >= 31) {
+            getSystemService(VibratorManager::class.java)?.defaultVibrator?.takeIf { it.hasVibrator() }
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() }
+        }
+    }
+    internal fun rumble(source: Worker, cmd: RumbleCommand) {
+        if (source !== worker || surface == null || paused || observing || !hasWindowFocus()) return
+        val amp = RumbleParser.amplitude(cmd.left, cmd.right)
+        if (amp == 0 || cmd.durationMs <= 0L) {
+            stopRumble()
+            return
+        }
+        val vibrator = vibratorForSlot(cmd.slot) ?: return
+        if (activeVibrator != null && activeVibrator !== vibrator) stopRumble()
+        activeVibrator = vibrator
+        val duration = cmd.durationMs.coerceIn(1L, RumbleParser.MAX_DURATION_MS)
+        root.removeCallbacks(stopRumbleTask)
+        runCatching {
+            vibrator.vibrate(VibrationEffect.createOneShot(duration, amp))
+            root.postDelayed(stopRumbleTask, duration)
+        }
+    }
     private fun resetInput() {
         stopMotion()
+        stopRumble()
         held.clear()
+        val active = worker
+        for (sc in heldScancodes.releaseAll()) active?.sendKeyScancode(sc, false)
+        for (snap in gamepadSlots.releaseAll()) active?.sendGamepad(snap)
         buttons = 0
         pointerActive = false
         touchpad?.cancel()
         keyBar?.let { bar ->
             for (index in 0 until bar.childCount) bar.getChildAt(index).isPressed = false
+        }
+        gamepadStrip?.let { strip ->
+            for (index in 0 until strip.childCount) strip.getChildAt(index).isPressed = false
         }
     }
     override fun onStart() {
@@ -247,8 +318,14 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     override fun onInputDeviceRemoved(deviceId: Int) = releaseDevice(deviceId)
     private fun releaseDevice(deviceId: Int) {
         held.disconnect(deviceId)
-        if (surface != null && !paused && !observing && hasWindowFocus())
+        val releasedScans = heldScancodes.disconnect(deviceId)
+        val neutralPad = gamepadSlots.disconnect(deviceId)
+        if (neutralPad != null) stopRumble()
+        if (surface != null && !paused && !observing && hasWindowFocus()) {
             worker?.send(x,y,buttons,keys,absolute)
+            for (sc in releasedScans) worker?.sendKeyScancode(sc, false)
+            if (neutralPad != null) worker?.sendGamepad(neutralPad)
+        }
     }
     private var buttons = 0
     private fun dp(i: Int) = (i * resources.displayMetrics.density).toInt()
@@ -344,7 +421,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         catalog?.dispose(); catalog = null
         closeText()
         cameraButton = null; textButton = null; appsButton = null
-        keyBar = null; observing = false
+        keyBar = null; gamepadToggle = null; gamepadStrip = null; desktopSession = false; observing = false
         micButton = null
         root.removeAllViews()
         bars(true)
@@ -385,7 +462,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         content.addView(heading("Ajustes",21f))
         if (lastReport == null) {
             content.addView(CheckBox(this).apply {
-                text = "Medir próxima sessão · bateria, brilho, temperatura e quadros a cada 30 s. Salve o CSV antes de fechar o app."
+                setText(R.string.measure_next)
                 isChecked = measureNext
                 setOnCheckedChangeListener { _, checked -> measureNext = checked }
             })
@@ -623,6 +700,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         if (surface != null) {
             if (background) resume.interrupted(vault.hosts) else resume.clear()
         }
+        resetInput()
         worker?.let { it.cancel(); finishReport(it) }
         worker = null
         home()
@@ -717,6 +795,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         prompt.show()
     }
 
+    @SuppressLint("ClickableViewAccessibility") // Touch listeners call performClick() on tap release.
     private fun startConnection(ip: String, token: String, fixtureAudio:Boolean=false, requireSaved: Boolean = false) {
         if (stopped) return
         closeAccess()
@@ -761,6 +840,9 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 catalog?.show()
             }.also { it.visibility = View.GONE; addView(it) }
             textButton = action("Texto") { review() }.also { it.visibility = View.GONE; addView(it) }
+            gamepadToggle = action("Controle") {
+                gamepadStrip?.let { strip -> strip.isVisible = !strip.isVisible }
+            }.also { it.isVisible = false; addView(it) }
         }) })
         val container = FrameLayout(this)
         root.addView(container, LinearLayout.LayoutParams(-1,0,1f))
@@ -862,6 +944,48 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             }
             bar.addView(button,LinearLayout.LayoutParams(0,-2,1f))
         }
+        val padStrip = LinearLayout(this).apply { isVisible = false }
+        val padButtons = listOf(
+            "A" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.A, down) },
+            "B" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.B, down) },
+            "X" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.X, down) },
+            "Y" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.Y, down) },
+            "LB" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.LB, down) },
+            "RB" to { down: Boolean -> gamepadSlots.virtualButton(GamepadBridge.RB, down) },
+            "LT" to { down: Boolean -> gamepadSlots.virtualTrigger(left = true, down = down) },
+            "RT" to { down: Boolean -> gamepadSlots.virtualTrigger(left = false, down = down) },
+        )
+        for ((name, update) in padButtons) {
+            lateinit var button: Button
+            button = action(name) {
+                if (view === surface && !paused && !observing && hasWindowFocus() && !button.isPressed) {
+                    update(true)?.let { worker?.sendGamepad(it) }
+                    update(false)?.let { worker?.sendGamepad(it) }
+                }
+            }.apply {
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(2), dp(6), dp(2), dp(6))
+            }
+            button.setOnTouchListener { v, e ->
+                if (view !== surface || paused || observing || !hasWindowFocus()) return@setOnTouchListener false
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        update(true)?.let { worker?.sendGamepad(it) }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (e.actionMasked == MotionEvent.ACTION_UP && v.isPressed) v.performClick()
+                        v.isPressed = false
+                        update(false)?.let { worker?.sendGamepad(it) }
+                    }
+                }
+                true
+            }
+            padStrip.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        gamepadStrip = padStrip
+        root.addView(padStrip)
         keyBar = bar
         root.addView(bar)
         view.post(object: Runnable {
@@ -894,7 +1018,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         catalog?.dispose()
         catalog = null
         appsButton?.apply {
-            text = "Biblioteca indisponível"
+            setText(R.string.catalog_unavailable)
             isEnabled = false
             visibility = View.VISIBLE
         }
@@ -902,7 +1026,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
 
     private fun refreshMetrics(source: Worker) {
         val session = source.diagnostics
-        diagnosticsPanel?.takeIf { it.visibility == View.VISIBLE }?.text = source.metrics()
+        diagnosticsPanel?.takeIf { it.isVisible }?.text = source.metrics()
         val rtt = session.rtt ?: return
         val line = getString(R.string.metrics,
             if (observing) getString(R.string.observer) else source.ip, rtt, session.bitrate.summary(),
@@ -949,19 +1073,22 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                         }
                     }.also { it.start() }
                 }
+                resetInput()
                 observing = text == "Observador"
+                desktopSession = text == "Desktop"
                 if (observing) source.textExchange.revoke()
                 refreshText()
-                resetInput()
-                keyBar?.visibility = if (observing) View.GONE else View.VISIBLE
+                keyBar?.isVisible = !observing
+                gamepadToggle?.isVisible = !observing
+                if (observing) gamepadStrip?.isVisible = false
                 status.text = text
-                if (!absolute && text=="Desktop" && sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)!=null) gyro?.visibility=View.VISIBLE
+                if (!absolute && desktopSession && sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)!=null) gyro?.visibility=View.VISIBLE
                 status.setOnClickListener {
                     diagnosticsPanel?.let { panel ->
-                        if (panel.visibility == View.VISIBLE) panel.visibility = View.GONE
+                        if (panel.isVisible) panel.isVisible = false
                         else {
                             panel.text = source.metrics()
-                            panel.visibility = View.VISIBLE
+                            panel.isVisible = true
                         }
                     }
                 }
@@ -1021,14 +1148,32 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     }
     private fun sendKey(event: KeyEvent): Boolean {
         if (surface != null && !paused && !observing && hasWindowFocus()) {
+            val fromGamepad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) ||
+                event.isFromSource(InputDevice.SOURCE_JOYSTICK)
+            if (GamepadBridge.isGamepadButton(event.keyCode) || (fromGamepad && GamepadBridge.isDpadKey(event.keyCode))) {
+                if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+                if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) return true
+                gamepadSlots.onKey(event.deviceId, event.keyCode, event.action == KeyEvent.ACTION_DOWN)
+                    ?.let { worker?.sendGamepad(it) }
+                return true
+            }
+            if (desktopSession) {
+                ScancodeMap.mapExtendedPhysicalKey(event.keyCode)?.let { sc ->
+                    if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+                    if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) return true
+                    heldScancodes.onKey(event.deviceId, event.keyCode, sc, event.action == KeyEvent.ACTION_DOWN)
+                        ?.let { (emit, down) -> worker?.sendKeyScancode(emit, down) }
+                    return true
+                }
+            }
             val mask = when (event.keyCode) {
                 KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_DPAD_UP -> 1
                 KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> 2
                 KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_DPAD_DOWN -> 4
                 KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> 8
-                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_A -> 16
-                KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_BUTTON_X -> 32
-                KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_BUTTON_Y -> 64
+                KeyEvent.KEYCODE_SPACE -> 16
+                KeyEvent.KEYCODE_E -> 32
+                KeyEvent.KEYCODE_F -> 64
                 else -> 0
             }
             if (mask != 0) {

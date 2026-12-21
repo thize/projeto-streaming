@@ -378,9 +378,14 @@ impl Worker {
     fn launch(exe: PathBuf, args: &[&str]) -> Result<Self> {
         use std::io::Read;
         use std::process::{Command, Stdio};
+        let mut cmd = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
         let mut worker = Self(
-            Command::new(exe)
-                .args(args)
+            cmd.args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?,

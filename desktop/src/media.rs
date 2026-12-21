@@ -122,6 +122,7 @@ pub fn source(
         MacSource::Isolated(selector) => (Some(selector), None),
     };
     let fps = number("STREAM_FPS", 60, 15, 144)?;
+    let cap_fps = fps.saturating_mul(2).clamp(60, 240);
 
     let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
     ensure!(
@@ -154,7 +155,7 @@ pub fn source(
             ensure!(hwnd != 0);
             (
                 "gfxcapture",
-                format!("hwnd={hwnd}:capture_cursor=0:max_framerate={fps}:width=-2:height=-2"),
+                format!("hwnd={hwnd}:capture_cursor=0:max_framerate={cap_fps}:width=-2:height=-2"),
             )
         } else {
             (
@@ -251,7 +252,7 @@ pub fn source(
                     let id = hwnd.parse::<u64>()?;
                     ensure!(id != 0, "identificador de janela inválido");
                     format!(
-                        "gfxcapture=hwnd={id}:capture_cursor=0:max_framerate={fps}:width=-2:height=-2"
+                        "gfxcapture=hwnd={id}:capture_cursor=0:max_framerate={cap_fps}:width=-2:height=-2"
                     )
                 } else {
                     let name = env::var("STREAM_EXE")?;
@@ -262,7 +263,7 @@ pub fn source(
                                 .all(|x| x.is_ascii_alphanumeric() || b"-_.".contains(&x))
                     );
                     format!(
-                        "gfxcapture=window_exe=^{}$:max_framerate={fps}",
+                        "gfxcapture=window_exe=^{}$:max_framerate={cap_fps}",
                         name.replace('.', "\\\\.")
                     )
                 }

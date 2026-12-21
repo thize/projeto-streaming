@@ -4,7 +4,7 @@
 
 **Protótipo 0.2.0 · Windows, macOS, CLI Linux ARM64 e clientes móveis · homologação pendente**
 
-[Guia de uso no Mac, iPhone, iPad e Android](docs/27-mobile.md) · [Resultados no Mac](docs/28-validacao-local.md) · [Evidências](evidencias/local-mobile)
+[Guia de uso no Mac, iPhone, iPad e Android](docs/27-mobile.md) · [Resultados no Mac](docs/28-validacao-local.md) · [Resultados no Windows](docs/31-validacao-windows.md) · [Evidências](evidencias/local-mobile)
 
 No Mac abra `target/Stream.app` após compilar. Para receber a tela no celular, clique em **Compartilhar este Mac**, selecione o endereço privado e confirme o pedido após comparar o código. A transmissão começa desativada. O perfil padrão permite apenas ver a tela.
 

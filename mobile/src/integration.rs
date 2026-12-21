@@ -156,8 +156,8 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
         ctrl.write_all(b"DTP1RTS1\x01").await?;
         let mut request = [0; 2];
         auth.read_exact(&mut request).await?;
-        assert_eq!(request, [3, 19]);
-        ctrl.write_all(&[if library { 19 } else { 3 }]).await?;
+        assert_eq!(request, [3, 27]);
+        ctrl.write_all(&[if library { 27 } else { 11 }]).await?;
         let mut ordered = c.accept_uni().await?;
         ordered.read_exact(&mut [0; 24]).await?;
         let mut video = c.open_uni().await?;
@@ -281,5 +281,284 @@ async fn cancel_notifies_host_before_runtime_exits() -> Result<()> {
         &|_, _| false,
     );
     timeout(WAIT, async { tokio::try_join!(host, client) }).await??;
+    Ok(())
+}
+
+#[test]
+fn gamepad_encoding_and_slot_validation() {
+    // SAFETY: this test owns the newly allocated Session until dropped.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let mut rx = session.rx.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    // SAFETY: synchronous calls with a live session pointer (or explicit null check).
+    unsafe {
+        assert_eq!(
+            stream_gamepad(std::ptr::null_mut(), 0, 0, 0, 0, 0, 0, 0, 0),
+            0
+        );
+        for invalid in 4..=u8::MAX {
+            assert_eq!(stream_gamepad(ptr, invalid, 1, 2, 3, 4, 5, 6, 7), 0);
+        }
+        assert!(rx.is_empty());
+        for slot in 0..4 {
+            assert_eq!(
+                stream_gamepad(ptr, slot, 0x1234, 45, 67, -32768, 99, -345, 32767),
+                1
+            );
+            let p = rx.try_recv().unwrap();
+            assert_eq!(p[4], 7);
+            assert_eq!(p[5], slot);
+            assert_eq!(p[6], 1);
+            assert_eq!(&p[7..9], &0x1234u16.to_be_bytes());
+            assert_eq!(p[9], 45);
+            assert_eq!(p[10], 67);
+            assert_eq!(&p[11..13], &(-32768i16).to_be_bytes());
+            assert_eq!(&p[13..15], &99i16.to_be_bytes());
+            assert_eq!(&p[15..17], &(-345i16).to_be_bytes());
+            assert_eq!(&p[17..19], &32767i16.to_be_bytes());
+        }
+        for _ in 0..128 {
+            assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 1);
+        }
+        assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 0);
+        drop(rx);
+        assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 0);
+    }
+}
+
+#[test]
+fn scancode_validation_and_encoding() {
+    // SAFETY: this test owns the newly allocated Session until dropped.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let mut rx = session.rx.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    // SAFETY: synchronous calls with a live session pointer (or explicit null check).
+    unsafe {
+        assert_eq!(stream_key_scancode(std::ptr::null_mut(), 17, 0, 1), 0);
+        for invalid in [0u16, 0x71, 0x80, 0x100, u16::MAX] {
+            assert_eq!(stream_key_scancode(ptr, invalid, 0, 1), 0);
+        }
+        assert!(rx.is_empty());
+        assert_eq!(stream_key_scancode(ptr, 17, 0, 1), 1);
+        assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 1, 17]);
+        assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 0), 1);
+        assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 0, 0xdb]);
+        assert_eq!(stream_key_scancode(ptr, 0x70, 0, 2), 1);
+        assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 1, 0x70]);
+        drop(rx);
+        assert_eq!(stream_key_scancode(ptr, 17, 0, 1), 0);
+    }
+}
+
+#[test]
+fn virtual_camera_bounds_consent_and_revocation() {
+    // SAFETY: this test owns the newly allocated Session until dropped.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let mut outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let small = [0xFF, 0xD8, 0xFF, 0xE0];
+    let bad_header = [0x00, 0xD8, 0xFF, 0xE0];
+    let mut max_jpeg = vec![0u8; 65535];
+    max_jpeg[0] = 0xFF;
+    max_jpeg[1] = 0xD8;
+    let mut too_big = vec![0u8; 65536];
+    too_big[0] = 0xFF;
+    too_big[1] = 0xD8;
+    // SAFETY: all slices and pointers outlive each synchronous call.
+    unsafe {
+        assert_eq!(
+            stream_camera_virtual(std::ptr::null_mut(), small.as_ptr(), 4),
+            0
+        );
+        assert_eq!(stream_camera_virtual(ptr, std::ptr::null(), 4), 0);
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), 3), 0);
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), 0), 0);
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), -1), 0);
+        assert_eq!(stream_camera_virtual(ptr, too_big.as_ptr(), 65536), 0);
+        assert_eq!(stream_camera_virtual(ptr, bad_header.as_ptr(), 4), 0);
+        assert!(outgoing.is_empty());
+
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), 4), 1);
+        assert_eq!(outgoing.try_recv().unwrap(), (8, small.to_vec()));
+        assert_eq!(stream_camera_virtual(ptr, max_jpeg.as_ptr(), 65535), 1);
+        let (kind, frame) = outgoing.try_recv().unwrap();
+        assert_eq!(kind, 8);
+        assert_eq!(frame.len(), 65535);
+
+        stream_revoke_capture(ptr, MICROPHONE);
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), 4), 1);
+        assert_eq!(outgoing.try_recv().unwrap(), (8, small.to_vec()));
+
+        stream_revoke_capture(ptr, CAMERA);
+        assert_eq!(stream_camera_virtual(ptr, small.as_ptr(), 4), 0);
+        assert!(outgoing.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([55; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    // SAFETY: session stays alive through the synchronous FFI calls and run().
+    unsafe {
+        assert_eq!(
+            stream_gamepad(ptr, 2, 0x1000, 123, 45, -32768, 99, -345, 32767),
+            1
+        );
+        assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 1), 1);
+        assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 0), 1);
+        assert_eq!(stream_camera_virtual(ptr, jpeg.as_ptr(), 4), 1);
+    }
+    session.text.send((1, b"after".to_vec())).await?;
+    let rumble_seen = Cell::new(false);
+    let emit = |kind: i32, data: &[u8]| {
+        match kind {
+            4 => {
+                assert_eq!(data, b"Desktop");
+                // Revoke camera before exchange() drains the queued virtual camera frame.
+                // SAFETY: run borrows the live session during this callback.
+                unsafe {
+                    stream_revoke_capture(ptr, CAMERA);
+                }
+            }
+            25 => {
+                assert_eq!(data, &[2, 121, 88]);
+                rumble_seen.set(true);
+            }
+            _ => {}
+        }
+        matches!(kind, 12 | 15)
+    };
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 36];
+        auth.read_exact(&mut hello).await?;
+        ctrl.write_all(b"DTP1RTS1").await?;
+        let mut request = [0; 2];
+        auth.read_exact(&mut request).await?;
+        assert_eq!(request, [3, 11]);
+        ctrl.write_all(&[11]).await?;
+        let mut ordered = c.accept_uni().await?;
+        ordered.read_exact(&mut [0; 24]).await?;
+        let mut video = c.open_uni().await?;
+        let mut p = [0; 188];
+        p[..8].copy_from_slice(&[71, 65, 0, 16, 0, 0, 1, 224]);
+        video.write_all(&p).await?;
+
+        // Queued virtual camera frame (kind 8) must be discarded after CAMERA revocation;
+        // the text frame queued behind it must arrive first on EXT1.
+        let (_tx, mut ext_rx) = c.accept_bi().await?;
+        let mut ext_msg = [0; 12];
+        ext_rx.read_exact(&mut ext_msg).await?;
+        assert_eq!(&ext_msg, b"EXT1\x01\x00\x05after");
+
+        let pad = c.read_datagram().await?;
+        assert_eq!(pad.len(), 19);
+        assert_eq!(pad[4..7], [7, 2, 1]);
+        assert_eq!(&pad[7..9], &0x1000u16.to_be_bytes());
+        assert_eq!(&pad[9..11], &[123, 45]);
+        assert_eq!(&pad[11..13], &(-32768i16).to_be_bytes());
+        assert_eq!(&pad[13..15], &99i16.to_be_bytes());
+        assert_eq!(&pad[15..17], &(-345i16).to_be_bytes());
+        assert_eq!(&pad[17..19], &32767i16.to_be_bytes());
+
+        let mut scan_pkts = [0; 48];
+        ordered.read_exact(&mut scan_pkts).await?;
+        assert_eq!(&scan_pkts[4..7], &[16, 1, 0xdb]);
+        assert_eq!(&scan_pkts[28..31], &[16, 0, 0xdb]);
+
+        c.send_datagram(vec![0, 0, 0, 0, 8, 2, 121, 88].into())?;
+        while !rumble_seen.get() {
+            tokio::task::yield_now().await;
+        }
+        video.finish()?;
+        ctrl.write_all(&1u32.to_be_bytes()).await?;
+        assert_eq!(auth.read_to_end(1).await?, [1]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async {
+        tokio::try_join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn virtual_camera_delivery_over_ext1() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([66; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    // SAFETY: session stays alive through the synchronous FFI call and run().
+    unsafe {
+        assert_eq!(stream_camera_virtual(ptr, jpeg.as_ptr(), 4), 1);
+    }
+    let emit = |kind: i32, _: &[u8]| kind == 15;
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 36];
+        auth.read_exact(&mut hello).await?;
+        ctrl.write_all(b"RTS1").await?;
+        let mut request = [0; 2];
+        auth.read_exact(&mut request).await?;
+        assert_eq!(request, [3, 10]);
+        ctrl.write_all(&[8]).await?;
+        let mut video = c.open_uni().await?;
+        let mut p = [0; 188];
+        p[..8].copy_from_slice(&[71, 65, 0, 16, 0, 0, 1, 224]);
+        video.write_all(&p).await?;
+
+        let (_tx, mut ext_rx) = c.accept_bi().await?;
+        let mut ext_msg = [0; 11];
+        ext_rx.read_exact(&mut ext_msg).await?;
+        assert_eq!(&ext_msg, b"EXT1\x08\x00\x04\xFF\xD8\xFF\xE0");
+
+        video.finish()?;
+        ctrl.write_all(&1u32.to_be_bytes()).await?;
+        assert_eq!(auth.read_to_end(1).await?, [1]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async {
+        tokio::try_join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await??;
     Ok(())
 }

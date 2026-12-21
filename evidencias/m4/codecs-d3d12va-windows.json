@@ -1,0 +1,199 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4070 SUPER, 621.47, P0, 2505 MHz, 28.95 W",
+  "e02_sdr_4mbps": {
+    "h264_nvenc_8bit": {
+      "encode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 497.6,
+        "err": ""
+      },
+      "d3d11va_decode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 784.8,
+        "err": ""
+      },
+      "psnr_db": 38.94343
+    },
+    "hevc_nvenc_main": {
+      "encode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 523.4,
+        "err": ""
+      },
+      "d3d11va_decode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 696.7,
+        "err": ""
+      },
+      "psnr_db": 38.628498
+    },
+    "hevc_nvenc_main10": {
+      "encode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 502.9,
+        "err": ""
+      },
+      "d3d11va_decode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 749.9,
+        "err": ""
+      },
+      "psnr_db": 38.640055
+    },
+    "av1_nvenc_8bit": {
+      "encode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 542.7,
+        "err": ""
+      },
+      "d3d11va_decode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 745.4,
+        "err": ""
+      },
+      "psnr_db": 31.913321
+    },
+    "av1_nvenc_10bit": {
+      "encode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 547.9,
+        "err": ""
+      },
+      "d3d11va_decode": {
+        "ok": true,
+        "rc": 0,
+        "ms": 778.0,
+        "err": ""
+      },
+      "psnr_db": 31.954142
+    }
+  },
+  "e02_10bit_hdr": {
+    "pq_encode": {
+      "ok": true,
+      "rc": 0,
+      "ms": 428.7,
+      "err": ""
+    },
+    "pq_to_sdr_tonemap": {
+      "ok": true,
+      "rc": 0,
+      "ms": 598.4,
+      "err": ""
+    }
+  },
+  "j04_d3d12va_and_limits": {
+    "hevc_4k_encode": {
+      "ok": true,
+      "rc": 0,
+      "ms": 825.4,
+      "err": ""
+    },
+    "d3d12va_h264_1080p": {
+      "ok": true,
+      "rc": 0,
+      "ms": 813.4,
+      "err": ""
+    },
+    "d3d12va_hevc_1080p": {
+      "ok": true,
+      "rc": 0,
+      "ms": 813.9,
+      "err": ""
+    },
+    "d3d12va_hevc_4k": {
+      "ok": false,
+      "rc": 4294967274,
+      "ms": 721.8,
+      "err": "rapped_avframe @ 0000008000cc6280] Could not open encoder before EOF\n[vost#0:0/wrapped_avframe @ 0000008000d133c0] Task finished with error code: -22 (Invalid argument)\n[vost#0:0/wrapped_avframe @ 0000008000d133c0] Terminating thread with return code -22 (Invalid argument)\n[out#0/null @ 0000008000d0ad00] Nothing was written into output file, because at least one of its streams received no packets.",
+      "root_cause": "Bug de alinhamento de altura no d3d12va do FFmpeg 8.1 (PATH) para bitstreams HEVC do hevc_nvenc com conformance_window_flag=1 (coded_height=2176 vs 2160; FFALIGN(2160,16)=2160 != 2176). Corrigido no FFmpeg 9.1 (SDK do projeto). d3d11va permanece como backend padrao estavel."
+    },
+    "d3d12va_hevc_4k_root_cause_probe": {
+      "ffmpeg_8_1": "ffmpeg version 8.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffmpeg_9_1_sdk": "ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+      "cases": {
+        "ff81_d3d12va_hevc_nvenc_4k_main_swout": {
+          "ok": false,
+          "rc": 69,
+          "ms": 476.5,
+          "err": "get_buffer() failed / Cannot allocate memory / Decode error rate 1"
+        },
+        "ff81_d3d12va_hevc_nvenc_4k_main10_swout": {
+          "ok": false,
+          "rc": 69,
+          "ms": 397.3,
+          "err": "get_buffer() failed / Cannot allocate memory / Decode error rate 1"
+        },
+        "ff81_d3d12va_hevc_nvenc_3840x2176_nocrop": {
+          "ok": true,
+          "rc": 0,
+          "ms": 414.9,
+          "err": ""
+        },
+        "ff81_d3d12va_libx265_4k_nocrop": {
+          "ok": true,
+          "rc": 0,
+          "ms": 451.0,
+          "err": ""
+        },
+        "ff91_d3d12va_hevc_nvenc_4k_main_swout": {
+          "ok": true,
+          "rc": 0,
+          "ms": 380.3,
+          "err": ""
+        },
+        "ff91_d3d12va_hevc_nvenc_4k_main_d3d12out": {
+          "ok": true,
+          "rc": 0,
+          "ms": 346.5,
+          "err": ""
+        },
+        "ff91_d3d12va_hevc_nvenc_4k_main10_swout": {
+          "ok": true,
+          "rc": 0,
+          "ms": 425.9,
+          "err": ""
+        },
+        "ff91_d3d12va_hevc_nvenc_4k_main10_d3d12out": {
+          "ok": true,
+          "rc": 0,
+          "ms": 362.2,
+          "err": ""
+        }
+      }
+    },
+    "h264_nvenc_444": {
+      "ok": true,
+      "rc": 0,
+      "ms": 380.1,
+      "err": ""
+    },
+    "hevc_nvenc_444": {
+      "ok": true,
+      "rc": 0,
+      "ms": 379.5,
+      "err": ""
+    },
+    "h264_nvenc_720p240": {
+      "ok": true,
+      "rc": 0,
+      "ms": 505.8,
+      "err": ""
+    },
+    "hevc_nvenc_8k30": {
+      "ok": true,
+      "rc": 0,
+      "ms": 1007.1,
+      "err": ""
+    }
+  }
+}

@@ -1,6 +1,8 @@
 {
+  "codec": "h264",
+  "motion": false,
   "packet_gap_ms": [
-    298.46
+    303.765
   ],
   "generation_keys": [
     1,
@@ -12,7 +14,7 @@
   ],
   "early_restart": false,
   "source": "synthetic WGC",
-  "frames": 705,
+  "frames": 708,
   "adapt": false,
   "nv12": true,
   "sizes": [
@@ -39,8 +41,17 @@
     655
   ],
   "encode_ms": [
-    3.0705,
-    6.2175,
-    6.7454
-  ]
+    1.3862,
+    1.5757,
+    2.0579
+  ],
+  "kbps": [
+    6000.0,
+    6000.0
+  ],
+  "target_kbps": [
+    6000,
+    6000
+  ],
+  "sha256": "ae0ba282149642259398b1a7e2635010e8b33b52bd1d2798675459417c013f14"
 }

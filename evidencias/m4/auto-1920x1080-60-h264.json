@@ -6,10 +6,10 @@
   "attempts": [
     {
       "encoder": "h264_nvenc",
-      "p99": 2.632,
+      "p99": 6.39,
       "budget_ms": 16.666666666666668,
       "approved": true,
-      "cache": "55bb77cd13190a6737f50294bb39afbfbfcf7bc692b44a3a480227fd1c34a8bc"
+      "cache": "652b3c61e404b467ecef3c041f48f07d0abf4d59229a42a74abb0412fe60278a"
     }
   ]
 }

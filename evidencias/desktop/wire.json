@@ -1,29 +1,29 @@
 [
   {
-    "seconds": 5.115,
+    "seconds": 5.3,
     "transport": "reliable",
-    "kbps": 3833,
+    "kbps": 3774,
     "budget": 4500,
     "stats": {
-      "delivered": 2032,
+      "delivered": 2058,
       "recovered": 0,
       "lost": 0,
       "late": 0,
-      "bytes": 2291156,
+      "bytes": 2321048,
       "nacks": 0
     }
   },
   {
-    "seconds": 5.124,
+    "seconds": 5.322,
     "transport": "rtp",
-    "kbps": 3955,
+    "kbps": 3911,
     "budget": 4500,
     "stats": {
-      "delivered": 1719,
+      "delivered": 1747,
       "recovered": 0,
       "lost": 0,
       "late": 0,
-      "bytes": 1938656,
+      "bytes": 1969676,
       "nacks": 0
     }
   }

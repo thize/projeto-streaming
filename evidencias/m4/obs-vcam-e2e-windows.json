@@ -1,0 +1,196 @@
+{
+  "pipeline": "QUIC EXT1 kind 8 (640x360 JPEG) -> extras::exchange -> virtual_camera::decode -> OBSVirtualCamVideo -> DirectShow (OBS Virtual Camera) -> FFmpeg 9.1 dshow rgb24",
+  "jpeg_bytes": 7735,
+  "sent_frames": 15,
+  "published_frames": 15,
+  "dshow_frames_read": 5,
+  "dshow_raw_bytes": 3456000,
+  "exclusive_lock_enforced": true,
+  "clean_release": true,
+  "max_rgb_error": 4,
+  "rgb_tolerance": 16,
+  "bars": [
+    {
+      "frame": 3,
+      "bar": "red",
+      "expected_rgb": [
+        235,
+        30,
+        30
+      ],
+      "captured_rgb": [
+        231,
+        30,
+        27
+      ],
+      "max_channel_error": 4
+    },
+    {
+      "frame": 3,
+      "bar": "green",
+      "expected_rgb": [
+        30,
+        220,
+        40
+      ],
+      "captured_rgb": [
+        30,
+        219,
+        39
+      ],
+      "max_channel_error": 1
+    },
+    {
+      "frame": 3,
+      "bar": "blue",
+      "expected_rgb": [
+        35,
+        65,
+        240
+      ],
+      "captured_rgb": [
+        34,
+        63,
+        238
+      ],
+      "max_channel_error": 2
+    },
+    {
+      "frame": 3,
+      "bar": "white",
+      "expected_rgb": [
+        235,
+        235,
+        235
+      ],
+      "captured_rgb": [
+        233,
+        233,
+        233
+      ],
+      "max_channel_error": 2
+    },
+    {
+      "frame": 4,
+      "bar": "red",
+      "expected_rgb": [
+        235,
+        30,
+        30
+      ],
+      "captured_rgb": [
+        231,
+        30,
+        27
+      ],
+      "max_channel_error": 4
+    },
+    {
+      "frame": 4,
+      "bar": "green",
+      "expected_rgb": [
+        30,
+        220,
+        40
+      ],
+      "captured_rgb": [
+        30,
+        219,
+        39
+      ],
+      "max_channel_error": 1
+    },
+    {
+      "frame": 4,
+      "bar": "blue",
+      "expected_rgb": [
+        35,
+        65,
+        240
+      ],
+      "captured_rgb": [
+        34,
+        63,
+        238
+      ],
+      "max_channel_error": 2
+    },
+    {
+      "frame": 4,
+      "bar": "white",
+      "expected_rgb": [
+        235,
+        235,
+        235
+      ],
+      "captured_rgb": [
+        233,
+        233,
+        233
+      ],
+      "max_channel_error": 2
+    },
+    {
+      "frame": 5,
+      "bar": "red",
+      "expected_rgb": [
+        235,
+        30,
+        30
+      ],
+      "captured_rgb": [
+        231,
+        30,
+        27
+      ],
+      "max_channel_error": 4
+    },
+    {
+      "frame": 5,
+      "bar": "green",
+      "expected_rgb": [
+        30,
+        220,
+        40
+      ],
+      "captured_rgb": [
+        30,
+        219,
+        39
+      ],
+      "max_channel_error": 1
+    },
+    {
+      "frame": 5,
+      "bar": "blue",
+      "expected_rgb": [
+        35,
+        65,
+        240
+      ],
+      "captured_rgb": [
+        34,
+        63,
+        238
+      ],
+      "max_channel_error": 2
+    },
+    {
+      "frame": 5,
+      "bar": "white",
+      "expected_rgb": [
+        235,
+        235,
+        235
+      ],
+      "captured_rgb": [
+        233,
+        233,
+        233
+      ],
+      "max_channel_error": 2
+    }
+  ],
+  "dshow_stderr": "",
+  "passed": true
+}

@@ -1,0 +1,1 @@
+{"fps": 60, "size": "1920x1080", "requested": "h264", "selected": "h264_nvenc", "attempts": [{"encoder": "h264_nvenc", "p99": 6.39, "budget_ms": 16.666666666666668, "approved": true, "cache": "652b3c61e404b467ecef3c041f48f07d0abf4d59229a42a74abb0412fe60278a"}]}

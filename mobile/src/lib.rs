@@ -144,7 +144,7 @@ async fn exchange(
     tx.write_all(b"EXT1").await?;
     let send = async {
         while let Some((kind, data)) = outgoing.recv().await {
-            if allowed & kind == 0 || (kind == 2 && !control.allowed(CAMERA)) {
+            if allowed & kind == 0 || (matches!(kind, 2 | 8) && !control.allowed(CAMERA)) {
                 continue;
             }
             tx.write_all(&[kind]).await?;
@@ -300,11 +300,12 @@ async fn exchange_media(
     } else {
         None
     };
+    let camera = live.control.allowed(CAMERA) && emit(15, b"");
     let requested = if shared || password.is_some() {
         0
     } else {
         u8::from(emit(12, b""))
-            | (2 * u8::from(live.control.allowed(CAMERA) && emit(15, b"")))
+            | (10 * u8::from(camera))
             | (16 * u8::from(desktop && emit(16, b"")))
     };
     let accepted = if requested != 0 {
@@ -312,11 +313,11 @@ async fn exchange_media(
         let mut mask = [0];
         timeout(WAIT, ctrl.read_exact(&mut mask)).await??;
         ensure!(mask[0] & !requested == 0);
-        for (bit, event) in [(1, 13), (2, 17), (16, 19)] {
+        for (bit, event) in [(1, 13), (10, 17), (16, 19)] {
             if requested & bit != 0 {
                 emit(
                     event,
-                    if mask[0] & bit != 0 && (bit != 2 || live.control.allowed(CAMERA)) {
+                    if mask[0] & bit != 0 && (bit != 10 || live.control.allowed(CAMERA)) {
                         b"on"
                     } else {
                         b"off"
@@ -407,6 +408,8 @@ async fn exchange_media(
                 let d=d?;
                 if let Some(target) = quality.accept(&d) {
                     emit(24, target.event().as_bytes());
+                } else if d.len() == 8 && d[4] == 8 && d[5] < 4 {
+                    emit(25, &d[5..]);
                 } else if (6..=1100).contains(&d.len()) && d[4]==2 && let Ok(n)=audio.decode(&d[5..],&mut samples,false){
                     play(&samples[..n*2]);
                 }
@@ -423,7 +426,18 @@ async fn exchange_media(
             }
             Some(mut p)=input.recv()=>{
                 seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
-                if shared {
+                if p[4] == 7 {
+                    if shared {
+                        if ticket != [0; 16] {
+                            let mut packet = Vec::with_capacity(35);
+                            packet.extend_from_slice(&ticket);
+                            packet.extend_from_slice(&p[..19]);
+                            c.send_datagram(packet.into())?;
+                        }
+                    } else {
+                        c.send_datagram(p[..19].to_vec().into())?;
+                    }
+                } else if shared {
                     if ticket!=[0;16] && p[4]==10 {
                         let mut packet=Vec::with_capacity(40);
                         packet.extend_from_slice(&ticket);
@@ -549,6 +563,66 @@ pub unsafe extern "C" fn stream_input(
         s.control.stop.notify_one()
     }
 }
+
+/// Queue a virtual Xbox 360 gamepad state snapshot (packet type 7) for `slot < 4`.
+/// Returns 1 if queued, 0 if invalid, full, or disconnected.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_gamepad(
+    ptr: *mut Session,
+    slot: u8,
+    buttons: u16,
+    lt: u8,
+    rt: u8,
+    lx: i16,
+    ly: i16,
+    rx: i16,
+    ry: i16,
+) -> i32 {
+    if ptr.is_null() || slot >= 4 {
+        return 0;
+    }
+    let mut p = [0u8; 24];
+    p[4] = 7;
+    p[5] = slot;
+    p[6] = 1;
+    p[7..9].copy_from_slice(&buttons.to_be_bytes());
+    p[9] = lt;
+    p[10] = rt;
+    p[11..13].copy_from_slice(&lx.to_be_bytes());
+    p[13..15].copy_from_slice(&ly.to_be_bytes());
+    p[15..17].copy_from_slice(&rx.to_be_bytes());
+    p[17..19].copy_from_slice(&ry.to_be_bytes());
+    let s = unsafe { &*ptr };
+    i32::from(s.input.try_send(p).is_ok())
+}
+
+/// Queue a Set 1 keyboard scancode event (packet type 16) for desktop (`DTP1`) sessions.
+/// `scan` must be `1..=0x70`; `extended != 0` sets the `E0` bit (`0x80`).
+/// Returns 1 if queued, 0 if invalid, full, or disconnected.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_key_scancode(
+    ptr: *mut Session,
+    scan: u16,
+    extended: u8,
+    pressed: u8,
+) -> i32 {
+    if ptr.is_null() || scan == 0 || scan > 0x70 {
+        return 0;
+    }
+    let mut p = [0u8; 24];
+    p[4] = 16;
+    p[5] = u8::from(pressed != 0);
+    p[6] = (scan as u8) | if extended != 0 { 0x80 } else { 0 };
+    let s = unsafe { &*ptr };
+    i32::from(s.input.try_send(p).is_ok())
+}
 /// # Safety
 /// Pointer must refer to a live session.
 #[unsafe(no_mangle)]
@@ -637,6 +711,33 @@ pub unsafe extern "C" fn stream_preview(ptr: *mut Session, data: *const u8, len:
     }
     let queue = &session.text;
     i32::from(queue.capacity() > 2 && queue.try_send((2, bytes.to_vec())).is_ok())
+}
+
+/// Queue a virtual camera JPEG frame (EXT1 kind 8) when camera capture is allowed.
+/// Accepts `4..=65535` bytes starting with the JPEG SOI marker (`FF D8`).
+/// Returns 1 if queued, 0 if invalid, revoked, full, or disconnected.
+///
+/// # Safety
+/// Pointer must refer to a live session and `jpeg` must remain readable for `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_camera_virtual(
+    ptr: *mut Session,
+    jpeg: *const u8,
+    length: i32,
+) -> i32 {
+    if ptr.is_null() || jpeg.is_null() || !(4..=65535).contains(&length) {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(jpeg, length as usize) };
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return 0;
+    }
+    let session = unsafe { &*ptr };
+    if !session.control.allowed(CAMERA) {
+        return 0;
+    }
+    let queue = &session.text;
+    i32::from(queue.capacity() > 2 && queue.try_send((8, bytes.to_vec())).is_ok())
 }
 
 /// # Safety

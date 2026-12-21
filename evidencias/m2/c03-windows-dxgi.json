@@ -1,0 +1,92 @@
+{
+  "records_sha256": {
+    "host/run.json": "50655fbb9b39e57700a0db095d44903e4fc0998cc88c397df3f1f3ded86ba5af",
+    "host/capture.json": "78cfbe0906224b90efaf40e4c08e9cb76b37022df4616ecee27b01f62abd90dd",
+    "host/host.log": "cb40650cb39874ccc2649da68a6a880ba60fc8b92380209ef72d68d4098eb221",
+    "client/run.json": "5f0ceba8dbeef1ea798f24aa53f5e5f9af83fbfb97c1b8a6cf7fbbd23c9b6d34",
+    "client/stats.json": "a81bada8f7f0d787608a4bd3a41a47ed9790729d52f11ac78e750409cd8a6073",
+    "client/player.log": "a6d4be18bc7c566fa38489a2fb7a93bd393d3d643f1e5dfa507a0ddb990dc9b3"
+  },
+  "modes": [
+    {
+      "generation": 0,
+      "frame": 1,
+      "gap_ms": 0.0,
+      "input": "2880x1800",
+      "output": "2880x1800",
+      "route": 0,
+      "restarted": false,
+      "max_rgb_error": 2,
+      "cursor_positions": 7
+    },
+    {
+      "generation": 1,
+      "frame": 363,
+      "gap_ms": 623.594,
+      "input": "2160x1350",
+      "output": "2880x1800",
+      "route": 0,
+      "restarted": true,
+      "max_rgb_error": 1,
+      "cursor_positions": 7
+    },
+    {
+      "generation": 2,
+      "frame": 672,
+      "gap_ms": 592.307,
+      "input": "2880x1800",
+      "output": "2880x1800",
+      "route": 0,
+      "restarted": true,
+      "max_rgb_error": 2,
+      "cursor_positions": 7
+    }
+  ],
+  "generations": 3,
+  "strip_frames": [
+    150,
+    185,
+    220,
+    255,
+    289,
+    319,
+    355,
+    475,
+    510,
+    545,
+    575,
+    604,
+    640,
+    669,
+    784,
+    814,
+    849,
+    879,
+    915,
+    950,
+    984
+  ],
+  "encoded": 2636,
+  "presented": 2630,
+  "superseded": 6,
+  "max_capture_gap_ms": 623.594,
+  "origin": "physical",
+  "visual_checked": true,
+  "scope": "Verificação offline. Origem e associação visual declaradas pelo operador. Sem homologação automática.",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+    "driver": "621.47",
+    "display_adapter": "SudoMaker Virtual Display Adapter",
+    "display_device": "\\\\.\\DISPLAY5",
+    "display_key": "80256a5964834bc34de472a3c338c0c90c35d57462c6d037ca396896b5243cc1",
+    "sequence": [
+      "2880x1800@60",
+      "2160x1350@60",
+      "2880x1800@60"
+    ],
+    "note": "Real Windows DXGI Desktop Duplication (ddagrab) + GPU NV12 + NVENC RAW1 over loopback; display output is SudoMaker Virtual Display Adapter (only active display on host)."
+  },
+  "binary_sha256": "662a05369e55553ac43fdc3ff880d2371216cc7d3477af9aa25e0d484ae3e9c4",
+  "capture_sha256": "496bf5a2e8308a2876c58a6bf9651f509b21b05582e3c6ccb60297532a53f9cb",
+  "dll_sha256": "9e063a28fc70c54dcd3e281d4697443d621c13b4cd03967c7b573dd9081fdcf7"
+}

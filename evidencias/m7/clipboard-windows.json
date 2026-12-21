@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "exit_code": 0,
+  "scope": "Rust QUIC EXT1 bidirectional UTF-8 plain text (1..16384 bytes), >16 KiB rejection, null-byte/UTF-8 validation, denied-text isolation, ordered delivery, and HostCatalog no-path-leak tests.",
+  "tests": [
+    "extras::tests::frames",
+    "extras::tests::permissions",
+    "extras::tests::second_stream_round_trip",
+    "extras::tests::host_catalog_schema_cap_and_no_path_leak",
+    "extras::demo_catalog_quic_permissions_and_ownership",
+    "extras::tests::host_catalog_quic_launch_reconnect_resume_protect_and_close"
+  ],
+  "note": "Live Windows-to-Windows/Mac physical desktop clipboard remains field validation."
+}

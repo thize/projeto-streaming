@@ -9,11 +9,11 @@
     }
   ],
   "stats": {
-    "delivered": 4002,
+    "delivered": 3060,
     "recovered": 0,
     "lost": 0,
     "late": 0,
-    "bytes": 4513950,
+    "bytes": 3451110,
     "nacks": 0
   }
 }

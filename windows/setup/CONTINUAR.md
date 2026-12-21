@@ -30,3 +30,8 @@ No Windows, clique em **Configurar dispositivos**. Abrir o painel interrompe a s
 - Para desfazer, feche o Stream. Remova apenas os componentes que você instalou para ele. Use Aplicativos instalados para OBS e ViGEmBus, o instalador do VB-CABLE para Remove Driver e o Gerenciador de Dispositivos para desinstalar o adaptador MttVDD após mover as janelas de volta à tela física. A pasta native é local ao Stream.
 
 Os downloads vêm de [Gyan](https://github.com/GyanD/codexffmpeg/releases/tag/9.1), [VirtualDrivers](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3), [nefcon](https://github.com/nefarius/nefcon/releases/tag/v1.21.1), [VB-Audio](https://vb-audio.com/Cable/), [OBS](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) e [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0). Aplicam-se as licenças de cada fornecedor. O instalador não altera o PATH global.
+
+## Atualização assinada, múltiplos pares e modo convidado
+
+- Para aplicar uma atualização assinada (Ed25519, compatível com o formato do macOS) com cópia de recuperação e reversão automática em falha, use `Atualizar.ps1 -InstallDir <pasta> -UpdateDir <pacote> -Channel beta|stable -PublicKey <chave.pub>`. Para restaurar uma cópia anterior preservando o cofre DPAPI em `%LOCALAPPDATA%\stream`, use `Atualizar.ps1 -InstallDir <pasta> -Restore <ID>`.
+- O host Windows agora suporta até 8 pares registrados (`STREAM_ENROLL=1`), modo convidado somente visualização via SPAKE2 (`STREAM_GUEST=temporary|fixed`, isolado do cofre) e catálogo autorizado `EXT1 LIBRARY` (`STREAM_LIBRARY=1` + `STREAM_CATALOG_FILE`). No launcher GPUI, permissões opcionais da próxima conexão (microfone e texto) são limpas ao trocar destino ou modo.

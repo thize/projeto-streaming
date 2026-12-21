@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "suite": "windows-update-rollback",
+  "timestamp_utc": "2026-12-21T01:58:29Z",
+  "overall_passed": true,
+  "total": 12,
+  "passed": 12,
+  "scenarios": [
+    {
+      "name": "tampered_zip_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Tampered archive rejected with v1 and profile intact"
+    },
+    {
+      "name": "tampered_manifest_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Tampered Stream.json rejected with v1 intact"
+    },
+    {
+      "name": "invalid_signature_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Invalid Stream.sig rejected with v1 intact"
+    },
+    {
+      "name": "wrong_public_key_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Untrusted public key rejected with v1 intact"
+    },
+    {
+      "name": "wrong_channel_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Beta-signed manifest rejected on stable channel"
+    },
+    {
+      "name": "expired_manifest_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Expired manifest rejected with v1 intact"
+    },
+    {
+      "name": "downgrade_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Non-advancing build=1 rejected when current build=1"
+    },
+    {
+      "name": "simulated_swap_failure_auto_rollback",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Mid-swap failure automatically restored v1 and preserved profile"
+    },
+    {
+      "name": "valid_v1_to_v2_upgrade",
+      "passed": true,
+      "expected_success": true,
+      "returncode": 0,
+      "details": "Upgraded v1 -> v2 with rollback backup 20261220-225822-f9ce3946"
+    },
+    {
+      "name": "replay_build2_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Replay of build=2 rejected after upgrade"
+    },
+    {
+      "name": "invalid_restore_rejected",
+      "passed": true,
+      "expected_success": false,
+      "returncode": 1,
+      "details": "Path traversal restore ID and tampered Stream.sha256 rejected"
+    },
+    {
+      "name": "explicit_restore_v2_to_v1",
+      "passed": true,
+      "expected_success": true,
+      "returncode": 0,
+      "details": "Explicit -Restore 20261220-225822-f9ce3946 restored v1 and preserved post-upgrade profile"
+    }
+  ]
+}

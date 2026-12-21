@@ -5,18 +5,18 @@
   "rate_kbps": 20000,
   "drop_pct": 0,
   "blackout_s": 10,
-  "discarded": 297,
-  "first_large_datagram_s": 1.521,
+  "discarded": 56,
+  "first_large_datagram_s": 1.509,
   "generations": [
     "0",
     "1"
   ],
   "stats": {
-    "delivered": 3757,
+    "delivered": 3767,
     "recovered": 0,
     "lost": 0,
     "late": 0,
-    "bytes": 4236956,
+    "bytes": 4248988,
     "nacks": 0
   }
 }

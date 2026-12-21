@@ -25,6 +25,328 @@ let viewingPaused=false
 let generation=0
 const peers=new Map<string,Peer>()
 let relayBytes=0
+interface GamepadState{buttons:number,lt:number,rt:number,lx:number,ly:number,rx:number,ry:number}
+interface RumbleActuator{
+    playEffect?:(type:string,params:{duration:number,strongMagnitude:number,weakMagnitude:number})=>Promise<unknown>|void
+    reset?:()=>Promise<unknown>|void
+}
+type RumbleGamepad=Gamepad&{vibrationActuator?:RumbleActuator}
+const gamepadMap:ReadonlyArray<readonly [number,number]>=[
+    [0,0x1000],[1,0x2000],[2,0x4000],[3,0x8000],
+    [4,0x0100],[5,0x0200],[8,0x0020],[9,0x0010],
+    [10,0x0040],[11,0x0080],[12,0x0001],[13,0x0002],
+    [14,0x0004],[15,0x0008],[16,0x0400],
+]
+const prevGamepads=new Map<number,string>()
+const rumbledSlots=new Set<number>()
+const ownerGamepads=new Map<number,GamepadState>()
+let activeGamepadSlot:number|undefined
+let gamepadRaf:number|undefined
+let padPeer:Peer|undefined
+let padGeneration=-1
+let camStream:MediaStream|undefined,camVideo:HTMLVideoElement|undefined
+let camTimer:number|undefined,camCanvas:HTMLCanvasElement|undefined
+let camVersion=0,remoteMediaAllowed=false,remoteCamObject=""
+let micStream:MediaStream|undefined,micAudio:AudioContext|undefined
+let micAnalyser:AnalyserNode|undefined,micData:Uint8Array<ArrayBuffer>|undefined,micTimer:number|undefined
+let micVersion=0
+let catalogNames:string[]=[],catalogRunning:number[]=[]
+function validCatalogName(s:unknown):s is string{
+    return typeof s==="string"&&s.length>0&&s.length<=64&&/^[A-Za-z0-9_-]+$/.test(s)
+}
+function parseCatalog(rawNames:unknown,rawRunning:unknown){
+    if(!Array.isArray(rawNames))return{names:[] as string[],running:[] as number[]}
+    const runningIn=new Set(Array.isArray(rawRunning)?rawRunning.filter((n):n is number=>Number.isInteger(n)):[])
+    const names:string[]=[],running:number[]=[]
+    rawNames.slice(0,24).forEach((entry,idx)=>{
+        if(validCatalogName(entry)){
+            if(runningIn.has(idx))running.push(names.length)
+            names.push(entry)
+        }
+    })
+    return{names,running}
+}
+function renderCatalog(names:string[],running:number[]){
+    const list=$("catalog-list");list.replaceChildren()
+    if(!names.length){$("catalog-box").hidden=true;return}
+    const active=new Set(running.filter(i=>Number.isInteger(i)&&i>=0&&i<names.length))
+    names.forEach((name,idx)=>{
+        const li=document.createElement("li")
+        const label=document.createElement("span");label.textContent=name
+        li.append(label)
+        if(active.has(idx)){
+            const badge=document.createElement("span");badge.className="badge";badge.textContent="em execução"
+            li.append(badge)
+        }
+        list.append(li)
+    })
+    $("catalog-box").hidden=false
+}
+function sendOptional(p:Peer,o:object){
+    if(!p.connected()||!p.data||p.data.bufferedAmount>=16384)return false
+    try{p.data.send(JSON.stringify(o));return true}catch{return false}
+}
+function sendCatalog(p:Peer){
+    if(!owner||!p.connected())return
+    if(input("share-catalog").checked&&catalogNames.length)
+        sendOptional(p,{kind:"catalog",names:catalogNames,running:catalogRunning})
+    else sendOptional(p,{kind:"catalog",names:[],running:[]})
+}
+function broadcastCatalog(){
+    if(!owner)return
+    for(const p of peers.values())if(p.connected())sendCatalog(p)
+}
+async function loadCatalog(){
+    try{
+        const r=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({op:"catalog"}),signal:AbortSignal.timeout(6000)})
+        if(!r.ok||ended)return
+        const data:unknown=await r.json()
+        if(!data||typeof data!=="object"||ended)return
+        const rec=data as {names?:unknown,running?:unknown}
+        const parsed=parseCatalog(rec.names,rec.running)
+        if(!parsed.names.length)return
+        catalogNames=parsed.names;catalogRunning=parsed.running
+        $("share-catalog-wrap").hidden=false
+        renderCatalog(catalogNames,catalogRunning)
+        if(input("share-catalog").checked)broadcastCatalog()
+    }catch{/* older or unset server */}
+}
+function clearRemoteCam(){
+    if(remoteCamObject){URL.revokeObjectURL(remoteCamObject);remoteCamObject=""}
+    const img=$<HTMLImageElement>("remote-cam")
+    img.removeAttribute("src");img.hidden=true
+}
+function showRemoteCam(data:string){
+    try{
+        const raw=atob(data)
+        const bytes=new Uint8Array(raw.length)
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+        if(bytes.length<4||bytes[0]!==0xff||bytes[1]!==0xd8)return
+        const next=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}))
+        if(remoteCamObject)URL.revokeObjectURL(remoteCamObject)
+        remoteCamObject=next
+        const img=$<HTMLImageElement>("remote-cam")
+        img.src=next;img.hidden=false
+    }catch{/* invalid image payload */}
+}
+function stopCam(){
+    camVersion++
+    if(camTimer!==undefined){clearInterval(camTimer);camTimer=undefined}
+    camStream?.getTracks().forEach(t=>t.stop())
+    camStream=undefined
+    if(camVideo){camVideo.srcObject=null;camVideo.remove();camVideo=undefined}
+    button("cam-opt").textContent="Câmera (opcional)"
+}
+function sendCamFrame(){
+    if(owner||ended||viewingPaused||document.hidden||!remoteMediaAllowed||!camVideo)return
+    if(!camVideo.videoWidth||!camVideo.videoHeight)return
+    const peer=Array.from(peers.values()).find(p=>p.connected())
+    if(!peer||!peer.data||peer.data.bufferedAmount>=16384)return
+    camCanvas??=document.createElement("canvas")
+    camCanvas.width=160;camCanvas.height=90
+    const ctx=camCanvas.getContext("2d")
+    if(!ctx)return
+    ctx.drawImage(camVideo,0,0,160,90)
+    const prefix="data:image/jpeg;base64,"
+    for(const q of [.5,.3,.15]){
+        const url=camCanvas.toDataURL("image/jpeg",q)
+        if(!url.startsWith(prefix))return
+        const data=url.slice(prefix.length)
+        if(data.length>0&&data.length<=4096&&/^[A-Za-z0-9+/=]+$/.test(data)){
+            sendOptional(peer,{kind:"cam",generation,data})
+            return
+        }
+    }
+}
+async function toggleCam(){
+    if(owner||ended)return
+    if(camStream){stopCam();return}
+    const getUserMedia=navigator.mediaDevices?.getUserMedia
+    if(!getUserMedia){message("Câmera indisponível neste navegador.");return}
+    const version=++camVersion
+    const stream=await getUserMedia.call(navigator.mediaDevices,{video:{width:{ideal:320},height:{ideal:180}},audio:false})
+    if(ended||viewingPaused||document.hidden||version!==camVersion){
+        stream.getTracks().forEach(t=>t.stop());return
+    }
+    const videoTrack=stream.getVideoTracks()[0]
+    if(videoTrack)videoTrack.onended=stopCam
+    camStream=stream
+    const v=document.createElement("video")
+    v.id="local-cam";v.muted=true;v.playsInline=true;v.srcObject=stream
+    v.setAttribute("aria-label","Prévia local da câmera")
+    $("local-cam-slot").replaceChildren(v)
+    camVideo=v
+    void v.play().catch(()=>{})
+    button("cam-opt").textContent="Desligar câmera"
+    camTimer=window.setInterval(sendCamFrame,500)
+}
+function stopMic(){
+    micVersion++
+    if(micTimer!==undefined){clearInterval(micTimer);micTimer=undefined}
+    micStream?.getTracks().forEach(t=>t.stop())
+    micStream=undefined
+    void micAudio?.close().catch(()=>{})
+    micAudio=undefined;micAnalyser=undefined;micData=undefined
+    $<HTMLProgressElement>("mic-meter").value=0
+    $("mic-meter-box").hidden=true
+    button("mic-opt").textContent="Microfone (opcional)"
+}
+async function toggleMic(){
+    if(owner||ended)return
+    if(micStream){stopMic();return}
+    const getUserMedia=navigator.mediaDevices?.getUserMedia
+    if(!getUserMedia){message("Microfone indisponível neste navegador.");return}
+    const version=++micVersion
+    const stream=await getUserMedia.call(navigator.mediaDevices,{audio:true,video:false})
+    if(ended||viewingPaused||document.hidden||version!==micVersion){
+        stream.getTracks().forEach(t=>t.stop());return
+    }
+    const audioTrack=stream.getAudioTracks()[0]
+    if(audioTrack)audioTrack.onended=stopMic
+    micStream=stream
+    $("mic-meter-box").hidden=false
+    button("mic-opt").textContent="Desligar microfone"
+    try{
+        micAudio=new AudioContext()
+        const src=micAudio.createMediaStreamSource(stream)
+        micAnalyser=micAudio.createAnalyser();micAnalyser.fftSize=256
+        src.connect(micAnalyser)
+        micData=new Uint8Array(new ArrayBuffer(micAnalyser.fftSize))
+        micTimer=window.setInterval(()=>{
+            if(!micAnalyser||!micData)return
+            micAnalyser.getByteTimeDomainData(micData)
+            let sum=0
+            for(let i=0;i<micData.length;i++){const d=(micData[i]-128)/128;sum+=d*d}
+            $<HTMLProgressElement>("mic-meter").value=Math.min(100,Math.round(Math.sqrt(sum/micData.length)*300))
+        },100)
+    }catch{/* audio meter unavailable */}
+}
+function stopLocalMedia(){stopCam();stopMic()}
+function clampNum(v:unknown,lo:number,hi:number){
+    return typeof v==="number"&&Number.isFinite(v)?Math.max(lo,Math.min(hi,v)):0
+}
+function mapAxis(v:unknown,invert=false){
+    const n=clampNum(v,-1,1),s=invert?-n:n
+    return s===0?0:Math.max(-32768,Math.min(32767,Math.round(s<0?s*32768:s*32767)))
+}
+function readGamepad(pad:Gamepad):GamepadState{
+    let buttons=0
+    for(const [idx,mask] of gamepadMap){
+        const btn=pad.buttons?.[idx]
+        if(btn&&(btn.pressed||(typeof btn.value==="number"&&btn.value>0.5)))buttons|=mask
+    }
+    return{
+        buttons,
+        lt:Math.round(clampNum(pad.buttons?.[6]?.value,0,1)*255),
+        rt:Math.round(clampNum(pad.buttons?.[7]?.value,0,1)*255),
+        lx:mapAxis(pad.axes?.[0],false),
+        ly:mapAxis(pad.axes?.[1],true),
+        rx:mapAxis(pad.axes?.[2],false),
+        ry:mapAxis(pad.axes?.[3],true),
+    }
+}
+function safeGetGamepads():(Gamepad|null)[]{
+    try{return Array.from(navigator.getGamepads?.()||[])}catch{return[]}
+}
+function resetPadVibration(slot:number){
+    try{
+        const pad=safeGetGamepads()[slot] as RumbleGamepad|null|undefined
+        const res=pad?.vibrationActuator?.reset?.()
+        if(res&&typeof (res as Promise<unknown>).catch==="function")(res as Promise<unknown>).catch(()=>{})
+    }catch{/* ignore */}
+}
+function sendNeutralGamepad(slot:number,peer=padPeer,gen=padGeneration){
+    if(peer&&peer.connected()&&peer.data&&peer.data.bufferedAmount<32768&&gen>=0)
+        sendOptional(peer,{kind:"gamepad",generation:gen,slot,attached:0,buttons:0,lt:0,rt:0,lx:0,ly:0,rx:0,ry:0})
+    resetPadVibration(slot)
+}
+function neutralizeGamepads(){
+    if(gamepadRaf!==undefined){cancelAnimationFrame(gamepadRaf);gamepadRaf=undefined}
+    const slots=new Set<number>([...prevGamepads.keys(),...rumbledSlots])
+    for(const slot of slots)sendNeutralGamepad(slot)
+    prevGamepads.clear();rumbledSlots.clear()
+    padPeer=undefined;padGeneration=-1
+}
+function pollGamepads(){
+    gamepadRaf=undefined
+    const peer=controller()
+    if(!peer)return
+    const pads=safeGetGamepads()
+    for(let slot=0;slot<4;slot++){
+        const pad=pads[slot]
+        if(pad&&pad.connected){
+            const state=readGamepad(pad)
+            const key=`${state.buttons}:${state.lt}:${state.rt}:${state.lx}:${state.ly}:${state.rx}:${state.ry}`
+            if(prevGamepads.get(slot)!==key&&peer.data&&peer.data.readyState==="open"&&peer.data.bufferedAmount<32768){
+                if(peer.send({kind:"gamepad",generation,slot,attached:1,...state})){
+                    prevGamepads.set(slot,key);padPeer=peer;padGeneration=generation
+                }
+            }
+        }else if(prevGamepads.has(slot)){
+            sendNeutralGamepad(slot,peer,generation)
+            prevGamepads.delete(slot);rumbledSlots.delete(slot)
+        }
+    }
+    gamepadRaf=requestAnimationFrame(pollGamepads)
+}
+function syncGamepadLoop(){
+    if(controller()){
+        if(gamepadRaf===undefined)gamepadRaf=requestAnimationFrame(pollGamepads)
+    }else if(gamepadRaf!==undefined){
+        cancelAnimationFrame(gamepadRaf);gamepadRaf=undefined
+    }
+}
+function clearOwnerGamepads(){
+    ownerGamepads.clear();activeGamepadSlot=undefined
+    delete canvas.dataset.gamepad
+    $("gamepad-info").textContent=""
+    $("gamepad-box").hidden=true
+    $("test-rumble").hidden=true
+}
+function updateOwnerGamepadUi(slot:number,state:GamepadState,attached:boolean){
+    canvas.dataset.gamepad=`${slot}:${state.buttons}:${state.lx},${state.ly}`
+    if(attached){
+        ownerGamepads.set(slot,state);activeGamepadSlot=slot
+    }else{
+        ownerGamepads.delete(slot)
+        if(activeGamepadSlot===slot)activeGamepadSlot=ownerGamepads.keys().next().value
+    }
+    if(ownerGamepads.size>0){
+        const curSlot=activeGamepadSlot??slot
+        const cur=ownerGamepads.get(curSlot)
+        if(cur){
+            $("gamepad-info").textContent=`Controle ${curSlot} · 0x${cur.buttons.toString(16).padStart(4,"0")}`
+            $("gamepad-box").hidden=false
+            $("test-rumble").hidden=false
+        }
+    }else{
+        $("gamepad-info").textContent=""
+        $("gamepad-box").hidden=true
+        $("test-rumble").hidden=true
+    }
+}
+function validGamepadMsg(m:Record<string,unknown>){
+    const intRange=(v:unknown,lo:number,hi:number)=>typeof v==="number"&&Number.isInteger(v)&&v>=lo&&v<=hi
+    return intRange(m.slot,0,3)&&(m.attached===0||m.attached===1)&&intRange(m.buttons,0,0xffff)&&
+        intRange(m.lt,0,255)&&intRange(m.rt,0,255)&&
+        intRange(m.lx,-32768,32767)&&intRange(m.ly,-32768,32767)&&
+        intRange(m.rx,-32768,32767)&&intRange(m.ry,-32768,32767)
+}
+function applyRumble(slot:number,large:number,small:number){
+    try{
+        const pad=safeGetGamepads()[slot] as RumbleGamepad|null|undefined
+        const act=pad?.vibrationActuator
+        if(large===0&&small===0){
+            rumbledSlots.delete(slot)
+            const r=act?.reset?.()
+            if(r&&typeof (r as Promise<unknown>).catch==="function")(r as Promise<unknown>).catch(()=>{})
+        }else if(act?.playEffect){
+            rumbledSlots.add(slot)
+            const r=act.playEffect("dual-rumble",{duration:500,strongMagnitude:large/255,weakMagnitude:small/255})
+            if(r&&typeof (r as Promise<unknown>).catch==="function")(r as Promise<unknown>).catch(()=>{})
+        }
+    }catch{/* ignore unsupported actuator */}
+}
 function relayUsage(bytes:number){
     relayBytes+=bytes
     const price=input("price").valueAsNumber, quota=input("quota").valueAsNumber
@@ -45,6 +367,16 @@ function demo(){
         ctx.font="bold 28px system-ui";ctx.fillStyle="white"
         ctx.fillText("STREAM    /    "+Math.floor(time)+" ms",70,80)
         ctx.beginPath();ctx.arc(cursor[0]*960,cursor[1]*540,16,0,2*Math.PI);ctx.fill()
+        if(ownerGamepads.size>0){
+            let row=0
+            for(const [slot,g] of ownerGamepads){
+                const y=510-row*36
+                ctx.fillStyle="rgba(16,28,41,0.85)";ctx.fillRect(24,y-24,360,30)
+                ctx.fillStyle="#83e8be";ctx.font="bold 16px system-ui"
+                ctx.fillText("PAD "+slot+" · 0x"+g.buttons.toString(16).padStart(4,"0")+" · L("+g.lx+","+g.ly+")",34,y-4)
+                row++
+            }
+        }
         requestAnimationFrame(render)
     }
     render(performance.now())
@@ -69,17 +401,24 @@ function leave(){
     if(ended)return
     ended=true
     resetInput()
+    stopLocalMedia()
+    clearRemoteCam()
+    clearOwnerGamepads()
+    catalogNames=[];catalogRunning=[];renderCatalog([],[])
+    $("share-catalog-wrap").hidden=true
     for(const p of peers.values())p.close()
     source?.getTracks().forEach(t=>t.stop())
     void audio?.close()
     screen.srcObject=null
     $("resume").hidden=true
-    for(const id of ["exchange","owner","guest"])$(id).hidden=true
+    for(const id of ["exchange","owner","guest","web-extras","guest-media","owner-media","catalog-box"])$(id).hidden=true
     if(qrObject)URL.revokeObjectURL(qrObject)
     clearContent();status("Encerrada");token=""
 }
 function pauseViewing(){
-    if(owner||ended||!screen.srcObject)return
+    if(owner||ended)return
+    stopLocalMedia()
+    if(!screen.srcObject)return
     resetInput()
     viewingPaused=true
     screen.pause()
@@ -94,6 +433,7 @@ function pauseViewing(){
 function updateControl(id:string){
     if(!owner||id&&!peers.get(id)?.connected())return
     control="";generation++
+    clearOwnerGamepads()
     for(const p of peers.values())p.send({kind:"control",active:false,generation})
     const next=peers.get(id)
     if(next?.connected()&&next.send({kind:"control",active:true,generation}))control=id
@@ -206,14 +546,18 @@ class Peer{
             }
             if(pc.connectionState==="disconnected"&&!owner){
                 resetInput()
+                renderCatalog([],[])
                 status("Conexão interrompida")
             }else if(pc.connectionState==="connected"&&!owner&&this.connected())status("Conectado")
             if(pc.connectionState==="disconnected"&&owner){
                 if(control===id)updateControl("")
                 if(recipient===id)allow("")
+                if(peers.size===0)clearRemoteCam()
                 showPeers()
             }else if(pc.connectionState==="connected"&&owner&&this.connected()){
                 this.send({kind:"control",active:control===id,generation})
+                if(input("allow-media").checked)sendOptional(this,{kind:"media",allow:true})
+                if(catalogNames.length&&input("share-catalog").checked)sendCatalog(this)
                 showPeers()
             }
         }
@@ -239,7 +583,14 @@ class Peer{
         if(this.closed||(ch.label==="control"&&this.data)||(ch.label==="transfer"&&this.bulk)){ch.close();return}
         if(ch.label==="control"){
             this.data=ch
-            ch.onopen=()=>{if(this.closed||ended)return;clearTimeout(this.negotiationTimer);status("Conectado");showPeers()}
+            ch.onopen=()=>{
+                if(this.closed||ended)return
+                clearTimeout(this.negotiationTimer);status("Conectado");showPeers()
+                if(owner){
+                    if(input("allow-media").checked)sendOptional(this,{kind:"media",allow:true})
+                    if(catalogNames.length&&input("share-catalog").checked)sendCatalog(this)
+                }
+            }
             ch.onclose=()=>this.close()
             ch.onerror=()=>this.controlFailed()
             ch.onmessage=e=>{
@@ -248,12 +599,35 @@ class Peer{
                     const m=JSON.parse(e.data)
                     if(owner&&m.kind==="leave"){this.close();return}
                     if(!owner&&m.kind==="control"&&Number.isSafeInteger(m.generation)&&m.generation>=generation){
+                        const wasActive=this.active
                         resetInput()
                         generation=m.generation;this.active=m.active===true
+                        if(wasActive&&!this.active)stopLocalMedia()
                         $("rights").textContent=this.active?"Controle ativo":"Observador"
+                        syncGamepadLoop()
                     }
                     if(owner&&m.kind==="point"&&control===this.id&&m.generation===generation&&[m.x,m.y].every(n=>Number.isFinite(n)&&n>=0&&n<=1)){
                         cursor=[m.x,m.y];canvas.dataset.cursor=cursor.join(",")
+                    }
+                    if(owner&&m.kind==="gamepad"&&control===this.id&&m.generation===generation&&validGamepadMsg(m)){
+                        updateOwnerGamepadUi(m.slot,{buttons:m.buttons,lt:m.lt,rt:m.rt,lx:m.lx,ly:m.ly,rx:m.rx,ry:m.ry},m.attached===1)
+                    }
+                    if(!owner&&m.kind==="rumble"&&controller()===this&&m.generation===generation&&
+                        Number.isInteger(m.slot)&&m.slot>=0&&m.slot<=3&&
+                        Number.isInteger(m.large)&&m.large>=0&&m.large<=255&&
+                        Number.isInteger(m.small)&&m.small>=0&&m.small<=255){
+                        applyRumble(m.slot,m.large,m.small)
+                    }
+                    if(!owner&&m.kind==="media"&&typeof m.allow==="boolean"){
+                        remoteMediaAllowed=m.allow
+                    }
+                    if(owner&&m.kind==="cam"&&input("allow-media").checked&&m.generation===generation&&
+                        typeof m.data==="string"&&m.data.length>0&&m.data.length<=4096&&/^[A-Za-z0-9+/=]+$/.test(m.data)){
+                        showRemoteCam(m.data)
+                    }
+                    if(!owner&&m.kind==="catalog"&&Array.isArray(m.names)){
+                        const parsed=parseCatalog(m.names,m.running)
+                        renderCatalog(parsed.names,parsed.running)
                     }
                 }catch{return}
             }
@@ -421,6 +795,7 @@ class Peer{
         this.data?.close()
         this.bulk?.close()
         this.pc.close();showPeers()
+        if(owner&&peers.size===0)clearRemoteCam()
         this.active=false
         if(!owner){$("rights").textContent="Observador";leave()}
     }
@@ -500,7 +875,8 @@ async function run(){
     button("share").disabled=!navigator.mediaDevices?.getDisplayMedia
     $("title").textContent=owner?"Compartilhar sessão":"Assistir à sessão"
     if(owner){
-        $("owner").hidden=false;status("Escolha a fonte")
+        $("owner").hidden=false;$("web-extras").hidden=false;$("owner-media").hidden=false;status("Escolha a fonte")
+        void loadCatalog()
         click("demo",()=>start(demo()))
         click("share",async()=>start(await navigator.mediaDevices.getDisplayMedia({video:true,audio:true})))
         click("invite",async()=>{
@@ -542,7 +918,7 @@ async function run(){
         const login=await api("join")
         if(ended)return
         token=login.token
-        $("guest").hidden=false;$("sound").hidden=false
+        $("guest").hidden=false;$("web-extras").hidden=false;$("guest-media").hidden=false;$("sound").hidden=false
         status("Negociando mídia")
         const p=new Peer(login.id,login.ice)
         while(!ended){
@@ -561,6 +937,7 @@ function resetInput(){
     const id=drag
     drag=undefined
     if(id!==undefined&&screen.hasPointerCapture(id))screen.releasePointerCapture(id)
+    neutralizeGamepads()
 }
 function controller(){
     if(owner||ended||viewingPaused||document.hidden)return
@@ -601,6 +978,20 @@ screen.onpointerup=screen.onpointercancel=screen.onlostpointercapture=e=>{
 }
 screen.onblur=resetInput
 window.addEventListener("blur",()=>{resetInput();screen.blur()})
+window.addEventListener("focus",syncGamepadLoop)
+window.addEventListener("gamepadconnected",syncGamepadLoop)
+window.addEventListener("gamepaddisconnected",e=>{
+    const slot=e.gamepad?.index
+    if(!Number.isInteger(slot)||slot<0||slot>3)return
+    try{
+        const r=(e.gamepad as RumbleGamepad).vibrationActuator?.reset?.()
+        if(r&&typeof (r as Promise<unknown>).catch==="function")(r as Promise<unknown>).catch(()=>{})
+    }catch{/* ignore */}
+    if(prevGamepads.has(slot)||rumbledSlots.has(slot)){
+        sendNeutralGamepad(slot)
+        prevGamepads.delete(slot);rumbledSlots.delete(slot)
+    }
+})
 screen.onkeydown=e=>{
     if(document.activeElement!==screen||e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return
     const delta:Record<string,number[]>={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}
@@ -623,6 +1014,7 @@ click("resume",async()=>{
     button("sound").disabled=button("full").disabled=false
     screen.focus()
     $("resume").hidden=true
+    syncGamepadLoop()
 })
 click("sound",async()=>{if(viewingPaused||document.hidden)return;screen.muted=!screen.muted;await screen.play();$("sound").textContent=screen.muted?"Ouvir áudio":"Silenciar"})
 click("full",()=>document.fullscreenElement?document.exitFullscreen():screen.requestFullscreen())
@@ -640,8 +1032,22 @@ click("copy",()=>{if(peers.get(recipient)?.authorized())return navigator.clipboa
 click("send",()=>peers.get(recipient)?.post({kind:"text",value:input("text").value.slice(0,2048)}))
 click("upload",()=>peers.get(recipient)?.sendFile(input("file").files![0]))
 click("cancel",()=>peers.get(recipient)?.cancel(true))
+click("cam-opt",toggleCam)
+click("mic-opt",toggleMic)
+click("test-rumble",()=>{
+    if(!owner||!control||activeGamepadSlot===undefined)return
+    const peer=peers.get(control)
+    if(peer)sendOptional(peer,{kind:"rumble",generation,slot:activeGamepadSlot,large:180,small:90})
+})
+input("allow-media").onchange=()=>{
+    if(!owner)return
+    const allow=input("allow-media").checked
+    if(!allow)clearRemoteCam()
+    for(const p of peers.values())if(p.connected())sendOptional(p,{kind:"media",allow})
+}
+input("share-catalog").onchange=broadcastCatalog
 window.addEventListener("pagehide",leave)
-document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseViewing()})
+document.addEventListener("visibilitychange",()=>{if(document.hidden){if(!owner)stopLocalMedia();pauseViewing()}})
 setInterval(()=>{for(const p of peers.values())if(p.connected())void p.metrics().catch(()=>{})},1000)
 void run().catch(()=>{if(ended)return;leave();status("Indisponível");message("Verifique o convite, a conexão e o suporte a WebRTC.")})
 export {}
