@@ -1829,8 +1829,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             shortcutCaptureHint.stringValue = "Atalhos do sistema ficam no Mac (Ctrl+Alt+Shift+K alterna)."
             shortcutCaptureHint.textColor = ClientTheme.dim
         } else if needAx {
-            shortcutCaptureHint.stringValue = "Requer Acessibilidade para capturar Cmd+Tab e atalhos globais."
-            shortcutCaptureHint.textColor = ClientTheme.warn
+            shortcutCaptureHint.stringValue = "Atalhos do Mac já ativos; Acessibilidade ajuda com apps como AltTab."
+            shortcutCaptureHint.textColor = ClientTheme.dim
         } else if scKey == "always" {
             shortcutCaptureHint.stringValue = "Passa Cmd+Tab, Spotlight e atalhos ao host (K alterna; Z pausa)."
             shortcutCaptureHint.textColor = ClientTheme.dim

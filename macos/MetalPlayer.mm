@@ -11,6 +11,8 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
+#include <dlfcn.h>
 #include <mutex>
 #include <pthread/qos.h>
 #include <signal.h>
@@ -346,9 +348,127 @@ static CFMachPortRef gSysKeyTap = nullptr;
 static CFRunLoopSourceRef gSysKeyTapSource = nullptr;
 static __weak NSWindow *gPlayerWindow = nil;
 static bool gSysKeyTapWanted = false;
-static bool gSysKeyTapAttempted = false;
+static bool gLoggedTapUnavailable = false;
 static bool gTapSwallowed[128];
 static bool gTapSwallowedMod[9];
+
+// Layer 1: WindowServer global hotkey lockdown (same mechanism as SDL3 Cocoa_SetWindowKeyboardGrab
+// used by Moonlight/Artemis). Requires no Accessibility TCC permission.
+typedef int CGSConnectionID;
+typedef enum : int {
+    kCGSGlobalHotKeyEnable = 0,
+    kCGSGlobalHotKeyDisable = 1,
+} CGSGlobalHotKeyOperatingMode;
+
+static bool gGlobalHotKeysDisabled = false;
+static bool gLoggedCgsHotKeys = false;
+static bool gAtExitRegistered = false;
+
+static bool setGlobalHotKeysDisabled(bool disable) {
+    using DefaultConnFn = CGSConnectionID (*)(void);
+    using SetModeFn = CGError (*)(CGSConnectionID, CGSGlobalHotKeyOperatingMode);
+    static DefaultConnFn defaultConn = nullptr;
+    static SetModeFn setMode = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        defaultConn = reinterpret_cast<DefaultConnFn>(dlsym(RTLD_DEFAULT, "_CGSDefaultConnection"));
+        if (!defaultConn) {
+            defaultConn = reinterpret_cast<DefaultConnFn>(dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
+        }
+        setMode = reinterpret_cast<SetModeFn>(dlsym(RTLD_DEFAULT, "CGSSetGlobalHotKeyOperatingMode"));
+    }
+    if (!defaultConn || !setMode) return false;
+    if (gGlobalHotKeysDisabled == disable) return true;
+    if (disable && !gAtExitRegistered) {
+        gAtExitRegistered = true;
+        atexit([] { setGlobalHotKeysDisabled(false); });
+    }
+    const CGError err = setMode(defaultConn(), disable ? kCGSGlobalHotKeyDisable : kCGSGlobalHotKeyEnable);
+    if (err == kCGErrorSuccess) {
+        gGlobalHotKeysDisabled = disable;
+        if (!gLoggedCgsHotKeys) {
+            gLoggedCgsHotKeys = true;
+            fprintf(stderr, "sys_keys_cgs=1\n");
+            fflush(stderr);
+        }
+        return true;
+    }
+    return false;
+}
+
+// Layer 2: AppKit presentation options (never uses AutoHideMenuBar/AutoHideDock so cursor hover
+// at the top/bottom edge never reveals the macOS menu bar or Dock).
+static NSApplicationPresentationOptions resolvePresentationOptions(
+    bool inFullscreen, bool active, bool captureSysKeys, bool isNativeSpacesFullscreen) {
+    if (!inFullscreen || !active) {
+        return NSApplicationPresentationDefault;
+    }
+    NSApplicationPresentationOptions opts =
+        NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+    if (isNativeSpacesFullscreen) {
+        opts |= NSApplicationPresentationFullScreen;
+    }
+    if (captureSysKeys) {
+        opts |= NSApplicationPresentationDisableProcessSwitching |
+                NSApplicationPresentationDisableHideApplication |
+                NSApplicationPresentationDisableAppleMenu;
+    }
+    return opts;
+}
+
+static constexpr NSWindowStyleMask kWindowedStyleMask =
+    NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+    NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+static bool gTrueFullscreen = false;
+static bool gFullscreenTransition = false;
+static NSRect gSavedWindowedFrame = NSZeroRect;
+static bool gHasSavedWindowedFrame = false;
+
+static void setTrueFullscreen(NSWindow *window, bool enter);
+static void togglePlayerFullscreen(NSWindow *window);
+static void minimizePlayerWindow(NSWindow *window);
+
+static bool isPlayerFullscreen(NSWindow *window) {
+    return gTrueFullscreen || (window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+}
+
+static void applyPresentationOptions(NSWindow *window) {
+    const bool nativeSpaces = window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    const bool inFs = gTrueFullscreen || nativeSpaces;
+    const bool active = window && NSApp.active && window.isKeyWindow;
+    const bool cap = desktopInput && !paused && shouldCaptureSysShortcuts(window);
+    const NSApplicationPresentationOptions opts =
+        resolvePresentationOptions(inFs, active, cap, nativeSpaces);
+    @try {
+        [NSApp setPresentationOptions:opts];
+    } @catch (NSException *) {}
+}
+
+static void syncFullscreenWindowLevel(NSWindow *window) {
+    if (!window || !gTrueFullscreen) return;
+    if (NSApp.active && window.isKeyWindow) {
+        [window setLevel:NSMainMenuWindowLevel + 1];
+        NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+        if (screen && !NSEqualRects(window.frame, screen.frame)) {
+            [window setFrame:screen.frame display:YES];
+        }
+    } else {
+        [window setLevel:NSNormalWindowLevel];
+    }
+}
+
+@interface StreamPlayerWindow : NSWindow
+@end
+@implementation StreamPlayerWindow
+-(BOOL)canBecomeKeyWindow { return YES; }
+-(BOOL)canBecomeMainWindow { return YES; }
+-(void)doCommandBySelector:(SEL)aSelector { (void)aSelector; }
+-(void)toggleFullScreen:(id)sender {
+    (void)sender;
+    togglePlayerFullscreen(self);
+}
+@end
 
 static CGEventRef sysKeyTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
     (void)proxy;
@@ -405,8 +525,7 @@ static CGEventRef sysKeyTapCallback(CGEventTapProxy proxy, CGEventType type, CGE
 }
 
 static void ensureSysKeyTap() {
-    if (gSysKeyTap || gSysKeyTapAttempted) return;
-    gSysKeyTapAttempted = true;
+    if (gSysKeyTap) return;
     const CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) |
                              CGEventMaskBit(kCGEventKeyUp) |
                              CGEventMaskBit(kCGEventFlagsChanged);
@@ -419,18 +538,25 @@ static void ensureSysKeyTap() {
         kind = "session";
     }
     if (!gSysKeyTap) {
-        fprintf(stderr, "sys_keys_tap=unavailable\n");
-        fflush(stderr);
+        if (!gLoggedTapUnavailable) {
+            gLoggedTapUnavailable = true;
+            fprintf(stderr, "sys_keys_tap=unavailable\n");
+            fflush(stderr);
+        }
         return;
     }
     gSysKeyTapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gSysKeyTap, 0);
     if (!gSysKeyTapSource) {
         CFRelease(gSysKeyTap);
         gSysKeyTap = nullptr;
-        fprintf(stderr, "sys_keys_tap=unavailable\n");
-        fflush(stderr);
+        if (!gLoggedTapUnavailable) {
+            gLoggedTapUnavailable = true;
+            fprintf(stderr, "sys_keys_tap=unavailable\n");
+            fflush(stderr);
+        }
         return;
     }
+    gLoggedTapUnavailable = false;
     CFRunLoopAddSource(CFRunLoopGetMain(), gSysKeyTapSource, kCFRunLoopCommonModes);
     CGEventTapEnable(gSysKeyTap, false);
     fprintf(stderr, "sys_keys_tap=%s\n", kind);
@@ -441,6 +567,9 @@ static void syncSysKeyTap(NSWindow *window) {
     syncSysShortcutMenu(window);
     const bool want = desktopInput && window && NSApp.active && window.isKeyWindow &&
                       !paused && shouldCaptureSysShortcuts(window);
+    setGlobalHotKeysDisabled(want);
+    syncFullscreenWindowLevel(window);
+    applyPresentationOptions(window);
     if (want) ensureSysKeyTap();
     if (!gSysKeyTap) {
         gSysKeyTapWanted = false;
@@ -462,6 +591,10 @@ static void teardownSysKeyTap() {
     gSysKeyTapWanted = false;
     memset(gTapSwallowed, 0, sizeof gTapSwallowed);
     memset(gTapSwallowedMod, 0, sizeof gTapSwallowedMod);
+    setGlobalHotKeysDisabled(false);
+    @try {
+        [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+    } @catch (NSException *) {}
     if (gSysKeyTap) CGEventTapEnable(gSysKeyTap, false);
     if (gSysKeyTapSource) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), gSysKeyTapSource, kCFRunLoopCommonModes);
@@ -478,6 +611,9 @@ static void teardownSysKeyTap() {
 static void installInput(NSWindow *window) {
     desktopInput = enabledFlag("STREAM_DESKTOP_INPUT");
     sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
+    isWindowFullscreenFn = isPlayerFullscreen;
+    onFullscreenToggle = togglePlayerFullscreen;
+    onMinimizeWindow = minimizePlayerWindow;
     onSysShortcutStateChanged = syncSysKeyTap;
     gPlayerWindow = window;
     const char *mode = getenv("STREAM_MOUSE");
@@ -493,10 +629,19 @@ static void installInput(NSWindow *window) {
     if (desktopInput) { inputTitle(window); commandMenu(); syncSysKeyTap(window); }
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
-        if (desktopInput) { syncSysKeyTap(window); inputTitle(window); }
+        if (gFullscreenTransition) return;
+        syncSysKeyTap(window);
+        if (desktopInput) inputTitle(window);
+        handleCursorStateChanged();
     }];
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
-        if (desktopInput) { resetDesktop(); padsInput(false); syncSysKeyTap(window); inputTitle(window); }
+        if (gFullscreenTransition) return;
+        if (desktopInput) { resetDesktop(); padsInput(false); inputTitle(window); }
+        syncSysKeyTap(window);
+        handleCursorStateChanged();
+    }];
+    [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        teardownSysKeyTap();
     }];
     [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
       handler:^NSEvent *(NSEvent *e) {
@@ -1463,17 +1608,26 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     _pipeP010 = makePipe(@"fragP010");
     _pipeFormat = fmt;
 }
+-(NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposedOptions {
+    (void)proposedOptions;
+    return resolvePresentationOptions(
+        true, true, desktopInput && !paused && shouldCaptureSysShortcuts(window), true);
+}
 -(void)windowDidBecomeKey:(NSNotification *)notification {
+    if (gFullscreenTransition) return;
     if (desktopInput && initialRelative && !paused && !grabbed) {
         grabMouse(true);
     }
-    if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
+    syncSysKeyTap(notification.object);
+    if (desktopInput) inputTitle(notification.object);
     handleCursorStateChanged();
 }
 -(void)windowDidResignKey:(NSNotification *)notification {
+    if (gFullscreenTransition) return;
     keys = 0;
     if (pad) { extraInput(nil, nullptr, false); simplePad(nil, nullptr); }
-    if (desktopInput) { resetDesktop(); padsInput(false); syncSysKeyTap(notification.object); inputTitle(notification.object); }
+    if (desktopInput) { resetDesktop(); padsInput(false); inputTitle(notification.object); }
+    syncSysKeyTap(notification.object);
     handleCursorStateChanged();
 }
 -(void)windowWillClose:(NSNotification *)notification {
@@ -1960,6 +2114,92 @@ static bool parseNetTelemetry(const uint8_t *buf, size_t len, NetTelemetry &out)
 }
 @end
 
+static void requestFullscreenRedraw() {
+    renderNeedsRedraw.store(true, std::memory_order_release);
+    StreamMetalView *v = gStreamView;
+    if (v) {
+        [v setNeedsDisplay:YES];
+        [v refreshCursor];
+        if (useDirectRenderThread.load(std::memory_order_acquire)) {
+            renderWake.notify_one();
+        } else if ([v.delegate isKindOfClass:Renderer.class] && ((Renderer *)v.delegate).lastPixel) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
+        }
+    } else if (useDirectRenderThread.load(std::memory_order_acquire)) {
+        renderWake.notify_one();
+    }
+    handleCursorStateChanged();
+}
+
+static void setTrueFullscreen(NSWindow *window, bool enter) {
+    if (!window) return;
+    if ((window.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
+    if (enter) {
+        if (gTrueFullscreen) {
+            syncFullscreenWindowLevel(window);
+            syncSysKeyTap(window);
+            return;
+        }
+        gSavedWindowedFrame = window.frame;
+        gHasSavedWindowedFrame = true;
+        NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+        NSRect targetFrame = screen ? screen.frame : NSMakeRect(0, 0, 1920, 1080);
+        gFullscreenTransition = true;
+        gTrueFullscreen = true;
+        [window setStyleMask:NSWindowStyleMaskBorderless];
+        window.hasShadow = NO;
+        [window setFrame:targetFrame display:YES];
+        [window setLevel:NSMainMenuWindowLevel + 1];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        gFullscreenTransition = false;
+        syncSysKeyTap(window);
+        if (desktopInput) inputTitle(window);
+        requestFullscreenRedraw();
+    } else {
+        if (!gTrueFullscreen) return;
+        gFullscreenTransition = true;
+        gTrueFullscreen = false;
+        @try {
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        } @catch (NSException *) {}
+        [window setLevel:NSNormalWindowLevel];
+        [window setStyleMask:kWindowedStyleMask];
+        window.hasShadow = YES;
+        if (gHasSavedWindowedFrame && gSavedWindowedFrame.size.width >= 320 &&
+            gSavedWindowedFrame.size.height >= 240) {
+            [window setFrame:gSavedWindowedFrame display:YES];
+        } else {
+            [window setFrame:NSMakeRect(0, 0, 960, 540) display:YES];
+            [window center];
+        }
+        if (desktopInput) {
+            inputTitle(window);
+        } else {
+            window.title = mic
+                ? (muted ? @"Stream · Microfone silenciado" : @"Stream · Microfone ativo · F8 silencia")
+                : @"Stream · Metal";
+        }
+        [window makeKeyAndOrderFront:nil];
+        gFullscreenTransition = false;
+        syncSysKeyTap(window);
+        requestFullscreenRedraw();
+    }
+}
+
+static void togglePlayerFullscreen(NSWindow *window) {
+    if (window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        [window toggleFullScreen:nil];
+    } else {
+        setTrueFullscreen(window, !gTrueFullscreen);
+    }
+}
+
+static void minimizePlayerWindow(NSWindow *window) {
+    if (gTrueFullscreen) setTrueFullscreen(window, false);
+    [window miniaturize:nil];
+}
+
 #ifndef STREAM_METAL_TEST
 static OverlayHUDView *overlayHud = nil;
 static NetTelemetry latestNet{};
@@ -1983,8 +2223,8 @@ int main() {
         id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
         if (!gpu) return 1;
         NSRect rect = NSMakeRect(0, 0, 960, 540);
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:rect
-            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
+        NSWindow *window = [[StreamPlayerWindow alloc] initWithContentRect:rect
+            styleMask:kWindowedStyleMask
             backing:NSBackingStoreBuffered defer:NO];
         window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         StreamMetalView *view = [[StreamMetalView alloc] initWithFrame:rect device:gpu];
@@ -2102,8 +2342,9 @@ int main() {
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         if (enabledFlag("STREAM_FULLSCREEN")) {
+            setTrueFullscreen(window, true);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if ((window.styleMask & NSWindowStyleMaskFullScreen) == 0) [window toggleFullScreen:nil];
+                syncSysKeyTap(window);
             });
         }
         [view refreshCursor];
