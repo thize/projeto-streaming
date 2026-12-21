@@ -195,6 +195,10 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
 #ifdef STREAM_DXGI_LAB
     if(m2::lab.key(h,msg,w,l))return 0;
 #endif
+    if(msg==WM_SETCURSOR && LOWORD(l)==HTCLIENT && controls.enabled && controls.focused){
+        SetCursor(nullptr);
+        return TRUE;
+    }
     if(msg==WM_CTLCOLORSTATIC){
         if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
     }

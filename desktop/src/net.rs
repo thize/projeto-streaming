@@ -61,6 +61,280 @@ fn server(addr: SocketAddr) -> Result<(Endpoint, String, [u8; 32])> {
         crate::pair::Identity::generate(crate::pair::Grants::Voice)?,
     )
 }
+fn bind_udp_socket(addr: SocketAddr, v6_only: bool) -> Result<std::net::UdpSocket> {
+    let domain = if addr.is_ipv6() {
+        socket2::Domain::IPV6
+    } else {
+        socket2::Domain::IPV4
+    };
+    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    if addr.is_ipv6() && v6_only {
+        socket.set_only_v6(true)?;
+    }
+    socket.set_nonblocking(true)?;
+    for size in [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024] {
+        if socket.set_send_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    for size in [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024] {
+        if socket.set_recv_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
+}
+
+fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool) {
+    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    transport.initial_rtt(Duration::from_millis(50));
+    transport.initial_mtu(1200);
+    transport.min_mtu(1200);
+    transport.datagram_send_buffer_size(4 * 1024 * 1024);
+    transport.datagram_receive_buffer_size(Some(4 * 1024 * 1024));
+    transport.receive_window((16 * 1024 * 1024u32).into());
+    transport.stream_receive_window((8 * 1024 * 1024u32).into());
+    transport.send_window(16 * 1024 * 1024);
+    if keep_alive {
+        transport.keep_alive_interval(Some(Duration::from_secs(1)));
+    }
+}
+
+fn detect_keyframe(codec_id: u8, data: &[u8]) -> bool {
+    match codec_id {
+        engine::fec::CODEC_H264 | engine::fec::CODEC_HEVC => {
+            let mut i = 0;
+            while i + 4 <= data.len() {
+                let start_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                    3
+                } else if i + 5 <= data.len()
+                    && data[i] == 0
+                    && data[i + 1] == 0
+                    && data[i + 2] == 0
+                    && data[i + 3] == 1
+                {
+                    4
+                } else {
+                    i += 1;
+                    continue;
+                };
+                let nal = data[i + start_len];
+                if codec_id == engine::fec::CODEC_H264 {
+                    let t = nal & 0x1f;
+                    if t == 5 || t == 7 {
+                        return true;
+                    }
+                } else {
+                    let t = (nal >> 1) & 0x3f;
+                    if matches!(t, 19 | 20 | 21 | 32) {
+                        return true;
+                    }
+                }
+                i += start_len + 1;
+            }
+            false
+        }
+        engine::fec::CODEC_AV1 => {
+            let mut i = 0;
+            while i < data.len() {
+                let hdr = data[i];
+                i += 1;
+                let obu_type = (hdr >> 3) & 0x0f;
+                let has_ext = (hdr & 0x04) != 0;
+                let has_size = (hdr & 0x02) != 0;
+                if has_ext {
+                    i += 1;
+                }
+                if obu_type == 1 {
+                    return true;
+                }
+                if !has_size {
+                    break;
+                }
+                let mut size = 0usize;
+                let mut shift = 0;
+                let mut ok = false;
+                while i < data.len() && shift <= 28 {
+                    let b = data[i];
+                    i += 1;
+                    size |= usize::from(b & 0x7f) << shift;
+                    if b & 0x80 == 0 {
+                        ok = true;
+                        break;
+                    }
+                    shift += 7;
+                }
+                if !ok {
+                    break;
+                }
+                i = i.saturating_add(size);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+enum RawStreamMode {
+    Unknown,
+    LengthPrefixed,
+    AnnexB,
+}
+
+struct RawFrameReader {
+    codec_id: u8,
+    mode: RawStreamMode,
+    carry: Vec<u8>,
+    eof: bool,
+}
+
+impl RawFrameReader {
+    fn new(default_codec: u8) -> Self {
+        Self {
+            codec_id: default_codec,
+            mode: RawStreamMode::Unknown,
+            carry: Vec::new(),
+            eof: false,
+        }
+    }
+
+    async fn read_header(&mut self, pipe: &mut tokio::process::ChildStdout) -> Result<u8> {
+        if !matches!(self.mode, RawStreamMode::Unknown) {
+            return Ok(self.codec_id);
+        }
+        if cfg!(windows) {
+            let mut id = [0u8; 1];
+            pipe.read_exact(&mut id).await?;
+            ensure!(matches!(id[0], 1..=3), "RAW1 codec inválido");
+            self.codec_id = id[0];
+            self.mode = RawStreamMode::LengthPrefixed;
+        } else {
+            let mut magic = [0u8; 4];
+            match pipe.read_exact(&mut magic).await {
+                Ok(_) if &magic == b"R1FR" => {
+                    let mut id = [0u8; 1];
+                    pipe.read_exact(&mut id).await?;
+                    ensure!(matches!(id[0], 1..=3), "R1FR codec inválido");
+                    self.codec_id = id[0];
+                    self.mode = RawStreamMode::LengthPrefixed;
+                }
+                Ok(_) => {
+                    self.carry.extend_from_slice(&magic);
+                    self.mode = RawStreamMode::AnnexB;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    self.eof = true;
+                    self.mode = RawStreamMode::LengthPrefixed;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(self.codec_id)
+    }
+
+    fn find_next_au_split(&self) -> Option<usize> {
+        let data = &self.carry;
+        let mut seen_vcl = false;
+        let mut i = 0;
+        while i + 4 <= data.len() {
+            let start_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                3
+            } else if i + 5 <= data.len()
+                && data[i] == 0
+                && data[i + 1] == 0
+                && data[i + 2] == 0
+                && data[i + 3] == 1
+            {
+                4
+            } else {
+                i += 1;
+                continue;
+            };
+            let nal_pos = i + start_len;
+            if nal_pos >= data.len() {
+                break;
+            }
+            let nal = data[nal_pos];
+            let (is_boundary, is_vcl) = if self.codec_id == engine::fec::CODEC_H264 {
+                let t = nal & 0x1f;
+                let vcl = matches!(t, 1 | 5);
+                let boundary = matches!(t, 6..=9) || (vcl && seen_vcl);
+                (boundary, vcl)
+            } else {
+                let t = (nal >> 1) & 0x3f;
+                let vcl = t <= 31;
+                let boundary = matches!(t, 32 | 33 | 34 | 35 | 39) || (vcl && seen_vcl);
+                (boundary, vcl)
+            };
+            if seen_vcl && is_boundary {
+                return Some(i);
+            }
+            if is_vcl {
+                seen_vcl = true;
+            }
+            i = nal_pos + 1;
+        }
+        None
+    }
+
+    async fn next_frame(
+        &mut self,
+        pipe: &mut tokio::process::ChildStdout,
+    ) -> Result<Option<(u8, Vec<u8>)>> {
+        if self.eof {
+            return Ok(None);
+        }
+        let codec_id = self.read_header(pipe).await?;
+        if self.eof {
+            return Ok(None);
+        }
+        match self.mode {
+            RawStreamMode::LengthPrefixed => {
+                let mut len_buf = [0u8; 4];
+                match pipe.read_exact(&mut len_buf).await {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        self.eof = true;
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+                let len = u32::from_le_bytes(len_buf) as usize;
+                ensure!(len > 0 && len <= 8_388_608, "tamanho de quadro inválido");
+                let mut buf = vec![0u8; len];
+                pipe.read_exact(&mut buf).await?;
+                Ok(Some((codec_id, buf)))
+            }
+            RawStreamMode::AnnexB => {
+                let mut tmp = [0u8; 32768];
+                loop {
+                    if let Some(split) = self.find_next_au_split() {
+                        let frame: Vec<u8> = self.carry.drain(..split).collect();
+                        if !frame.is_empty() {
+                            return Ok(Some((codec_id, frame)));
+                        }
+                    }
+                    let n = pipe.read(&mut tmp).await?;
+                    if n == 0 {
+                        self.eof = true;
+                        if self.carry.is_empty() {
+                            return Ok(None);
+                        }
+                        let tail = std::mem::take(&mut self.carry);
+                        return Ok(Some((codec_id, tail)));
+                    }
+                    self.carry.extend_from_slice(&tmp[..n]);
+                    if self.carry.len() > 8_388_608 {
+                        anyhow::bail!("quadro Annex-B excedeu o limite");
+                    }
+                }
+            }
+            RawStreamMode::Unknown => unreachable!(),
+        }
+    }
+}
+
 pub(crate) fn server_with(
     addr: SocketAddr,
     id: crate::pair::Identity,
@@ -71,34 +345,20 @@ pub(crate) fn server_with(
     let mut config =
         ServerConfig::with_single_cert(vec![der], PrivatePkcs8KeyDer::from(id.private).into())?;
     let transport = Arc::get_mut(&mut config.transport).unwrap();
+    configure_transport(transport, true);
     if resume_enabled() || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
-        transport
-            .max_idle_timeout(Some(Duration::from_secs(4).try_into()?))
-            .keep_alive_interval(Some(Duration::from_secs(1)));
+        transport.max_idle_timeout(Some(Duration::from_secs(4).try_into()?));
     }
     transport
         .max_concurrent_uni_streams(0u8.into())
-        .max_concurrent_bidi_streams(1u8.into())
-        .datagram_send_buffer_size(128 * 1024);
-    let endpoint = if addr.is_ipv6() {
-        let socket = socket2::Socket::new(
-            socket2::Domain::IPV6,
-            socket2::Type::DGRAM,
-            Some(socket2::Protocol::UDP),
-        )?;
-        socket.set_only_v6(true)?;
-        socket.set_nonblocking(true)?;
-        socket.bind(&addr.into())?;
-        let std_sock: std::net::UdpSocket = socket.into();
-        Endpoint::new(
-            quinn::EndpointConfig::default(),
-            Some(config),
-            std_sock,
-            quinn::default_runtime().context("runtime indisponível")?,
-        )?
-    } else {
-        Endpoint::server(config, addr)?
-    };
+        .max_concurrent_bidi_streams(1u8.into());
+    let std_sock = bind_udp_socket(addr, addr.is_ipv6())?;
+    let endpoint = Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(config),
+        std_sock,
+        quinn::default_runtime().context("runtime indisponível")?,
+    )?;
     Ok((endpoint, invite, secret))
 }
 async fn send(c: Connection, secret: [u8; 32], mode: &str) -> Result<u32> {
@@ -153,6 +413,14 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     }
     if std::env::var("STREAM_CLIENT_MATCH_DISPLAY").as_deref() == Ok("1") {
         flags |= FLAG_MATCH_DISPLAY;
+    }
+    if std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && (cfg!(windows) || cfg!(target_os = "macos"))
+    {
+        flags |= FLAG_RAW_VIDEO;
+        if std::env::var("STREAM_FORCE_RELIABLE").as_deref() != Ok("1") {
+            flags |= FLAG_FRAME_DATAGRAM;
+        }
     }
     let codec = std::env::var("STREAM_CLIENT_CODEC")
         .ok()
@@ -322,14 +590,30 @@ pub(crate) async fn send_session_with_hello(
         media::selection_for_client(mode, if caps { hello[3] } else { 3 }, client_profile);
     let mkv = encoder.starts_with("av1_");
     let reliable = std::env::var("STREAM_RELIABLE").as_deref() == Ok("1");
-    let raw = media::raw_video(mode)
-        && !(caps && hello[3] & 64 != 0)
-        && !ten
-        && client_profile.is_none_or(|p| p.height == 0)
-        && std::env::var("STREAM_SOURCE_PQ").as_deref() != Ok("1")
-        && encoder.ends_with("_nvenc");
-    let fast = raw || reliable && media::fast_ts(mode);
-    let rtp_enabled = std::env::var("STREAM_RTP").as_deref() == Ok("1") && !reliable && !mkv;
+    let force_reliable = std::env::var("STREAM_FORCE_RELIABLE").as_deref() == Ok("1");
+    let can_capture_raw = mode == "desktop"
+        && ((cfg!(windows)
+            && encoder.ends_with("_nvenc")
+            && std::env::var("STREAM_SOURCE_PQ").as_deref() != Ok("1")
+            && std::env::var_os("STREAM_AUDIO").is_none())
+            || (cfg!(target_os = "macos")
+                && matches!(encoder.as_str(), "h264_videotoolbox" | "hevc_videotoolbox")));
+    let rfd = !force_reliable
+        && can_capture_raw
+        && client_profile.is_some_and(|p| p.frame_datagram())
+        && c.max_datagram_size().unwrap_or(0)
+            >= engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD;
+    let raw = rfd
+        || (can_capture_raw
+            && (media::raw_video(mode)
+                && !(caps && hello[3] & 64 != 0)
+                && !ten
+                && client_profile.is_none_or(|p| p.height == 0)
+                || (reliable && client_profile.is_some_and(|p| p.raw_video()))));
+    let use_reliable_stream = reliable && !rfd;
+    let fast = raw || use_reliable_stream && media::fast_ts(mode);
+    let rtp_enabled =
+        std::env::var("STREAM_RTP").as_deref() == Ok("1") && !use_reliable_stream && !rfd && !mkv;
     if rtp_enabled {
         ensure!(
             c.max_datagram_size().unwrap_or(0) >= engine::rtp::MAX,
@@ -338,14 +622,18 @@ pub(crate) async fn send_session_with_hello(
     }
     let mut rtp = engine::rtp::Sender::new(rand::random(), rand::random(), rand::random());
     let epoch = Instant::now();
-    let header = match (reliable, mkv) {
-        (false, false) if rtp_enabled => b"RTP1",
-        (true, _) if raw => b"RAW1",
-        (true, false) if fast => b"RAU1",
-        (true, true) => b"RMK1",
-        (true, false) => b"RTS1",
-        (false, true) => b"MKV1",
-        _ => VERSION,
+    let header = if rfd {
+        b"RFD1"
+    } else {
+        match (use_reliable_stream, mkv) {
+            (false, false) if rtp_enabled => b"RTP1",
+            (true, _) if raw => b"RAW1",
+            (true, false) if fast => b"RAU1",
+            (true, true) => b"RMK1",
+            (true, false) => b"RTS1",
+            (false, true) => b"MKV1",
+            _ => VERSION,
+        }
     };
     if ordered_protocol {
         c.set_max_concurrent_uni_streams(1u8.into());
@@ -484,7 +772,7 @@ pub(crate) async fn send_session_with_hello(
         std::env::var("STREAM_KBPS").map_or(Ok(6000), |v| v.parse::<u32>())?
     };
     ensure!((500..=100000).contains(&requested), "bitrate inválido");
-    let parity = if reliable {
+    let parity = if use_reliable_stream || rfd {
         0
     } else {
         match std::env::var("STREAM_FEC").as_deref() {
@@ -521,25 +809,28 @@ pub(crate) async fn send_session_with_hello(
         );
     }
     // Status is scoped to this connection. Old TS viewers ignore unknown datagrams.
-    let report_quality = reliable && caps && hello[3] & 64 != 0;
+    let report_quality = (use_reliable_stream || rfd) && caps && hello[3] & 64 != 0;
     let mut report_seq = 0u32;
     let (_quality_tx, quality_rx) = tokio::sync::watch::channel(stream_access::quality::Target {
         kbps: target,
         reason: stream_access::quality::Reason::Initial,
     });
+    #[cfg(target_os = "macos")]
+    let mac_ctrl_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (mut child, _capture) = media::source(
         mode,
-        encoder,
+        encoder.clone(),
         ten,
         raw,
         &crate::audio::Route::Direct(c.clone()),
         target,
         &video_req,
         #[cfg(target_os = "macos")]
-        media::MacSource::Direct(_quality_tx),
+        media::MacSource::DirectWithControl(_quality_tx, mac_ctrl_slot.clone()),
     )?;
-    let mut pipe = child.stdout.take().unwrap();
-    let mut stream = if reliable {
+    let mut pipe_raw = child.stdout.take();
+    let mut pipe = if rfd { None } else { pipe_raw.take() };
+    let mut stream = if use_reliable_stream {
         Some(c.open_uni().await?)
     } else {
         None
@@ -547,14 +838,16 @@ pub(crate) async fn send_session_with_hello(
     let mut tx = Sender::default();
     let mut cache = crate::policy::Cache::default();
     #[cfg(windows)]
-    let _timer = crate::policy::Precision::start(budget);
+    let _timer = crate::policy::Precision::start(true);
+    #[cfg(windows)]
+    let _prio = crate::policy::HighPriority::start();
     let mut pacer = crate::policy::Pacer::new(budget, Instant::now());
     pacer.start(&c);
     let budget_epoch = Instant::now();
     let immediate = fast || std::env::var("STREAM_PUSH").as_deref() == Ok("1");
     let mut buf = vec![
         0;
-        if reliable && immediate && budget == 0 {
+        if use_reliable_stream && immediate && budget == 0 {
             16384
         } else {
             SIZE
@@ -570,10 +863,14 @@ pub(crate) async fn send_session_with_hello(
         _ => 0,
     };
     let mut feedback = Instant::now();
-    let direct = raw && std::env::var_os("STREAM_ENGINE_KEY").is_none();
-    let adaptive = direct && std::env::var("STREAM_ADAPT").as_deref() == Ok("1");
+    let direct = raw && !rfd && std::env::var_os("STREAM_ENGINE_KEY").is_none();
+    let adaptive = (direct || rfd)
+        && (std::env::var("STREAM_ADAPT").as_deref() == Ok("1")
+            || client_profile.is_some_and(|p| p.adaptive()));
     let mut rate = crate::adaptive::Rate::new(target)?;
     let mut command = child.stdin.take();
+    #[cfg(target_os = "macos")]
+    let mac_ctrl = mac_ctrl_slot.lock().unwrap().take();
     let mut idr = crate::policy::IdrLimit::default();
     let mut refresh = if direct && command.is_some() {
         REFRESH.subscribe()
@@ -581,6 +878,77 @@ pub(crate) async fn send_session_with_hello(
         None
     };
     let (requests, mut nacks) = tokio::sync::mpsc::channel::<bytes::Bytes>(64);
+    let (idr_tx, mut idr_rx) = tokio::sync::mpsc::channel::<Instant>(16);
+    let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
+    let mut rfd_media_task = if rfd {
+        let mut rfd_pipe = pipe_raw.take();
+        let c_media = c.clone();
+        let default_codec = if encoder.starts_with("hevc_") {
+            engine::fec::CODEC_HEVC
+        } else if encoder.starts_with("av1_") {
+            engine::fec::CODEC_AV1
+        } else {
+            engine::fec::CODEC_H264
+        };
+        let mut cmd_media = command.take();
+        #[cfg(target_os = "macos")]
+        let mac_ctrl_media = mac_ctrl.clone();
+        Some(tokio::spawn(async move {
+            let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
+            let mut reader = RawFrameReader::new(default_codec);
+            let mut sender = engine::fec::FrameSender::new(15);
+            let mut last_idr = Option::<Instant>::None;
+            let mut last_fec_bump = Instant::now();
+            loop {
+                tokio::select! {
+                    Some(req_at) = idr_rx.recv() => {
+                        if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
+                            last_idr = Some(Instant::now());
+                            last_fec_bump = Instant::now();
+                            sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
+                            if let Some(ch) = cmd_media.as_mut() {
+                                let _ = ch.write_all(b"I").await;
+                            }
+                            #[cfg(target_os = "macos")]
+                            if let Some(mc) = mac_ctrl_media.as_ref() {
+                                let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
+                            }
+                        }
+                    }
+                    Some(kbps) = rate_rx.recv() => {
+                        if let Some(ch) = cmd_media.as_mut() {
+                            let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some(mc) = mac_ctrl_media.as_ref() {
+                            let _ = mc.try_send(crate::apple::CaptureControl::Bitrate(kbps));
+                        }
+                    }
+                    frame_res = reader.next_frame(&mut pipe) => {
+                        let Some((codec_id, frame)) = frame_res? else { break; };
+                        if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > 15 {
+                            sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(15));
+                            last_fec_bump = Instant::now();
+                        }
+                        let keyframe = detect_keyframe(codec_id, &frame);
+                        if frame.len() > engine::fec::MAX_FRAME_BYTES {
+                            eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
+                            continue;
+                        }
+                        for pkt in sender.encode_frame(codec_id, keyframe, &frame) {
+                            let bytes = bytes::Bytes::from(pkt);
+                            if c_media.send_datagram(bytes.clone()).is_err() {
+                                timeout(Duration::from_millis(500), c_media.send_datagram_wait(bytes)).await??;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok::<u32, anyhow::Error>(sender.frame_count())
+        }))
+    } else {
+        None
+    };
     let priority = async {
         loop {
             tokio::select! {
@@ -610,16 +978,32 @@ pub(crate) async fn send_session_with_hello(
                 }
                 data=c.read_datagram()=>{
                     let d=data?;
+                    if rfd && engine::fec::decode_idr_request(&d).is_some() {
+                        let _ = idr_tx.try_send(Instant::now());
+                        continue;
+                    }
                     if d.len()==4{let _=requests.try_send(d);continue}
                     if d.len()==17 && d[4]==12 {
-                        if let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive && let Some(ch)=command.as_mut(){
-                            ch.write_all(format!("B{kbps:06}\n").as_bytes()).await?;
+                        if let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive {
+                            if rfd {
+                                let _ = rate_tx.try_send(kbps);
+                            } else if let Some(ch)=command.as_mut(){
+                                ch.write_all(format!("B{kbps:06}\n").as_bytes()).await?;
+                            }
                             let why = crate::adaptive::description(why);
                             eprintln!("adapt_kbps={kbps} motivo={why}");
                         }
                         continue
                     }
                     if fixture {continue}
+                    if desktop && d.len() == 24 && d[4] == 10 {
+                        if let Ok(pkt) = <&[u8; 24]>::try_from(&d[..]) {
+                            #[cfg(windows)] game.ordered(pkt);
+                            #[cfg(target_os="macos")]
+                            if let Some(input)=mac_input.as_mut(){input.deliver(pkt).await?;}
+                        }
+                        continue;
+                    }
                     audio.receive(&d);
                     #[cfg(target_os="macos")]
                     if !desktop && let Some(input)=mac_input.as_mut(){input.deliver(&d).await?;}
@@ -635,6 +1019,11 @@ pub(crate) async fn send_session_with_hello(
     let mut feedback_state = crate::policy::Feedback::default();
     let mut losses = c.stats().path.lost_packets;
     let media = async {
+        if let Some(handle) = rfd_media_task.take() {
+            let count = handle.await??;
+            tx.count = count;
+            return Ok::<(), anyhow::Error>(());
+        }
         loop {
             tokio::select! {
                 _ = policy_tick.tick() => {
@@ -662,7 +1051,7 @@ pub(crate) async fn send_session_with_hello(
                         feedback_state.requests+=1;c.send_datagram(p)?;
                     }
                 }
-                n = pipe.read(&mut buf[filled..]) => {
+                n = pipe.as_mut().unwrap().read(&mut buf[filled..]) => {
                     let n = n?;
                     filled += n;
                     if filled == buf.len() || (immediate || n == 0) && filled > 0 {
@@ -715,7 +1104,7 @@ pub(crate) async fn send_session_with_hello(
         input.release().await?;
     }
     if result.is_err()
-        && tx.count > 0
+        && (tx.count > 0 || rfd)
         && matches!(c.close_reason(),Some(quinn::ConnectionError::ApplicationClosed(ref close))
             if close.error_code == 0u32.into() && close.reason.as_ref() == b"viewer left")
     {
@@ -962,15 +1351,25 @@ pub(crate) async fn client_with_status(
     };
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(cert))?;
-    let mut ep = Endpoint::client(
-        if addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()?,
+    let mut ep = Endpoint::new(
+        quinn::EndpointConfig::default(),
+        None,
+        bind_udp_socket(
+            if addr.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            }
+            .parse()?,
+            false,
+        )?,
+        quinn::default_runtime().context("runtime indisponível")?,
     )?;
-    ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+    let mut client_cfg = ClientConfig::with_root_certificates(Arc::new(roots))?;
+    let mut client_transport = quinn::TransportConfig::default();
+    configure_transport(&mut client_transport, true);
+    client_cfg.transport_config(Arc::new(client_transport));
+    ep.set_default_client_config(client_cfg);
     status("connecting");
     let connection = timeout(AUTH, ep.connect(addr, "stream.local")?).await?;
     if let Err(quinn::ConnectionError::TransportError(error)) = &connection {
@@ -1045,10 +1444,11 @@ pub(crate) async fn client_with_status(
     if nearby && !desktop && !shared {
         status("mouse-only");
     }
+    let rfd = &ok == b"RFD1";
     let reliable = matches!(&ok, b"OBS1" | b"RTS1" | b"RMK1" | b"RAU1" | b"RAW1");
     let mut rtp = engine::rtp::Receiver::default();
     let rtp_enabled = &ok == b"RTP1";
-    ensure!(rtp_enabled || reliable || ok == VERSION || &ok == b"MKV1");
+    ensure!(rfd || rtp_enabled || reliable || ok == VERSION || &ok == b"MKV1");
     status("authenticated");
     let mut permission = [0];
     if want_mic {
@@ -1089,7 +1489,7 @@ pub(crate) async fn client_with_status(
         headless,
         matches!(&ok, b"MKV1" | b"RMK1"),
         &ok == b"RAU1",
-        &ok == b"RAW1",
+        &ok == b"RAW1" || rfd,
         microphone,
         desktop,
         #[cfg(target_os = "macos")]
@@ -1126,9 +1526,7 @@ pub(crate) async fn client_with_status(
     if desktop && !headless {
         pads.enable_desktop();
     }
-    let mut controls = player.stdout.take();
-    let mut state = [0u8; 24];
-    let mut have = 0;
+    let controls = player.stdout.take();
     let mut input = player.stdin.take().unwrap();
     // O player pode bloquear o pipe durante a abertura da janela e a sincronização.
     // Não suspender a leitura dos datagramas nem o relógio de reparos nesse período.
@@ -1166,13 +1564,67 @@ pub(crate) async fn client_with_status(
     };
     let channel = crate::extras::channel(&c, false, extras, None);
     tokio::pin!(channel);
-    let mut ordered = if desktop {
+    let ordered = if desktop {
         let mut stream = timeout(AUTH, c.open_uni()).await??;
+        let _ = stream.set_priority(i32::MAX);
         stream.write_all(&[0; 24]).await?;
         Some(stream)
     } else {
         None
     };
+    let (mute_tx, mut mute_rx) = tokio::sync::mpsc::channel::<bool>(8);
+    let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
+    let input_task = controls.map(|mut input_src| {
+        let c_in = c.clone();
+        let mut ord = ordered;
+        let ticket_watch = ticket_rx;
+        tokio::spawn(async move {
+            let mut state = [0u8; 24];
+            let mut have = 0usize;
+            let mut last_reliable_mouse: Option<(u8, u8, u8, u8)> = None;
+            loop {
+                let n = input_src.read(&mut state[have..]).await?;
+                if n == 0 {
+                    break;
+                }
+                have += n;
+                if have == state.len() {
+                    if state[4] == 10 {
+                        let _ = mute_tx.try_send(state[17] != 0);
+                    }
+                    if let Some(channel) = ord.as_mut() {
+                        match state[4] {
+                            7 => {
+                                let _ =
+                                    c_in.send_datagram(bytes::Bytes::copy_from_slice(&state[..19]));
+                            }
+                            10 => {
+                                let _ = c_in.send_datagram(bytes::Bytes::copy_from_slice(&state));
+                                let sig = (state[14], state[15], state[16], state[18]);
+                                if last_reliable_mouse != Some(sig) {
+                                    last_reliable_mouse = Some(sig);
+                                    timeout(Duration::from_millis(500), channel.write_all(&state))
+                                        .await??;
+                                }
+                            }
+                            16 | 17 => {
+                                timeout(Duration::from_millis(500), channel.write_all(&state))
+                                    .await??;
+                            }
+                            15 => {}
+                            _ => anyhow::bail!("evento de desktop inválido"),
+                        }
+                    } else {
+                        ensure!(matches!(state[4], 10 | 15), "evento local inválido");
+                        let ticket = *ticket_watch.borrow();
+                        crate::room::input(&c_in, ticket, &state)?;
+                    }
+                    have = 0;
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+    });
     status("connected");
     let mut role = if shared {
         let (mut reply, mut roles) = timeout(AUTH, c.accept_bi()).await??;
@@ -1197,8 +1649,11 @@ pub(crate) async fn client_with_status(
     };
     let mut video_buf = [0; 16384];
     let mut end = None;
+    let mut rfd_rx = engine::fec::FrameReceiver::default();
+    let mut rfd_header_sent = false;
     health.stage(Stage::Receive);
-    let mut report = 1000;
+    let report_step = if rfd { 500u64 } else { 1000u64 };
+    let mut report = report_step;
     #[cfg(target_os = "macos")]
     let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
     let mut sequence = 0u32;
@@ -1212,6 +1667,7 @@ pub(crate) async fn client_with_status(
         tokio::select! {
             exit=player.wait()=>{
                 let exit=exit?;
+                if let Some(t) = input_task { t.abort(); }
                 if (nearby || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1"))
                     && exit.success()
                 {
@@ -1220,14 +1676,17 @@ pub(crate) async fn client_with_status(
                     ep.close(0u32.into(),b"viewer left");
                     let _=timeout(Duration::from_millis(350),ep.wait_idle()).await;
                     health.success();
-                    return Ok(r.stats);
+                    return Ok(if rfd { rfd_rx.stats } else { r.stats });
                 }
                 anyhow::bail!("player encerrado {exit}")
+            }
+            Some(muted) = mute_rx.recv() => {
+                audio.mute(muted);
             }
             result=&mut channel=>{result?; anyhow::bail!("canal encerrado")},
             grant=async{role.as_mut().unwrap().1.read(&mut incoming[received..]).await},if role.is_some()=>{
                 let Some(n)=grant? else{
-                    role=None;ticket=Some([0;16]);
+                    role=None;ticket=Some([0;16]);let _ = ticket_tx.send(ticket);
                     if nearby && !headless {status("room-observer");}
                     continue
                 };
@@ -1237,7 +1696,7 @@ pub(crate) async fn client_with_status(
                         eprintln!("controle_ativo={}",incoming!=[0;16]);
                         if nearby && !headless {status(if incoming==[0;16] {"room-observer"}else{"room-control"});}
                     }
-                    ticket=Some(incoming);received=0;
+                    ticket=Some(incoming);let _ = ticket_tx.send(ticket);received=0;
                     role.as_mut().unwrap().0.write_all(&incoming).await?;
                 }
             }
@@ -1256,29 +1715,11 @@ pub(crate) async fn client_with_status(
                     }
                     audio.receive(&d)
                 }
-                else if rtp_enabled {if let Some(shard)=rtp.unwrap(&d){r.push(shard)}}
-                else if !reliable {r.push(&d)}
-            }
-            read=async{controls.as_mut().unwrap().read(&mut state[have..]).await},if controls.is_some()=>{
-                let n=read?;
-                if n==0{controls=None}else{
-                    have+=n;
-                    if have==state.len(){
-                        if state[4]==10 {audio.mute(state[17]!=0);}
-                        if let Some(channel)=ordered.as_mut(){
-                            match state[4] {
-                                7=>c.send_datagram(bytes::Bytes::copy_from_slice(&state[..19]))?,
-                                10|16|17=>timeout(Duration::from_millis(500),channel.write_all(&state)).await??,
-                                15=>{},
-                                _=>anyhow::bail!("evento de desktop inválido"),
-                            }
-                        }else{
-                            ensure!(matches!(state[4],10|15),"evento local inválido");
-                            crate::room::input(&c,ticket,&state)?;
-                        }
-                        have=0;
-                    }
+                else if rfd && d.len() >= engine::fec::HEADER_LEN && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY) {
+                    rfd_rx.push(&d, start.elapsed().as_millis() as u64);
                 }
+                else if rtp_enabled {if let Some(shard)=rtp.unwrap(&d){r.push(shard)}}
+                else if !reliable && !rfd {r.push(&d)}
             }
             chunk=async {video.as_mut().unwrap().read(&mut video_buf).await},if video.is_some()=>{
                 if let Some(n)=chunk?{
@@ -1290,7 +1731,7 @@ pub(crate) async fn client_with_status(
             v = &mut done, if end.is_none() && video.is_none() => {
                 ok = v?;
                 if reliable{ensure!(r.stats.delivered==u32::from_be_bytes(ok));break;}
-                r.finish(u32::from_be_bytes(ok));
+                if !rfd { r.finish(u32::from_be_bytes(ok)); }
                 end = Some(Instant::now());
             }
             _ = tick.tick() => {
@@ -1301,51 +1742,84 @@ pub(crate) async fn client_with_status(
             }
         }
         let now = start.elapsed().as_millis() as u64;
-        let force = end.is_some_and(|t| {
-            t.elapsed() >= Duration::from_millis(500)
-                || r.stats.delivered + r.stats.lost >= u32::from_be_bytes(ok)
-        });
-        if force {
-            r.finish(u32::from_be_bytes(ok))
-        }
-        let (out, nack) = r.drain(now, force);
-        if let Some(id) = nack {
-            c.send_datagram(id.to_be_bytes().to_vec().into())?;
-        }
-        if !out.is_empty() {
-            for block in out.chunks(SIZE) {
+        let force = if rfd {
+            end.is_some_and(|t| {
+                t.elapsed() >= Duration::from_millis(250)
+                    || rfd_rx.stats.delivered >= u32::from_be_bytes(ok)
+            })
+        } else {
+            end.is_some_and(|t| {
+                t.elapsed() >= Duration::from_millis(500)
+                    || r.stats.delivered + r.stats.lost >= u32::from_be_bytes(ok)
+            })
+        };
+        if rfd {
+            let rtt_ms = c.rtt().as_millis() as u64;
+            let (out_frames, want_idr) = rfd_rx.drain(now, rtt_ms);
+            if want_idr && end.is_none() {
+                let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+            }
+            for f in out_frames {
+                let extra = usize::from(!rfd_header_sent);
+                let mut block = Vec::with_capacity(extra + 4 + f.data.len());
+                if !rfd_header_sent {
+                    block.push(f.codec_id);
+                    rfd_header_sent = true;
+                }
+                block.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
+                block.extend_from_slice(&f.data);
                 frames
-                    .try_send(block.to_vec())
+                    .try_send(block)
                     .context("Player sem capacidade para acompanhar a transmissão")?;
+            }
+        } else {
+            if force {
+                r.finish(u32::from_be_bytes(ok))
+            }
+            let (out, nack) = r.drain(now, force);
+            if let Some(id) = nack {
+                c.send_datagram(id.to_be_bytes().to_vec().into())?;
+            }
+            if !out.is_empty() {
+                for block in out.chunks(SIZE) {
+                    frames
+                        .try_send(block.to_vec())
+                        .context("Player sem capacidade para acompanhar a transmissão")?;
+                }
             }
         }
         if now >= report {
+            let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
             sequence = sequence.wrapping_add(1);
-            c.send_datagram(crate::adaptive::feedback(sequence, &r.stats))?;
+            c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
             #[cfg(target_os = "macos")]
             if let Some(socket) = stats_tx.as_ref() {
                 let dt_ms = now.saturating_sub(last_report_ms).max(1);
-                let delta_bytes = r.stats.bytes.saturating_sub(last_bytes);
+                let delta_bytes = active_stats.bytes.saturating_sub(last_bytes);
                 let kbps = (delta_bytes.saturating_mul(8) / dt_ms).min(u32::MAX as u64) as u32;
                 last_report_ms = now;
-                last_bytes = r.stats.bytes;
+                last_bytes = active_stats.bytes;
                 let rtt_us = c.rtt().as_micros().min(u32::MAX as u128) as u32;
                 let mut payload = [0u8; 28];
                 payload[0..4].copy_from_slice(&rtt_us.to_be_bytes());
                 payload[4..8].copy_from_slice(&kbps.to_be_bytes());
-                payload[8..12].copy_from_slice(&r.stats.delivered.to_be_bytes());
-                payload[12..16].copy_from_slice(&r.stats.lost.to_be_bytes());
-                payload[16..20].copy_from_slice(&r.stats.recovered.to_be_bytes());
-                payload[20..24].copy_from_slice(&r.stats.nacks.to_be_bytes());
-                payload[24..28].copy_from_slice(&r.stats.late.to_be_bytes());
+                payload[8..12].copy_from_slice(&active_stats.delivered.to_be_bytes());
+                payload[12..16].copy_from_slice(&active_stats.lost.to_be_bytes());
+                payload[16..20].copy_from_slice(&active_stats.recovered.to_be_bytes());
+                payload[20..24].copy_from_slice(&active_stats.nacks.to_be_bytes());
+                payload[24..28].copy_from_slice(&active_stats.late.to_be_bytes());
                 let _ = socket.send(&payload);
             }
-            eprintln!("{} ms RTT {:?} {:?}", now, c.rtt(), r.stats);
-            report = now + 1000
+            eprintln!("{} ms RTT {:?} {:?}", now, c.rtt(), active_stats);
+            report = now + report_step
         }
         if force {
             break;
         }
+    }
+    if let Some(t) = input_task {
+        t.abort();
     }
     if rtp_enabled {
         eprintln!(
@@ -1367,7 +1841,7 @@ pub(crate) async fn client_with_status(
     auth.finish()?;
     let _ = timeout(Duration::from_millis(500), auth.stopped()).await;
     health.success();
-    Ok(r.stats)
+    Ok(if rfd { rfd_rx.stats } else { r.stats })
 }
 pub async fn check() -> Result<()> {
     let (ep, invite, key) = server("127.0.0.1:0".parse()?)?;

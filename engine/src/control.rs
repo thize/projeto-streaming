@@ -109,11 +109,19 @@ impl Sources {
     }
 
     pub fn expire(&mut self, now: std::time::Instant, foreground: bool) {
+        self.expire_with(now, foreground, std::time::Duration::from_millis(120));
+    }
+
+    pub fn expire_with(
+        &mut self,
+        now: std::time::Instant,
+        foreground: bool,
+        timeout: std::time::Duration,
+    ) {
         for i in 0..2 {
-            if self.seen[i].is_some_and(|at| {
-                !foreground
-                    || now.saturating_duration_since(at) >= std::time::Duration::from_millis(120)
-            }) {
+            if self.seen[i]
+                .is_some_and(|at| !foreground || now.saturating_duration_since(at) >= timeout)
+            {
                 self.seen[i] = None;
                 self.keys[i] = 0;
                 self.receivers[i].reset();

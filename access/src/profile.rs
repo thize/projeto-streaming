@@ -10,8 +10,15 @@ pub const FLAG_HDR_10BIT: u8 = 1;
 pub const FLAG_ADAPTIVE: u8 = 2;
 pub const FLAG_MATCH_DISPLAY: u8 = 4;
 pub const FLAG_LOW_LATENCY: u8 = 8;
+pub const FLAG_FRAME_DATAGRAM: u8 = 16;
+pub const FLAG_RAW_VIDEO: u8 = 32;
 
-const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT | FLAG_ADAPTIVE | FLAG_MATCH_DISPLAY | FLAG_LOW_LATENCY;
+const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
+    | FLAG_ADAPTIVE
+    | FLAG_MATCH_DISPLAY
+    | FLAG_LOW_LATENCY
+    | FLAG_FRAME_DATAGRAM
+    | FLAG_RAW_VIDEO;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProfile {
@@ -51,6 +58,14 @@ impl StreamProfile {
 
     pub fn low_latency(self) -> bool {
         self.flags & FLAG_LOW_LATENCY != 0
+    }
+
+    pub fn frame_datagram(self) -> bool {
+        self.flags & FLAG_FRAME_DATAGRAM != 0
+    }
+
+    pub fn raw_video(self) -> bool {
+        self.flags & FLAG_RAW_VIDEO != 0
     }
 
     pub fn validate(self) -> Result<Self> {
@@ -173,6 +188,15 @@ mod tests {
         assert!(decoded.adaptive());
         assert!(decoded.match_display());
         assert!(!decoded.low_latency());
+        assert!(!decoded.frame_datagram());
+        assert!(!decoded.raw_video());
+
+        let rfd = StreamProfile {
+            flags: FLAG_LOW_LATENCY | FLAG_FRAME_DATAGRAM | FLAG_RAW_VIDEO,
+            ..p
+        };
+        let rfd_dec = StreamProfile::decode(&rfd.encode()).unwrap();
+        assert!(rfd_dec.frame_datagram() && rfd_dec.raw_video() && rfd_dec.low_latency());
 
         // Native defaults decode cleanly.
         assert_eq!(

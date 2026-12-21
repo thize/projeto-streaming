@@ -37,14 +37,40 @@ pub fn vault_optional(op: &str, account: &str, data: &[u8]) -> Result<Option<Vec
     );
     Ok(Some(out.stdout))
 }
+pub enum CaptureControl {
+    Bitrate(u32),
+    ForceIdr,
+}
+#[allow(dead_code)]
 pub fn capture_pipe(
     c: crate::audio::Route,
     maximum: u32,
     quality: Option<tokio::sync::watch::Sender<stream_access::quality::Target>>,
 ) -> Result<Stdio> {
+    let (stdio, _ctrl) = capture_pipe_with_control(c, maximum, quality)?;
+    Ok(stdio)
+}
+pub fn capture_pipe_with_control(
+    c: crate::audio::Route,
+    maximum: u32,
+    quality: Option<tokio::sync::watch::Sender<stream_access::quality::Target>>,
+) -> Result<(Stdio, tokio::sync::mpsc::Sender<CaptureControl>)> {
     let (read, write) = std::os::unix::net::UnixStream::pair()?;
     read.set_nonblocking(true)?;
     let (mut source, mut control) = tokio::net::UnixStream::from_std(read)?.into_split();
+    let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::channel::<CaptureControl>(16);
+    let adapt_tx = ctrl_tx.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = ctrl_rx.recv().await {
+            let word = match cmd {
+                CaptureControl::Bitrate(kbps) => kbps,
+                CaptureControl::ForceIdr => u32::MAX,
+            };
+            if control.write_all(&word.to_be_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
     if std::env::var("STREAM_ADAPT").as_deref() == Ok("1")
         && let crate::audio::Route::Direct(connection) = c.clone()
     {
@@ -66,7 +92,7 @@ pub fn capture_pipe(
                         let packet=crate::adaptive::feedback(index,&sample);
                         index=index.wrapping_add(1);
                         if let Some((kbps,why))=rate.observe(&packet,connection.rtt(),tokio::time::Instant::now()){
-                            if control.write_all(&kbps.to_be_bytes()).await.is_err(){break;}
+                            if adapt_tx.send(CaptureControl::Bitrate(kbps)).await.is_err(){break;}
                             if let Some(tx) = quality.as_ref() {
                                 tx.send_replace(stream_access::quality::Target { kbps, reason: why });
                             }
@@ -100,7 +126,7 @@ pub fn capture_pipe(
             seq = seq.wrapping_add(1);
         }
     });
-    Ok(Stdio::from(OwnedFd::from(write)))
+    Ok((Stdio::from(OwnedFd::from(write)), ctrl_tx))
 }
 // Use the per-user directory supplied by macOS, independent of TMPDIR.
 fn input_lock_path(pid: i32) -> Result<std::path::PathBuf> {

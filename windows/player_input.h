@@ -144,18 +144,20 @@ struct PlayerInput {
             x=norm(short(LOWORD(l)),r.right);y=norm(short(HIWORD(l)),r.bottom);
         }
         if(desktop&&click){last={};send(h);}
+        if(msg==WM_MOUSEMOVE&&absolute){send(h);}
         if(msg==WM_INPUT&&!absolute&&GET_RAWINPUT_CODE_WPARAM(w)==RIM_INPUT){
             RAWINPUT raw{};UINT size=sizeof(raw);
             if(GetRawInputData((HRAWINPUT)l,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==sizeof(raw)
                 &&raw.header.dwType==RIM_TYPEMOUSE&&!(raw.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
                 x+=unsigned(raw.data.mouse.lLastX);y+=unsigned(raw.data.mouse.lLastY);
+                send(h);
             }
         }
     }
     void send(HWND h){
         if(!h||(!enabled&&!microphone))return;
         auto now=Clock::now();
-        if(now-last<std::chrono::milliseconds(enabled?7:100))return;
+        if(now-last<std::chrono::milliseconds(enabled?2:100))return;
         last=now;
         bool active=enabled&&focused&&GetForegroundWindow()==h;
         if(desktop)key(active?3:2);

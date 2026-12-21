@@ -44,8 +44,7 @@ int main(){
         renderer.queue=[gpu newCommandQueue];
         renderer.context=[CIContext contextWithMTLDevice:gpu options:@{kCIContextCacheIntermediates:@NO}];
         for(int i=0;i<100;++i)assert(enqueueFrame(white()));
-        assert(released==98&&replaced==98);
-        priorAt=0;
+        assert(released==99&&replaced==99);
         draw(renderer,128,64);
         assert(released==99&&submitted==1);
         for(CGSize size : {CGSizeMake(256,128),CGSizeMake(128,256),CGSizeMake(128,128)}){
@@ -61,10 +60,35 @@ int main(){
         assert(unavailable==1);
         assert(enqueueFrame(white())&&enqueueFrame(white()));
         closeFrames();
-        assert(!enqueueFrame(white())&&!latest&&!prior);
+        assert(!enqueueFrame(white())&&!latest);
         assert(decoded==replaced+submitted+unavailable);
-        renderer.lastImage=nil;
+        [renderer clearLastFrame];
         [renderer.context clearCaches];
+
+        // Verify client cursor suppression rules (only hidden inside videoRect while focused & active).
+        CGRect bounds=CGRectMake(0,0,1000,800);
+        CGSize vid=CGSizeMake(1920,1080); // letterboxed inside 1000x800
+        assert(shouldHideClientCursor(bounds,vid,CGPointMake(500,400),true,false,true,true,false));
+        assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,10),true,false,true,true,false)); // letterbox bar
+        assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,400),true,true,true,true,false)); // paused
+        assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,400),true,false,false,true,false)); // unfocused
+        assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,400),false,false,true,true,false)); // mouse off
+        assert(shouldHideClientCursor(bounds,vid,CGPointMake(500,10),true,false,true,true,true)); // grabbed
+
+        // Verify Annex-B to AVCC/HVCC parser extracts parameter sets cleanly.
+        const uint8_t hevcStream[]={
+            0,0,0,1,0x40,0x01,0xaa,        // VPS (type 32)
+            0,0,1,0x42,0x01,0xbb,0xcc,     // SPS (type 33)
+            0,0,0,1,0x44,0x01,0xdd,        // PPS (type 34)
+            0,0,0,1,0x46,0x01,0x00,        // AUD (type 35, skipped)
+            0,0,0,1,0x26,0x01,0x11,0x22    // IDR (type 19)
+        };
+        std::vector<std::vector<uint8_t>> ps;
+        std::vector<uint8_t> avcc;
+        bool psChanged=false;
+        assert(buildAvccFrame(2,hevcStream,sizeof(hevcStream),ps,psChanged,avcc));
+        assert(psChanged&&ps.size()==3&&ps[0].size()==3&&ps[1].size()==4&&ps[2].size()==3);
+        assert(avcc.size()==8&&avcc[3]==4&&avcc[4]==0x26&&avcc[7]==0x22);
 
         // Verify Artemis HUD overlay formatting, telemetry parser, health states, and click-through hitTest.
         uint8_t packet[28]={};
@@ -88,5 +112,5 @@ int main(){
         assert([hud hitTest:NSMakePoint(10,10)]==nil);
     }
     assert(released==104);
-    puts("OK Metal 3 idle resizes, unavailable drawable retry, 104/104 buffers released, Artemis HUD click-through");
+    puts("OK Metal 3 idle resizes, direct shader, cursor gating, Annex-B parser, 104/104 buffers released, Artemis HUD");
 }

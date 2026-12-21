@@ -6,3 +6,4 @@ pub mod rtp;
 pub mod session;
 
 pub mod control;
+pub mod fec;

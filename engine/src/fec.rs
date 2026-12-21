@@ -1,0 +1,903 @@
+//! Frame-aligned UDP/QUIC datagram framing with systematic Cauchy Reed-Solomon FEC over GF(256).
+use crate::packet::Stats;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+pub const SHARD_PAYLOAD: usize = 1080;
+pub const HEADER_LEN: usize = 16;
+pub const KIND_DATA: u8 = 20;
+pub const KIND_PARITY: u8 = 21;
+pub const KIND_IDR_REQ: u8 = 22;
+pub const FLAG_KEYFRAME: u8 = 1;
+pub const MAX_DATA_SHARDS: usize = 192;
+pub const MAX_PARITY_SHARDS: usize = 63;
+pub const MAX_BLOCKS: usize = 16;
+pub const MAX_FRAME_BYTES: usize = MAX_BLOCKS * MAX_DATA_SHARDS * SHARD_PAYLOAD;
+pub const CODEC_H264: u8 = 1;
+pub const CODEC_HEVC: u8 = 2;
+pub const CODEC_AV1: u8 = 3;
+
+const MAX_ACTIVE_FRAMES: usize = 8;
+
+struct GfTables {
+    exp: [u8; 512],
+    log: [u8; 256],
+    mul: Box<[[u8; 256]; 256]>,
+}
+
+fn gf() -> &'static GfTables {
+    static TABLES: OnceLock<GfTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut exp = [0u8; 512];
+        let mut log = [0u8; 256];
+        let mut x: u16 = 1;
+        for i in 0..255usize {
+            exp[i] = x as u8;
+            exp[i + 255] = x as u8;
+            log[x as usize] = i as u8;
+            x <<= 1;
+            if x & 0x100 != 0 {
+                x ^= 0x11d;
+            }
+        }
+        exp[510] = exp[0];
+        exp[511] = exp[1];
+        let mut mul = Box::new([[0u8; 256]; 256]);
+        for a in 1..256usize {
+            let la = log[a] as usize;
+            for b in 1..256usize {
+                mul[a][b] = exp[la + log[b] as usize];
+            }
+        }
+        GfTables { exp, log, mul }
+    })
+}
+
+#[inline]
+fn gf_inv(a: u8) -> u8 {
+    debug_assert_ne!(a, 0);
+    let t = gf();
+    t.exp[255 - t.log[a as usize] as usize]
+}
+
+#[inline]
+fn mul_add_slice(dst: &mut [u8], src: &[u8], coeff: u8, tables: &GfTables) {
+    if coeff == 0 {
+        return;
+    }
+    if coeff == 1 {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d ^= s;
+        }
+        return;
+    }
+    let row = &tables.mul[coeff as usize];
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= row[s as usize];
+    }
+}
+
+#[inline]
+fn cauchy_entry(k: usize, parity_row: usize, col: usize) -> u8 {
+    gf_inv(((k + parity_row) ^ col) as u8)
+}
+
+fn parity_count(k: usize, fec_percent: u8, keyframe: bool) -> usize {
+    if fec_percent == 0 {
+        return 0;
+    }
+    let eff = usize::from(if keyframe {
+        fec_percent.max(20)
+    } else {
+        fec_percent
+    });
+    let min_p = if keyframe { 2 } else { 1 };
+    (k * eff)
+        .div_ceil(100)
+        .max(min_p)
+        .min(MAX_PARITY_SHARDS)
+        .min(255 - k)
+}
+
+pub fn encode_idr_request(last_good_frame_id: u32) -> [u8; 5] {
+    let mut p = [0u8; 5];
+    p[..4].copy_from_slice(&last_good_frame_id.to_be_bytes());
+    p[4] = KIND_IDR_REQ;
+    p
+}
+
+pub fn decode_idr_request(p: &[u8]) -> Option<u32> {
+    if p.len() == 5 && p[4] == KIND_IDR_REQ {
+        Some(u32::from_be_bytes([p[0], p[1], p[2], p[3]]))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedFrame {
+    pub frame_id: u32,
+    pub codec_id: u8,
+    pub keyframe: bool,
+    pub data: Vec<u8>,
+}
+
+pub struct FrameSender {
+    next_frame_id: u32,
+    fec_percent: u8,
+}
+
+impl Default for FrameSender {
+    fn default() -> Self {
+        Self::new(15)
+    }
+}
+
+impl FrameSender {
+    pub fn new(fec_percent: u8) -> Self {
+        Self {
+            next_frame_id: 0,
+            fec_percent: fec_percent.clamp(10, 35),
+        }
+    }
+
+    pub fn set_fec_percent(&mut self, pct: u8) {
+        self.fec_percent = pct.clamp(10, 35);
+    }
+
+    pub fn fec_percent(&self) -> u8 {
+        self.fec_percent
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.next_frame_id
+    }
+
+    pub fn encode_frame(&mut self, codec_id: u8, keyframe: bool, frame: &[u8]) -> Vec<Vec<u8>> {
+        assert!(
+            matches!(codec_id, CODEC_H264 | CODEC_HEVC | CODEC_AV1),
+            "invalid codec_id"
+        );
+        assert!(
+            !frame.is_empty() && frame.len() <= MAX_FRAME_BYTES,
+            "invalid frame length {}",
+            frame.len()
+        );
+        let frame_id = self.next_frame_id;
+        self.next_frame_id = self.next_frame_id.wrapping_add(1);
+        let flags = if keyframe { FLAG_KEYFRAME } else { 0 };
+        let max_block_bytes = MAX_DATA_SHARDS * SHARD_PAYLOAD;
+        let block_count = frame.len().div_ceil(max_block_bytes);
+        let tables = gf();
+        let mut out = Vec::new();
+        for (block_idx, block_data) in frame.chunks(max_block_bytes).enumerate() {
+            let k = block_data.len().div_ceil(SHARD_PAYLOAD);
+            let shard_len = block_data.len().div_ceil(k);
+            let last_shard_len = block_data.len() - (k - 1) * shard_len;
+            let p = parity_count(k, self.fec_percent, keyframe);
+            let blocks_byte = ((block_idx as u8) << 4) | ((block_count - 1) as u8 & 0x0f);
+            let mut parity_bufs = vec![vec![0u8; shard_len]; p];
+            let mut padded = Vec::new();
+
+            out.reserve(k + p);
+            for s in 0..k {
+                let start = s * shard_len;
+                let len = if s + 1 == k {
+                    last_shard_len
+                } else {
+                    shard_len
+                };
+                let slice = &block_data[start..start + len];
+                let mut pkt = Vec::with_capacity(HEADER_LEN + len);
+                pkt.extend_from_slice(&frame_id.to_be_bytes());
+                pkt.push(KIND_DATA);
+                pkt.push(flags);
+                pkt.push(codec_id);
+                pkt.push(blocks_byte);
+                pkt.push(s as u8);
+                pkt.push(k as u8);
+                pkt.push(p as u8);
+                pkt.push(0);
+                pkt.extend_from_slice(&(shard_len as u16).to_be_bytes());
+                pkt.extend_from_slice(&(last_shard_len as u16).to_be_bytes());
+                pkt.extend_from_slice(slice);
+                out.push(pkt);
+
+                let src = if len == shard_len {
+                    slice
+                } else {
+                    padded.clear();
+                    padded.resize(shard_len, 0);
+                    padded[..len].copy_from_slice(slice);
+                    &padded
+                };
+                for (r, pbuf) in parity_bufs.iter_mut().enumerate() {
+                    mul_add_slice(pbuf, src, cauchy_entry(k, r, s), tables);
+                }
+            }
+            for (r, pbuf) in parity_bufs.into_iter().enumerate() {
+                let mut pkt = Vec::with_capacity(HEADER_LEN + shard_len);
+                pkt.extend_from_slice(&frame_id.to_be_bytes());
+                pkt.push(KIND_PARITY);
+                pkt.push(flags);
+                pkt.push(codec_id);
+                pkt.push(blocks_byte);
+                pkt.push((k + r) as u8);
+                pkt.push(k as u8);
+                pkt.push(p as u8);
+                pkt.push(0);
+                pkt.extend_from_slice(&(shard_len as u16).to_be_bytes());
+                pkt.extend_from_slice(&(last_shard_len as u16).to_be_bytes());
+                pkt.extend_from_slice(&pbuf);
+                out.push(pkt);
+            }
+        }
+        out
+    }
+}
+
+struct BlockState {
+    k: usize,
+    p: usize,
+    shard_len: usize,
+    last_shard_len: usize,
+    shards: Vec<Option<Vec<u8>>>,
+    received: usize,
+    assembled: Option<Vec<u8>>,
+}
+
+impl BlockState {
+    fn new(k: usize, p: usize, shard_len: usize, last_shard_len: usize) -> Self {
+        Self {
+            k,
+            p,
+            shard_len,
+            last_shard_len,
+            shards: vec![None; k + p],
+            received: 0,
+            assembled: None,
+        }
+    }
+
+    fn matches(&self, k: usize, p: usize, shard_len: usize, last_shard_len: usize) -> bool {
+        self.k == k
+            && self.p == p
+            && self.shard_len == shard_len
+            && self.last_shard_len == last_shard_len
+    }
+
+    fn missing_data(&self) -> u32 {
+        if self.assembled.is_some() {
+            return 0;
+        }
+        (0..self.k).filter(|&i| self.shards[i].is_none()).count() as u32
+    }
+
+    fn insert(&mut self, idx: usize, payload: &[u8]) -> (bool, u32) {
+        if self.assembled.is_some() || self.shards[idx].is_some() {
+            return (false, 0);
+        }
+        let mut buf = Vec::with_capacity(self.shard_len);
+        buf.extend_from_slice(payload);
+        buf.resize(self.shard_len, 0);
+        self.shards[idx] = Some(buf);
+        self.received += 1;
+        if self.received >= self.k {
+            let (ok, recovered) = self.assemble();
+            return (ok, recovered);
+        }
+        (false, 0)
+    }
+
+    fn assemble(&mut self) -> (bool, u32) {
+        let k = self.k;
+        let shard_len = self.shard_len;
+        let total_len = (k - 1) * shard_len + self.last_shard_len;
+        let all_data = (0..k).all(|i| self.shards[i].is_some());
+        if all_data {
+            let mut out = Vec::with_capacity(total_len);
+            for s in 0..k {
+                let len = if s + 1 == k {
+                    self.last_shard_len
+                } else {
+                    shard_len
+                };
+                out.extend_from_slice(&self.shards[s].as_ref().unwrap()[..len]);
+            }
+            self.assembled = Some(out);
+            self.shards.clear();
+            return (true, 0);
+        }
+
+        // Select first k received shards to build the K x K encoding submatrix.
+        let mut chosen = Vec::with_capacity(k);
+        for i in 0..self.shards.len() {
+            if self.shards[i].is_some() {
+                chosen.push(i);
+                if chosen.len() == k {
+                    break;
+                }
+            }
+        }
+        if chosen.len() < k {
+            return (false, 0);
+        }
+        let tables = gf();
+        let mut mat = vec![vec![0u8; k * 2]; k];
+        for (row, &shard_idx) in chosen.iter().enumerate() {
+            if shard_idx < k {
+                mat[row][shard_idx] = 1;
+            } else {
+                let pr = shard_idx - k;
+                for (col, cell) in mat[row].iter_mut().enumerate().take(k) {
+                    *cell = cauchy_entry(k, pr, col);
+                }
+            }
+            mat[row][k + row] = 1;
+        }
+        if !invert_gf256(&mut mat, k, tables) {
+            return (false, 0);
+        }
+
+        let mut out = Vec::with_capacity(total_len);
+        let mut recovered = 0u32;
+        let mut temp = vec![0u8; shard_len];
+        for (s, inv_full) in mat.iter().enumerate().take(k) {
+            let len = if s + 1 == k {
+                self.last_shard_len
+            } else {
+                shard_len
+            };
+            if let Some(existing) = self.shards[s].as_ref() {
+                out.extend_from_slice(&existing[..len]);
+            } else {
+                recovered += 1;
+                temp.fill(0);
+                let inv_row = &inv_full[k..];
+                for (c, &coeff) in inv_row.iter().enumerate() {
+                    if coeff != 0 {
+                        let src = self.shards[chosen[c]].as_ref().unwrap();
+                        mul_add_slice(&mut temp[..len], &src[..len], coeff, tables);
+                    }
+                }
+                out.extend_from_slice(&temp[..len]);
+            }
+        }
+        self.assembled = Some(out);
+        self.shards.clear();
+        (true, recovered)
+    }
+}
+
+fn invert_gf256(mat: &mut [Vec<u8>], k: usize, tables: &GfTables) -> bool {
+    for col in 0..k {
+        let Some(pivot_row) = (col..k).find(|&r| mat[r][col] != 0) else {
+            return false;
+        };
+        if pivot_row != col {
+            mat.swap(pivot_row, col);
+        }
+        let inv_pivot = gf_inv(mat[col][col]);
+        if inv_pivot != 1 {
+            let row_vals = &tables.mul[inv_pivot as usize];
+            for v in &mut mat[col][col..k * 2] {
+                *v = row_vals[*v as usize];
+            }
+        }
+        let (upper, lower) = mat.split_at_mut(col);
+        let (pivot_slice, below) = lower.split_at_mut(1);
+        let pivot = &pivot_slice[0][col..k * 2];
+        for row in upper.iter_mut().chain(below.iter_mut()) {
+            let factor = row[col];
+            if factor != 0 {
+                mul_add_slice(&mut row[col..k * 2], pivot, factor, tables);
+            }
+        }
+    }
+    true
+}
+
+struct FrameState {
+    codec_id: u8,
+    keyframe: bool,
+    block_count: usize,
+    blocks: Vec<Option<BlockState>>,
+    blocks_done: usize,
+    first_seen_ms: u64,
+    last_shard_ms: u64,
+}
+
+impl FrameState {
+    fn complete(&self) -> bool {
+        self.blocks_done == self.block_count
+    }
+
+    fn missing_shards(&self) -> u32 {
+        let mut missing = 0u32;
+        for b in &self.blocks {
+            match b {
+                Some(bs) => missing += bs.missing_data(),
+                None => missing += 1,
+            }
+        }
+        missing
+    }
+
+    fn take_frame(&mut self) -> Vec<u8> {
+        let total: usize = self
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_ref()?.assembled.as_ref().map(Vec::len))
+            .sum();
+        let mut out = Vec::with_capacity(total);
+        for b in &mut self.blocks {
+            if let Some(bs) = b.as_mut()
+                && let Some(data) = bs.assembled.take()
+            {
+                out.extend_from_slice(&data);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct FrameReceiver {
+    pub stats: Stats,
+    frames: BTreeMap<u32, FrameState>,
+    last_delivered: Option<u32>,
+    need_idr: bool,
+    last_idr_req_ms: Option<u64>,
+}
+
+impl FrameReceiver {
+    pub fn last_delivered(&self) -> u32 {
+        self.last_delivered.unwrap_or(0)
+    }
+
+    pub fn need_idr(&self) -> bool {
+        self.need_idr
+    }
+
+    pub fn push(&mut self, pkt: &[u8], now_ms: u64) -> bool {
+        if pkt.len() < HEADER_LEN {
+            return false;
+        }
+        let frame_id = u32::from_be_bytes([pkt[0], pkt[1], pkt[2], pkt[3]]);
+        let kind = pkt[4];
+        let flags = pkt[5];
+        let codec_id = pkt[6];
+        let blocks_byte = pkt[7];
+        let shard_idx = usize::from(pkt[8]);
+        let k = usize::from(pkt[9]);
+        let p = usize::from(pkt[10]);
+        let reserved = pkt[11];
+        let shard_len = usize::from(u16::from_be_bytes([pkt[12], pkt[13]]));
+        let last_shard_len = usize::from(u16::from_be_bytes([pkt[14], pkt[15]]));
+        let block_idx = usize::from(blocks_byte >> 4);
+        let block_count = usize::from(blocks_byte & 0x0f) + 1;
+
+        if reserved != 0
+            || !matches!(kind, KIND_DATA | KIND_PARITY)
+            || flags & !FLAG_KEYFRAME != 0
+            || !matches!(codec_id, CODEC_H264 | CODEC_HEVC | CODEC_AV1)
+            || block_count == 0
+            || block_count > MAX_BLOCKS
+            || block_idx >= block_count
+            || k == 0
+            || k > MAX_DATA_SHARDS
+            || p > MAX_PARITY_SHARDS
+            || k + p > 255
+            || shard_len == 0
+            || shard_len > SHARD_PAYLOAD
+            || last_shard_len == 0
+            || last_shard_len > shard_len
+        {
+            return false;
+        }
+        let payload = &pkt[HEADER_LEN..];
+        let expected_len = match kind {
+            KIND_DATA if shard_idx < k => {
+                if shard_idx + 1 == k {
+                    last_shard_len
+                } else {
+                    shard_len
+                }
+            }
+            KIND_PARITY if shard_idx >= k && shard_idx < k + p => shard_len,
+            _ => return false,
+        };
+        if payload.len() != expected_len {
+            return false;
+        }
+
+        if let Some(last) = self.last_delivered {
+            let diff = frame_id.wrapping_sub(last) as i32;
+            if diff <= 0 {
+                self.stats.late += 1;
+                return false;
+            }
+            if diff > 64 {
+                return false;
+            }
+        }
+        let keyframe = flags & FLAG_KEYFRAME != 0;
+        if self.need_idr && !keyframe {
+            return false;
+        }
+
+        if !self.frames.contains_key(&frame_id) && self.frames.len() >= MAX_ACTIVE_FRAMES {
+            // Evict oldest frame by wrap-aware ordering.
+            let oldest = self
+                .frames
+                .keys()
+                .copied()
+                .min_by(|a, b| Self::wrap_order(*a, *b));
+            if let Some(old_id) = oldest
+                && let Some(old) = self.frames.remove(&old_id)
+                && !old.complete()
+            {
+                self.stats.lost += old.missing_shards().max(1);
+                if !keyframe {
+                    self.need_idr = true;
+                }
+            }
+        }
+
+        let state = self.frames.entry(frame_id).or_insert_with(|| FrameState {
+            codec_id,
+            keyframe,
+            block_count,
+            blocks: (0..block_count).map(|_| None).collect(),
+            blocks_done: 0,
+            first_seen_ms: now_ms,
+            last_shard_ms: now_ms,
+        });
+        if state.codec_id != codec_id
+            || state.keyframe != keyframe
+            || state.block_count != block_count
+        {
+            return false;
+        }
+        state.last_shard_ms = now_ms;
+        let slot = &mut state.blocks[block_idx];
+        let block = slot.get_or_insert_with(|| BlockState::new(k, p, shard_len, last_shard_len));
+        if !block.matches(k, p, shard_len, last_shard_len) {
+            return false;
+        }
+        let (finished, recovered) = block.insert(shard_idx, payload);
+        self.stats.recovered += recovered;
+        if finished {
+            state.blocks_done += 1;
+        }
+        true
+    }
+
+    fn wrap_order(a: u32, b: u32) -> std::cmp::Ordering {
+        let d = a.wrapping_sub(b) as i32;
+        d.cmp(&0)
+    }
+
+    fn sorted_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.frames.keys().copied().collect();
+        ids.sort_by(|a, b| Self::wrap_order(*a, *b));
+        ids
+    }
+
+    fn drop_through(&mut self, id: u32, count_lost: bool) {
+        let to_drop: Vec<u32> = self
+            .frames
+            .keys()
+            .copied()
+            .filter(|&k| (k.wrapping_sub(id) as i32) <= 0)
+            .collect();
+        for k in to_drop {
+            if let Some(st) = self.frames.remove(&k)
+                && count_lost
+                && !st.complete()
+            {
+                self.stats.lost += st.missing_shards().max(1);
+            }
+        }
+    }
+
+    fn maybe_request_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
+        let cooldown = (rtt_ms.saturating_mul(2)).max(150);
+        if self
+            .last_idr_req_ms
+            .is_none_or(|prev| now_ms.saturating_sub(prev) >= cooldown)
+        {
+            self.last_idr_req_ms = Some(now_ms);
+            self.stats.nacks += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn drain(&mut self, now_ms: u64, rtt_ms: u64) -> (Vec<DecodedFrame>, bool) {
+        let mut out = Vec::new();
+        let mut request_idr = false;
+        let gap_deadline = (rtt_ms / 4).clamp(8, 25);
+
+        if self.last_delivered.is_none() || self.need_idr {
+            let best_kf = self.sorted_ids().into_iter().rev().find(|id| {
+                self.frames
+                    .get(id)
+                    .is_some_and(|f| f.keyframe && f.complete())
+            });
+            if let Some(kf_id) = best_kf {
+                if let Some(mut st) = self.frames.remove(&kf_id) {
+                    let data = st.take_frame();
+                    self.stats.delivered += 1;
+                    self.stats.bytes += data.len() as u64;
+                    out.push(DecodedFrame {
+                        frame_id: kf_id,
+                        codec_id: st.codec_id,
+                        keyframe: true,
+                        data,
+                    });
+                    self.last_delivered = Some(kf_id);
+                    self.need_idr = false;
+                    self.drop_through(kf_id, false);
+                }
+            } else if self.need_idr {
+                request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+            } else if !self.frames.is_empty() {
+                let oldest_seen = self
+                    .frames
+                    .values()
+                    .map(|f| f.first_seen_ms)
+                    .min()
+                    .unwrap_or(now_ms);
+                if now_ms.saturating_sub(oldest_seen) >= gap_deadline.max(20) {
+                    request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+                }
+            }
+            if self.need_idr || self.last_delivered.is_none() {
+                return (out, request_idr);
+            }
+        }
+
+        loop {
+            let expected = self.last_delivered.unwrap().wrapping_add(1);
+            if self.frames.get(&expected).is_some_and(FrameState::complete) {
+                let mut st = self.frames.remove(&expected).unwrap();
+                let data = st.take_frame();
+                self.stats.delivered += 1;
+                self.stats.bytes += data.len() as u64;
+                out.push(DecodedFrame {
+                    frame_id: expected,
+                    codec_id: st.codec_id,
+                    keyframe: st.keyframe,
+                    data,
+                });
+                self.last_delivered = Some(expected);
+                continue;
+            }
+
+            let ids = self.sorted_ids();
+            let Some(&first_id) = ids.first() else {
+                break;
+            };
+            let newest_complete_kf = ids.iter().rev().copied().find(|id| {
+                self.frames
+                    .get(id)
+                    .is_some_and(|f| f.keyframe && f.complete())
+            });
+            let has_newer_complete = ids
+                .iter()
+                .any(|id| *id != expected && self.frames.get(id).is_some_and(FrameState::complete));
+            let first = self.frames.get(&first_id).unwrap();
+            let wait_age = now_ms.saturating_sub(first.first_seen_ms);
+            let idle_age = now_ms.saturating_sub(first.last_shard_ms);
+
+            if let Some(kf_id) = newest_complete_kf
+                && (wait_age >= gap_deadline || !self.frames.contains_key(&expected))
+            {
+                let mut st = self.frames.remove(&kf_id).unwrap();
+                let data = st.take_frame();
+                self.drop_through(kf_id, true);
+                self.stats.delivered += 1;
+                self.stats.bytes += data.len() as u64;
+                out.push(DecodedFrame {
+                    frame_id: kf_id,
+                    codec_id: st.codec_id,
+                    keyframe: true,
+                    data,
+                });
+                self.last_delivered = Some(kf_id);
+                continue;
+            }
+
+            if (has_newer_complete && wait_age >= gap_deadline)
+                || (idle_age >= (gap_deadline * 3).max(60))
+            {
+                let missing = self
+                    .frames
+                    .values()
+                    .filter(|f| !f.complete())
+                    .map(|f| f.missing_shards().max(1))
+                    .sum::<u32>()
+                    .max(1);
+                self.stats.lost += missing;
+                self.frames.clear();
+                self.need_idr = true;
+                request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+            }
+            break;
+        }
+        (out, request_idr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_payload(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| seed.wrapping_mul(37).wrapping_add((i * 13 + i / 7) as u8))
+            .collect()
+    }
+
+    #[test]
+    fn roundtrip_and_rs_recovery_across_sizes() {
+        for (len, keyframe, seed) in [
+            (1, true, 1),
+            (50, false, 2),
+            (1080, false, 3),
+            (1081, false, 4),
+            (5 * 1080 - 17, false, 5),
+            (19 * 1080 + 3, true, 6),
+            (100 * 1080 - 500, false, 7),
+            (192 * 1080, true, 8),
+            (300_000, true, 9),
+        ] {
+            let payload = make_payload(len, seed);
+            let mut rx = FrameReceiver::default();
+            // Seed with a keyframe if testing a non-keyframe.
+            if !keyframe {
+                let mut seed_tx = FrameSender::new(15);
+                let kf_pkts = seed_tx.encode_frame(CODEC_HEVC, true, &make_payload(64, 99));
+                for p in kf_pkts {
+                    rx.push(&p, 0);
+                }
+                let (kf, _) = rx.drain(0, 20);
+                assert_eq!(kf.len(), 1);
+                // Re-encode target as frame_id = 1.
+                let pkts = seed_tx.encode_frame(CODEC_HEVC, false, &payload);
+                // Group packets by block and drop exactly P shards from each block.
+                let mut by_block: BTreeMap<u8, Vec<Vec<u8>>> = BTreeMap::new();
+                for p in pkts {
+                    by_block.entry(p[7] >> 4).or_default().push(p);
+                }
+                for (_, mut group) in by_block {
+                    let p_cnt = group[0][10] as usize;
+                    assert!(p_cnt >= 1);
+                    // Drop mixed data + parity shards up to p_cnt.
+                    group.drain(0..p_cnt.min(group.len()));
+                    for pkt in group.into_iter().rev() {
+                        assert!(rx.push(&pkt, 10));
+                    }
+                }
+                let (out, idr) = rx.drain(10, 20);
+                assert!(!idr, "len={len} requested IDR unexpectedly");
+                assert_eq!(out.len(), 1, "len={len}");
+                assert_eq!(out[0].data, payload, "len={len}");
+                assert!(rx.stats.recovered > 0, "len={len}");
+            } else {
+                let mut tx = FrameSender::new(15);
+                let pkts = tx.encode_frame(CODEC_HEVC, true, &payload);
+                let mut by_block: BTreeMap<u8, Vec<Vec<u8>>> = BTreeMap::new();
+                for p in pkts {
+                    by_block.entry(p[7] >> 4).or_default().push(p);
+                }
+                for (_, mut group) in by_block {
+                    let p_cnt = group[0][10] as usize;
+                    assert!(p_cnt >= 2, "keyframe must have >= 2 parity shards");
+                    // Drop first p_cnt data shards.
+                    group.drain(0..p_cnt);
+                    for pkt in group.into_iter().rev() {
+                        assert!(rx.push(&pkt, 10));
+                    }
+                }
+                let (out, idr) = rx.drain(10, 20);
+                assert!(!idr);
+                assert_eq!(out.len(), 1);
+                assert_eq!(out[0].data, payload);
+                assert!(rx.stats.recovered > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn reordering_recovers_and_unrecoverable_triggers_idr() {
+        let mut tx = FrameSender::new(15);
+        let mut rx = FrameReceiver::default();
+        let f0 = make_payload(1200, 1);
+        let f1 = make_payload(5400, 2);
+        let f2 = make_payload(1200, 3);
+        let f3 = make_payload(2400, 4);
+
+        for p in tx.encode_frame(CODEC_H264, true, &f0) {
+            rx.push(&p, 0);
+        }
+        assert_eq!(rx.drain(0, 40).0[0].data, f0);
+
+        // Deliver f2 before f1 completes (drop p_cnt + 1 shards temporarily); within gap_deadline (10ms at rtt=40ms) no IDR requested.
+        let p1 = tx.encode_frame(CODEC_H264, false, &f1);
+        let p2 = tx.encode_frame(CODEC_H264, false, &f2);
+        let p_cnt1 = p1[0][10] as usize;
+        for p in &p2 {
+            rx.push(p, 5);
+        }
+        for p in &p1[p_cnt1 + 1..] {
+            rx.push(p, 5);
+        }
+        let (out, idr) = rx.drain(8, 40);
+        assert!(out.is_empty() && !idr);
+        // Missing shard arrives before gap_deadline: both f1 (recovered) and f2 deliver cleanly!
+        rx.push(&p1[0], 9);
+        let (out_ok, idr_ok) = rx.drain(9, 40);
+        assert!(!idr_ok && out_ok.len() == 2 && out_ok[0].data == f1 && out_ok[1].data == f2);
+        // Dropping > P shards from f1 and passing gap_deadline triggers IDR.
+        let mut rx2 = FrameReceiver::default();
+        let mut tx2 = FrameSender::new(15);
+        for p in tx2.encode_frame(CODEC_H264, true, &f0) {
+            rx2.push(&p, 0);
+        }
+        rx2.drain(0, 40);
+        let p1b = tx2.encode_frame(CODEC_H264, false, &f1);
+        let p2b = tx2.encode_frame(CODEC_H264, false, &f2);
+        let p_cnt = p1b[0][10] as usize;
+        // Lose p_cnt + 1 shards of f1.
+        for p in &p1b[p_cnt + 1..] {
+            rx2.push(p, 5);
+        }
+        for p in &p2b {
+            rx2.push(p, 6);
+        }
+        let (out2, idr2) = rx2.drain(20, 40);
+        assert!(out2.is_empty() && idr2 && rx2.need_idr());
+        assert!(rx2.stats.lost > 0 && rx2.stats.nacks == 1);
+
+        // Non-keyframe dropped while waiting for IDR.
+        let p3_non_kf = tx2.encode_frame(CODEC_H264, false, &f3);
+        for p in &p3_non_kf {
+            assert!(!rx2.push(p, 25));
+        }
+        // Recovery keyframe clears need_idr immediately.
+        let p4_kf = tx2.encode_frame(CODEC_H264, true, &f3);
+        for p in &p4_kf {
+            assert!(rx2.push(p, 30));
+        }
+        let (out4, idr4) = rx2.drain(30, 40);
+        assert!(!idr4 && !rx2.need_idr() && out4.len() == 1 && out4[0].data == f3);
+    }
+
+    #[test]
+    fn rejects_malformed_headers_and_idr_wire_codec() {
+        let mut rx = FrameReceiver::default();
+        assert!(!rx.push(&[], 0));
+        assert!(!rx.push(&[0u8; 15], 0));
+        let mut bad = [0u8; HEADER_LEN + 10];
+        bad[4] = KIND_DATA;
+        bad[6] = CODEC_HEVC;
+        bad[9] = 1;
+        bad[10] = 0;
+        bad[11] = 1; // reserved != 0
+        bad[13] = 10;
+        bad[15] = 10;
+        assert!(!rx.push(&bad, 0));
+        bad[11] = 0;
+        bad[6] = 9; // invalid codec
+        assert!(!rx.push(&bad, 0));
+        bad[6] = CODEC_HEVC;
+        assert!(rx.push(&bad, 0));
+
+        let idr = encode_idr_request(0x1234_5678);
+        assert_eq!(decode_idr_request(&idr), Some(0x1234_5678));
+        assert_eq!(decode_idr_request(&idr[..4]), None);
+    }
+}

@@ -9,6 +9,9 @@ enum CaptureError: Error { case permission, display, application, encoder(OSStat
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let hevc = ProcessInfo.processInfo.environment["STREAM_MAC_CODEC"] == "hevc"
     let ten = ProcessInfo.processInfo.environment["STREAM_MAC_TEN"] == "1"
+    let rawFraming = ProcessInfo.processInfo.environment["STREAM_RAW_FRAMING"] == "1"
+    private var wroteRawHeader = false
+    private var forceNextKeyFrame = false
     private var encoder: VTCompressionSession?
     private let prefix = Data([0,0,0,1])
     private let output = FileHandle.standardOutput
@@ -21,7 +24,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         var properties: [CFString:Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
+            kVTCompressionPropertyKey_MaxFrameDelayCount: 0,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: rawFraming ? fps * 10 : fps,
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,
             kVTCompressionPropertyKey_AverageBitRate: kbps * 1000
         ]
@@ -71,25 +75,37 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func encode(_ image: CVPixelBuffer, timestamp: CMTime) {
         guard let encoder else { return }
+        var frameProps: CFDictionary? = nil
+        if forceNextKeyFrame {
+            forceNextKeyFrame = false
+            frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+        }
         let result = VTCompressionSessionEncodeFrame(encoder, imageBuffer: image,
             presentationTimeStamp: timestamp, duration: .invalid,
-            frameProperties: nil, infoFlagsOut: nil) { [weak self] error, _, frame in
+            frameProperties: frameProps, infoFlagsOut: nil) { [weak self] error, _, frame in
                 if error != noErr { exit(1) }
                 if let frame { self?.write(frame) }
             }
         if result != noErr { exit(1) }
     }
-    // The parent's Unix socket carries stereo PCM out and network budget updates in.
+    // The parent's Unix socket carries stereo PCM out and network budget/IDR updates in.
     func updateBudget(maximum: Int) throws {
-        var word: UInt32 = 0
-        let available = recv(0, &word, 4, MSG_PEEK | MSG_DONTWAIT)
-        if available < 4 { return }
-        guard recv(0, &word, 4, MSG_DONTWAIT) == 4, let encoder else { throw CaptureError.display }
-        let kbps = Int(UInt32(bigEndian: word))
-        guard (500...maximum).contains(kbps) else { return }
-        let result = VTSessionSetProperty(encoder, key:kVTCompressionPropertyKey_AverageBitRate, value:NSNumber(value:kbps*1000))
-        if result != noErr { throw CaptureError.encoder(result) }
-        FileHandle.standardError.write(Data("video_kbps=\(kbps)\n".utf8))
+        while true {
+            var word: UInt32 = 0
+            let available = recv(0, &word, 4, MSG_PEEK | MSG_DONTWAIT)
+            if available < 4 { return }
+            guard recv(0, &word, 4, MSG_DONTWAIT) == 4, let encoder else { throw CaptureError.display }
+            let val = UInt32(bigEndian: word)
+            if val == UInt32.max {
+                forceNextKeyFrame = true
+                continue
+            }
+            let kbps = Int(val)
+            guard (500...maximum).contains(kbps) else { continue }
+            let result = VTSessionSetProperty(encoder, key:kVTCompressionPropertyKey_AverageBitRate, value:NSNumber(value:kbps*1000))
+            if result != noErr { throw CaptureError.encoder(result) }
+            FileHandle.standardError.write(Data("video_kbps=\(kbps)\n".utf8))
+        }
     }
     func finish() throws {
         guard let encoder else { return }
@@ -102,6 +118,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(frame, createIfNecessary: false) as? [[CFString:Any]]
         let key = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true
         var header: Int32 = 0
+        var frameData = Data()
         for i in 0..<(hevc ? 3 : 2) {
             var parameter: UnsafePointer<UInt8>?
             var size = 0
@@ -112,7 +129,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                 parameterSetPointerOut: &parameter, parameterSetSizeOut: &size,
                 parameterSetCountOut: nil, nalUnitHeaderLengthOut: &header)
             guard result == noErr, let parameter else { return }
-            if key { output.write(prefix); output.write(Data(bytes: parameter, count: size)) }
+            if key {
+                frameData.append(prefix)
+                frameData.append(Data(bytes: parameter, count: size))
+            }
         }
         guard header == 4 else { exit(1) }
         var data = Data(count: CMBlockBufferGetDataLength(block))
@@ -127,7 +147,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             data.replaceSubrange(i..<(i+4), with: prefix)
             i += 4 + length
         }
-        if i == n { output.write(data) }
+        if i == n {
+            frameData.append(data)
+            if rawFraming {
+                if !wroteRawHeader {
+                    wroteRawHeader = true
+                    var hdr = Data("R1FR".utf8)
+                    hdr.append(hevc ? 2 : 1)
+                    output.write(hdr)
+                }
+                var lenLE = UInt32(frameData.count).littleEndian
+                output.write(Data(bytes: &lenLE, count: 4))
+            }
+            output.write(frameData)
+        }
     }
 }
 
@@ -231,8 +264,8 @@ extension Capture {
         try await stream.startCapture()
         let start = ProcessInfo.processInfo.systemUptime
         while CGPreflightScreenCaptureAccess() && ProcessInfo.processInfo.systemUptime - start < deadline {
-            if environment["STREAM_ADAPT"] == "1" { try capture.updateBudget(maximum: rate) }
-            try await Task.sleep(nanoseconds: 250_000_000)
+            if environment["STREAM_ADAPT"] == "1" || capture.rawFraming { try capture.updateBudget(maximum: rate) }
+            try await Task.sleep(nanoseconds: capture.rawFraming ? 15_000_000 : 250_000_000)
         }
         try await stream.stopCapture()
         try capture.finish()

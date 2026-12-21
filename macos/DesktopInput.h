@@ -1,6 +1,7 @@
 // Window-local input only. Desktop sessions use an ordered 24-byte record stream.
-static bool desktopInput, grabbed, paused, overlayVisible;
+static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
 static void (*onOverlayToggle)() = nullptr;
+static void (*onCursorStateChanged)() = nullptr;
 static void toggleOverlayState() {
     overlayVisible = !overlayVisible;
     if (onOverlayToggle) onOverlayToggle();
@@ -22,9 +23,11 @@ static void keyReport(uint8_t action, uint8_t scan=0) {
 static void grabMouse(bool grab){
     if(grab==grabbed)return;
     if(CGAssociateMouseAndMouseCursorPosition(!grab)!=kCGErrorSuccess)return;
-    if(grab)[NSCursor hide];else [NSCursor unhide];
+    if(grab && !cursorHidden){[NSCursor hide];cursorHidden=true;}
+    else if(!grab && cursorHidden){[NSCursor unhide];cursorHidden=false;}
     grabbed=grab;absolute=!grab;
     posX=posY=0;
+    if(onCursorStateChanged)onCursorStateChanged();
 }
 // ANSI and ISO positions to PC Set 1. E0 is encoded in the high bit.
 // Windows applies its active layout, including dead keys and right Alt.
@@ -46,6 +49,7 @@ static void inputTitle(NSWindow *window){
 static void resetDesktop(){
     keyReport(2);
     grabMouse(false);
+    if(onCursorStateChanged)onCursorStateChanged();
 }
 static bool desktopKey(NSWindow *window,NSEvent *e){
     const unsigned k=e.keyCode;
@@ -62,6 +66,7 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
                 paused=!paused;
                 if(paused)padsInput(false);
                 grabMouse(false);
+                if(onCursorStateChanged)onCursorStateChanged();
                 break;
             case 46: if(!paused)grabMouse(!grabbed);break;
             case 3: [window toggleFullScreen:nil];break;

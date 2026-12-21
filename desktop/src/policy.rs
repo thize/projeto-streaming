@@ -285,9 +285,9 @@ unsafe extern "system" {
 pub struct Precision;
 #[cfg(windows)]
 impl Precision {
-    pub fn start(budget: u32) -> Option<Self> {
+    pub fn start(active: bool) -> Option<Self> {
         // SAFETY: no pointers. Only a successful request owns a matching release.
-        if budget != 0 && unsafe { timeBeginPeriod(1) } == 0 {
+        if active && unsafe { timeBeginPeriod(1) } == 0 {
             Some(Self)
         } else {
             None
@@ -300,6 +300,34 @@ impl Drop for Precision {
         // SAFETY: matches the period requested by this guard.
         unsafe {
             timeEndPeriod(1);
+        }
+    }
+}
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn SetPriorityClass(process: isize, priority_class: u32) -> i32;
+}
+#[cfg(windows)]
+pub struct HighPriority;
+#[cfg(windows)]
+impl HighPriority {
+    pub fn start() -> Option<Self> {
+        // SAFETY: HIGH_PRIORITY_CLASS (0x80) applies only to our current process.
+        if unsafe { SetPriorityClass(GetCurrentProcess(), 0x0000_0080) } != 0 {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+}
+#[cfg(windows)]
+impl Drop for HighPriority {
+    fn drop(&mut self) {
+        // SAFETY: restore NORMAL_PRIORITY_CLASS (0x20) on session end.
+        unsafe {
+            let _ = SetPriorityClass(GetCurrentProcess(), 0x0000_0020);
         }
     }
 }

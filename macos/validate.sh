@@ -21,7 +21,7 @@ swiftc macos/Diagnostics.swift macos/DiagnosticsTest.swift -o target/test-diagno
 target/test-diagnostics
 clang++ -std=c++17 -fobjc-arc macos/VideoLayoutTest.mm -framework Cocoa -framework CoreImage -framework Metal -o target/test-video-layout
 target/test-video-layout
-clang++ -O2 -std=c++17 -fobjc-arc macos/MetalResizeTest.mm -framework GameController -framework CoreHaptics -framework Cocoa -framework CoreImage -framework CoreVideo -framework Metal -framework MetalKit -framework QuartzCore $(pkg-config --cflags --libs libavcodec libavformat libavutil) -o target/test-metal-resize
+clang++ -O2 -std=c++17 -fobjc-arc macos/MetalResizeTest.mm -framework GameController -framework CoreHaptics -framework Cocoa -framework CoreImage -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework Metal -framework MetalKit -framework QuartzCore $(pkg-config --cflags --libs libavcodec libavformat libavutil) -o target/test-metal-resize
 target/test-metal-resize
 clang++ -std=c++17 -fobjc-arc macos/DesktopInputTest.mm -framework GameController -framework CoreHaptics -framework Cocoa -o target/test-desktop-input
 target/test-desktop-input

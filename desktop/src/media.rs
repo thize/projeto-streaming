@@ -249,8 +249,15 @@ fn selection_for_client_respects_codec_hdr_and_backend() {
     );
 }
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 pub enum MacSource {
     Direct(tokio::sync::watch::Sender<stream_access::quality::Target>),
+    DirectWithControl(
+        tokio::sync::watch::Sender<stream_access::quality::Target>,
+        std::sync::Arc<
+            std::sync::Mutex<Option<tokio::sync::mpsc::Sender<crate::apple::CaptureControl>>>,
+        >,
+    ),
     Shared,
     Isolated(u32),
 }
@@ -267,10 +274,11 @@ pub fn source(
     #[cfg(target_os = "macos")] source: MacSource,
 ) -> Result<(Child, Option<Child>)> {
     #[cfg(target_os = "macos")]
-    let (isolated, quality) = match source {
-        MacSource::Direct(tx) => (None, Some(tx)),
-        MacSource::Shared => (None, None),
-        MacSource::Isolated(selector) => (Some(selector), None),
+    let (isolated, quality, ctrl_slot) = match source {
+        MacSource::Direct(tx) => (None, Some(tx), None),
+        MacSource::DirectWithControl(tx, slot) => (None, Some(tx), Some(slot)),
+        MacSource::Shared => (None, None, None),
+        MacSource::Isolated(selector) => (Some(selector), None, None),
     };
     let fps = video_req.fps.map_or_else(
         || number("STREAM_FPS", 60, 15, 144),
@@ -302,7 +310,7 @@ pub fn source(
             .as_ref()
             .map_or_else(|| number("STREAM_MONITOR", 0, 0, 31), |t| Ok(t.0))
     };
-    if raw {
+    if raw && cfg!(windows) {
         ensure!(backend == "nvenc", "raw exige NVENC");
         let (filter, selector) = if mode == "window" {
             let hwnd = env::var("STREAM_HWND")?.parse::<u64>()?;
@@ -329,11 +337,25 @@ pub fn source(
         );
         capture
             .env_remove("STREAM_EXPECT_DISPLAY")
-            .env_remove("STREAM_EXPECT_MONITOR");
+            .env_remove("STREAM_EXPECT_MONITOR")
+            .env_remove("STREAM_MAX_WIDTH")
+            .env_remove("STREAM_MAX_HEIGHT")
+            .env_remove("STREAM_TEN");
         if let Some((_, name, identity)) = &target {
             capture
                 .env("STREAM_EXPECT_DISPLAY", name)
                 .env("STREAM_EXPECT_MONITOR", identity);
+        }
+        if !video_req.display_matched {
+            if video_req.max_width > 0 {
+                capture.env("STREAM_MAX_WIDTH", video_req.max_width.to_string());
+            }
+            if video_req.max_height > 0 {
+                capture.env("STREAM_MAX_HEIGHT", video_req.max_height.to_string());
+            }
+        }
+        if ten {
+            capture.env("STREAM_TEN", "1");
         }
         let child = capture
             .args([
@@ -511,12 +533,22 @@ pub fn source(
             let mut capture = command
                 .env("STREAM_MAC_CODEC", codec)
                 .env("STREAM_MAC_TEN", if ten { "1" } else { "0" })
+                .env("STREAM_RAW_FRAMING", if raw { "1" } else { "0" })
                 .stdin(
-                    if env::var("STREAM_LOOPBACK").as_deref() == Ok("1")
+                    if raw
+                        || env::var("STREAM_LOOPBACK").as_deref() == Ok("1")
                         || env::var("STREAM_ADAPT").as_deref() == Ok("1")
                         || (isolated.is_none() && video_req.adapt)
                     {
-                        crate::apple::capture_pipe(_connection.clone(), rate, quality)?
+                        let (stdio, ctrl_tx) = crate::apple::capture_pipe_with_control(
+                            _connection.clone(),
+                            rate,
+                            quality,
+                        )?;
+                        if let Some(slot) = ctrl_slot {
+                            *slot.lock().unwrap() = Some(ctrl_tx);
+                        }
+                        stdio
                     } else {
                         Stdio::null()
                     },
@@ -529,6 +561,9 @@ pub fn source(
                 .kill_on_drop(true)
                 .stdout(Stdio::piped())
                 .spawn()?;
+            if raw {
+                return Ok((capture, None));
+            }
             let pipe: Stdio = capture.stdout.take().unwrap().try_into()?;
             let mux = c
                 .stdin(pipe)
@@ -606,11 +641,11 @@ pub fn source(
             }
             c.args([
                 "-preset",
-                "p2",
+                "p1",
                 "-tune",
                 "ull",
                 "-rc",
-                "cbr",
+                "vbr",
                 "-zerolatency",
                 "1",
             ]);
@@ -673,8 +708,10 @@ pub fn sink(
     #[cfg(target_os = "macos")] sockets: MacSockets,
 ) -> Result<Child> {
     ensure!(
-        !raw || cfg!(windows) && !headless && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
-        "RAW1 exige player nativo Windows"
+        !raw || (cfg!(windows) || cfg!(target_os = "macos"))
+            && !headless
+            && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
+        "RAW1/RFD1 exige player nativo Windows ou macOS"
     );
     #[cfg(not(windows))]
     let _ = (direct, mic, desktop);
@@ -771,7 +808,11 @@ pub fn sink(
         }
         proc.kill_on_drop(true)
             .stdin(Stdio::piped())
-            .env_remove("STREAM_CONTAINER_MKV");
+            .env_remove("STREAM_CONTAINER_MKV")
+            .env_remove("STREAM_RAW_INPUT");
+        if raw {
+            proc.env("STREAM_RAW_INPUT", "1");
+        }
         if mkv {
             proc.env("STREAM_CONTAINER_MKV", "1");
         }

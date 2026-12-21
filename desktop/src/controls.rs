@@ -84,9 +84,12 @@ pub struct Game {
     buttons: u8,
     absolute: Option<(i32, i32)>,
     desktop: Option<crate::display::DesktopTarget>,
+    cached_bounds: Option<crate::display::Bounds>,
+    bounds_checked_at: Option<Instant>,
     scan_codes: std::collections::BTreeSet<u8>,
     keyboard_at: Option<Instant>,
     relative: bool,
+    last_mode_seq: Option<u32>,
 }
 impl Game {
     pub fn desktop() -> anyhow::Result<Self> {
@@ -129,11 +132,32 @@ impl Game {
         self.keyboard_at = None;
     }
     fn current_bounds(&mut self) -> Option<crate::display::Bounds> {
-        let bounds = self.desktop.as_ref()?.bounds();
+        let target = self.desktop.as_ref()?;
+        #[cfg(test)]
+        if matches!(target, crate::display::DesktopTarget::Simulated(_)) {
+            let bounds = target.bounds();
+            if bounds.is_none() {
+                self.rx.expire(Instant::now(), false);
+                self.release_keyboard();
+                self.clear_pointer();
+            }
+            return bounds;
+        }
+        let now = Instant::now();
+        if self.cached_bounds.is_some()
+            && self.bounds_checked_at.is_some_and(|at| {
+                now.saturating_duration_since(at) < std::time::Duration::from_millis(250)
+            })
+        {
+            return self.cached_bounds;
+        }
+        let bounds = target.bounds();
+        self.cached_bounds = bounds;
+        self.bounds_checked_at = Some(now);
         if bounds.is_none() {
             // Keep the original target and packet sequence. Never fall back to
             // another screen, even when the OS reuses the same GDI name.
-            self.rx.expire(Instant::now(), false);
+            self.rx.expire(now, false);
             self.release_keyboard();
             self.clear_pointer();
         }
@@ -185,10 +209,21 @@ impl Game {
         if !matches!(p.len(), 18 | 24) || p[4] != 10 {
             return;
         }
+        let seq = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
         if full && self.relative != (p[16] == 0) {
+            // Ignore a late backup packet from before a mode switch.
+            if self
+                .last_mode_seq
+                .is_some_and(|prev| (seq.wrapping_sub(prev) as i32) <= 0)
+            {
+                return;
+            }
             self.relative = p[16] == 0;
+            self.last_mode_seq = Some(seq);
             self.rx = Default::default();
             self.clear_pointer();
+        } else if full {
+            self.last_mode_seq = Some(seq);
         }
         let Some(event) = self.rx.receive(p, true, Instant::now()) else {
             return;
@@ -234,7 +269,31 @@ impl Game {
     #[cfg(not(test))]
     fn place((x, y): (i32, i32)) -> bool {
         // SAFETY: normalized coordinates were validated by Sources and mapped to the captured output.
-        unsafe { SetPhysicalCursorPos(x, y) != 0 }
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if vw > 1 && vh > 1 {
+                let dx = (((i64::from(x) - i64::from(vx)) * 65536 + 32768) / i64::from(vw))
+                    .clamp(0, 65535) as i32;
+                let dy = (((i64::from(y) - i64::from(vy)) * 65536 + 32768) / i64::from(vh))
+                    .clamp(0, 65535) as i32;
+                let mi = MOUSEINPUT {
+                    dx,
+                    dy,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    ..Default::default()
+                };
+                if Self::emit(INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 { mi },
+                }) {
+                    return true;
+                }
+            }
+            SetPhysicalCursorPos(x, y) != 0
+        }
     }
     #[cfg(test)]
     fn place(_: (i32, i32)) -> bool {
@@ -265,9 +324,12 @@ impl Game {
             buttons: 0,
             absolute: None,
             desktop: None,
+            cached_bounds: None,
+            bounds_checked_at: None,
             scan_codes: Default::default(),
             keyboard_at: None,
             relative: false,
+            last_mode_seq: None,
         }
     }
     #[cfg(test)]
@@ -439,19 +501,23 @@ impl Game {
         {
             return;
         }
-        if !self.scan_codes.is_empty()
-            && self
-                .keyboard_at
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(350))
+        let kb_timeout = if self.desktop.is_some() {
+            std::time::Duration::from_millis(500)
+        } else {
+            std::time::Duration::from_millis(350)
+        };
+        if !self.scan_codes.is_empty() && self.keyboard_at.is_none_or(|t| t.elapsed() >= kb_timeout)
         {
             self.release_keyboard();
         }
         self.touch.expire(self.pid);
         if self.rx.active() {
-            self.rx.expire(
-                Instant::now(),
-                self.desktop.is_some() || foreground(self.pid),
-            );
+            if self.desktop.is_some() {
+                self.rx
+                    .expire_with(Instant::now(), true, std::time::Duration::from_millis(250));
+            } else {
+                self.rx.expire(Instant::now(), foreground(self.pid));
+            }
         }
         if !self.rx.pointer_active() {
             self.clear_pointer();

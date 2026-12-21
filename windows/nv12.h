@@ -11,57 +11,82 @@ struct Nv12 {
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor;
     int w=0,h=0;
+    int outW=0,outH=0;
+    bool tenBit=false;
     static void expect(HRESULT r){
         if(FAILED(r)){fprintf(stderr,"NV12 HRESULT=%08lx\n",r);exit(3);}
     }
-    void open(AVFrame* src,int width,int height,int fps){
-        auto input=(AVHWFramesContext*)src->hw_frames_ctx->data;
-        dev=(AVD3D11VADeviceContext*)input->device_ctx->hwctx;
+    void openDevice(AVBufferRef* devRef,int srcW,int srcH,int dstW,int dstH,int fps,bool ten=false){
+        close();
+        auto deviceCtx=(AVHWDeviceContext*)devRef->data;
+        dev=(AVD3D11VADeviceContext*)deviceCtx->hwctx;
         if(!dev->video_device||!dev->video_context)exit(3);
-        w=src->width;h=src->height;
-        pool=av_hwframe_ctx_alloc(input->device_ref);
+        w=srcW;h=srcH;
+        outW=dstW;outH=dstH;
+        tenBit=ten;
+        pool=av_hwframe_ctx_alloc(devRef);
         if(!pool)exit(2);
         auto ctx=(AVHWFramesContext*)pool->data;
-        ctx->width=width;ctx->height=height;
-        ctx->format=AV_PIX_FMT_D3D11;ctx->sw_format=AV_PIX_FMT_NV12;
+        ctx->width=outW;ctx->height=outH;
+        ctx->format=AV_PIX_FMT_D3D11;
+        ctx->sw_format=tenBit?AV_PIX_FMT_P010LE:AV_PIX_FMT_NV12;
         auto hw=(AVD3D11VAFramesContext*)ctx->hwctx;
         hw->BindFlags=D3D11_BIND_RENDER_TARGET;
         check(av_hwframe_ctx_init(pool),"NV12 pool");
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
         desc.InputWidth=w;desc.InputHeight=h;
-        desc.OutputWidth=width;desc.OutputHeight=height;
+        desc.OutputWidth=outW;desc.OutputHeight=outH;
         desc.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputFrameRate=desc.OutputFrameRate={UINT(fps),1};
         desc.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         expect(dev->video_device->CreateVideoProcessorEnumerator(&desc,&enumerator));
         expect(dev->video_device->CreateVideoProcessor(enumerator.Get(),0,&processor));
     }
-    void convert(AVFrame* src){
+    void open(AVFrame* src,int width,int height,int fps,bool ten=false){
+        auto input=(AVHWFramesContext*)src->hw_frames_ctx->data;
+        openDevice(input->device_ref,src->width,src->height,width,height,fps,ten);
+    }
+    AVFrame* convertTexture(ID3D11Texture2D* srcTex,UINT arraySlice=0){
         AVFrame* dst=av_frame_alloc();
         if(!dst)exit(2);
         check(av_hwframe_get_buffer(pool,dst,0),"NV12 surface");
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC input{};
         input.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
-        input.Texture2D.ArraySlice=UINT(uintptr_t(src->data[1]));
+        input.Texture2D.ArraySlice=arraySlice;
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC output{};
         output.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> iv;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> ov;
-        expect(dev->video_device->CreateVideoProcessorInputView((ID3D11Texture2D*)src->data[0],enumerator.Get(),&input,&iv));
+        expect(dev->video_device->CreateVideoProcessorInputView(srcTex,enumerator.Get(),&input,&iv));
         expect(dev->video_device->CreateVideoProcessorOutputView((ID3D11Texture2D*)dst->data[0],enumerator.Get(),&output,&ov));
         dev->lock(dev->lock_ctx);
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{},yuv{};
         rgb.Nominal_Range=2;yuv.YCbCr_Matrix=1;yuv.Nominal_Range=1;
+        RECT srcRect{0,0,LONG(w),LONG(h)};
+        RECT dstRect{0,0,LONG(outW),LONG(outH)};
         auto vc=dev->video_context;
         vc->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+        vc->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&srcRect);
+        vc->VideoProcessorSetOutputTargetRect(processor.Get(),TRUE,&dstRect);
         vc->VideoProcessorSetStreamColorSpace(processor.Get(),0,&rgb);
         vc->VideoProcessorSetOutputColorSpace(processor.Get(),&yuv);
         D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=iv.Get();
         auto hr=vc->VideoProcessorBlt(processor.Get(),ov.Get(),0,1,&stream);
         dev->unlock(dev->lock_ctx);
         expect(hr);
-        dst->colorspace=AVCOL_SPC_BT709;dst->color_range=AVCOL_RANGE_MPEG;
+        dst->colorspace=AVCOL_SPC_BT709;
+        dst->color_range=AVCOL_RANGE_MPEG;
+        return dst;
+    }
+    void convert(AVFrame* src){
+        AVFrame* dst=convertTexture((ID3D11Texture2D*)src->data[0],UINT(uintptr_t(src->data[1])));
         av_frame_unref(src);av_frame_move_ref(src,dst);av_frame_free(&dst);
     }
-    ~Nv12(){av_buffer_unref(&pool);}
+    void close(){
+        processor.Reset();
+        enumerator.Reset();
+        av_buffer_unref(&pool);
+        dev=nullptr;
+    }
+    ~Nv12(){close();}
 };

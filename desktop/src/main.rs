@@ -35,8 +35,19 @@ mod video;
 mod virtual_camera;
 mod web;
 use anyhow::Result;
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+        }
+        // SAFETY: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4) takes no pointers.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(-4);
+        }
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     #[cfg(windows)]
     if args.as_slice() == ["native-sink"] {
