@@ -53,12 +53,7 @@ use windows_sys::{
 
 // SudoVDA (SudoMaker Virtual Display Adapter, used by Apollo).
 // {e5bcc234-1e0c-418a-a0d4-ef8b7501414d}
-const SUVDA_INTERFACE_GUID: GUID = GUID::from_values(
-    0xe5bcc234,
-    0x1e0c,
-    0x418a,
-    [0xa0, 0xd4, 0xef, 0x8b, 0x75, 0x01, 0x41, 0x4d],
-);
+const SUVDA_INTERFACE_GUID: GUID = GUID::from_u128(0xe5bcc234_1e0c_418a_a0d4_ef8b7501414d);
 const IOCTL_ADD_VIRTUAL_DISPLAY: u32 = 0x0022_2000;
 const IOCTL_REMOVE_VIRTUAL_DISPLAY: u32 = 0x0022_2004;
 const IOCTL_SET_RENDER_ADAPTER: u32 = 0x0022_2008;
@@ -68,12 +63,7 @@ const IOCTL_GET_PROTOCOL_VERSION: u32 = 0x0022_23FC;
 
 // Parsec Virtual Display Adapter fallback (nomi-san/parsec-vdd).
 // {00b41627-04c4-429e-a26e-0265cf50c8fa}
-const PARSEC_INTERFACE_GUID: GUID = GUID::from_values(
-    0x00b41627,
-    0x04c4,
-    0x429e,
-    [0xa2, 0x6e, 0x02, 0x65, 0xcf, 0x50, 0xc8, 0xfa],
-);
+const PARSEC_INTERFACE_GUID: GUID = GUID::from_u128(0x00b41627_04c4_429e_a26e_0265cf50c8fa);
 const VDD_IOCTL_ADD: u32 = 0x0022_e004;
 const VDD_IOCTL_REMOVE: u32 = 0x0022_a008;
 const VDD_IOCTL_UPDATE: u32 = 0x0022_a00c;
@@ -331,7 +321,12 @@ pub fn derive_monitor_guid(peer_key: &[u8; 32]) -> (GUID, [u8; 14]) {
     let mut d4 = [0u8; 8];
     d4.copy_from_slice(&digest[8..16]);
     d4[0] = (d4[0] & 0x3f) | 0x80;
-    let guid = GUID::from_values(d1, d2, d3, d4);
+    let guid = GUID {
+        data1: d1,
+        data2: d2,
+        data3: d3,
+        data4: d4,
+    };
 
     let mut serial = [0u8; 14];
     let hex = format!(
