@@ -182,17 +182,26 @@ enum RawStreamMode {
     AnnexB,
 }
 
+const CURSOR_SENTINEL: u32 = 0xFFFF_FFFE;
+
+enum RawStreamItem {
+    Video(u8, Vec<u8>),
+    Cursor(Vec<u8>),
+}
+
 struct RawFrameReader {
     codec_id: u8,
+    cursor_sync: bool,
     mode: RawStreamMode,
     carry: Vec<u8>,
     eof: bool,
 }
 
 impl RawFrameReader {
-    fn new(default_codec: u8) -> Self {
+    fn new(default_codec: u8, cursor_sync: bool) -> Self {
         Self {
             codec_id: default_codec,
+            cursor_sync,
             mode: RawStreamMode::Unknown,
             carry: Vec::new(),
             eof: false,
@@ -278,10 +287,10 @@ impl RawFrameReader {
         None
     }
 
-    async fn next_frame(
+    async fn next_item(
         &mut self,
         pipe: &mut tokio::process::ChildStdout,
-    ) -> Result<Option<(u8, Vec<u8>)>> {
+    ) -> Result<Option<RawStreamItem>> {
         if self.eof {
             return Ok(None);
         }
@@ -300,11 +309,21 @@ impl RawFrameReader {
                     }
                     Err(e) => return Err(e.into()),
                 }
-                let len = u32::from_le_bytes(len_buf) as usize;
+                let raw_len = u32::from_le_bytes(len_buf);
+                if self.cursor_sync && raw_len == CURSOR_SENTINEL {
+                    let mut msg_len_buf = [0u8; 4];
+                    pipe.read_exact(&mut msg_len_buf).await?;
+                    let msg_len = u32::from_le_bytes(msg_len_buf) as usize;
+                    ensure!(msg_len > 0 && msg_len <= 262_144, "cursor inválido");
+                    let mut buf = vec![0u8; msg_len];
+                    pipe.read_exact(&mut buf).await?;
+                    return Ok(Some(RawStreamItem::Cursor(buf)));
+                }
+                let len = raw_len as usize;
                 ensure!(len > 0 && len <= 8_388_608, "tamanho de quadro inválido");
                 let mut buf = vec![0u8; len];
                 pipe.read_exact(&mut buf).await?;
-                Ok(Some((codec_id, buf)))
+                Ok(Some(RawStreamItem::Video(codec_id, buf)))
             }
             RawStreamMode::AnnexB => {
                 let mut tmp = [0u8; 32768];
@@ -312,7 +331,7 @@ impl RawFrameReader {
                     if let Some(split) = self.find_next_au_split() {
                         let frame: Vec<u8> = self.carry.drain(..split).collect();
                         if !frame.is_empty() {
-                            return Ok(Some((codec_id, frame)));
+                            return Ok(Some(RawStreamItem::Video(codec_id, frame)));
                         }
                     }
                     let n = pipe.read(&mut tmp).await?;
@@ -322,7 +341,7 @@ impl RawFrameReader {
                             return Ok(None);
                         }
                         let tail = std::mem::take(&mut self.carry);
-                        return Ok(Some((codec_id, tail)));
+                        return Ok(Some(RawStreamItem::Video(codec_id, tail)));
                     }
                     self.carry.extend_from_slice(&tmp[..n]);
                     if self.carry.len() > 8_388_608 {
@@ -420,6 +439,12 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
         flags |= FLAG_RAW_VIDEO;
         if std::env::var("STREAM_FORCE_RELIABLE").as_deref() != Ok("1") {
             flags |= FLAG_FRAME_DATAGRAM;
+            if cfg!(target_os = "macos")
+                && std::env::var("STREAM_LOCAL_CURSOR").as_deref() != Ok("0")
+                && std::env::var("STREAM_MOUSE").as_deref() != Ok("off")
+            {
+                flags |= FLAG_CURSOR_SYNC;
+            }
         }
     }
     let codec = std::env::var("STREAM_CLIENT_CODEC")
@@ -726,6 +751,8 @@ pub(crate) async fn send_session_with_hello(
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .map_or(144, |v| v.clamp(15, 144));
+    let cursor_sync =
+        rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut video_req = if let Some(p) = client_profile {
         let req_fps = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(15, host_max_fps);
@@ -736,6 +763,7 @@ pub(crate) async fn send_session_with_hello(
             adapt: p.adaptive(),
             match_display: p.match_display(),
             display_matched: false,
+            cursor_sync,
         }
     } else {
         media::VideoRequest::default()
@@ -880,6 +908,7 @@ pub(crate) async fn send_session_with_hello(
     let (requests, mut nacks) = tokio::sync::mpsc::channel::<bytes::Bytes>(64);
     let (idr_tx, mut idr_rx) = tokio::sync::mpsc::channel::<Instant>(16);
     let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
+    let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
     let mut rfd_media_task = if rfd {
         let mut rfd_pipe = pipe_raw.take();
         let c_media = c.clone();
@@ -895,8 +924,9 @@ pub(crate) async fn send_session_with_hello(
         let mac_ctrl_media = mac_ctrl.clone();
         Some(tokio::spawn(async move {
             let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
-            let mut reader = RawFrameReader::new(default_codec);
+            let mut reader = RawFrameReader::new(default_codec, cursor_sync);
             let mut sender = engine::fec::FrameSender::new(15);
+            let mut cursor_stream: Option<quinn::SendStream> = None;
             let mut last_idr = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
             loop {
@@ -924,21 +954,48 @@ pub(crate) async fn send_session_with_hello(
                             let _ = mc.try_send(crate::apple::CaptureControl::Bitrate(kbps));
                         }
                     }
-                    frame_res = reader.next_frame(&mut pipe) => {
-                        let Some((codec_id, frame)) = frame_res? else { break; };
-                        if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > 15 {
-                            sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(15));
-                            last_fec_bump = Instant::now();
+                    Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
+                        if let Some(ch) = cmd_media.as_mut() {
+                            let _ = ch.write_all(if local_abs { b"C0" } else { b"C1" }).await;
                         }
-                        let keyframe = detect_keyframe(codec_id, &frame);
-                        if frame.len() > engine::fec::MAX_FRAME_BYTES {
-                            eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
-                            continue;
-                        }
-                        for pkt in sender.encode_frame(codec_id, keyframe, &frame) {
-                            let bytes = bytes::Bytes::from(pkt);
-                            if c_media.send_datagram(bytes.clone()).is_err() {
-                                timeout(Duration::from_millis(500), c_media.send_datagram_wait(bytes)).await??;
+                    }
+                    item_res = reader.next_item(&mut pipe) => {
+                        let Some(item) = item_res? else { break; };
+                        match item {
+                            RawStreamItem::Cursor(msg) => {
+                                if cursor_stream.is_none()
+                                    && let Ok(mut s) = c_media.open_uni().await
+                                {
+                                    let _ = s.set_priority(i32::MAX - 1);
+                                    if s.write_all(b"CUR1").await.is_ok() {
+                                        cursor_stream = Some(s);
+                                    }
+                                }
+                                if let Some(s) = cursor_stream.as_mut() {
+                                    let len_bytes = (msg.len() as u32).to_le_bytes();
+                                    if s.write_all(&len_bytes).await.is_err()
+                                        || s.write_all(&msg).await.is_err()
+                                    {
+                                        cursor_stream = None;
+                                    }
+                                }
+                            }
+                            RawStreamItem::Video(codec_id, frame) => {
+                                if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > 15 {
+                                    sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(15));
+                                    last_fec_bump = Instant::now();
+                                }
+                                let keyframe = detect_keyframe(codec_id, &frame);
+                                if frame.len() > engine::fec::MAX_FRAME_BYTES {
+                                    eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
+                                    continue;
+                                }
+                                for pkt in sender.encode_frame(codec_id, keyframe, &frame) {
+                                    let bytes = bytes::Bytes::from(pkt);
+                                    if c_media.send_datagram(bytes.clone()).is_err() {
+                                        timeout(Duration::from_millis(500), c_media.send_datagram_wait(bytes)).await??;
+                                    }
+                                }
                             }
                         }
                     }
@@ -949,6 +1006,8 @@ pub(crate) async fn send_session_with_hello(
     } else {
         None
     };
+    let mut last_cursor_mode: Option<bool> = None;
+    let mut last_cursor_mode_seq: Option<u32> = None;
     let priority = async {
         loop {
             tokio::select! {
@@ -956,6 +1015,18 @@ pub(crate) async fn send_session_with_hello(
                     input_used+=size?.context("entrada encerrada")?;
                     if input_used==packet.len(){
                         if fixture { input_used=0; continue; }
+                        if cursor_sync && packet[4] == 10 {
+                            let seq = u32::from_be_bytes([packet[0], packet[1], packet[2], packet[3]]);
+                            let newer = last_cursor_mode_seq.is_none_or(|prev| (seq.wrapping_sub(prev) as i32) > 0);
+                            if newer {
+                                last_cursor_mode_seq = Some(seq);
+                                let local_abs = packet[16] == 1;
+                                if last_cursor_mode != Some(local_abs) {
+                                    last_cursor_mode = Some(local_abs);
+                                    let _ = cursor_mode_tx.try_send(local_abs);
+                                }
+                            }
+                        }
                         #[cfg(windows)] game.ordered(&packet);
                         #[cfg(target_os="macos")]
                         if let Some(input)=mac_input.as_mut(){input.deliver(&packet).await?;}
@@ -998,6 +1069,18 @@ pub(crate) async fn send_session_with_hello(
                     if fixture {continue}
                     if desktop && d.len() == 24 && d[4] == 10 {
                         if let Ok(pkt) = <&[u8; 24]>::try_from(&d[..]) {
+                            if cursor_sync {
+                                let seq = u32::from_be_bytes([pkt[0], pkt[1], pkt[2], pkt[3]]);
+                                let newer = last_cursor_mode_seq.is_none_or(|prev| (seq.wrapping_sub(prev) as i32) > 0);
+                                if newer {
+                                    last_cursor_mode_seq = Some(seq);
+                                    let local_abs = pkt[16] == 1;
+                                    if last_cursor_mode != Some(local_abs) {
+                                        last_cursor_mode = Some(local_abs);
+                                        let _ = cursor_mode_tx.try_send(local_abs);
+                                    }
+                                }
+                            }
                             #[cfg(windows)] game.ordered(pkt);
                             #[cfg(target_os="macos")]
                             if let Some(input)=mac_input.as_mut(){input.deliver(pkt).await?;}
@@ -1485,6 +1568,19 @@ pub(crate) async fn client_with_status(
     } else {
         (None, None)
     };
+    #[cfg(target_os = "macos")]
+    let (cursor_tx, cursor_rx) = if rfd
+        && desktop
+        && !headless
+        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && client_profile.is_some_and(|p| p.cursor_sync())
+    {
+        let (a, b) = std::os::unix::net::UnixStream::pair()?;
+        a.set_nonblocking(true)?;
+        (Some(tokio::net::UnixStream::from_std(a)?), Some(b))
+    } else {
+        (None, None)
+    };
     let mut player = media::sink(
         headless,
         matches!(&ok, b"MKV1" | b"RMK1"),
@@ -1496,8 +1592,40 @@ pub(crate) async fn client_with_status(
         media::MacSockets {
             feedback: output,
             telemetry: stats_rx,
+            cursor: cursor_rx,
         },
     )?;
+    #[cfg(target_os = "macos")]
+    let cursor_task = cursor_tx.map(|mut cursor_tx| {
+        let c_cur = c.clone();
+        tokio::spawn(async move {
+            let mut stream = match c_cur.accept_uni().await {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let mut magic = [0u8; 4];
+            if stream.read_exact(&mut magic).await.is_err() || &magic != b"CUR1" {
+                return;
+            }
+            let mut len_buf = [0u8; 4];
+            let mut msg = Vec::new();
+            while stream.read_exact(&mut len_buf).await.is_ok() {
+                let len = u32::from_le_bytes(len_buf) as usize;
+                if len == 0 || len > 262_144 {
+                    break;
+                }
+                msg.resize(len, 0);
+                if stream.read_exact(&mut msg).await.is_err() {
+                    break;
+                }
+                if cursor_tx.write_all(&len_buf).await.is_err()
+                    || cursor_tx.write_all(&msg).await.is_err()
+                {
+                    break;
+                }
+            }
+        })
+    });
     #[cfg(windows)]
     if !headless
         && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
@@ -1668,6 +1796,8 @@ pub(crate) async fn client_with_status(
             exit=player.wait()=>{
                 let exit=exit?;
                 if let Some(t) = input_task { t.abort(); }
+                #[cfg(target_os = "macos")]
+                if let Some(t) = cursor_task { t.abort(); }
                 if (nearby || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1"))
                     && exit.success()
                 {
@@ -1819,6 +1949,10 @@ pub(crate) async fn client_with_status(
         }
     }
     if let Some(t) = input_task {
+        t.abort();
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(t) = cursor_task {
         t.abort();
     }
     if rtp_enabled {

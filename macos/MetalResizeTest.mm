@@ -65,7 +65,7 @@ int main(){
         [renderer clearLastFrame];
         [renderer.context clearCaches];
 
-        // Verify client cursor suppression rules (only hidden inside videoRect while focused & active).
+        // Verify client cursor suppression and hardware cursor sync mode rules.
         CGRect bounds=CGRectMake(0,0,1000,800);
         CGSize vid=CGSizeMake(1920,1080); // letterboxed inside 1000x800
         assert(shouldHideClientCursor(bounds,vid,CGPointMake(500,400),true,false,true,true,false));
@@ -74,6 +74,41 @@ int main(){
         assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,400),true,false,false,true,false)); // unfocused
         assert(!shouldHideClientCursor(bounds,vid,CGPointMake(500,400),false,false,true,true,false)); // mouse off
         assert(shouldHideClientCursor(bounds,vid,CGPointMake(500,10),true,false,true,true,true)); // grabbed
+
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,false,true,true,false,false,true)==CursorDisplayMode::Invisible);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,false,true,true,false,true,true)==CursorDisplayMode::SyncedHost);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,false,true,true,false,true,false)==CursorDisplayMode::Invisible);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,false,true,true,true,true,true)==CursorDisplayMode::Invisible);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,true,true,true,false,true,true)==CursorDisplayMode::SystemArrow);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,400),true,false,false,true,false,true,true)==CursorDisplayMode::SystemArrow);
+        assert(resolveClientCursorMode(bounds,vid,CGPointMake(500,10),true,false,true,true,false,true,true)==CursorDisplayMode::SystemArrow);
+
+        // Verify CUR1 message parser (tags 1..4 + malformed bounds) and NSCursor builder.
+        ParsedCursorMsg cm{};
+        uint8_t activeMsg[]={1};
+        uint8_t hideMsg[]={2};
+        assert(parseCursorMessage(activeMsg,1,cm)&&cm.tag==1);
+        assert(parseCursorMessage(hideMsg,1,cm)&&cm.tag==2);
+        assert(!parseCursorMessage(activeMsg,2,cm));
+        uint8_t useMsg[9]={3,1,2,3,4,5,6,7,8};
+        assert(parseCursorMessage(useMsg,9,cm)&&cm.tag==3&&cm.hash==0x0807060504030201ULL);
+        assert(!parseCursorMessage(useMsg,8,cm));
+        std::vector<uint8_t> shapeMsg(21+32*32*4,0);
+        shapeMsg[0]=4;
+        shapeMsg[9]=32;shapeMsg[11]=32; // w=32, h=32
+        shapeMsg[13]=8;shapeMsg[15]=4;  // hotX=8, hotY=4
+        shapeMsg[17]=0x40;shapeMsg[18]=0x0B; // srcW=2880
+        shapeMsg[19]=0x08;shapeMsg[20]=0x07; // srcH=1800
+        for(size_t i=0;i<32*32;++i){shapeMsg[21+i*4]=200;shapeMsg[21+i*4+3]=128;}
+        assert(parseCursorMessage(shapeMsg.data(),shapeMsg.size(),cm)&&cm.tag==4&&cm.width==32&&cm.height==32&&cm.hotX==8&&cm.hotY==4&&cm.srcW==2880&&cm.srcH==1800);
+        shapeMsg[13]=32; // hotX out of bounds
+        assert(!parseCursorMessage(shapeMsg.data(),shapeMsg.size(),cm));
+        shapeMsg[13]=8;
+        assert(!parseCursorMessage(shapeMsg.data(),shapeMsg.size()-1,cm));
+        assert(parseCursorMessage(shapeMsg.data(),shapeMsg.size(),cm));
+        NSCursor *synced=buildSyncedNSCursor(cm.rgba,cm.width,cm.height,cm.hotX,cm.hotY,0.5,0.5);
+        assert(synced&&fabs(synced.image.size.width-16.0)<0.01&&fabs(synced.image.size.height-16.0)<0.01);
+        assert(fabs(synced.hotSpot.x-4.0)<0.01&&fabs(synced.hotSpot.y-2.0)<0.01);
 
         // Verify Annex-B to AVCC/HVCC parser extracts parameter sets cleanly.
         const uint8_t hevcStream[]={

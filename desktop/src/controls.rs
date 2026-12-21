@@ -225,7 +225,12 @@ impl Game {
         } else if full {
             self.last_mode_seq = Some(seq);
         }
-        let Some(event) = self.rx.receive(p, true, Instant::now()) else {
+        let Some(event) = self.rx.receive_with_timeout(
+            p,
+            true,
+            Instant::now(),
+            std::time::Duration::from_millis(250),
+        ) else {
             return;
         };
         let buttons = event.buttons | if full { p[18] & 28 } else { 0 };

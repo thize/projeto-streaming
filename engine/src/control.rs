@@ -138,6 +138,16 @@ impl Sources {
         foreground: bool,
         now: std::time::Instant,
     ) -> Option<Event> {
+        self.receive_with_timeout(p, foreground, now, std::time::Duration::from_millis(120))
+    }
+
+    pub fn receive_with_timeout(
+        &mut self,
+        p: &[u8],
+        foreground: bool,
+        now: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> Option<Event> {
         let pointer = matches!(p.len(), 18 | 24) && p[4] == 10;
         let mut wire = [0; 15];
         let payload = if pointer {
@@ -155,7 +165,7 @@ impl Sources {
         if absolute && (!(0..=65535).contains(&state.x) || !(0..=65535).contains(&state.y)) {
             return None;
         }
-        self.expire(now, foreground);
+        self.expire_with(now, foreground, timeout);
         let i = usize::from(pointer);
         let focused = foreground && state.focused;
         let mut motion = self.receivers[i].apply(state, foreground && !absolute)?;
@@ -347,5 +357,28 @@ mod tests {
         assert!(rx.receive(&valid, true, t).is_none());
         valid[16] = 1;
         assert!(rx.receive(&valid, true, t).is_some());
+    }
+    #[test]
+    fn custom_timeout_keeps_pointer_across_wan_gap() {
+        let t = Instant::now();
+        let timeout = Duration::from_millis(250);
+        let mut rx = Sources::default();
+        let e1 = rx
+            .receive_with_timeout(&packet(1, 0, 1, 100, true), true, t, timeout)
+            .unwrap();
+        assert_eq!(e1.buttons, 1);
+        rx.expire_with(t + Duration::from_millis(180), true, timeout);
+        assert!(rx.pointer_active());
+        let e2 = rx
+            .receive_with_timeout(
+                &packet(2, 0, 1, 200, true),
+                true,
+                t + Duration::from_millis(180),
+                timeout,
+            )
+            .unwrap();
+        assert_eq!((e2.motion.dx, e2.buttons), (200, 1));
+        rx.expire_with(t + Duration::from_millis(430), true, timeout);
+        assert!(!rx.pointer_active());
     }
 }

@@ -61,6 +61,7 @@ pub struct VideoRequest {
     pub adapt: bool,
     pub match_display: bool,
     pub display_matched: bool,
+    pub cursor_sync: bool,
 }
 
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
@@ -340,7 +341,11 @@ pub fn source(
             .env_remove("STREAM_EXPECT_MONITOR")
             .env_remove("STREAM_MAX_WIDTH")
             .env_remove("STREAM_MAX_HEIGHT")
-            .env_remove("STREAM_TEN");
+            .env_remove("STREAM_TEN")
+            .env_remove("STREAM_CURSOR_SYNC");
+        if video_req.cursor_sync && mode == "desktop" {
+            capture.env("STREAM_CURSOR_SYNC", "1");
+        }
         if let Some((_, name, identity)) = &target {
             capture
                 .env("STREAM_EXPECT_DISPLAY", name)
@@ -697,6 +702,7 @@ pub fn source(
 pub struct MacSockets {
     pub feedback: Option<std::os::unix::net::UnixDatagram>,
     pub telemetry: Option<std::os::unix::net::UnixDatagram>,
+    pub cursor: Option<std::os::unix::net::UnixStream>,
 }
 pub fn sink(
     headless: bool,
@@ -762,22 +768,27 @@ pub fn sink(
     if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
         let mut proc = Command::new(env::current_exe()?.with_file_name("metal-player"));
         proc.env_remove("STREAM_RUMBLE_FD")
-            .env_remove("STREAM_STATS_FD");
+            .env_remove("STREAM_STATS_FD")
+            .env_remove("STREAM_CURSOR_FD");
         use std::os::fd::AsRawFd;
         let rumble_fd = sockets.feedback.as_ref().map(|s| s.as_raw_fd());
         let stats_fd = sockets.telemetry.as_ref().map(|s| s.as_raw_fd());
+        let cursor_fd = sockets.cursor.as_ref().map(|s| s.as_raw_fd());
         if let Some(fd) = rumble_fd {
             proc.env("STREAM_RUMBLE_FD", fd.to_string());
         }
         if let Some(fd) = stats_fd {
             proc.env("STREAM_STATS_FD", fd.to_string());
         }
-        if rumble_fd.is_some() || stats_fd.is_some() {
+        if let Some(fd) = cursor_fd {
+            proc.env("STREAM_CURSOR_FD", fd.to_string());
+        }
+        if rumble_fd.is_some() || stats_fd.is_some() || cursor_fd.is_some() {
             // SAFETY: only async-signal-safe fcntl between fork and exec. Clear
             // CLOEXEC on these private sockets in the player child only.
             unsafe {
                 proc.pre_exec(move || {
-                    for fd in [rumble_fd, stats_fd].into_iter().flatten() {
+                    for fd in [rumble_fd, stats_fd, cursor_fd].into_iter().flatten() {
                         if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                             return Err(std::io::Error::last_os_error());
                         }

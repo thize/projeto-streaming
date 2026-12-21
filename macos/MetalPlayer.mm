@@ -12,6 +12,7 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 #import <CoreImage/CoreImage.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -24,7 +25,7 @@ extern "C" {
 static uint32_t seqNo, posX, posY;
 static uint8_t keys;
 static CGSize videoSize;
-static void sendInput(MTKView *view, NSEvent *event = nullptr);
+static void sendInput(MTKView *view, NSEvent *event = nullptr, bool heartbeat = false);
 static bool emitInput, mouse, pad, absolute, mic, muted, initialRelative;
 static bool enabledFlag(const char *name) {
     const char *v = getenv(name);
@@ -47,20 +48,183 @@ static NSCursor *invisibleCursor() {
     return cursor;
 }
 
+enum class CursorDisplayMode { SystemArrow, Invisible, SyncedHost };
+
+static CursorDisplayMode resolveClientCursorMode(CGRect bounds, CGSize vidSize, CGPoint pt,
+                                                 bool mouseOn, bool isPaused, bool isKey,
+                                                 bool isActive, bool isGrabbed,
+                                                 bool syncActive, bool syncVisible) {
+    if (!mouseOn || isPaused || !isKey || !isActive) return CursorDisplayMode::SystemArrow;
+    if (isGrabbed) return CursorDisplayMode::Invisible;
+    CGRect imgRect = videoRect(bounds, vidSize);
+    if (CGRectIsEmpty(imgRect) || !CGRectContainsPoint(imgRect, pt)) {
+        return CursorDisplayMode::SystemArrow;
+    }
+    if (!syncActive || !syncVisible) return CursorDisplayMode::Invisible;
+    return CursorDisplayMode::SyncedHost;
+}
+
 static bool shouldHideClientCursor(CGRect bounds, CGSize vidSize, CGPoint pt,
                                    bool mouseOn, bool isPaused, bool isKey,
                                    bool isActive, bool isGrabbed) {
-    if (!mouseOn || isPaused || !isKey || !isActive) return false;
-    if (isGrabbed) return true;
-    CGRect imgRect = videoRect(bounds, vidSize);
-    if (CGRectIsEmpty(imgRect)) return false;
-    return CGRectContainsPoint(imgRect, pt);
+    return resolveClientCursorMode(bounds, vidSize, pt, mouseOn, isPaused, isKey,
+                                   isActive, isGrabbed, false, false) == CursorDisplayMode::Invisible;
+}
+
+struct ParsedCursorMsg {
+    uint8_t tag = 0;
+    uint64_t hash = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t hotX = 0;
+    uint16_t hotY = 0;
+    uint16_t srcW = 0;
+    uint16_t srcH = 0;
+    const uint8_t *rgba = nullptr;
+    size_t rgbaLen = 0;
+};
+
+static inline uint16_t readU16Le(const uint8_t *p) {
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+}
+
+static inline uint64_t readU64Le(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= uint64_t(p[i]) << (i * 8);
+    return v;
+}
+
+static bool parseCursorMessage(const uint8_t *buf, size_t len, ParsedCursorMsg &out) {
+    out = {};
+    if (!buf || len < 1) return false;
+    out.tag = buf[0];
+    if (out.tag == 1 || out.tag == 2) {
+        return len == 1;
+    }
+    if (out.tag == 3) {
+        if (len != 9) return false;
+        out.hash = readU64Le(buf + 1);
+        return true;
+    }
+    if (out.tag == 4) {
+        if (len < 21) return false;
+        out.hash = readU64Le(buf + 1);
+        out.width = readU16Le(buf + 9);
+        out.height = readU16Le(buf + 11);
+        out.hotX = readU16Le(buf + 13);
+        out.hotY = readU16Le(buf + 15);
+        out.srcW = readU16Le(buf + 17);
+        out.srcH = readU16Le(buf + 19);
+        if (out.width == 0 || out.width > 256 || out.height == 0 || out.height > 256) return false;
+        if (out.hotX >= out.width || out.hotY >= out.height) return false;
+        const size_t expected = size_t(out.width) * size_t(out.height) * 4;
+        if (len != 21 + expected) return false;
+        out.rgba = buf + 21;
+        out.rgbaLen = expected;
+        return true;
+    }
+    return false;
+}
+
+static NSCursor *buildSyncedNSCursor(const uint8_t *rgba, uint16_t w, uint16_t h,
+                                     uint16_t hotX, uint16_t hotY,
+                                     double scaleX, double scaleY) {
+    if (!rgba || w == 0 || h == 0 || w > 256 || h > 256 || hotX >= w || hotY >= h) return nil;
+    double ptW = double(w) * (scaleX > 0.0 ? scaleX : 1.0);
+    double ptH = double(h) * (scaleY > 0.0 ? scaleY : 1.0);
+    double maxDim = fmax(ptW, ptH);
+    if (maxDim < 12.0 && maxDim > 0.0) {
+        const double k = 12.0 / maxDim;
+        ptW *= k;
+        ptH *= k;
+    } else if (maxDim > 128.0) {
+        const double k = 128.0 / maxDim;
+        ptW *= k;
+        ptH *= k;
+    }
+    double hsX = (double(hotX) / double(w)) * ptW;
+    double hsY = (double(hotY) / double(h)) * ptH;
+    hsX = fmin(fmax(0.0, hsX), fmax(0.0, ptW - 1.0));
+    hsY = fmin(fmax(0.0, hsY), fmax(0.0, ptH - 1.0));
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w * 4 bitsPerPixel:32];
+    if (!rep || !rep.bitmapData) return nil;
+    uint8_t *dst = rep.bitmapData;
+    const size_t pixels = size_t(w) * size_t(h);
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint8_t r = rgba[i * 4 + 0];
+        const uint8_t g = rgba[i * 4 + 1];
+        const uint8_t b = rgba[i * 4 + 2];
+        const uint8_t a = rgba[i * 4 + 3];
+        dst[i * 4 + 0] = uint8_t((uint16_t(r) * a + 127) / 255);
+        dst[i * 4 + 1] = uint8_t((uint16_t(g) * a + 127) / 255);
+        dst[i * 4 + 2] = uint8_t((uint16_t(b) * a + 127) / 255);
+        dst[i * 4 + 3] = a;
+    }
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(ptW, ptH)];
+    [img addRepresentation:rep];
+    return [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(hsX, hsY)];
+}
+
+struct StoredCursorShape {
+    uint64_t hash = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t hotX = 0;
+    uint16_t hotY = 0;
+    uint16_t srcW = 0;
+    uint16_t srcH = 0;
+    std::vector<uint8_t> rgba;
+};
+
+static bool hostCursorSync = false;
+static bool hostCursorVisible = true;
+static uint64_t activeHostCursorHash = 0;
+static std::unordered_map<uint64_t, StoredCursorShape> gCursorShapes;
+static std::vector<uint64_t> gCursorShapeOrder;
+static NSMutableDictionary<NSString *, NSCursor *> *gSyncedCursorCache = nil;
+
+static NSCursor *currentSyncedCursorForView(NSView *view) {
+    auto it = gCursorShapes.find(activeHostCursorHash);
+    if (it == gCursorShapes.end()) return [NSCursor arrowCursor];
+    const StoredCursorShape &shape = it->second;
+    double scaleX = 1.0, scaleY = 1.0;
+    CGRect imgRect = videoRect(view.bounds, videoSize);
+    if (shape.srcW > 0 && shape.srcH > 0 && !CGRectIsEmpty(imgRect)) {
+        scaleX = imgRect.size.width / double(shape.srcW);
+        scaleY = imgRect.size.height / double(shape.srcH);
+    }
+    double ptW = double(shape.width) * (scaleX > 0.0 ? scaleX : 1.0);
+    double ptH = double(shape.height) * (scaleY > 0.0 ? scaleY : 1.0);
+    double maxDim = fmax(ptW, ptH);
+    if (maxDim < 12.0 && maxDim > 0.0) {
+        const double k = 12.0 / maxDim;
+        ptW *= k; ptH *= k;
+    } else if (maxDim > 128.0) {
+        const double k = 128.0 / maxDim;
+        ptW *= k; ptH *= k;
+    }
+    if (!gSyncedCursorCache) gSyncedCursorCache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%llx:%lld:%lld",
+        (unsigned long long)shape.hash, llround(ptW * 2.0), llround(ptH * 2.0)];
+    NSCursor *cached = gSyncedCursorCache[key];
+    if (cached) return cached;
+    NSCursor *built = buildSyncedNSCursor(shape.rgba.data(), shape.width, shape.height,
+                                          shape.hotX, shape.hotY, scaleX, scaleY);
+    if (!built) return [NSCursor arrowCursor];
+    if (gSyncedCursorCache.count >= 64) [gSyncedCursorCache removeAllObjects];
+    gSyncedCursorCache[key] = built;
+    return built;
 }
 
 @interface StreamMetalView : MTKView
 @property(strong) NSTrackingArea *cursorArea;
+@property(strong) NSCursor *lastAppliedCursor;
+-(NSCursor *)desiredCursorForPoint:(NSPoint)pt;
 -(void)refreshCursor;
--(void)enforceCursorForPoint:(NSPoint)pt;
+-(void)enforceCursorForPoint:(NSPoint)pt force:(BOOL)force;
 @end
 
 @implementation StreamMetalView
@@ -77,42 +241,55 @@ static bool shouldHideClientCursor(CGRect bounds, CGSize vidSize, CGPoint pt,
     [super setFrameSize:newSize];
     [self refreshCursor];
 }
+-(NSCursor *)desiredCursorForPoint:(NSPoint)pt {
+    CursorDisplayMode mode = resolveClientCursorMode(
+        self.bounds, videoSize, pt, mouse, paused,
+        self.window.isKeyWindow, NSApp.active, grabbed,
+        hostCursorSync, hostCursorVisible);
+    if (mode == CursorDisplayMode::Invisible) return invisibleCursor();
+    if (mode == CursorDisplayMode::SyncedHost) return currentSyncedCursorForView(self);
+    return [NSCursor arrowCursor];
+}
 -(void)resetCursorRects {
     [self discardCursorRects];
     if (mouse && !paused && self.window.isKeyWindow && NSApp.active) {
         NSRect area = grabbed ? self.bounds : NSIntersectionRect(self.bounds, videoRect(self.bounds, videoSize));
         if (!NSIsEmptyRect(area)) {
-            [self addCursorRect:area cursor:invisibleCursor()];
+            NSCursor *cur = [self desiredCursorForPoint:NSMakePoint(NSMidX(area), NSMidY(area))];
+            [self addCursorRect:area cursor:cur];
         }
     }
 }
--(void)enforceCursorForPoint:(NSPoint)pt {
-    if (shouldHideClientCursor(self.bounds, videoSize, pt, mouse, paused,
-                               self.window.isKeyWindow, NSApp.active, grabbed)) {
-        [invisibleCursor() set];
-    } else if (!cursorHidden) {
-        [[NSCursor arrowCursor] set];
-    }
+-(void)enforceCursorForPoint:(NSPoint)pt force:(BOOL)force {
+    NSCursor *desired = [self desiredCursorForPoint:pt];
+    if (cursorHidden && desired == [NSCursor arrowCursor]) return;
+    if (!force && self.lastAppliedCursor == desired) return;
+    self.lastAppliedCursor = desired;
+    [desired set];
 }
 -(void)cursorUpdate:(NSEvent *)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-    [self enforceCursorForPoint:pt];
+    [self enforceCursorForPoint:pt force:YES];
 }
 -(void)mouseMoved:(NSEvent *)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-    [self enforceCursorForPoint:pt];
+    [self enforceCursorForPoint:pt force:NO];
 }
 -(void)mouseEntered:(NSEvent *)event {
     [self cursorUpdate:event];
 }
 -(void)mouseExited:(NSEvent *)event {
-    if (!grabbed && !cursorHidden) [[NSCursor arrowCursor] set];
+    if (!grabbed && !cursorHidden) {
+        NSCursor *arrow = [NSCursor arrowCursor];
+        self.lastAppliedCursor = arrow;
+        [arrow set];
+    }
 }
 -(void)refreshCursor {
     if (!self.window) return;
     [self.window invalidateCursorRectsForView:self];
     NSPoint pt = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-    [self enforceCursorForPoint:pt];
+    [self enforceCursorForPoint:pt force:YES];
 }
 @end
 
@@ -122,21 +299,30 @@ static void handleCursorStateChanged() {
     if (v) [v refreshCursor];
 }
 
+static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat);
 static CFTimeInterval lastMouseSent = 0;
 static BOOL mouseTrailingScheduled = NO;
-static void sendInputCoalesced(MTKView *view) {
+static bool hasPendingMousePt = false;
+static NSPoint pendingMouseWinPt = NSZeroPoint;
+static void sendInputCoalesced(MTKView *view, NSEvent *event) {
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - lastMouseSent >= 0.002) {
+    if (now - lastMouseSent >= 0.004) {
+        hasPendingMousePt = false;
         lastMouseSent = now;
-        sendInput(view);
+        sendInput(view, event, false);
         return;
     }
+    pendingMouseWinPt = event.locationInWindow;
+    hasPendingMousePt = true;
     if (mouseTrailingScheduled) return;
     mouseTrailingScheduled = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         mouseTrailingScheduled = NO;
+        if (!hasPendingMousePt) return;
+        NSPoint pt = pendingMouseWinPt;
+        hasPendingMousePt = false;
         lastMouseSent = CACurrentMediaTime();
-        sendInput(view);
+        sendInputInternal(view, nil, &pt, false);
     });
 }
 
@@ -175,36 +361,37 @@ static void installInput(NSWindow *window) {
             if (mouse) for (int i = 0; i < 7; i++) if (e.keyCode == codes[i]) {
                 if (!down) keys &= ~(1 << i);
                 else if (!e.isARepeat) keys |= 1 << i;
-                sendInput((MTKView *)window.contentView);
+                sendInput((MTKView *)window.contentView, nil, false);
                 return nil;
             }
         } else if (paused) {
             return e;
         } else if (e.type == NSEventTypeScrollWheel) {
-            if (desktopInput) { sendInput((MTKView *)window.contentView); wheel(e); }
+            if (desktopInput) { sendInput((MTKView *)window.contentView, e, false); wheel(e); }
         } else if (e.type == NSEventTypeOtherMouseDown || e.type == NSEventTypeOtherMouseUp ||
                    e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp ||
                    e.type == NSEventTypeRightMouseDown || e.type == NSEventTypeRightMouseUp) {
             if (mouse) {
                 StreamMetalView *mv = (StreamMetalView *)window.contentView;
                 if ([mv isKindOfClass:StreamMetalView.class]) {
-                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil]];
+                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil] force:NO];
                 }
+                hasPendingMousePt = false;
                 lastMouseSent = CACurrentMediaTime();
-                sendInput((MTKView *)window.contentView, e);
+                sendInput((MTKView *)window.contentView, e, false);
             }
         } else if (e.type == NSEventTypeMouseMoved || e.type == NSEventTypeLeftMouseDragged ||
                    e.type == NSEventTypeRightMouseDragged || e.type == NSEventTypeOtherMouseDragged) {
             if (mouse) {
                 StreamMetalView *mv = (StreamMetalView *)window.contentView;
                 if ([mv isKindOfClass:StreamMetalView.class]) {
-                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil]];
+                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil] force:NO];
                 }
                 if (!absolute) {
                     posX += (int)round(e.deltaX);
                     posY += (int)round(e.deltaY);
                 }
-                sendInputCoalesced((MTKView *)window.contentView);
+                sendInputCoalesced((MTKView *)window.contentView, e);
             }
         }
         return e;
@@ -251,18 +438,20 @@ static void extraInput(GCController *controller, uint8_t *packet, bool active) {
     posX += (int)fx; posY += (int)fy; fx -= trunc(fx); fy -= trunc(fy);
 }
 
-static void sendInput(MTKView *view, NSEvent *event) {
+static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat) {
     if (!emitInput) return;
     uint8_t packet[24] = {};
     bool active = view.window.isKeyWindow && NSApp.active && !paused;
-    if (desktopInput && !event) {
+    if (desktopInput && heartbeat) {
         keyReport(active ? 3 : 2);
         padsInput(active);
     }
     if (!active) keys = 0;
     packet[4] = 10; packet[5] = keys; packet[14] = active; packet[17] = muted;
     if (active && mouse) {
-        NSPoint pt = [view convertPoint:(event ? event.locationInWindow : view.window.mouseLocationOutsideOfEventStream) fromView:nil];
+        NSPoint winPt = explicitWinPt ? *explicitWinPt
+            : (event ? event.locationInWindow : view.window.mouseLocationOutsideOfEventStream);
+        NSPoint pt = [view convertPoint:winPt fromView:nil];
         NSRect image = view.bounds;
         if (absolute) {
             packet[16] = 1;
@@ -298,9 +487,14 @@ static void sendInput(MTKView *view, NSEvent *event) {
     if (write(STDOUT_FILENO, packet, sizeof packet) != sizeof packet) emitInput = false;
 }
 
+static void sendInput(MTKView *view, NSEvent *event, bool heartbeat) {
+    sendInputInternal(view, event, nullptr, heartbeat);
+}
+
 static std::mutex gate;
 // Zero-queue 1-slot mailbox: always present the newest decoded frame immediately.
 static CVPixelBufferRef latest = nullptr;
+static std::atomic_bool hasPendingFrame{false};
 static std::atomic_bool drawPending = false;
 static std::atomic_bool done = false;
 static std::atomic_int failure = 0;
@@ -331,6 +525,7 @@ static bool enqueueFrame(CVPixelBufferRef pixel) {
     if (closed) { CVPixelBufferRelease(pixel); return false; }
     if (latest) { CVPixelBufferRelease(latest); ++replaced; }
     latest = pixel;
+    hasPendingFrame.store(true, std::memory_order_release);
     ++decoded;
     return true;
 }
@@ -338,6 +533,7 @@ static bool enqueueFrame(CVPixelBufferRef pixel) {
 static void closeFrames() {
     std::lock_guard<std::mutex> guard(gate);
     closed = true;
+    hasPendingFrame.store(false, std::memory_order_release);
     if (latest) { CVPixelBufferRelease(latest); latest = nullptr; ++replaced; }
 }
 
@@ -422,6 +618,74 @@ static bool readExactFd(int fd, void *buf, size_t count) {
         offset += (size_t)n;
     }
     return true;
+}
+
+static void readCursorStream(int fd) {
+    bool loggedActive = false;
+    std::vector<uint8_t> buf;
+    for (;;) {
+        uint8_t lenBytes[4];
+        if (!readExactFd(fd, lenBytes, 4)) break;
+        const uint32_t len = uint32_t(lenBytes[0]) | (uint32_t(lenBytes[1]) << 8) |
+                             (uint32_t(lenBytes[2]) << 16) | (uint32_t(lenBytes[3]) << 24);
+        if (len == 0 || len > 262144) break;
+        buf.resize(len);
+        if (!readExactFd(fd, buf.data(), len)) break;
+        ParsedCursorMsg parsed{};
+        if (!parseCursorMessage(buf.data(), buf.size(), parsed)) continue;
+        const uint8_t tag = parsed.tag;
+        const uint64_t hash = parsed.hash;
+        const uint16_t w = parsed.width, h = parsed.height;
+        const uint16_t hotX = parsed.hotX, hotY = parsed.hotY;
+        const uint16_t srcW = parsed.srcW, srcH = parsed.srcH;
+        NSData *rgbaData = (tag == 4 && parsed.rgba && parsed.rgbaLen > 0)
+            ? [NSData dataWithBytes:parsed.rgba length:parsed.rgbaLen]
+            : nil;
+        if (tag == 1 && !loggedActive) {
+            loggedActive = true;
+            fprintf(stderr, "cursor_sync=1\n");
+            fflush(stderr);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (tag == 1) {
+                hostCursorSync = true;
+            } else if (tag == 2) {
+                hostCursorSync = true;
+                hostCursorVisible = false;
+            } else if (tag == 3) {
+                hostCursorSync = true;
+                if (gCursorShapes.find(hash) != gCursorShapes.end()) {
+                    activeHostCursorHash = hash;
+                    hostCursorVisible = true;
+                }
+            } else if (tag == 4 && rgbaData && rgbaData.length == size_t(w) * size_t(h) * 4) {
+                hostCursorSync = true;
+                if (gCursorShapes.find(hash) == gCursorShapes.end()) {
+                    while (gCursorShapes.size() >= 32 && !gCursorShapeOrder.empty()) {
+                        uint64_t oldest = gCursorShapeOrder.front();
+                        gCursorShapeOrder.erase(gCursorShapeOrder.begin());
+                        gCursorShapes.erase(oldest);
+                    }
+                    StoredCursorShape shape{};
+                    shape.hash = hash;
+                    shape.width = w;
+                    shape.height = h;
+                    shape.hotX = hotX;
+                    shape.hotY = hotY;
+                    shape.srcW = srcW;
+                    shape.srcH = srcH;
+                    const uint8_t *bytes = static_cast<const uint8_t *>(rgbaData.bytes);
+                    shape.rgba.assign(bytes, bytes + rgbaData.length);
+                    gCursorShapes[hash] = std::move(shape);
+                    gCursorShapeOrder.push_back(hash);
+                }
+                activeHostCursorHash = hash;
+                hostCursorVisible = true;
+            }
+            handleCursorStateChanged();
+        });
+    }
+    close(fd);
 }
 
 static AVPixelFormat selectFormat(AVCodecContext *, const AVPixelFormat *list) {
@@ -986,6 +1250,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
         std::lock_guard<std::mutex> guard(gate);
         frame = latest;
         latest = nullptr;
+        hasPendingFrame.store(false, std::memory_order_release);
     }
     if (!frame) {
         if (finished) {
@@ -1032,6 +1297,9 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
         CVPixelBufferRelease(sourcePixel);
         if (frame) { CVPixelBufferRelease(frame); ++completed; }
         else ++redrawn;
+        if (hasPendingFrame.load(std::memory_order_acquire) && view) {
+            requestDraw(view);
+        }
         if (done.load() && completed.load() == submitted && redrawn.load() == redraws && view) {
             dispatch_async(dispatch_get_main_queue(), ^{ [view draw]; });
         }
@@ -1233,7 +1501,7 @@ int main() {
         CAMetalLayer *ml = (CAMetalLayer *)view.layer;
         if ([ml isKindOfClass:CAMetalLayer.class]) {
             ml.displaySyncEnabled = enabledFlag("STREAM_VSYNC");
-            ml.maximumDrawableCount = 2;
+            ml.maximumDrawableCount = 3;
         }
         __attribute__((objc_precise_lifetime)) Renderer *renderer = [Renderer new];
         renderer.queue = [gpu newCommandQueue];
@@ -1256,7 +1524,7 @@ int main() {
 
         // Lightweight heartbeat keeps key watchdog & gamepad polling alive without a 60 Hz display link.
         [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull) {
-            if (emitInput) sendInput(view);
+            if (emitInput) sendInput(view, nil, true);
         }];
 
         __block CFTimeInterval prevTick = CACurrentMediaTime();
@@ -1300,6 +1568,12 @@ int main() {
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         [view refreshCursor];
+        if (const char *cursorEnv = getenv("STREAM_CURSOR_FD")) {
+            int cursorFd = atoi(cursorEnv);
+            if (cursorFd >= 3) {
+                std::thread(readCursorStream, cursorFd).detach();
+            }
+        }
         if (enabledFlag("STREAM_RAW_INPUT")) {
             std::thread(decodeRaw, view).detach();
         } else {

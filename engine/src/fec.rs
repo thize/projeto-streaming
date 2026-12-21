@@ -514,7 +514,9 @@ impl FrameReceiver {
         if let Some(last) = self.last_delivered {
             let diff = frame_id.wrapping_sub(last) as i32;
             if diff <= 0 {
-                self.stats.late += 1;
+                if kind == KIND_DATA {
+                    self.stats.late += 1;
+                }
                 return false;
             }
             if diff > 64 {
@@ -899,5 +901,27 @@ mod tests {
         let idr = encode_idr_request(0x1234_5678);
         assert_eq!(decode_idr_request(&idr), Some(0x1234_5678));
         assert_eq!(decode_idr_request(&idr[..4]), None);
+    }
+
+    #[test]
+    fn redundant_parity_after_delivery_does_not_increment_late() {
+        let mut tx = FrameSender::new(20);
+        let mut rx = FrameReceiver::default();
+        let payload = make_payload(8 * SHARD_PAYLOAD, 7);
+        let pkts = tx.encode_frame(CODEC_HEVC, true, &payload);
+        let data_pkts: Vec<&Vec<u8>> = pkts.iter().filter(|p| p[4] == KIND_DATA).collect();
+        let parity_pkts: Vec<&Vec<u8>> = pkts.iter().filter(|p| p[4] == KIND_PARITY).collect();
+        assert!(!parity_pkts.is_empty());
+        for p in &data_pkts {
+            assert!(rx.push(p, 0));
+        }
+        let (out, idr) = rx.drain(0, 50);
+        assert!(!idr && out.len() == 1 && out[0].data == payload);
+        for p in &parity_pkts {
+            assert!(!rx.push(p, 2));
+        }
+        assert_eq!(rx.stats.late, 0);
+        assert!(!rx.push(data_pkts[0], 3));
+        assert_eq!(rx.stats.late, 1);
     }
 }

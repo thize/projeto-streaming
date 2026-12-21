@@ -141,7 +141,8 @@ static AVCodecContext* openNvencEncoder(const AVCodec* encoder,const char* encNa
     return c;
 }
 
-static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover){
+static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover,
+                              bool cursorSyncEnabled,bool& pendingCursor,bool& localCursorActive,bool& cursorModeChanged){
     DWORD queued=0;
     bool change=false;
     if(commands&&PeekNamedPipe(control,nullptr,0,nullptr,&queued,nullptr)&&queued){
@@ -150,6 +151,12 @@ static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits
             int requested=rate;
             for(DWORD j=0;j<size;++j){
                 const char ch=cmd[j];
+                if(cursorSyncEnabled&&pendingCursor){
+                    pendingCursor=false;
+                    if(ch=='0'){if(!localCursorActive){localCursorActive=true;cursorModeChanged=true;}continue;}
+                    if(ch=='1'){if(localCursorActive){localCursorActive=false;cursorModeChanged=true;}continue;}
+                }
+                if(cursorSyncEnabled&&ch=='C'){pendingCursor=true;digits=-1;continue;}
                 if(ch=='B'){digits=0;pendingRate=0;continue;}
                 if(digits>=0&&digits<6&&ch>='0'&&ch<='9'){
                     pendingRate=pendingRate*10+ch-'0';++digits;continue;
@@ -166,6 +173,222 @@ static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits
     }
     return change;
 }
+
+static constexpr uint32_t CURSOR_SENTINEL=0xFFFFFFFEu;
+
+struct CursorSyncEmitter {
+    bool lastSentValid=false;
+    bool lastSentVisible=false;
+    uint64_t lastSentHash=0;
+    uint64_t cache[16]={};
+    size_t cacheNext=0;
+    size_t cacheCount=0;
+
+    void resetCache(){
+        lastSentValid=false;
+        lastSentVisible=false;
+        lastSentHash=0;
+        cacheNext=0;
+        cacheCount=0;
+    }
+
+    bool inCache(uint64_t h) const{
+        for(size_t i=0;i<cacheCount;++i){
+            if(cache[i]==h)return true;
+        }
+        return false;
+    }
+
+    void rememberHash(uint64_t h){
+        cache[cacheNext]=h;
+        cacheNext=(cacheNext+1)%16;
+        if(cacheCount<16)++cacheCount;
+    }
+
+    static void putU16Le(std::vector<uint8_t>& out,uint16_t v){
+        out.push_back(uint8_t(v&0xff));
+        out.push_back(uint8_t((v>>8)&0xff));
+    }
+
+    static void putU64Le(std::vector<uint8_t>& out,uint64_t v){
+        for(int i=0;i<8;++i)out.push_back(uint8_t((v>>(i*8))&0xff));
+    }
+
+    static uint64_t fnv1a64(const void* data,size_t len,uint64_t h=14695981039346656037ULL){
+        const uint8_t* p=static_cast<const uint8_t*>(data);
+        for(size_t i=0;i<len;++i){
+            h^=uint64_t(p[i]);
+            h*=1099511628211ULL;
+        }
+        return h;
+    }
+
+    static void emitRaw(const uint8_t* msg,uint32_t len){
+        const uint32_t sentinel=CURSOR_SENTINEL;
+        if(fwrite(&sentinel,4,1,stdout)!=1||fwrite(&len,4,1,stdout)!=1||fwrite(msg,len,1,stdout)!=1||fflush(stdout))exit(7);
+    }
+
+    void emitActive(){
+        const uint8_t msg[1]={1};
+        emitRaw(msg,1);
+    }
+
+    void emitHide(){
+        const uint8_t msg[1]={2};
+        emitRaw(msg,1);
+    }
+
+    void emitUse(uint64_t hash){
+        std::vector<uint8_t> msg;
+        msg.reserve(9);
+        msg.push_back(3);
+        putU64Le(msg,hash);
+        emitRaw(msg.data(),uint32_t(msg.size()));
+    }
+
+    static bool convertShapeToRgba(const DXGI_OUTDUPL_POINTER_SHAPE_INFO& info,const std::vector<uint8_t>& bytes,
+                                   uint16_t& outW,uint16_t& outH,uint16_t& outHotX,uint16_t& outHotY,
+                                   std::vector<uint8_t>& rgba){
+        if(bytes.empty()||info.Width==0||info.Height==0)return false;
+        UINT w=info.Width;
+        UINT h=(info.Type==DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME)?(info.Height/2):info.Height;
+        if(w==0||h==0||w>256||h>256)return false;
+        rgba.assign(size_t(w)*h*4,0);
+        std::vector<uint8_t> xorMask;
+        bool hasXor=false;
+        if(info.Type==DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR){
+            for(UINT y=0;y<h;++y){
+                const size_t srcOff=size_t(y)*info.Pitch;
+                if(srcOff+size_t(w)*4>bytes.size())return false;
+                for(UINT x=0;x<w;++x){
+                    const uint8_t* src=&bytes[srcOff+size_t(x)*4];
+                    uint8_t* dst=&rgba[(size_t(y)*w+x)*4];
+                    dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=src[3];
+                }
+            }
+        }else if(info.Type==DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR){
+            xorMask.assign(size_t(w)*h,0);
+            for(UINT y=0;y<h;++y){
+                const size_t srcOff=size_t(y)*info.Pitch;
+                if(srcOff+size_t(w)*4>bytes.size())return false;
+                for(UINT x=0;x<w;++x){
+                    const uint8_t* src=&bytes[srcOff+size_t(x)*4];
+                    uint8_t* dst=&rgba[(size_t(y)*w+x)*4];
+                    if(src[3]==0){
+                        dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=255;
+                    }else if(src[0]==0&&src[1]==0&&src[2]==0){
+                        dst[0]=dst[1]=dst[2]=dst[3]=0;
+                    }else{
+                        dst[0]=dst[1]=dst[2]=0;dst[3]=255;
+                        xorMask[size_t(y)*w+x]=1;
+                        hasXor=true;
+                    }
+                }
+            }
+        }else if(info.Type==DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME){
+            xorMask.assign(size_t(w)*h,0);
+            for(UINT y=0;y<h;++y){
+                const size_t andOff=size_t(y)*info.Pitch;
+                const size_t xorOff=size_t(y+h)*info.Pitch;
+                for(UINT x=0;x<w;++x){
+                    const size_t bi=x>>3;
+                    const uint8_t bit=uint8_t(0x80>>(x&7));
+                    if(andOff+bi>=bytes.size()||xorOff+bi>=bytes.size())return false;
+                    bool andOn=(bytes[andOff+bi]&bit)!=0;
+                    bool xorOn=(bytes[xorOff+bi]&bit)!=0;
+                    uint8_t* dst=&rgba[(size_t(y)*w+x)*4];
+                    if(andOn&&!xorOn){
+                        dst[0]=dst[1]=dst[2]=dst[3]=0;
+                    }else if(!andOn&&!xorOn){
+                        dst[0]=dst[1]=dst[2]=0;dst[3]=255;
+                    }else if(!andOn&&xorOn){
+                        dst[0]=dst[1]=dst[2]=255;dst[3]=255;
+                    }else{
+                        dst[0]=dst[1]=dst[2]=0;dst[3]=255;
+                        xorMask[size_t(y)*w+x]=1;
+                        hasXor=true;
+                    }
+                }
+            }
+        }else{
+            return false;
+        }
+        if(hasXor){
+            for(UINT y=0;y<h;++y){
+                for(UINT x=0;x<w;++x){
+                    if(!xorMask[size_t(y)*w+x])continue;
+                    const int dx[4]={-1,1,0,0};
+                    const int dy[4]={0,0,-1,1};
+                    for(int d=0;d<4;++d){
+                        int nx=int(x)+dx[d],ny=int(y)+dy[d];
+                        if(nx<0||ny<0||nx>=int(w)||ny>=int(h))continue;
+                        uint8_t* n=&rgba[(size_t(ny)*w+size_t(nx))*4];
+                        if(n[3]==0){n[0]=255;n[1]=255;n[2]=255;n[3]=220;}
+                    }
+                }
+            }
+        }
+        outW=uint16_t(w);
+        outH=uint16_t(h);
+        outHotX=uint16_t(std::min<UINT>(info.HotSpot.x,w-1));
+        outHotY=uint16_t(std::min<UINT>(info.HotSpot.y,h-1));
+        return true;
+    }
+
+    void maybeEmit(bool visible,const DXGI_OUTDUPL_POINTER_SHAPE_INFO& info,const std::vector<uint8_t>& shapeBytes,
+                   bool& syncShapeDirty,int srcW,int srcH){
+        if(!visible){
+            if(!lastSentValid||lastSentVisible){
+                emitHide();
+                lastSentValid=true;
+                lastSentVisible=false;
+            }
+            return;
+        }
+        if(!syncShapeDirty&&lastSentValid&&!lastSentVisible){
+            if(lastSentHash!=0&&inCache(lastSentHash)){
+                emitUse(lastSentHash);
+                lastSentVisible=true;
+            }
+            return;
+        }
+        if(!syncShapeDirty)return;
+        syncShapeDirty=false;
+        uint16_t w=0,h=0,hotX=0,hotY=0;
+        std::vector<uint8_t> rgba;
+        if(!convertShapeToRgba(info,shapeBytes,w,h,hotX,hotY,rgba))return;
+        uint16_t sW=uint16_t(std::clamp(srcW,0,65535));
+        uint16_t sH=uint16_t(std::clamp(srcH,0,65535));
+        uint64_t hash=fnv1a64(&w,2);
+        hash=fnv1a64(&h,2,hash);
+        hash=fnv1a64(&hotX,2,hash);
+        hash=fnv1a64(&hotY,2,hash);
+        hash=fnv1a64(&sW,2,hash);
+        hash=fnv1a64(&sH,2,hash);
+        hash=fnv1a64(rgba.data(),rgba.size(),hash);
+        if(lastSentValid&&lastSentVisible&&lastSentHash==hash)return;
+        if(inCache(hash)){
+            emitUse(hash);
+        }else{
+            std::vector<uint8_t> msg;
+            msg.reserve(21+rgba.size());
+            msg.push_back(4);
+            putU64Le(msg,hash);
+            putU16Le(msg,w);
+            putU16Le(msg,h);
+            putU16Le(msg,hotX);
+            putU16Le(msg,hotY);
+            putU16Le(msg,sW);
+            putU16Le(msg,sH);
+            msg.insert(msg.end(),rgba.begin(),rgba.end());
+            emitRaw(msg.data(),uint32_t(msg.size()));
+            rememberHash(hash);
+        }
+        lastSentValid=true;
+        lastSentVisible=true;
+        lastSentHash=hash;
+    }
+};
 
 // GPU hardware cursor compositor for direct IDXGIOutputDuplication.
 // Supports COLOR (alpha blend), MASKED_COLOR (alpha==0 replace, else XOR),
@@ -386,6 +609,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     const bool dynamicOptionOff=getenv("STREAM_DYNAMIC_NVENC")&&atoi(getenv("STREAM_DYNAMIC_NVENC"))==0;
     bool dynamic=!dynamicOptionOff;
     bool trace=getenv("STREAM_TRACE")!=nullptr;
+    const bool cursorSyncEnabled=getenv("STREAM_CURSOR_SYNC")&&!strcmp(getenv("STREAM_CURSOR_SYNC"),"1");
+    bool localCursorActive=cursorSyncEnabled;
+    bool pendingCursor=false;
+    bool cursorModeChanged=false;
+    bool codecHeaderWritten=false;
+    CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
     double start=0,sumMs=0,maxMs=0,lastPacket=0,lastRestart=-1;
@@ -459,23 +688,37 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         AVCodecContext* c=nullptr;
         bool hasDesktop=false;
         bool pendingDirty=false;
+        bool pendingDesktopDirty=false;
+        bool syncShapeDirty=false;
         bool formatChecked=false;
-        double lastEncode=0;
-        const double minInterval=0.92/double(fps);
+        double lastCapStart=0;
+        const double desktopMinInterval=0.85/double(fps);
+        const double cursorMinInterval=0.98/double(fps);
         const double idleInterval=1.0/6.0;
-        fprintf(stderr,"capture_mode=direct_dxgi source_size=%dx%d target_size=%dx%d\n",srcW,srcH,outW,outH);
+        cursorEmitter.resetCache();
+        fprintf(stderr,"capture_mode=direct_dxgi source_size=%dx%d target_size=%dx%d cursor_sync=%d\n",srcW,srcH,outW,outH,int(cursorSyncEnabled));
         recovery.begin(now());
 
         while(!count||!limit||now()-start<limit){
             bool force=false;
-            bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available());
+            bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
+                cursorSyncEnabled,pendingCursor,localCursorActive,cursorModeChanged);
             if(recover)break;
 
+            double tPre=now();
+            double activeMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
+            UINT waitMs=4;
+            if(hasDesktop&&(force||change||count==0||cursorModeChanged)){
+                waitMs=0;
+            }else if(hasDesktop&&pendingDirty){
+                double rem=(lastCapStart+activeMin)-tPre;
+                waitMs=(rem<=0.0005)?0u:UINT(std::min(4,std::max(1,int(std::floor(rem*1000.0)))));
+            }
             bool desktopChanged=false;
             bool cursorChanged=false;
             DXGI_OUTDUPL_FRAME_INFO fi{};
             ComPtr<IDXGIResource> res;
-            HRESULT hr=dupl->AcquireNextFrame(force&&hasDesktop?0:4,&fi,&res);
+            HRESULT hr=dupl->AcquireNextFrame(waitMs,&fi,&res);
             if(hr==S_OK){
                 recovery.received(now());
                 if(fi.LastPresentTime.QuadPart!=0){
@@ -500,6 +743,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                     }
                 }
                 if(fi.LastMouseUpdateTime.QuadPart!=0){
+                    bool prevVis=compositor.visible;
                     compositor.visible=fi.PointerPosition.Visible!=FALSE;
                     compositor.pos=fi.PointerPosition.Position;
                     cursorChanged=true;
@@ -511,13 +755,18 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         if(SUCCEEDED(shr)){
                             compositor.shapeBytes.resize(needed);
                             compositor.shapeDirty=true;
+                            syncShapeDirty=true;
                         }else{
                             compositor.shapeBytes.clear();
                         }
                     }
+                    if(cursorSyncEnabled&&codecHeaderWritten&&(syncShapeDirty||prevVis!=compositor.visible)){
+                        cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
+                    }
                 }
                 dupl->ReleaseFrame();
-                if(desktopChanged||cursorChanged)pendingDirty=true;
+                if(desktopChanged){pendingDirty=true;pendingDesktopDirty=true;}
+                else if(!localCursorActive&&cursorChanged){pendingDirty=true;}
             }else if(hr==DXGI_ERROR_WAIT_TIMEOUT){
                 if(!hasDesktop&&recovery.stalled(now())){
                     if(!recovery.available())exit(5);
@@ -534,9 +783,10 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
 
             if(!hasDesktop)continue;
             double tNow=now();
-            bool shouldEncode=force||change||count==0||
-                (pendingDirty&&(tNow-lastEncode>=minInterval))||
-                (tNow-lastEncode>=idleInterval);
+            double effMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
+            bool shouldEncode=force||change||count==0||cursorModeChanged||
+                (pendingDirty&&(tNow-lastCapStart>=effMin))||
+                (tNow-lastCapStart>=idleInterval);
             if(!shouldEncode)continue;
 
             if(expected&&(count==0||recovery.recheck(fps))&&!correctDisplayDevice(d3dCtx->device,selected,expected,identity)){
@@ -545,8 +795,14 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
 
             double capStart=tNow;
+            lastCapStart=tNow;
+            pendingDirty=false;
+            pendingDesktopDirty=false;
+            cursorModeChanged=false;
             d3dCtx->lock(d3dCtx->lock_ctx);
-            ID3D11Texture2D* srcForNv12=compositor.composite(d3dCtx->device,d3dCtx->device_context);
+            ID3D11Texture2D* srcForNv12=localCursorActive
+                ?compositor.desktopTex.Get()
+                :compositor.composite(d3dCtx->device,d3dCtx->device_context);
             d3dCtx->unlock(d3dCtx->lock_ctx);
             AVFrame* encFrame=converter.convertTexture(srcForNv12,0);
             const double converted=trace?now():0;
@@ -580,27 +836,33 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 check(avcodec_receive_packet(c,packet),"encode");
             }
             av_frame_free(&encFrame);
-            pendingDirty=false;
-            lastEncode=now();
+            double encDone=now();
             ++count;
             if(packet->size<=0||packet->size>8388608)exit(6);
-            double ms=(lastEncode-capStart)*1000;
+            double ms=(encDone-capStart)*1000;
             if(firstPacket){
                 if(!(packet->flags&AV_PKT_FLAG_KEY))exit(6);
                 fprintf(stderr,"capture_ready=%d frame=%d gap_ms=%.3f input=%dx%d output=%dx%d\n",
-                    epoch-1,count,lastPacket?(lastEncode-lastPacket)*1000:0,srcW,srcH,outW,outH);
+                    epoch-1,count,lastPacket?(encDone-lastPacket)*1000:0,srcW,srcH,outW,outH);
             }
-            lastPacket=lastEncode;
+            lastPacket=encDone;
             sumMs+=ms;maxMs=std::max(maxMs,ms);
             if(packet->flags&AV_PKT_FLAG_KEY){++keys;lastKey=count;}
             if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(bool(packet->flags&AV_PKT_FLAG_KEY)));
-            if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capStart,lastEncode,converted,packet->size);
+            if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capStart,encDone,converted,packet->size);
             if(count==1){
                 unsigned char id=!strcmp(encName,"h264_nvenc")?1:!strcmp(encName,"hevc_nvenc")?2:3;
                 if(fwrite(&id,1,1,stdout)!=1)exit(7);
                 start=now();
             }
             if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))exit(7);
+            if(!codecHeaderWritten){
+                codecHeaderWritten=true;
+                if(cursorSyncEnabled){
+                    cursorEmitter.emitActive();
+                    cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
+                }
+            }
             recovery.submitted(fps);
             av_packet_unref(packet);
         }
@@ -715,7 +977,9 @@ int main(int argc,char** argv){
         double capture=now();
         recovery.received(capture);
         bool force=false;
-        bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available());
+        bool dummyPendingCursor=false,dummyLocalCursor=false,dummyCursorChanged=false;
+        bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
+            false,dummyPendingCursor,dummyLocalCursor,dummyCursorChanged);
         if(recover)break;
 
         if(convert){

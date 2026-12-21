@@ -12,13 +12,15 @@ pub const FLAG_MATCH_DISPLAY: u8 = 4;
 pub const FLAG_LOW_LATENCY: u8 = 8;
 pub const FLAG_FRAME_DATAGRAM: u8 = 16;
 pub const FLAG_RAW_VIDEO: u8 = 32;
+pub const FLAG_CURSOR_SYNC: u8 = 64;
 
 const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
     | FLAG_ADAPTIVE
     | FLAG_MATCH_DISPLAY
     | FLAG_LOW_LATENCY
     | FLAG_FRAME_DATAGRAM
-    | FLAG_RAW_VIDEO;
+    | FLAG_RAW_VIDEO
+    | FLAG_CURSOR_SYNC;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProfile {
@@ -66,6 +68,10 @@ impl StreamProfile {
 
     pub fn raw_video(self) -> bool {
         self.flags & FLAG_RAW_VIDEO != 0
+    }
+
+    pub fn cursor_sync(self) -> bool {
+        self.flags & FLAG_CURSOR_SYNC != 0
     }
 
     pub fn validate(self) -> Result<Self> {
@@ -192,11 +198,16 @@ mod tests {
         assert!(!decoded.raw_video());
 
         let rfd = StreamProfile {
-            flags: FLAG_LOW_LATENCY | FLAG_FRAME_DATAGRAM | FLAG_RAW_VIDEO,
+            flags: FLAG_LOW_LATENCY | FLAG_FRAME_DATAGRAM | FLAG_RAW_VIDEO | FLAG_CURSOR_SYNC,
             ..p
         };
         let rfd_dec = StreamProfile::decode(&rfd.encode()).unwrap();
-        assert!(rfd_dec.frame_datagram() && rfd_dec.raw_video() && rfd_dec.low_latency());
+        assert!(
+            rfd_dec.frame_datagram()
+                && rfd_dec.raw_video()
+                && rfd_dec.low_latency()
+                && rfd_dec.cursor_sync()
+        );
 
         // Native defaults decode cleanly.
         assert_eq!(
