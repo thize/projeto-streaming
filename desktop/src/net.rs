@@ -93,14 +93,16 @@ fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool)
     transport.initial_rtt(Duration::from_millis(30));
     transport.initial_mtu(1200);
     transport.min_mtu(1200);
-    transport.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
+    let mut mtu = quinn::MtuDiscoveryConfig::default();
+    mtu.upper_bound(1400);
+    transport.mtu_discovery_config(Some(mtu));
     transport.send_fairness(false);
     let mut ack = quinn::AckFrequencyConfig::default();
     ack.max_ack_delay(Some(Duration::from_millis(5)));
     ack.ack_eliciting_threshold(4u32.into());
     transport.ack_frequency_config(Some(ack));
-    transport.datagram_send_buffer_size(4 * 1024 * 1024);
-    transport.datagram_receive_buffer_size(Some(4 * 1024 * 1024));
+    transport.datagram_send_buffer_size(1024 * 1024);
+    transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.receive_window((16 * 1024 * 1024u32).into());
     transport.stream_receive_window((8 * 1024 * 1024u32).into());
     transport.send_window(16 * 1024 * 1024);
@@ -1222,32 +1224,83 @@ pub(crate) async fn send_session_with_hello(
                                     eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
                                     continue;
                                 }
-                                // Refresh shard size dynamically after MTU discovery settles.
+                                // Refresh shard size dynamically in both directions as MTU settles or shrinks.
                                 let live_dg = c_media
                                     .max_datagram_size()
                                     .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
                                 let live_payload = live_dg
                                     .saturating_sub(engine::fec::HEADER_LEN)
-                                    .clamp(960, engine::fec::MAX_SHARD_PAYLOAD);
-                                if live_payload > sender.shard_payload() {
+                                    .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                if live_payload != sender.shard_payload() {
                                     sender.set_shard_payload(live_payload);
                                 }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
-                                let pace_large = pkts.len() >= 32;
-                                let max_sleeps: usize = if keyframe { 4 } else { 2 };
+                                let pace_large = pkts.len() >= 24;
+                                let max_sleeps: usize = if keyframe { 6 } else { 3 };
                                 let mut sleeps_done: usize = 0;
+                                let mut request_recovery_idr = false;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
                                     if pace_large
                                         && idx > 0
-                                        && idx % 16 == 0
+                                        && idx % 12 == 0
                                         && sleeps_done < max_sleeps
                                     {
                                         tokio::time::sleep(Duration::from_millis(1)).await;
                                         sleeps_done += 1;
                                     }
                                     let bytes = bytes::Bytes::from(pkt);
-                                    if c_media.send_datagram(bytes.clone()).is_err() {
-                                        timeout(Duration::from_millis(500), c_media.send_datagram_wait(bytes)).await??;
+                                    match c_media.send_datagram(bytes.clone()) {
+                                        Ok(()) => {}
+                                        Err(quinn::SendDatagramError::TooLarge) => {
+                                            let cur_live = c_media
+                                                .max_datagram_size()
+                                                .unwrap_or(engine::fec::HEADER_LEN + 960)
+                                                .saturating_sub(engine::fec::HEADER_LEN);
+                                            let shrunk = cur_live
+                                                .min(sender.shard_payload().saturating_sub(120))
+                                                .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                            sender.set_shard_payload(shrunk);
+                                            request_recovery_idr = true;
+                                            break;
+                                        }
+                                        Err(quinn::SendDatagramError::ConnectionLost(e)) => {
+                                            return Err(e.into());
+                                        }
+                                        Err(_) => {
+                                            let wait_ms = if keyframe { 500 } else { 120 };
+                                            match timeout(
+                                                Duration::from_millis(wait_ms),
+                                                c_media.send_datagram_wait(bytes),
+                                            )
+                                            .await
+                                            {
+                                                Ok(Ok(())) => {}
+                                                Ok(Err(quinn::SendDatagramError::TooLarge)) => {
+                                                    let shrunk = sender
+                                                        .shard_payload()
+                                                        .saturating_sub(120)
+                                                        .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                                    sender.set_shard_payload(shrunk);
+                                                    request_recovery_idr = true;
+                                                    break;
+                                                }
+                                                Ok(Err(e)) => return Err(e.into()),
+                                                Err(_) => {
+                                                    eprintln!("rfd_send_timeout keyframe={keyframe}, descartando quadro e pedindo IDR");
+                                                    request_recovery_idr = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if request_recovery_idr {
+                                    if let Some(ch) = cmd_media.as_mut() {
+                                        let _ = ch.write_all(b"I").await;
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    if let Some(mc) = mac_ctrl_media.as_ref() {
+                                        let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
                                     }
                                 }
                             }
@@ -1426,14 +1479,25 @@ pub(crate) async fn send_session_with_hello(
         Ok::<(), anyhow::Error>(())
     };
     let side_channel = async {
-        #[cfg(debug_assertions)]
-        if let Some(DemoChannel::Catalog(catalog)) = demo {
-            return catalog.channel(&c, extras).await;
+        let res = {
+            #[cfg(debug_assertions)]
+            if let Some(DemoChannel::Catalog(catalog)) = demo {
+                catalog.channel(&c, extras).await
+            } else {
+                crate::extras::channel(&c, true, extras, commands).await
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                crate::extras::channel(&c, true, extras, commands).await
+            }
+        };
+        if let Err(e) = res {
+            eprintln!("extras_channel_stopped: {e:#}");
         }
-        crate::extras::channel(&c, true, extras, commands).await
+        std::future::pending::<Result<()>>().await
     };
-    // Keep EXT1 alive through the video FIN and its acknowledgement. Dropping
-    // its streams here would race the final access unit in the mobile viewer.
+    // Keep EXT1 alive through the video FIN and its acknowledgement, without
+    // allowing optional clipboard/webcam errors to tear down video/audio/input.
     tokio::pin!(side_channel);
     let result = tokio::select! {
         r=media=>r, r=priority=>r,
@@ -1920,10 +1984,10 @@ pub(crate) async fn client_with_status(
     let mut input = player.stdin.take().unwrap();
     // O player pode bloquear o pipe durante a abertura da janela e a sincronização.
     // Não suspender a leitura dos datagramas nem o relógio de reparos nesse período.
-    let (frames, mut pending) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
+    let (frames, mut pending) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     let writer = tokio::spawn(async move {
         while let Some(block) = pending.recv().await {
-            timeout(Duration::from_secs(3), input.write_all(&block)).await??;
+            timeout(Duration::from_secs(10), input.write_all(&block)).await??;
         }
         Ok::<_, anyhow::Error>(())
     });
@@ -1952,8 +2016,14 @@ pub(crate) async fn client_with_status(
         auth.write_all(&[2]).await?;
         0
     };
-    let channel = crate::extras::channel(&c, false, extras, None);
-    tokio::pin!(channel);
+    let extras_task = (extras != 0).then(|| {
+        let c_ext = c.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::extras::channel(&c_ext, false, extras, None).await {
+                eprintln!("extras_channel_stopped: {e:#}");
+            }
+        })
+    });
     let ordered = if desktop {
         let mut stream = timeout(AUTH, c.open_uni()).await??;
         let _ = stream.set_priority(i32::MAX);
@@ -1963,24 +2033,32 @@ pub(crate) async fn client_with_status(
         None
     };
     let (mute_tx, mut mute_rx) = tokio::sync::mpsc::channel::<bool>(8);
+    let (player_idr_tx, mut player_idr_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
     let input_task = controls.map(|mut input_src| {
         let c_in = c.clone();
         let mut ord = ordered;
         let ticket_watch = ticket_rx;
+        let idr_notify = player_idr_tx.clone();
         tokio::spawn(async move {
             let mut state = [0u8; 24];
             let mut have = 0usize;
             let mut last_reliable_mouse: Option<(u8, u8, u8, u8)> = None;
             loop {
-                let n = input_src.read(&mut state[have..]).await?;
-                if n == 0 {
-                    break;
-                }
+                let n = match input_src.read(&mut state[have..]).await {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(_) => break,
+                };
                 have += n;
                 if have == state.len() {
                     if state[4] == 10 {
                         let _ = mute_tx.try_send(state[17] != 0);
+                    }
+                    if state[4] == 22 {
+                        let _ = idr_notify.try_send(());
+                        have = 0;
+                        continue;
                     }
                     if let Some(channel) = ord.as_mut() {
                         match state[4] {
@@ -1993,21 +2071,67 @@ pub(crate) async fn client_with_status(
                                 let sig = (state[14], state[15], state[16], state[18]);
                                 if last_reliable_mouse != Some(sig) {
                                     last_reliable_mouse = Some(sig);
-                                    timeout(Duration::from_millis(500), channel.write_all(&state))
-                                        .await??;
+                                    match timeout(
+                                        Duration::from_millis(4000),
+                                        channel.write_all(&state),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(_)) => break,
+                                        Err(_) => {
+                                            eprintln!("ordered_input_write_timeout=1");
+                                            if c_in.close_reason().is_some() {
+                                                break;
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            16 | 17 => {
-                                timeout(Duration::from_millis(500), channel.write_all(&state))
-                                    .await??;
+                            16 => {
+                                match timeout(
+                                    Duration::from_millis(4000),
+                                    channel.write_all(&state),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(_)) => break,
+                                    Err(_) => {
+                                        eprintln!("ordered_key_write_timeout=1");
+                                        if c_in.close_reason().is_some() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            17 => {
+                                if state[5..9] != [0, 0, 0, 0] {
+                                    match timeout(
+                                        Duration::from_millis(4000),
+                                        channel.write_all(&state),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(_)) => break,
+                                        Err(_) => {
+                                            eprintln!("ordered_scroll_write_timeout=1");
+                                            if c_in.close_reason().is_some() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             15 => {}
-                            _ => anyhow::bail!("evento de desktop inválido"),
+                            _ => eprintln!("evento de desktop desconhecido ignorado: {}", state[4]),
                         }
                     } else {
-                        ensure!(matches!(state[4], 10 | 15), "evento local inválido");
-                        let ticket = *ticket_watch.borrow();
-                        crate::room::input(&c_in, ticket, &state)?;
+                        if matches!(state[4], 10 | 15) {
+                            let ticket = *ticket_watch.borrow();
+                            let _ = crate::room::input(&c_in, ticket, &state);
+                        }
                     }
                     have = 0;
                 }
@@ -2041,6 +2165,10 @@ pub(crate) async fn client_with_status(
     let mut end = None;
     let mut rfd_rx = engine::fec::FrameReceiver::default();
     let mut rfd_header_sent = false;
+    let mut last_complete_frame_ms = 0u64;
+    let mut last_datagrams_rx = c.stats().udp_rx.datagrams;
+    let mut last_datagram_seen_ms = 0u64;
+    let mut last_watchdog_idr_ms = 0u64;
     health.stage(Stage::Receive);
     let report_step = if rfd { 500u64 } else { 1000u64 };
     let mut report = report_step;
@@ -2058,6 +2186,7 @@ pub(crate) async fn client_with_status(
             exit=player.wait()=>{
                 let exit=exit?;
                 if let Some(t) = input_task { t.abort(); }
+                if let Some(t) = extras_task { t.abort(); }
                 #[cfg(target_os = "macos")]
                 if let Some(t) = cursor_task { t.abort(); }
                 if (nearby || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1"))
@@ -2075,7 +2204,14 @@ pub(crate) async fn client_with_status(
             Some(muted) = mute_rx.recv() => {
                 audio.mute(muted);
             }
-            result=&mut channel=>{result?; anyhow::bail!("canal encerrado")},
+            Some(()) = player_idr_rx.recv(), if rfd && end.is_none() => {
+                let now_ms = start.elapsed().as_millis() as u64;
+                let rtt_ms = c.rtt().as_millis() as u64;
+                if rfd_rx.force_idr(now_ms, rtt_ms) {
+                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                }
+            }
             grant=async{role.as_mut().unwrap().1.read(&mut incoming[received..]).await},if role.is_some()=>{
                 let Some(n)=grant? else{
                     role=None;ticket=Some([0;16]);let _ = ticket_tx.send(ticket);
@@ -2115,7 +2251,9 @@ pub(crate) async fn client_with_status(
             }
             chunk=async {video.as_mut().unwrap().read(&mut video_buf).await},if video.is_some()=>{
                 if let Some(n)=chunk?{
-                    frames.try_send(video_buf[..n].to_vec()).context("player sobrecarregado")?;
+                    timeout(Duration::from_secs(10), frames.send(video_buf[..n].to_vec()))
+                        .await
+                        .context("player sobrecarregado")??;
                     r.stats.bytes+=n as u64;
                     r.stats.delivered=r.stats.bytes.div_ceil(SIZE as u64)as u32;
                 }else{video=None;}
@@ -2147,28 +2285,50 @@ pub(crate) async fn client_with_status(
         };
         if rfd {
             let rtt_ms = c.rtt().as_millis() as u64;
-            let rec = rfd_rx.drain_with_rfi(now, rtt_ms, true);
+            let dg_rx = c.stats().udp_rx.datagrams;
+            if dg_rx > last_datagrams_rx {
+                last_datagrams_rx = dg_rx;
+                last_datagram_seen_ms = now;
+            }
+            let rec = rfd_rx.drain_with_rfi(now, rtt_ms, false);
             if rec.request_idr && end.is_none() {
                 let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                 let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
-            } else if let Some((first, last)) = rec.request_rfi
-                && end.is_none()
+            }
+            if !rec.frames.is_empty() {
+                last_complete_frame_ms = now;
+            } else if end.is_none()
+                && (rfd_rx.need_idr() || now.saturating_sub(last_complete_frame_ms) > 1500)
+                && now.saturating_sub(last_datagram_seen_ms) < 2000
+                && now.saturating_sub(last_watchdog_idr_ms) >= 500
             {
-                let rfi_pkt = engine::fec::encode_rfi_request(first, last);
-                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&rfi_pkt));
+                last_watchdog_idr_ms = now;
+                let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
             }
             for f in rec.frames {
                 let extra = usize::from(!rfd_header_sent);
                 let mut block = Vec::with_capacity(extra + 4 + f.data.len());
                 if !rfd_header_sent {
                     block.push(f.codec_id);
-                    rfd_header_sent = true;
                 }
                 block.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
                 block.extend_from_slice(&f.data);
-                frames
-                    .try_send(block)
-                    .context("Player sem capacidade para acompanhar a transmissão")?;
+                match frames.try_send(block) {
+                    Ok(()) => {
+                        rfd_header_sent = true;
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                        if rfd_rx.force_idr(now, rtt_ms) && end.is_none() {
+                            let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                            let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                        }
+                        break;
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        anyhow::bail!("Player encerrado durante envio de vídeo");
+                    }
+                }
             }
         } else {
             if force {
@@ -2216,6 +2376,9 @@ pub(crate) async fn client_with_status(
         }
     }
     if let Some(t) = input_task {
+        t.abort();
+    }
+    if let Some(t) = extras_task {
         t.abort();
     }
     #[cfg(target_os = "macos")]

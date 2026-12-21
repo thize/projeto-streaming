@@ -42,6 +42,6 @@ public:
         }
     }
     bool recheck(int fps) const { return healthy % fps == 0; }
-    bool available() const { return attempts < 8; }
+    bool available() const { return attempts < 40; }
     int retry() { return ++attempts; }
 };

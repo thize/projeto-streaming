@@ -79,6 +79,7 @@ pub async fn channel(
     } else {
         c.open_bi().await?
     };
+    let _ = tx.set_priority(-10);
     if host {
         let mut magic = [0; 4];
         rx.read_exact(&mut magic).await?;
@@ -228,6 +229,7 @@ async fn channel_with_catalog(
     emit: impl Fn(String),
 ) -> Result<()> {
     let (tx, mut rx) = c.accept_bi().await?;
+    let _ = tx.set_priority(-10);
     let mut magic = [0; 4];
     rx.read_exact(&mut magic).await?;
     ensure!(&magic == b"EXT1");

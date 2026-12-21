@@ -123,8 +123,15 @@ struct HlslNv12Converter {
         return srv.Get();
     }
 
-    bool convert(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* srcBgra){
-        ID3D11ShaderResourceView* srv=cachedSrv(dev,srcBgra);
+    bool convert(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* srcBgra,bool cacheInputView=true){
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> transientSrv;
+        ID3D11ShaderResourceView* srv=nullptr;
+        if(cacheInputView){
+            srv=cachedSrv(dev,srcBgra);
+        }else{
+            if(FAILED(dev->CreateShaderResourceView(srcBgra,nullptr,&transientSrv)))return false;
+            srv=transientSrv.Get();
+        }
         if(!srv||!yRtv||!uvRtv)return false;
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
         ctx->IASetInputLayout(nullptr);
@@ -255,8 +262,15 @@ struct AyuvConverter {
         return srv.Get();
     }
 
-    bool convert(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* srcBgra){
-        ID3D11ShaderResourceView* srv=cachedSrv(dev,srcBgra);
+    bool convert(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* srcBgra,bool cacheInputView=true){
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> transientSrv;
+        ID3D11ShaderResourceView* srv=nullptr;
+        if(cacheInputView){
+            srv=cachedSrv(dev,srcBgra);
+        }else{
+            if(FAILED(dev->CreateShaderResourceView(srcBgra,nullptr,&transientSrv)))return false;
+            srv=transientSrv.Get();
+        }
         if(!srv||!ayuvRtv)return false;
         D3D11_VIEWPORT vp{0,0,float(outW),float(outH),0,1};
         ctx->RSSetViewports(1,&vp);
@@ -348,8 +362,17 @@ struct DirectYuv420Converter {
         return iv.Get();
     }
 
-    bool convert(ID3D11VideoDevice* vdev,ID3D11VideoContext* vctx,ID3D11Texture2D* src){
-        ID3D11VideoProcessorInputView* iv=cachedIv(vdev,src);
+    bool convert(ID3D11VideoDevice* vdev,ID3D11VideoContext* vctx,ID3D11Texture2D* src,bool cacheInputView=true){
+        Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> transientIv;
+        ID3D11VideoProcessorInputView* iv=nullptr;
+        if(cacheInputView){
+            iv=cachedIv(vdev,src);
+        }else{
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
+            ivd.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
+            if(FAILED(vdev->CreateVideoProcessorInputView(src,enumerator.Get(),&ivd,&transientIv)))return false;
+            iv=transientIv.Get();
+        }
         if(!iv||!ov)return false;
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable=TRUE;stream.pInputSurface=iv;
@@ -395,6 +418,7 @@ struct NativeNvenc {
     bool rfiSupported=false;
     bool intraRefreshActive=false;
     bool openOk=false;
+    bool hasValidInput=false;
     double lastConvMs=0.0;
     double lastEncMs=0.0;
 
@@ -469,7 +493,7 @@ struct NativeNvenc {
         encCfg=presetCfg.presetCfg;
         encCfg.version=NV_ENC_CONFIG_VER;
         encCfg.frameIntervalP=1;
-        encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*10);
+        encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*5);
 
         useCbr=envInt("STREAM_NVENC_CBR",1)!=0;
         useAsync=envInt("STREAM_NVENC_ASYNC",1)!=0;
@@ -698,23 +722,28 @@ struct NativeNvenc {
         rec.reInitEncodeParams=initParams;
         rec.resetEncoder=0;
         rec.forceIDR=0;
-        return api.nvEncReconfigureEncoder(session,&rec)==NV_ENC_SUCCESS;
+        NVENCSTATUS st=api.nvEncReconfigureEncoder(session,&rec);
+        if(st!=NV_ENC_SUCCESS)fprintf(stderr,"native_nvenc_reconfig_fail=%d kbps=%d\n",int(st),newKbps);
+        return st==NV_ENC_SUCCESS;
     }
 
     bool encode(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11VideoDevice* vdev,ID3D11VideoContext* vctx,
                 ID3D11Texture2D* srcBgra,uint64_t frameId,bool forceIdr,
-                std::vector<uint8_t>& outBytes,bool& outIsKey){
+                std::vector<uint8_t>& outBytes,bool& outIsKey,bool cacheInputView=true,bool reuseLastInput=false){
         outBytes.clear();outIsKey=false;lastConvMs=0.0;lastEncMs=0.0;
         if(!openOk||!session||!registered||!bitstream)return false;
         auto t0=std::chrono::steady_clock::now();
-        if(useDirectArgb){
-            ctx->CopyResource(argbTex.Get(),srcBgra);
-        }else if(yuv444){
-            if(!ayuv.convert(dev,ctx,srcBgra))return false;
-        }else if(useHlslNv12){
-            if(!hlslNv12.convert(dev,ctx,srcBgra))return false;
-        }else{
-            if(!yuv420.convert(vdev,vctx,srcBgra))return false;
+        if(!(reuseLastInput&&hasValidInput)){
+            if(useDirectArgb){
+                ctx->CopyResource(argbTex.Get(),srcBgra);
+            }else if(yuv444){
+                if(!ayuv.convert(dev,ctx,srcBgra,cacheInputView))return false;
+            }else if(useHlslNv12){
+                if(!hlslNv12.convert(dev,ctx,srcBgra,cacheInputView))return false;
+            }else{
+                if(!yuv420.convert(vdev,vctx,srcBgra,cacheInputView))return false;
+            }
+            hasValidInput=true;
         }
         auto t1=std::chrono::steady_clock::now();
         lastConvMs=std::chrono::duration<double,std::milli>(t1-t0).count();
@@ -799,7 +828,7 @@ struct NativeNvenc {
         argbTex.Reset();
         if(dll){FreeLibrary(dll);dll=nullptr;}
         memset(&api,0,sizeof(api));
-        openOk=false;yuv444=false;tenBit=false;useDirectArgb=false;rfiSupported=false;intraRefreshActive=false;
+        openOk=false;hasValidInput=false;yuv444=false;tenBit=false;useDirectArgb=false;rfiSupported=false;intraRefreshActive=false;
     }
 
     ~NativeNvenc(){close();}

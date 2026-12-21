@@ -33,7 +33,7 @@ pub struct Rate {
 }
 impl Rate {
     pub fn new(maximum: u32) -> Result<Self> {
-        ensure!((500..=100000).contains(&maximum));
+        ensure!((500..=500_000).contains(&maximum));
         Ok(Self {
             maximum,
             minimum: (maximum / 4).max(500),
@@ -73,14 +73,15 @@ impl Rate {
             self.floor = rtt;
             return None;
         }
-        let delivered = ((bytes - prior) as u128 * 8 / ms).min(200000) as u32;
+        let delivered = ((bytes - prior) as u128 * 8 / ms).min(600_000) as u32;
         self.smoothed = if self.smoothed == 0 {
             delivered
         } else {
             (3 * self.smoothed + delivered) / 4
         };
         self.floor = self.floor.min(rtt);
-        let delayed = rtt.saturating_sub(self.floor) > Duration::from_millis(15);
+        let delay_thresh = Duration::from_millis(15).max(self.floor / 2);
+        let delayed = rtt.saturating_sub(self.floor) > delay_thresh;
         let congested = lost - losses >= 2 || delayed && self.smoothed < self.current * 9 / 10;
         self.clean = if congested {
             0
@@ -194,4 +195,43 @@ fn persistent_delay_and_recovery_stay_within_profile() {
         }
         assert_eq!(rate.current, maximum);
     }
+}
+
+#[test]
+fn wan_jitter_does_not_collapse_quiet_desktop_bitrate() {
+    let mut rate = Rate::new(40_000).unwrap();
+    let start = Instant::now();
+    let mut stats = Stats::default();
+    for i in 0..30u32 {
+        // Quiet desktop sends far less than target while Tailscale RTT fluctuates ±20 ms around 56 ms.
+        stats.bytes += 500_000;
+        let rtt_ms = if i % 2 == 0 { 56 } else { 76 };
+        let res = rate.observe(
+            &feedback(i, &stats),
+            Duration::from_millis(rtt_ms),
+            start + Duration::from_secs(i.into()),
+        );
+        assert!(res.is_none(), "unexpected rate change at {i}: {res:?}");
+        assert_eq!(rate.current, 40_000);
+    }
+}
+
+#[test]
+fn supports_up_to_500_mbps() {
+    let mut rate = Rate::new(500_000).unwrap();
+    let start = Instant::now();
+    let mut stats = Stats::default();
+    for i in 0..10u32 {
+        stats.bytes += 62_500_000; // 500 Mbps for 1 s
+        assert!(
+            rate.observe(
+                &feedback(i, &stats),
+                Duration::from_millis(5),
+                start + Duration::from_secs(i.into()),
+            )
+            .is_none()
+        );
+    }
+    assert_eq!(rate.current, 500_000);
+    assert!(Rate::new(500_001).is_err());
 }

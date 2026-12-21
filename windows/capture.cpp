@@ -146,7 +146,7 @@ static AVCodecContext* openNvencEncoder(const AVCodec* encoder,const char* encNa
     c->bit_rate=int64_t(rate)*1000;
     c->rc_max_rate=c->bit_rate;
     c->rc_buffer_size=std::max<int64_t>(int64_t(rate)*1500/fps,65536);
-    c->gop_size=fps*10;
+    c->gop_size=fps*5;
     c->max_b_frames=0;
     AVDictionary* opts=nullptr;
     setOptIfSupported(c,&opts,"preset","p1");
@@ -199,6 +199,14 @@ struct RfiParser {
         return false;
     }
 };
+
+static bool parentPipeClosed(HANDLE control,bool commands){
+    if(!commands)return false;
+    DWORD queued=0;
+    if(PeekNamedPipe(control,nullptr,0,nullptr,&queued,nullptr))return false;
+    DWORD err=GetLastError();
+    return err==ERROR_BROKEN_PIPE||err==ERROR_INVALID_HANDLE;
+}
 
 static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover,
                               bool cursorSyncEnabled,bool& pendingCursor,bool& localCursorActive,bool& cursorModeChanged,
@@ -753,17 +761,20 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     frameMs.reserve(2048);
     int digits=-1,pendingRate=0;
     bool recover=false;
+    bool forceNextIdr=false;
+    bool accessWaitLogged=false;
     AVFrame* packetFrame=av_frame_alloc();
     AVPacket* packet=av_packet_alloc();
     if(!packetFrame||!packet)exit(2);
 
     do{
         recover=false;
+        if(parentPipeClosed(control,commands))break;
         unsigned selected=parseOutputIdx(selectorArg);
         if(expected){
             CaptureRoute route;
             if(outputs(&route,expected,identity)!=0||!route.resolve()){
-                if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
+                if(count==0&&!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
                 recovery.retry();Sleep(150);recover=true;continue;
             }
             selected=*route.resolve();
@@ -786,15 +797,33 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             return 100;
         }
         HRESULT dupHr=output1->DuplicateOutput(d3dCtx->device,&dupl);
-        if(dupHr==DXGI_ERROR_UNSUPPORTED||dupHr==E_ACCESSDENIED){
+        if(dupHr==DXGI_ERROR_UNSUPPORTED){
             av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
             fprintf(stderr,"direct_dxgi=fallback reason=dup_%08lx\n",dupHr);
             return 100;
+        }
+        if(dupHr==E_ACCESSDENIED||dupHr==DXGI_ERROR_ACCESS_LOST){
+            if(count>0){
+                if(!accessWaitLogged){
+                    fprintf(stderr,"capture_access_wait=1 hr=%08lx\n",dupHr);
+                    accessWaitLogged=true;
+                }
+                forceNextIdr=true;
+                Sleep(200);
+                recover=true;
+                continue;
+            }
+            if(dupHr==E_ACCESSDENIED){
+                av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
+                fprintf(stderr,"direct_dxgi=fallback reason=dup_%08lx\n",dupHr);
+                return 100;
+            }
         }
         if(FAILED(dupHr)){
             if(!recovery.available()){fprintf(stderr,"DuplicateOutput %08lx\n",dupHr);exit(5);}
             recovery.retry();Sleep(150);recover=true;continue;
         }
+        accessWaitLogged=false;
         if(expected&&!correctDisplayDevice(d3dCtx->device,selected,expected,identity)){
             if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
             recovery.retry();Sleep(150);recover=true;continue;
@@ -856,7 +885,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         recovery.begin(now());
 
         while(!count||!limit||now()-start<limit){
-            bool force=false;
+            if(parentPipeClosed(control,commands))break;
+            bool force=forceNextIdr;
             bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
                 cursorSyncEnabled,pendingCursor,localCursorActive,cursorModeChanged,&rfiParser);
             if(recover)break;
@@ -965,12 +995,19 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                     if(!recovery.available())exit(5);
                     recover=true;break;
                 }
-            }else if(hr==DXGI_ERROR_ACCESS_LOST||hr==DXGI_ERROR_INVALID_CALL){
+            }else if(hr==DXGI_ERROR_ACCESS_LOST||hr==E_ACCESSDENIED){
                 fprintf(stderr,"AcquireNextFrame %08lx\n",hr);
+                if(count>0){forceNextIdr=true;recover=true;break;}
+                if(!recovery.available())exit(5);
+                recover=true;break;
+            }else if(hr==DXGI_ERROR_INVALID_CALL){
+                fprintf(stderr,"AcquireNextFrame %08lx\n",hr);
+                if(count>0){forceNextIdr=true;recover=true;break;}
                 if(!recovery.available())exit(5);
                 recover=true;break;
             }else{
                 fprintf(stderr,"AcquireNextFrame unexpected %08lx\n",hr);
+                if(count>0){forceNextIdr=true;recover=true;break;}
                 if(!recovery.available())exit(5);
                 recover=true;break;
             }
@@ -1034,10 +1071,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 }
                 if(nativeActive){
                     bool nativeKey=false;
+                    bool reuseLast=isIdleFire&&!zeroCopyHeld&&localCursorActive&&nativeNvenc.hasValidInput&&!force&&!change&&!cursorModeChanged;
                     d3dCtx->lock(d3dCtx->lock_ctx);
                     bool encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
-                        srcForNv12,uint64_t(count),force||count==0,nativeOut,nativeKey);
-                    if(zeroCopyHeld&&(count==0||(count%12)==0)){
+                        srcForNv12,uint64_t(count),force||forceNextIdr||count==0,nativeOut,nativeKey,
+                        /*cacheInputView=*/!zeroCopyHeld,/*reuseLastInput=*/reuseLast);
+                    if(zeroCopyHeld&&(!localCursorActive||!nativeActive||count==0||(count%12)==0)){
                         d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
                     }
                     d3dCtx->unlock(d3dCtx->lock_ctx);
@@ -1046,7 +1085,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         double encDone=now();
                         ++count;
                         uint32_t outSize=uint32_t(nativeOut.size());
-                        if(outSize==0||outSize>8388608)exit(6);
+                        if(outSize==0||outSize>8388608){
+                            forceNextIdr=true;
+                            fprintf(stderr,"native_nvenc_bad_size=%u\n",outSize);
+                            continue;
+                        }
+                        if(nativeKey)forceNextIdr=false;
                         double ms=(encDone-capStart)*1000;
                         if(firstPacket){
                             fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=0 generation=%d next_frame=%d\n",
@@ -1085,7 +1129,17 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         nativeFailed=true;
                         fprintf(stderr,"native_nvenc=fallback reason=first_encode\n");
                     }else{
-                        exit(6);
+                        fprintf(stderr,"native_nvenc_reopen=1\n");
+                        forceNextIdr=true;
+                        d3dCtx->lock(d3dCtx->lock_ctx);
+                        nativeActive=nativeNvenc.open(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                            encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
+                        d3dCtx->unlock(d3dCtx->lock_ctx);
+                        if(nativeActive){
+                            continue;
+                        }
+                        nativeFailed=true;
+                        fprintf(stderr,"native_nvenc=fallback reason=reopen_failed\n");
                     }
                 }
             }

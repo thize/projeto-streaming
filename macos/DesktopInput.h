@@ -11,7 +11,9 @@ static uint32_t padSequence[4];
 static __weak GCController *controllers[4];
 static bool attached[4];
 static void report(const uint8_t *p) {
-    if(emitInput && write(STDOUT_FILENO,p,24)!=24)emitInput=false;
+    if(!emitInput)return;
+    std::lock_guard<std::mutex> guard(gStdoutMu);
+    if(write(STDOUT_FILENO,p,24)!=24)emitInput=false;
 }
 static bool physicalKeys[128];
 static void padsInput(bool active);
@@ -101,19 +103,46 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
     }
     return true;
 }
-static void wheel(NSEvent *e){
-    static double carry[2]={};
+static double scrollCarry[2]={};
+static double scrollPending[2]={};
+static CFTimeInterval lastScrollSent=0;
+static BOOL scrollFlushScheduled=NO;
+static void flushWheel(){
+    int16_t outVals[2]={};
+    bool any=false;
+    for(int i=0;i<2;i++){
+        double value=scrollCarry[i]+scrollPending[i];
+        scrollPending[i]=0;
+        double sent=fmin(2400,fmax(-2400,trunc(value)));
+        scrollCarry[i]=value-sent;
+        outVals[i]=(int16_t)sent;
+        if(outVals[i]!=0)any=true;
+    }
+    if(!any)return;
+    lastScrollSent=CACurrentMediaTime();
     uint8_t p[24]={};
     p[4]=17;
-    const double factor=e.hasPreciseScrollingDeltas?3:120;
-    const double values[]={e.scrollingDeltaY,-e.scrollingDeltaX};
     for(int i=0;i<2;i++){
-        double value=carry[i]+values[i]*factor;
-        carry[i]=value-trunc(value);
-        uint16_t v=htons((int16_t)fmin(2400,fmax(-2400,trunc(value))));
+        uint16_t v=htons(outVals[i]);
         memcpy(p+5+2*i,&v,2);
     }
     report(p);
+}
+static void wheel(NSEvent *e){
+    const double factor=e.hasPreciseScrollingDeltas?3:120;
+    scrollPending[0]+=e.scrollingDeltaY*factor;
+    scrollPending[1]+=-e.scrollingDeltaX*factor;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(now-lastScrollSent>=0.008){
+        flushWheel();
+        return;
+    }
+    if(scrollFlushScheduled)return;
+    scrollFlushScheduled=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        scrollFlushScheduled=NO;
+        flushWheel();
+    });
 }
 #import <CoreHaptics/CoreHaptics.h>
 #include <sys/socket.h>

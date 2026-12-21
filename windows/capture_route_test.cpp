@@ -42,7 +42,7 @@ int main() {
         assert(graph.stalled(4.0));
         graph.received(5.0);
         assert(!graph.stalled(5.999));
-        for(int attempt=1;attempt<=8;++attempt){
+        for(int attempt=1;attempt<=40;++attempt){
             assert(graph.available());
             assert(graph.retry()==attempt);
             graph.begin(6.0+attempt);

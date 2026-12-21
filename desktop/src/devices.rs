@@ -159,6 +159,9 @@ pub struct Devices {
     pending_mic: Option<String>,
     pending_display_key: Option<String>,
     pending_cover_key: Option<String>,
+    clip_busy: Arc<std::sync::atomic::AtomicBool>,
+    clip_rx: Option<std::sync::mpsc::Receiver<String>>,
+    clip_tx: Option<std::sync::mpsc::SyncSender<String>>,
     token: Option<String>,
     sequence: u32,
     pub preview: Option<Arc<gpui::RenderImage>>,
@@ -1724,17 +1727,43 @@ impl Devices {
             self.last = None;
             cx.notify();
         }
+        if let Some(rx) = self.clip_rx.as_ref() {
+            while let Ok(msg) = rx.try_recv() {
+                let _ = host.reply(&msg);
+            }
+        }
         if let Some(token) = &self.token
             && self.active & 1 != 0
             && sequence() != self.sequence
+            && !self.clip_busy.load(std::sync::atomic::Ordering::Acquire)
         {
             self.sequence = sequence();
-            if let Some(bin) = crate::clipboard::read_rich_bin() {
-                let _ = host.reply(&format!("{token} 32 {}", B64.encode(bin)));
-            } else if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
-                && (1..=16384).contains(&text.len())
-            {
-                let _ = host.reply(&format!("{token} 1 {}", B64.encode(text)));
+            let token = token.clone();
+            let fallback_text = cx.read_from_clipboard().and_then(|i| i.text());
+            if self.clip_tx.is_none() {
+                let (tx, rx) = std::sync::mpsc::sync_channel(2);
+                self.clip_tx = Some(tx);
+                self.clip_rx = Some(rx);
+            }
+            if let Some(tx) = self.clip_tx.clone() {
+                let busy = self.clip_busy.clone();
+                busy.store(true, std::sync::atomic::Ordering::Release);
+                std::thread::spawn(move || {
+                    struct Reset(Arc<std::sync::atomic::AtomicBool>);
+                    impl Drop for Reset {
+                        fn drop(&mut self) {
+                            self.0.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                    let _reset = Reset(busy);
+                    if let Some(bin) = crate::clipboard::read_rich_bin() {
+                        let _ = tx.try_send(format!("{token} 32 {}", B64.encode(bin)));
+                    } else if let Some(text) = fallback_text
+                        && (1..=16384).contains(&text.len())
+                    {
+                        let _ = tx.try_send(format!("{token} 1 {}", B64.encode(text)));
+                    }
+                });
             }
         }
     }

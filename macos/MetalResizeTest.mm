@@ -168,6 +168,44 @@ int main(){
             CVPixelBufferRelease(p444);
             assert(activeYuv444.load());
         }
+
+        // Verify clean-rect cropping removes coded-height padding (e.g. 64x48 -> 64x32).
+        CVPixelBufferRef pCrop=nullptr;
+        if(CVPixelBufferCreate(kCFAllocatorDefault,64,48,kCVPixelFormatType_32BGRA,
+                               (__bridge CFDictionaryRef)attrs,&pCrop)==kCVReturnSuccess&&pCrop){
+            CVPixelBufferLockBaseAddress(pCrop,0);
+            uint8_t *base=(uint8_t *)CVPixelBufferGetBaseAddress(pCrop);
+            size_t stride=CVPixelBufferGetBytesPerRow(pCrop);
+            for(size_t y=0;y<48;++y){
+                uint8_t *row=base+y*stride;
+                for(size_t x=0;x<64;++x){
+                    // Top 32 rows pure white; bottom 16 padding rows pure red.
+                    row[x*4+0]=(y<32)?255:0;
+                    row[x*4+1]=(y<32)?255:0;
+                    row[x*4+2]=255;
+                    row[x*4+3]=255;
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pCrop,0);
+            NSDictionary *cleanDict=@{
+                (__bridge NSString *)kCVImageBufferCleanApertureWidthKey:@64,
+                (__bridge NSString *)kCVImageBufferCleanApertureHeightKey:@32,
+                (__bridge NSString *)kCVImageBufferCleanApertureHorizontalOffsetKey:@0,
+                (__bridge NSString *)kCVImageBufferCleanApertureVerticalOffsetKey:@(-8),
+            };
+            CVBufferSetAttachment(pCrop,kCVImageBufferCleanApertureKey,(__bridge CFDictionaryRef)cleanDict,kCVAttachmentMode_ShouldPropagate);
+            auto descCrop=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
+            descCrop.storageMode=MTLStorageModeShared;
+            descCrop.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+            id<MTLTexture> tgtCrop=[gpu newTextureWithDescriptor:descCrop];
+            id<MTLCommandBuffer> cmdCrop=[renderer.queue commandBuffer];
+            assert([renderer renderDirect:pCrop toTexture:tgtCrop commands:cmdCrop]);
+            [cmdCrop commit];[cmdCrop waitUntilCompleted];
+            unsigned char pxBottom[4]={};
+            [tgtCrop getBytes:pxBottom bytesPerRow:4 fromRegion:MTLRegionMake2D(32,30,1,1) mipmapLevel:0];
+            assert(pxBottom[0]>240&&pxBottom[1]>240&&pxBottom[2]>240&&pxBottom[3]==255);
+            CVPixelBufferRelease(pCrop);
+        }
         snap.net.rttMs=42.0;assert(overlayHealth(snap)==OverlayHealth::Warn);
         snap.net.lost=200;snap.net.delivered=1000;snap.net.rttMs=12.0;
         snap.recentLossPct=0.0;

@@ -259,11 +259,11 @@ fn parity_count(k: usize, fec_percent: u8, keyframe: bool) -> usize {
         return 0;
     }
     let eff = usize::from(if keyframe {
-        fec_percent.max(20)
+        fec_percent.max(25)
     } else {
         fec_percent
     });
-    let min_p = if keyframe { 2 } else { 1 };
+    let min_p = if keyframe { 3 } else { 1 };
     (k * eff)
         .div_ceil(100)
         .max(min_p)
@@ -736,6 +736,7 @@ impl FrameReceiver {
             return false;
         }
 
+        let keyframe = flags & FLAG_KEYFRAME != 0;
         if let Some(last) = self.last_delivered {
             let diff = frame_id.wrapping_sub(last) as i32;
             if diff <= 0 {
@@ -745,10 +746,20 @@ impl FrameReceiver {
                 return false;
             }
             if diff > 64 {
-                return false;
+                if keyframe && diff <= 1_000_000 {
+                    if !self.frames.contains_key(&frame_id) {
+                        self.frames
+                            .retain(|&k, _| (frame_id.wrapping_sub(k) as i32) <= 64);
+                    }
+                } else if !keyframe {
+                    self.need_idr = true;
+                    self.frames.clear();
+                    return false;
+                } else {
+                    return false;
+                }
             }
         }
-        let keyframe = flags & FLAG_KEYFRAME != 0;
         if self.need_idr && !keyframe {
             return false;
         }
@@ -826,6 +837,12 @@ impl FrameReceiver {
                 self.stats.lost += 1;
             }
         }
+    }
+
+    pub fn force_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
+        self.frames.clear();
+        self.need_idr = true;
+        self.maybe_request_idr(now_ms, rtt_ms)
     }
 
     fn maybe_request_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
@@ -1334,5 +1351,57 @@ mod tests {
         assert!(!idr && frames.len() == 1 && frames[0].data == payload);
         assert_eq!(rx.stats.lost, 0);
         assert!(rx.stats.recovered >= p0.min(p1) as u32);
+    }
+
+    #[test]
+    fn keyframe_recovers_after_large_frame_id_jump() {
+        let mut tx = FrameSender::new(15);
+        let mut rx = FrameReceiver::default();
+        let f0 = make_payload(1200, 1);
+        for p in tx.encode_frame(CODEC_HEVC, true, &f0) {
+            assert!(rx.push(&p, 0));
+        }
+        let (out0, _) = rx.drain(0, 40);
+        assert_eq!(out0.len(), 1);
+        for _ in 0..100 {
+            let _ = tx.encode_frame(CODEC_HEVC, false, &f0);
+        }
+        let kf_payload = make_payload(4800, 42);
+        let kf_pkts = tx.encode_frame(CODEC_HEVC, true, &kf_payload);
+        assert!(kf_pkts[0][10] >= 3, "keyframe must have >= 3 parity shards");
+        for p in &kf_pkts {
+            assert!(rx.push(p, 2000));
+        }
+        let (out1, idr) = rx.drain(2000, 40);
+        assert!(!idr && !rx.need_idr());
+        assert_eq!(out1.len(), 1);
+        assert_eq!(out1[0].data, kf_payload);
+    }
+
+    #[test]
+    fn non_keyframe_large_jump_triggers_idr_instead_of_deadlock() {
+        let mut tx = FrameSender::new(15);
+        let mut rx = FrameReceiver::default();
+        let f0 = make_payload(1200, 1);
+        for p in tx.encode_frame(CODEC_HEVC, true, &f0) {
+            assert!(rx.push(&p, 0));
+        }
+        rx.drain(0, 40);
+        for _ in 0..80 {
+            let _ = tx.encode_frame(CODEC_HEVC, false, &f0);
+        }
+        let p_jump = tx.encode_frame(CODEC_HEVC, false, &f0);
+        assert!(!rx.push(&p_jump[0], 1500));
+        assert!(rx.need_idr());
+        let (_, idr) = rx.drain(1500, 40);
+        assert!(idr);
+        let kf_payload = make_payload(2400, 9);
+        for p in tx.encode_frame(CODEC_HEVC, true, &kf_payload) {
+            assert!(rx.push(&p, 1560));
+        }
+        let (out, idr_after) = rx.drain(1560, 40);
+        assert!(!idr_after && !rx.need_idr() && out.len() == 1 && out[0].data == kf_payload);
+        assert!(rx.force_idr(2000, 40));
+        assert!(rx.need_idr());
     }
 }

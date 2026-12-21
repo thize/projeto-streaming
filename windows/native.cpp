@@ -162,6 +162,7 @@ struct Mailbox {
 static void decode(Input& input,Mailbox& box){
     try{
         input.open(getenv("STREAM_CONTAINER_MKV")!=nullptr);
+        int sendErrs=0,recvErrs=0;
         for(;;){
             int rc=input.readPacket();
             bool eof=rc==AVERROR_EOF;
@@ -172,7 +173,14 @@ static void decode(Input& input,Mailbox& box){
             auto start=Clock::now();
             rc=avcodec_send_packet(input.codec,eof?nullptr:input.packet);
             av_packet_unref(input.packet);
-            avcheck(rc,"submit");
+            if(rc<0&&rc!=AVERROR_EOF){
+                if(++sendErrs<=5){
+                    char msg[160]{};av_strerror(rc,msg,sizeof(msg));
+                    fprintf(stderr,"decode transient submit: %s\n",msg);
+                }
+                continue;
+            }
+            sendErrs=0;
             for(;;){
                 AVFrame* f=av_frame_alloc();
                 if(!f)throw std::bad_alloc();
@@ -180,10 +188,15 @@ static void decode(Input& input,Mailbox& box){
                 if(rc<0){
                     av_frame_free(&f);
                     if(rc==AVERROR(EAGAIN)||rc==AVERROR_EOF)break;
-                    avcheck(rc,"receive");
+                    if(++recvErrs<=5){
+                        char msg[160]{};av_strerror(rc,msg,sizeof(msg));
+                        fprintf(stderr,"decode transient receive: %s\n",msg);
+                    }
+                    break;
                 }
+                recvErrs=0;
                 if(f->format!=AV_PIX_FMT_D3D11||f->width<=0||f->height<=0){
-                    av_frame_free(&f);throw std::runtime_error("expected D3D11 texture");
+                    av_frame_free(&f);continue;
                 }
                 if(input.trace)fprintf(stderr,"DEC %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
                 if(metrics.enabled||metrics.visible)metrics.recordDecode(start);
@@ -234,6 +247,7 @@ struct Output{
     HANDLE wait=nullptr;
     unsigned width=0,height=0;
     unsigned clientW=0,clientH=0;
+    int codecId=0;
     UINT swapFlags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD savedStyle=WS_OVERLAPPEDWINDOW;
@@ -321,7 +335,7 @@ struct Output{
         resizeToClient();
     }
     void init(AVBufferRef *device,AVFrame* frame,int codecId){
-        width=frame->width;height=frame->height;
+        width=frame->width;height=frame->height;this->codecId=codecId;
         gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
         if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
         WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
@@ -396,7 +410,12 @@ struct Output{
     }
     void show(AVFrame* f,bool vsync){
         auto start=Clock::now();
-        if(width!=f->width||height!=f->height)throw std::runtime_error("surface dimensions changed");
+        if(width!=unsigned(f->width)||height!=unsigned(f->height)){
+            width=unsigned(f->width);height=unsigned(f->height);
+            DeviceLock guard(gpu);
+            rebuildProcessorAndView(clientW,clientH);
+            metrics.setVideo(codecId,width,height);
+        }
         if(f->color_trc==AVCOL_TRC_SMPTE2084||f->color_trc==AVCOL_TRC_ARIB_STD_B67)throw std::runtime_error("HDR requires tone mapping");
         {
             DeviceLock guard(gpu);
