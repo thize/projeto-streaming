@@ -2141,6 +2141,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         case "desktop": note("Controle completo • Ctrl+Alt+Shift+Q para sair"); return
         case "paired":
             comparison.isHidden = true
+            useHostPassword.state = .off
+            hostPasswordField.isHidden = true
             show("Pareado! Abrindo sessão…")
         case "revoked": show("Acesso revogado no host. Iniciando novo pareamento…")
         case "pin-wrong": show("PIN incorreto. Tente novamente.", error: true)

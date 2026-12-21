@@ -1864,6 +1864,7 @@ impl Lobby {
                     }
                     ["paired"] => {
                         self.pin_code = None;
+                        self.use_password = false;
                         self.last_stage = "paired".into();
                         self.status = "Pareado! Abrindo sessão…".into();
                         cx.notify();

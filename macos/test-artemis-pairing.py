@@ -134,6 +134,9 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
             for acc in list(created_accounts):
                 sp.run([str(vault_bin), "delete", acc], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
+        dev1_env = dict(BASE_ENV, STREAM_DEVICE_ID="11111111111111111111111111111111")
+        dev2_env = dict(BASE_ENV, STREAM_DEVICE_ID="22222222222222222222222222222222")
+
         host = start_proc(exe, ["available", ENDPOINT], BASE_ENV)
         try:
             # 1. Host starts available & answers STREAM-INFO-1 with name + has_password=false
@@ -143,7 +146,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
             print("OK 1. probe-host returns hostname and has_password=false")
 
             # 2. Wrong PIN fails cleanly and leaves permissions empty
-            c1 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], BASE_ENV)
+            c1 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], dev1_env)
             try:
                 pin_line, _ = wait_for(c1, lambda l: l.startswith("pin "), desc="client pin")
                 pin = pin_line.split()[1]
@@ -163,7 +166,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                 stop_proc(c1)
 
             # 3. Correct PIN pairs permanently with Desktop grant + client name and streams immediately
-            c2 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], BASE_ENV)
+            c2 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], dev1_env)
             try:
                 pin_line, _ = wait_for(c2, lambda l: l.startswith("pin "), desc="client pin 2")
                 pin = pin_line.split()[1]
@@ -187,7 +190,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                 stop_proc(c2)
 
             # 4. Subsequent connect-artemis skips PIN and connects as trusted
-            c3 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], BASE_ENV)
+            c3 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], dev1_env)
             try:
                 _, seen3 = wait_for(c3, lambda l: l == "connected", desc="trusted reconnect")
                 assert "trusted" in seen3 and not any(l.startswith("pin ") for l in seen3), seen3
@@ -224,7 +227,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                     host.events.get_nowait()
                 if capture_log.exists():
                     capture_log.unlink()
-                c_env = dict(BASE_ENV)
+                c_env = dict(dev1_env)
                 c_env["STREAM_CLIENT_PROFILE"] = "1"
                 c_env.update(extra_env)
                 cp = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], c_env)
@@ -248,7 +251,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
             perms_before = json.loads(sp.check_output([str(exe), "permissions"], env=BASE_ENV))
             assert len(perms_before) == 1, perms_before
 
-            c4 = start_proc(exe, ["connect-password", ENDPOINT, "MobilePW"], BASE_ENV)
+            c4 = start_proc(exe, ["connect-password", ENDPOINT, "MobilePW"], dev2_env)
             try:
                 c4.stdin.write("senha-errada\n")
                 c4.stdin.flush()
@@ -258,7 +261,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
             finally:
                 stop_proc(c4)
 
-            c5 = start_proc(exe, ["connect-password", ENDPOINT, "MobilePW"], BASE_ENV)
+            c5 = start_proc(exe, ["connect-password", ENDPOINT, "MobilePW"], dev2_env)
             try:
                 c5.stdin.write("casa-segura-2026\n")
                 c5.stdin.flush()
@@ -272,14 +275,29 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
             finally:
                 stop_proc(c5)
 
-            # 6a. Revoking the peer whose key is cached in client vault (MobilePW) keeps host cert alive -> REV0 -> auto re-pair
+            # 5b. Re-pairing Device 2 via password (even renamed) updates the same slot without duplicating
+            c5b = start_proc(exe, ["connect-password", ENDPOINT, "MobilePW-Renamed"], dev2_env)
+            try:
+                c5b.stdin.write("casa-segura-2026\n")
+                c5b.stdin.flush()
+                wait_for(host, lambda l: l.startswith("password-paired "), desc="host password re-paired")
+                _, seen5b = wait_for(c5b, lambda l: l == "connected", desc="client pw re-connected")
+                assert "paired" in seen5b, seen5b
+                c5b.wait(timeout=10)
+                perms_after_repair = json.loads(sp.check_output([str(exe), "permissions"], env=BASE_ENV))
+                assert len(perms_after_repair) == 2 and any(r.get("name") == "MobilePW-Renamed" for r in perms_after_repair), perms_after_repair
+                print("OK 5b. re-pairing same device_id via password updates slot in place without duplicating")
+            finally:
+                stop_proc(c5b)
+
+            # 6a. Revoking the peer whose key is cached in client vault (MobilePW-Renamed) keeps host cert alive -> REV0 -> auto re-pair
             while not host.events.empty():
                 host.events.get_nowait()
-            mobile_row = next(r for r in perms_after if r.get("name") == "MobilePW")
+            mobile_row = next(r for r in perms_after_repair if r.get("name") == "MobilePW-Renamed")
             sp.run([str(exe), "revoke-peer", mobile_row["id"], mobile_row["revision"]], env=BASE_ENV, check=True)
             wait_for(host, lambda l: l == "desktop", desc="host back to desktop with remaining peer")
 
-            c6 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], BASE_ENV)
+            c6 = start_proc(exe, ["connect-artemis", ENDPOINT, "TestClient"], dev1_env)
             try:
                 pin_line6, seen6 = wait_for(c6, lambda l: l.startswith("pin "), desc="auto re-pair pin")
                 assert "trusted" in seen6 and "revoked" in seen6, seen6
@@ -290,7 +308,9 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                 wait_for(host, lambda l: l.startswith("pin-paired "), desc="host re-paired")
                 wait_for(c6, lambda l: l == "connected", desc="client re-paired connected")
                 c6.wait(timeout=10)
-                print("OK 6a. revoked peer receives REV0 and automatically starts fresh PIN pairing")
+                perms_after_c6 = json.loads(sp.check_output([str(exe), "permissions"], env=BASE_ENV))
+                assert len(perms_after_c6) == 1 and perms_after_c6[0].get("name") == "TestClient", perms_after_c6
+                print("OK 6a. revoked peer receives REV0 and automatically re-pairs Device 1 in place")
             finally:
                 stop_proc(c6)
 

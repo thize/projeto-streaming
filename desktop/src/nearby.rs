@@ -528,7 +528,7 @@ pub(crate) async fn advertise(
             let payload = serde_json::to_vec(&HostInfo {
                 name: host_name.clone(),
                 has_password: has_password.load(Ordering::Relaxed),
-                v: 3,
+                v: 4,
                 busy: busy.load(Ordering::Relaxed),
                 virtual_display: has_vdisplay,
             })?;
@@ -545,7 +545,14 @@ fn comparison(c: &Connection) -> Result<String> {
     Ok(format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000))
 }
 
-async fn read_pair_intro(rx: &mut quinn::RecvStream) -> Result<(String, Vec<u8>)> {
+async fn supports_device_id_pairing(addr: SocketAddr) -> bool {
+    probe_info(addr).await.is_ok_and(|info| info.v >= 4)
+}
+
+async fn read_pair_intro(
+    rx: &mut quinn::RecvStream,
+    has_device_id: bool,
+) -> Result<(String, String, Vec<u8>)> {
     let mut name_len = [0u8; 1];
     timeout(Duration::from_secs(4), rx.read_exact(&mut name_len)).await??;
     ensure!(name_len[0] <= 48, "nome inválido");
@@ -554,19 +561,35 @@ async fn read_pair_intro(rx: &mut quinn::RecvStream) -> Result<(String, Vec<u8>)
         timeout(Duration::from_secs(4), rx.read_exact(&mut name_buf)).await??;
     }
     let name = sanitize_device_name(std::str::from_utf8(&name_buf).unwrap_or("Dispositivo"));
+    let device_id = if has_device_id {
+        let mut id_len = [0u8; 1];
+        timeout(Duration::from_secs(4), rx.read_exact(&mut id_len)).await??;
+        ensure!(id_len[0] == 0 || id_len[0] == 32, "device_id inválido");
+        if id_len[0] == 32 {
+            let mut id_buf = [0u8; 32];
+            timeout(Duration::from_secs(4), rx.read_exact(&mut id_buf)).await??;
+            let raw = std::str::from_utf8(&id_buf).context("device_id inválido")?;
+            crate::pair::normalize_device_id(raw).context("device_id inválido")?
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     let mut msg_len_buf = [0u8; 2];
     timeout(Duration::from_secs(4), rx.read_exact(&mut msg_len_buf)).await??;
     let msg_len = usize::from(u16::from_be_bytes(msg_len_buf));
     ensure!((1..=64).contains(&msg_len), "mensagem inválida");
     let mut msg_a = vec![0u8; msg_len];
     timeout(Duration::from_secs(4), rx.read_exact(&mut msg_a)).await??;
-    Ok((name, msg_a))
+    Ok((name, device_id, msg_a))
 }
 
 async fn write_pair_intro(
     tx: &mut quinn::SendStream,
     magic: &[u8; 4],
     client_name: &str,
+    device_id: Option<&str>,
     msg_a: &[u8],
 ) -> Result<()> {
     let clean = sanitize_device_name(client_name);
@@ -574,9 +597,76 @@ async fn write_pair_intro(
     tx.write_all(magic).await?;
     tx.write_all(&[name_bytes.len() as u8]).await?;
     tx.write_all(name_bytes).await?;
+    if let Some(dev_id) = device_id {
+        let norm = crate::pair::normalize_device_id(dev_id).context("device_id inválido")?;
+        tx.write_all(&[32u8]).await?;
+        tx.write_all(norm.as_bytes()).await?;
+    }
     tx.write_all(&(msg_a.len() as u16).to_be_bytes()).await?;
     tx.write_all(msg_a).await?;
     Ok(())
+}
+
+struct PeerUpdate {
+    peer_id: String,
+    identity: Identity,
+    removed_ids: Vec<String>,
+}
+
+fn is_generic_device_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "" | "dispositivo" | "mac" | "este pc" | "pc" | "localhost"
+    )
+}
+
+fn find_matching_peers(
+    peers: &[(String, Identity)],
+    client_device_id: &str,
+    client_name: &str,
+) -> Vec<usize> {
+    if !client_device_id.is_empty() {
+        let by_id: Vec<usize> = peers
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, id))| id.device_id.eq_ignore_ascii_case(client_device_id))
+            .map(|(i, _)| i)
+            .collect();
+        if !by_id.is_empty() {
+            return by_id;
+        }
+    }
+    if !is_generic_device_name(client_name) {
+        return peers
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, id))| {
+                id.device_id.is_empty() && id.name.eq_ignore_ascii_case(client_name)
+            })
+            .map(|(i, _)| i)
+            .collect();
+    }
+    Vec::new()
+}
+
+fn resolve_peer_slot(
+    peers: &[(String, Identity)],
+    client_device_id: &str,
+    client_name: &str,
+) -> Option<(String, Option<Identity>, Vec<String>)> {
+    let matched = find_matching_peers(peers, client_device_id, client_name);
+    if let Some((&first, rest)) = matched.split_first() {
+        let removed = rest.iter().map(|&i| peers[i].0.clone()).collect();
+        return Some((
+            peers[first].0.clone(),
+            Some(peers[first].1.clone()),
+            removed,
+        ));
+    }
+    if peers.len() < MAX_PEERS {
+        return Some((next_peer_name(peers), None, Vec::new()));
+    }
+    None
 }
 
 async fn approve_join(
@@ -634,17 +724,19 @@ async fn approve_pin(
     mut tx: quinn::SendStream,
     mut rx: quinn::RecvStream,
     identity: &Identity,
-    peer_count: usize,
-    peer_name: String,
-    save: impl FnOnce(&Identity) -> Result<()>,
+    peers: &[(String, Identity)],
+    has_device_id: bool,
+    save: impl FnOnce(&str, &Identity, &[String]) -> Result<()>,
     commands: &mut mpsc::Receiver<String>,
-) -> Result<Option<(String, Identity)>> {
-    let (client_name, msg_a) = read_pair_intro(&mut rx).await?;
-    if peer_count >= MAX_PEERS {
+) -> Result<Option<PeerUpdate>> {
+    let (client_name, client_device_id, msg_a) = read_pair_intro(&mut rx, has_device_id).await?;
+    let Some((peer_name, _existing, removed_ids)) =
+        resolve_peer_slot(peers, &client_device_id, &client_name)
+    else {
         let _ = tx.write_all(&[2u8]).await;
         let _ = tx.finish();
         anyhow::bail!("limite de aparelhos");
-    }
+    };
     println!("pin-request {} {}", c.remote_address().ip(), client_name);
     let (pin, grants, perms) = loop {
         let decision = tokio::select! {
@@ -711,17 +803,22 @@ async fn approve_pin(
     new_id.perms = Some(perms);
     new_id.key = rand::random();
     new_id.name = client_name.clone();
+    new_id.device_id = client_device_id;
     tx.write_all(&[1u8]).await?;
     tx.write_all(&new_id.key).await?;
     let mut ack = [0u8; 1];
     timeout(Duration::from_secs(10), rx.read_exact(&mut ack)).await??;
     ensure!(ack == [1]);
-    save(&new_id)?;
+    save(&peer_name, &new_id, &removed_ids)?;
     tx.write_all(b"OK").await?;
     tx.finish()?;
     let _ = timeout(Duration::from_secs(2), tx.stopped()).await;
     println!("pin-paired {peer_name} {client_name}");
-    Ok(Some((peer_name, new_id)))
+    Ok(Some(PeerUpdate {
+        peer_id: peer_name,
+        identity: new_id,
+        removed_ids,
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -731,18 +828,20 @@ async fn approve_password(
     mut rx: quinn::RecvStream,
     identity: &Identity,
     password: Option<String>,
-    peer_count: usize,
-    peer_name: String,
+    peers: &[(String, Identity)],
+    has_device_id: bool,
     default_grant: Grants,
-    save: impl FnOnce(&Identity) -> Result<()>,
+    save: impl FnOnce(&str, &Identity, &[String]) -> Result<()>,
     pw_failures: &mut u32,
-) -> Result<Option<(String, Identity)>> {
-    let (client_name, msg_a) = read_pair_intro(&mut rx).await?;
-    if peer_count >= MAX_PEERS {
+) -> Result<Option<PeerUpdate>> {
+    let (client_name, client_device_id, msg_a) = read_pair_intro(&mut rx, has_device_id).await?;
+    let Some((peer_name, existing, removed_ids)) =
+        resolve_peer_slot(peers, &client_device_id, &client_name)
+    else {
         let _ = tx.write_all(&[2u8]).await;
         let _ = tx.finish();
         anyhow::bail!("limite de aparelhos");
-    }
+    };
     let Some(pw) = password else {
         let _ = tx.write_all(&[0u8]).await;
         let _ = tx.finish();
@@ -769,22 +868,32 @@ async fn approve_password(
     *pw_failures = 0;
     let server_tag = stream_access::pair_tag(&shared_key, b"server", &binding);
     let mut new_id = identity.clone();
-    new_id.grants = default_grant;
-    new_id.perms = Some(Identity::default_perms_for(default_grant));
+    if let Some(prev) = existing {
+        new_id.grants = prev.grants;
+        new_id.perms = prev.perms.or(Some(prev.effective_perms()));
+    } else {
+        new_id.grants = default_grant;
+        new_id.perms = Some(Identity::default_perms_for(default_grant));
+    }
     new_id.key = rand::random();
     new_id.name = client_name.clone();
+    new_id.device_id = client_device_id;
     tx.write_all(&[1u8]).await?;
     tx.write_all(&server_tag).await?;
     tx.write_all(&new_id.key).await?;
     let mut ack = [0u8; 1];
     timeout(Duration::from_secs(10), rx.read_exact(&mut ack)).await??;
     ensure!(ack == [1]);
-    save(&new_id)?;
+    save(&peer_name, &new_id, &removed_ids)?;
     tx.write_all(b"OK").await?;
     tx.finish()?;
     let _ = timeout(Duration::from_secs(2), tx.stopped()).await;
     println!("password-paired {peer_name} {client_name}");
-    Ok(Some((peer_name, new_id)))
+    Ok(Some(PeerUpdate {
+        peer_id: peer_name,
+        identity: new_id,
+        removed_ids,
+    }))
 }
 
 pub async fn host(addr: SocketAddr) -> Result<()> {
@@ -1000,7 +1109,8 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     "trusted"
                 }
             );
-            let mut new_peer: Option<(String, Identity)> = None;
+            let updating_peer = AtomicBool::new(false);
+            let mut peer_update: Option<PeerUpdate> = None;
             {
                 let session = async {
                     let incoming = accept_any(&ep, ep_extra.as_ref())
@@ -1012,8 +1122,8 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     let mut magic = [0u8; 4];
                     timeout(Duration::from_secs(5), rx.read_exact(&mut magic)).await??;
                     match &magic {
-                        b"PIN1" => {
-                            let peer_name = next_peer_name(&peers);
+                        b"PIN1" | b"PIN2" => {
+                            let has_device_id = &magic == b"PIN2";
                             if let Some(saved) = timeout(
                                 PIN_WAIT,
                                 approve_pin(
@@ -1021,21 +1131,28 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                     tx,
                                     rx,
                                     &identity,
-                                    peers.len(),
-                                    peer_name.clone(),
-                                    |id| vault.save_host(&peer_name, id),
+                                    &peers,
+                                    has_device_id,
+                                    |target_id, id, removed| {
+                                        updating_peer.store(true, Ordering::Relaxed);
+                                        vault.replace_host(target_id, id)?;
+                                        for extra in removed {
+                                            let _ = vault.forget(extra, true);
+                                        }
+                                        Ok(())
+                                    },
                                     commands,
                                 ),
                             )
                             .await??
                             {
-                                new_peer = Some(saved);
+                                peer_update = Some(saved);
                             }
                         }
-                        b"PWP1" => {
+                        b"PWP1" | b"PWP2" => {
+                            let has_device_id = &magic == b"PWP2";
                             let password = vault.host_password()?;
                             has_password_flag.store(password.is_some(), Ordering::Relaxed);
-                            let peer_name = next_peer_name(&peers);
                             if let Some(saved) = timeout(
                                 Duration::from_secs(20),
                                 approve_password(
@@ -1044,16 +1161,23 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                     rx,
                                     &identity,
                                     password,
-                                    peers.len(),
-                                    peer_name.clone(),
+                                    &peers,
+                                    has_device_id,
                                     default_grant_from_env(),
-                                    |id| vault.save_host(&peer_name, id),
+                                    |target_id, id, removed| {
+                                        updating_peer.store(true, Ordering::Relaxed);
+                                        vault.replace_host(target_id, id)?;
+                                        for extra in removed {
+                                            let _ = vault.forget(extra, true);
+                                        }
+                                        Ok(())
+                                    },
                                     &mut pw_failures,
                                 ),
                             )
                             .await??
                             {
-                                new_peer = Some(saved);
+                                peer_update = Some(saved);
                             }
                         }
                         b"JOIN" => {
@@ -1068,7 +1192,11 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                     &identity,
                                     |id| {
                                         vault.save_host(&peer_name, id)?;
-                                        new_peer = Some((peer_name.clone(), id.clone()));
+                                        peer_update = Some(PeerUpdate {
+                                            peer_id: peer_name.clone(),
+                                            identity: id.clone(),
+                                            removed_ids: Vec::new(),
+                                        });
                                         Ok(())
                                     },
                                     commands,
@@ -1125,7 +1253,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                         result=&mut announce=>return result,
                         _=check.tick()=>{
                             has_password_flag.store(vault.host_password().ok().flatten().is_some(), Ordering::Relaxed);
-                            if paired {
+                            if paired && !updating_peer.load(Ordering::Relaxed) {
                                 for (name,previous) in &peers {
                                     if !vault.host(name).is_ok_and(|id|id.key==previous.key){
                                         break 'sessions;
@@ -1142,11 +1270,15 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     }
                 }
             }
-            if let Some((name, saved_id)) = new_peer {
+            if let Some(update) = peer_update {
                 enroll = false;
-                ensure!(saved_id.cert == identity.cert);
-                peers.push((name, saved_id.clone()));
-                records.push((saved_id.key, saved_id.grants));
+                ensure!(update.identity.cert == identity.cert);
+                peers.retain(|(name, _)| {
+                    name != &update.peer_id
+                        && !update.removed_ids.iter().any(|removed| removed == name)
+                });
+                peers.push((update.peer_id, update.identity));
+                records = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
                 paired = true;
                 paired_flag.store(true, Ordering::Relaxed);
             }
@@ -1245,6 +1377,12 @@ async fn pair_pin(
     client_name: &str,
     vault: &Vault,
 ) -> Result<String> {
+    let use_v2 = supports_device_id_pairing(addr).await;
+    let device_id = if use_v2 {
+        vault.client_device_id().ok()
+    } else {
+        None
+    };
     let pin = generate_pin()?;
     let (state_a, msg_a) = stream_access::spake2_pin_start_client(&pin)?;
     let mut roots = rustls::RootCertStore::empty();
@@ -1254,7 +1392,12 @@ async fn pair_pin(
     let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
     let (mut tx, mut rx) = c.open_bi().await?;
     println!("pin {pin}");
-    write_pair_intro(&mut tx, b"PIN1", client_name, &msg_a).await?;
+    let magic = if device_id.is_some() {
+        b"PIN2"
+    } else {
+        b"PIN1"
+    };
+    write_pair_intro(&mut tx, magic, client_name, device_id.as_deref(), &msg_a).await?;
 
     let mut status = [0u8; 1];
     timeout(PIN_WAIT, rx.read_exact(&mut status)).await??;
@@ -1316,6 +1459,12 @@ async fn pair_password(
     client_name: &str,
     vault: &Vault,
 ) -> Result<String> {
+    let use_v2 = supports_device_id_pairing(addr).await;
+    let device_id = if use_v2 {
+        vault.client_device_id().ok()
+    } else {
+        None
+    };
     let (state_a, msg_a) = stream_access::spake2_pw_start_client(password)?;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.to_vec().into())?;
@@ -1323,7 +1472,12 @@ async fn pair_password(
     ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
     let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
     let (mut tx, mut rx) = c.open_bi().await?;
-    write_pair_intro(&mut tx, b"PWP1", client_name, &msg_a).await?;
+    let magic = if device_id.is_some() {
+        b"PWP2"
+    } else {
+        b"PWP1"
+    };
+    write_pair_intro(&mut tx, magic, client_name, device_id.as_deref(), &msg_a).await?;
 
     let mut status = [0u8; 1];
     timeout(Duration::from_secs(10), rx.read_exact(&mut status)).await??;
@@ -1716,9 +1870,9 @@ mod tests {
                     tx,
                     rx,
                     &identity,
-                    0,
-                    "desktop-mouse".into(),
-                    |id| {
+                    &[],
+                    false,
+                    |_target, id, _removed| {
                         saved_id = Some(id.clone());
                         Ok(())
                     },
@@ -1733,7 +1887,7 @@ mod tests {
                     .await?;
                 let (mut tx, mut rx) = c.open_bi().await?;
                 let (state_a, msg_a) = stream_access::spake2_pin_start_client("4829")?;
-                write_pair_intro(&mut tx, b"PIN1", "NotebookSala", &msg_a).await?;
+                write_pair_intro(&mut tx, b"PIN1", "NotebookSala", None, &msg_a).await?;
                 tx_cmd.send(pin_cmd.to_owned()).await?;
                 let mut status = [0u8; 1];
                 rx.read_exact(&mut status).await?;
@@ -1807,10 +1961,10 @@ mod tests {
                     rx,
                     &identity,
                     pw_opt.clone(),
-                    0,
-                    "desktop-mouse".into(),
+                    &[],
+                    false,
                     Grants::Desktop,
-                    |id| {
+                    |_target, id, _removed| {
                         saved_id = Some(id.clone());
                         Ok(())
                     },
@@ -1824,7 +1978,7 @@ mod tests {
                     .await?;
                 let (mut tx, mut rx) = c.open_bi().await?;
                 let (state_a, msg_a) = stream_access::spake2_pw_start_client("senha-permanente")?;
-                write_pair_intro(&mut tx, b"PWP1", "Celular", &msg_a).await?;
+                write_pair_intro(&mut tx, b"PWP1", "Celular", None, &msg_a).await?;
                 let mut status = [0u8; 1];
                 rx.read_exact(&mut status).await?;
                 if pw_opt.is_none() {
@@ -2025,5 +2179,232 @@ mod tests {
         assert_eq!(parsed[0].1, "DESKTOP-GAME");
         assert_eq!(parsed[1].0.to_string(), "fd7a:115c:a1e0::2");
         assert_eq!(parsed[1].1, "linux-box");
+    }
+
+    #[test]
+    fn resolve_peer_slot_deduplicates_by_device_id_and_legacy_name() -> Result<()> {
+        let base = Identity::generate(Grants::Desktop)?;
+        let make = |name: &str, device_id: &str| {
+            let mut id = base.clone();
+            id.name = name.into();
+            id.device_id = device_id.into();
+            id
+        };
+
+        let dev_a = "11111111111111111111111111111111";
+        let dev_b = "22222222222222222222222222222222";
+        let peers = vec![
+            (ID.to_owned(), make("MacBook Old", dev_a)),
+            (format!("{ID}-0000000000000001"), make("LegacyMac", "")),
+            (format!("{ID}-0000000000000002"), make("LegacyMac", "")),
+            (format!("{ID}-0000000000000003"), make("Mac", "")),
+        ];
+
+        // Same device_id matches even after rename.
+        let (slot, existing, removed) = resolve_peer_slot(&peers, dev_a, "MacBook New").unwrap();
+        assert_eq!(slot, ID);
+        assert!(existing.is_some());
+        assert!(removed.is_empty());
+
+        // Distinct device_id with the same hostname does NOT collide with dev_a.
+        let (slot_b, existing_b, removed_b) =
+            resolve_peer_slot(&peers, dev_b, "MacBook Old").unwrap();
+        assert!(existing_b.is_none());
+        assert!(removed_b.is_empty());
+        assert_ne!(slot_b, ID);
+
+        // Modern device adopts and collapses legacy duplicates with matching non-generic name.
+        let (slot_leg, existing_leg, removed_leg) =
+            resolve_peer_slot(&peers, dev_b, "LegacyMac").unwrap();
+        assert_eq!(slot_leg, format!("{ID}-0000000000000001"));
+        assert!(existing_leg.is_some());
+        assert_eq!(removed_leg, vec![format!("{ID}-0000000000000002")]);
+
+        // Generic names never merge without a matching device_id.
+        for generic in ["Dispositivo", "Mac", "Este PC", "pc", "localhost", ""] {
+            let (_, existing_g, removed_g) = resolve_peer_slot(&peers, "", generic).unwrap();
+            assert!(existing_g.is_none(), "{generic}");
+            assert!(removed_g.is_empty(), "{generic}");
+        }
+
+        // At MAX_PEERS: existing device can still re-pair, new device is rejected.
+        let full: Vec<(String, Identity)> = (0..MAX_PEERS)
+            .map(|i| {
+                let name = if i == 0 {
+                    ID.to_owned()
+                } else {
+                    format!("{ID}-{i:016x}")
+                };
+                (name, make(&format!("Dev{i}"), &format!("{i:032x}")))
+            })
+            .collect();
+        let existing_dev_id = format!("{:032x}", 5);
+        assert!(resolve_peer_slot(&full, &existing_dev_id, "Renamed").is_some());
+        assert!(resolve_peer_slot(&full, "ffffffffffffffffffffffffffffffff", "NewDev").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pin2_and_pwp2_save_device_id_and_preserve_perms_on_repair() -> Result<()> {
+        let identity = Identity::generate(Grants::Desktop)?;
+        let (server, _, _) = net::server_with("127.0.0.1:0".parse()?, identity.clone())?;
+        let mut client = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(identity.cert.clone().into())?;
+        client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+        let dev_id = "abcdef0123456789abcdef0123456789";
+
+        // 1. PIN2 saves device_id on a new slot.
+        let (tx_cmd, mut rx_cmd) = mpsc::channel(2);
+        let mut saved_pin: Option<(String, Identity, Vec<String>)> = None;
+        let host_pin = async {
+            let c = server.accept().await.unwrap().await?;
+            let (tx, mut rx) = c.accept_bi().await?;
+            let mut magic = [0u8; 4];
+            rx.read_exact(&mut magic).await?;
+            assert_eq!(&magic, b"PIN2");
+            approve_pin(
+                c,
+                tx,
+                rx,
+                &identity,
+                &[],
+                true,
+                |target, id, removed| {
+                    saved_pin = Some((target.to_owned(), id.clone(), removed.to_vec()));
+                    Ok(())
+                },
+                &mut rx_cmd,
+            )
+            .await
+        };
+        let peer_pin = async {
+            let c = client
+                .connect(server.local_addr()?, "stream.local")?
+                .await?;
+            let (mut tx, mut rx) = c.open_bi().await?;
+            let (state_a, msg_a) = stream_access::spake2_pin_start_client("1357")?;
+            write_pair_intro(&mut tx, b"PIN2", "MacBook Air", Some(dev_id), &msg_a).await?;
+            tx_cmd.send("pin 1357 0x5".into()).await?;
+            let mut status = [0u8; 1];
+            rx.read_exact(&mut status).await?;
+            assert_eq!(status, [1]);
+            let mut len_buf = [0u8; 2];
+            rx.read_exact(&mut len_buf).await?;
+            let mut msg_b = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+            rx.read_exact(&mut msg_b).await?;
+            let mut s_tag = [0u8; 32];
+            rx.read_exact(&mut s_tag).await?;
+            let key = state_a.finish(&msg_b).unwrap();
+            let binding = stream_access::export_binding(&c, stream_access::PIN_EXPORTER_LABEL)?;
+            assert!(stream_access::verify_pair_tag(
+                &key, b"server", &binding, &s_tag
+            ));
+            tx.write_all(&[1u8]).await?;
+            tx.write_all(&stream_access::pair_tag(&key, b"client", &binding))
+                .await?;
+            let mut ok_flag = [0u8; 1];
+            rx.read_exact(&mut ok_flag).await?;
+            assert_eq!(ok_flag, [1]);
+            let mut peer_key = [0u8; 32];
+            rx.read_exact(&mut peer_key).await?;
+            tx.write_all(&[1u8]).await?;
+            let mut ok = [0u8; 2];
+            rx.read_exact(&mut ok).await?;
+            assert_eq!(&ok, b"OK");
+            Ok::<_, anyhow::Error>(peer_key)
+        };
+        let (h_res, p_res) = timeout(Duration::from_secs(5), async {
+            tokio::join!(host_pin, peer_pin)
+        })
+        .await?;
+        assert!(h_res?.is_some());
+        let first_key = p_res?;
+        let (slot_id, saved_id, removed) = saved_pin.unwrap();
+        assert_eq!(slot_id, ID);
+        assert_eq!(saved_id.device_id, dev_id);
+        assert_eq!(saved_id.effective_perms(), 0x5);
+        assert!(removed.is_empty());
+
+        // 2. PWP2 re-pairing same device_id updates the same slot and preserves custom View/perms.
+        let mut custom_prev = saved_id.clone();
+        custom_prev.grants = Grants::View;
+        custom_prev.perms = Some(crate::pair::PERM_CLIPBOARD);
+        let existing_peers = vec![(ID.to_owned(), custom_prev)];
+        let mut failures = 0u32;
+        let mut saved_pw: Option<(String, Identity, Vec<String>)> = None;
+        let host_pw = async {
+            let c = server.accept().await.unwrap().await?;
+            let (tx, mut rx) = c.accept_bi().await?;
+            let mut magic = [0u8; 4];
+            rx.read_exact(&mut magic).await?;
+            assert_eq!(&magic, b"PWP2");
+            approve_password(
+                c,
+                tx,
+                rx,
+                &identity,
+                Some("senha-forte".into()),
+                &existing_peers,
+                true,
+                Grants::Desktop,
+                |target, id, removed| {
+                    saved_pw = Some((target.to_owned(), id.clone(), removed.to_vec()));
+                    Ok(())
+                },
+                &mut failures,
+            )
+            .await
+        };
+        let peer_pw = async {
+            let c = client
+                .connect(server.local_addr()?, "stream.local")?
+                .await?;
+            let (mut tx, mut rx) = c.open_bi().await?;
+            let (state_a, msg_a) = stream_access::spake2_pw_start_client("senha-forte")?;
+            write_pair_intro(&mut tx, b"PWP2", "MacBook Renamed", Some(dev_id), &msg_a).await?;
+            let mut status = [0u8; 1];
+            rx.read_exact(&mut status).await?;
+            assert_eq!(status, [1]);
+            let mut len_buf = [0u8; 2];
+            rx.read_exact(&mut len_buf).await?;
+            let mut msg_b = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+            rx.read_exact(&mut msg_b).await?;
+            let key = state_a.finish(&msg_b).unwrap();
+            let binding = stream_access::export_binding(&c, stream_access::PW_EXPORTER_LABEL)?;
+            tx.write_all(&stream_access::pair_tag(&key, b"client", &binding))
+                .await?;
+            let mut v_status = [0u8; 1];
+            rx.read_exact(&mut v_status).await?;
+            assert_eq!(v_status, [1]);
+            let mut s_tag = [0u8; 32];
+            rx.read_exact(&mut s_tag).await?;
+            assert!(stream_access::verify_pair_tag(
+                &key, b"server", &binding, &s_tag
+            ));
+            let mut peer_key = [0u8; 32];
+            rx.read_exact(&mut peer_key).await?;
+            tx.write_all(&[1u8]).await?;
+            let mut ok = [0u8; 2];
+            rx.read_exact(&mut ok).await?;
+            assert_eq!(&ok, b"OK");
+            Ok::<_, anyhow::Error>(peer_key)
+        };
+        let (h2_res, p2_res) = timeout(Duration::from_secs(5), async {
+            tokio::join!(host_pw, peer_pw)
+        })
+        .await?;
+        assert!(h2_res?.is_some());
+        let second_key = p2_res?;
+        let (slot2, updated_id, removed2) = saved_pw.unwrap();
+        assert_eq!(slot2, ID);
+        assert_eq!(updated_id.name, "MacBook Renamed");
+        assert_eq!(updated_id.device_id, dev_id);
+        assert_eq!(updated_id.grants, Grants::View);
+        assert_eq!(updated_id.effective_perms(), crate::pair::PERM_CLIPBOARD);
+        assert_ne!(updated_id.key, first_key);
+        assert_eq!(updated_id.key, second_key);
+        assert!(removed2.is_empty());
+        Ok(())
     }
 }
