@@ -1,16 +1,167 @@
 #pragma once
-// Native D3D11 NVENC v12.0 wrapper with zero-copy AYUV (YUV 4:4:4), NV12/P010 (4:2:0),
-// dynamic bitrate reconfigure, Reference Frame Invalidation (RFI), and Periodic Intra-Refresh.
+// Native D3D11 NVENC v12.2 wrapper with zero-copy AYUV (YUV 4:4:4), HLSL/VP NV12/P010 (4:2:0),
+// async event completion, split-frame encoding, CBR low-delay RC, dynamic bitrate reconfigure,
+// Reference Frame Invalidation (RFI), and Periodic Intra-Refresh.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include "sdk/nvEncodeAPI.h"
+
+struct HlslNv12Converter {
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psY;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psUv;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> yuvTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> yRtv;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> uvRtv;
+    struct SrvCache {
+        ID3D11Texture2D* tex=nullptr;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    };
+    SrvCache srvCache[4];
+    int srvNext=0;
+    UINT outW=0,outH=0;
+    bool tenBit=false;
+    bool ready=false;
+
+    bool init(ID3D11Device* dev,UINT width,UINT height,bool wantTenBit){
+        if(!ready||tenBit!=wantTenBit){
+            vs.Reset();psY.Reset();psUv.Reset();sampler.Reset();
+            const char* hlsl=wantTenBit?
+                "Texture2D<float4> srcTex : register(t0);"
+                "SamplerState linSampler : register(s0);"
+                "struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };"
+                "VSOut VSMain(uint id : SV_VertexID) {"
+                "  VSOut o; o.uv = float2((id << 1) & 2, id & 2);"
+                "  o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0); return o;"
+                "}"
+                "float PSY(VSOut i) : SV_Target {"
+                "  float3 rgb = saturate(srcTex.Sample(linSampler, i.uv).rgb);"
+                "  float y = (16.0 + (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) * 219.0) * (256.0 / 65535.0);"
+                "  return saturate(y);"
+                "}"
+                "float2 PSUV(VSOut i) : SV_Target {"
+                "  float3 rgb = saturate(srcTex.Sample(linSampler, i.uv).rgb);"
+                "  float u = (128.0 + (-0.114572 * rgb.r - 0.385428 * rgb.g + 0.500000 * rgb.b) * 224.0) * (256.0 / 65535.0);"
+                "  float v = (128.0 + (0.500000 * rgb.r - 0.454153 * rgb.g - 0.045847 * rgb.b) * 224.0) * (256.0 / 65535.0);"
+                "  return float2(saturate(u), saturate(v));"
+                "}"
+                :
+                "Texture2D<float4> srcTex : register(t0);"
+                "SamplerState linSampler : register(s0);"
+                "struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };"
+                "VSOut VSMain(uint id : SV_VertexID) {"
+                "  VSOut o; o.uv = float2((id << 1) & 2, id & 2);"
+                "  o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0); return o;"
+                "}"
+                "float PSY(VSOut i) : SV_Target {"
+                "  float3 rgb = saturate(srcTex.Sample(linSampler, i.uv).rgb);"
+                "  return saturate((16.0 + (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) * 219.0) / 255.0);"
+                "}"
+                "float2 PSUV(VSOut i) : SV_Target {"
+                "  float3 rgb = saturate(srcTex.Sample(linSampler, i.uv).rgb);"
+                "  float u = (128.0 + (-0.114572 * rgb.r - 0.385428 * rgb.g + 0.500000 * rgb.b) * 224.0) / 255.0;"
+                "  float v = (128.0 + (0.500000 * rgb.r - 0.454153 * rgb.g - 0.045847 * rgb.b) * 224.0) / 255.0;"
+                "  return float2(saturate(u), saturate(v));"
+                "}";
+            Microsoft::WRL::ComPtr<ID3DBlob> vsB,pyB,puB,err;
+            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"VSMain","vs_5_0",0,0,&vsB,&err)))return false;
+            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSY","ps_5_0",0,0,&pyB,&err)))return false;
+            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSUV","ps_5_0",0,0,&puB,&err)))return false;
+            if(FAILED(dev->CreateVertexShader(vsB->GetBufferPointer(),vsB->GetBufferSize(),nullptr,&vs)))return false;
+            if(FAILED(dev->CreatePixelShader(pyB->GetBufferPointer(),pyB->GetBufferSize(),nullptr,&psY)))return false;
+            if(FAILED(dev->CreatePixelShader(puB->GetBufferPointer(),puB->GetBufferSize(),nullptr,&psUv)))return false;
+            D3D11_SAMPLER_DESC sd{};
+            sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxLOD=D3D11_FLOAT32_MAX;
+            if(FAILED(dev->CreateSamplerState(&sd,&sampler)))return false;
+            tenBit=wantTenBit;
+            ready=true;
+        }
+        if(outW!=width||outH!=height||!yuvTex||!yRtv||!uvRtv){
+            yRtv.Reset();uvRtv.Reset();yuvTex.Reset();
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width=width;td.Height=height;
+            td.MipLevels=1;td.ArraySize=1;
+            td.Format=wantTenBit?DXGI_FORMAT_P010:DXGI_FORMAT_NV12;
+            td.SampleDesc.Count=1;
+            td.Usage=D3D11_USAGE_DEFAULT;
+            td.BindFlags=D3D11_BIND_RENDER_TARGET;
+            if(FAILED(dev->CreateTexture2D(&td,nullptr,&yuvTex)))return false;
+            D3D11_RENDER_TARGET_VIEW_DESC yDesc{};
+            yDesc.Format=wantTenBit?DXGI_FORMAT_R16_UNORM:DXGI_FORMAT_R8_UNORM;
+            yDesc.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+            if(FAILED(dev->CreateRenderTargetView(yuvTex.Get(),&yDesc,&yRtv)))return false;
+            D3D11_RENDER_TARGET_VIEW_DESC uvDesc{};
+            uvDesc.Format=wantTenBit?DXGI_FORMAT_R16G16_UNORM:DXGI_FORMAT_R8G8_UNORM;
+            uvDesc.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+            if(FAILED(dev->CreateRenderTargetView(yuvTex.Get(),&uvDesc,&uvRtv)))return false;
+            outW=width;outH=height;
+        }
+        return true;
+    }
+
+    ID3D11ShaderResourceView* cachedSrv(ID3D11Device* dev,ID3D11Texture2D* src){
+        for(auto& e:srvCache){
+            if(e.tex==src&&e.srv)return e.srv.Get();
+        }
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        if(FAILED(dev->CreateShaderResourceView(src,nullptr,&srv)))return nullptr;
+        auto& slot=srvCache[srvNext];
+        slot.tex=src;slot.srv=srv;
+        srvNext=(srvNext+1)&3;
+        return srv.Get();
+    }
+
+    bool convert(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* srcBgra){
+        ID3D11ShaderResourceView* srv=cachedSrv(dev,srcBgra);
+        if(!srv||!yRtv||!uvRtv)return false;
+        ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+        ctx->PSSetShaderResources(0,1,&srv);
+        ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
+
+        D3D11_VIEWPORT vpY{0,0,float(outW),float(outH),0,1};
+        ctx->RSSetViewports(1,&vpY);
+        ID3D11RenderTargetView* rtvY=yRtv.Get();
+        ctx->OMSetRenderTargets(1,&rtvY,nullptr);
+        ctx->PSSetShader(psY.Get(),nullptr,0);
+        ctx->Draw(3,0);
+
+        D3D11_VIEWPORT vpUv{0,0,float(outW/2),float(outH/2),0,1};
+        ctx->RSSetViewports(1,&vpUv);
+        ID3D11RenderTargetView* rtvUv=uvRtv.Get();
+        ctx->OMSetRenderTargets(1,&rtvUv,nullptr);
+        ctx->PSSetShader(psUv.Get(),nullptr,0);
+        ctx->Draw(3,0);
+
+        ID3D11ShaderResourceView* nullSrv=nullptr;
+        ctx->PSSetShaderResources(0,1,&nullSrv);
+        ID3D11RenderTargetView* nullRtv=nullptr;
+        ctx->OMSetRenderTargets(1,&nullRtv,nullptr);
+        return true;
+    }
+
+    void reset(){
+        for(auto& e:srvCache){e.srv.Reset();e.tex=nullptr;}
+        srvNext=0;
+        uvRtv.Reset();yRtv.Reset();yuvTex.Reset();
+        sampler.Reset();psUv.Reset();psY.Reset();vs.Reset();
+        outW=outH=0;ready=false;
+    }
+};
 
 struct AyuvConverter {
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;
@@ -224,7 +375,16 @@ struct NativeNvenc {
     NV_ENC_BUFFER_FORMAT bufferFmt=NV_ENC_BUFFER_FORMAT_NV12;
     GUID encodeGuid{};
     AyuvConverter ayuv;
+    HlslNv12Converter hlslNv12;
     DirectYuv420Converter yuv420;
+    HANDLE asyncEvent=nullptr;
+    bool useAsync=false;
+    bool useHlslNv12=false;
+    bool useCbr=true;
+    int splitMode=0;
+    int twoPassMode=0;
+    int refCount=5;
+    int slicesPerFrame=1;
     int codecId=0;
     int outW=0,outH=0,fps=60;
     bool yuv444=false;
@@ -233,6 +393,21 @@ struct NativeNvenc {
     bool rfiSupported=false;
     bool intraRefreshActive=false;
     bool openOk=false;
+    double lastConvMs=0.0;
+    double lastEncMs=0.0;
+
+    static int envInt(const char* k,int def){
+        if(auto v=getenv(k))return atoi(v);
+        return def;
+    }
+
+    uint32_t vbvFor(int kbps) const{
+        if(useCbr){
+            const int pct=gameMode?100:125;
+            return uint32_t(std::max<int64_t>(int64_t(kbps)*1000*pct/(int64_t(fps)*100),65536));
+        }
+        return uint32_t(std::max<int64_t>(int64_t(kbps)*(gameMode?1200:1500)/fps,65536));
+    }
 
     int queryCap(GUID guid,NV_ENC_CAPS cap){
         int val=0;
@@ -294,17 +469,28 @@ struct NativeNvenc {
         encCfg.frameIntervalP=1;
         encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*10);
 
+        useCbr=envInt("STREAM_NVENC_CBR",1)!=0;
+        useAsync=envInt("STREAM_NVENC_ASYNC",0)!=0;
+        useHlslNv12=envInt("STREAM_HLSL_NV12",0)!=0;
+        splitMode=envInt("STREAM_NVENC_SPLIT",0);
+        if(cid==1||(splitMode!=0&&splitMode!=1&&splitMode!=2&&splitMode!=3&&splitMode!=15))splitMode=0;
+        twoPassMode=envInt("STREAM_NVENC_TWOPASS",0);
+        refCount=std::max(1,std::min(16,envInt("STREAM_NVENC_REFS",cid==3?8:5)));
+        slicesPerFrame=std::max(1,std::min(8,envInt("STREAM_NVENC_SLICES",1)));
+
         auto& rc=encCfg.rcParams;
-        rc.rateControlMode=NV_ENC_PARAMS_RC_VBR;
+        rc.rateControlMode=useCbr?NV_ENC_PARAMS_RC_CBR:NV_ENC_PARAMS_RC_VBR;
         rc.averageBitRate=uint32_t(kbps)*1000;
         rc.maxBitRate=uint32_t(kbps)*1000;
-        rc.vbvBufferSize=uint32_t(std::max<int64_t>(int64_t(kbps)*(gameMode?1200:1500)/fps,65536));
+        rc.vbvBufferSize=vbvFor(kbps);
         rc.vbvInitialDelay=rc.vbvBufferSize;
+        if(useCbr)rc.lowDelayKeyFrameScale=1;
         rc.enableLookahead=0;
         rc.enableAQ=0;
         rc.enableTemporalAQ=0;
         rc.zeroReorderDelay=1;
-        rc.multiPass=NV_ENC_MULTI_PASS_DISABLED;
+        rc.multiPass=(twoPassMode==1)?NV_ENC_TWO_PASS_QUARTER_RESOLUTION
+            :((twoPassMode==2)?NV_ENC_TWO_PASS_FULL_RESOLUTION:NV_ENC_MULTI_PASS_DISABLED);
 
         if(cid==1){
             encCfg.profileGUID=yuv444?NV_ENC_H264_PROFILE_HIGH_444_GUID:NV_ENC_H264_PROFILE_HIGH_GUID;
@@ -314,8 +500,10 @@ struct NativeNvenc {
             h.separateColourPlaneFlag=0;
             h.repeatSPSPPS=1;
             h.idrPeriod=encCfg.gopLength;
-            h.maxNumRefFrames=rfiSupported?16u:0u;
-            h.sliceMode=0;h.sliceModeData=0;
+            h.maxNumRefFrames=rfiSupported?uint32_t(refCount):0u;
+            if(rfiSupported)h.numRefL0=NV_ENC_NUM_REF_FRAMES_AUTOSELECT;
+            if(slicesPerFrame>1){h.sliceMode=3;h.sliceModeData=uint32_t(slicesPerFrame);}
+            else{h.sliceMode=0;h.sliceModeData=0;}
             if(intraRefreshActive){
                 h.enableIntraRefresh=1;
                 h.intraRefreshPeriod=uint32_t(fps*5);
@@ -339,8 +527,9 @@ struct NativeNvenc {
             h.pixelBitDepthMinus8=tenBit?2u:0u;
             h.repeatSPSPPS=1;
             h.idrPeriod=encCfg.gopLength;
-            h.maxNumRefFramesInDPB=rfiSupported?16u:0u;
-            h.sliceMode=0;h.sliceModeData=0;
+            h.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;
+            if(slicesPerFrame>1){h.sliceMode=3;h.sliceModeData=uint32_t(slicesPerFrame);}
+            else{h.sliceMode=0;h.sliceModeData=0;}
             if(intraRefreshActive){
                 h.enableIntraRefresh=1;
                 h.intraRefreshPeriod=uint32_t(fps*5);
@@ -364,7 +553,7 @@ struct NativeNvenc {
             a.pixelBitDepthMinus8=tenBit?2u:0u;
             a.repeatSeqHdr=1;
             a.idrPeriod=encCfg.gopLength;
-            a.maxNumRefFramesInDPB=rfiSupported?16u:0u;
+            a.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;
             a.outputAnnexBFormat=0;
             if(intraRefreshActive){
                 a.enableIntraRefresh=1;
@@ -389,18 +578,49 @@ struct NativeNvenc {
         initParams.frameRateNum=UINT(fps);
         initParams.frameRateDen=1;
         initParams.enablePTD=1;
-        initParams.enableEncodeAsync=0;
+        initParams.enableEncodeAsync=useAsync?1u:0u;
+        if(cid!=1)initParams.splitEncodeMode=uint32_t(splitMode);
         initParams.maxEncodeWidth=UINT(outW);
         initParams.maxEncodeHeight=UINT(outH);
         initParams.encodeConfig=&encCfg;
         st=api.nvEncInitializeEncoder(session,&initParams);
+        if(st!=NV_ENC_SUCCESS&&useAsync){
+            fprintf(stderr,"native_nvenc_warn=async_fallback_%d\n",int(st));
+            useAsync=false;
+            initParams.enableEncodeAsync=0;
+            st=api.nvEncInitializeEncoder(session,&initParams);
+        }
+        if(st!=NV_ENC_SUCCESS&&cid!=1&&splitMode!=0){
+            fprintf(stderr,"native_nvenc_warn=split_fallback_%d\n",int(st));
+            splitMode=0;
+            initParams.splitEncodeMode=0;
+            st=api.nvEncInitializeEncoder(session,&initParams);
+        }
         if(st!=NV_ENC_SUCCESS){fprintf(stderr,"native_nvenc_fail=init_%d\n",int(st));close();return false;}
+
+        if(useAsync){
+            asyncEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if(asyncEvent){
+                NV_ENC_EVENT_PARAMS evp{};
+                evp.version=NV_ENC_EVENT_PARAMS_VER;
+                evp.completionEvent=asyncEvent;
+                if(api.nvEncRegisterAsyncEvent(session,&evp)!=NV_ENC_SUCCESS){
+                    CloseHandle(asyncEvent);asyncEvent=nullptr;useAsync=false;
+                    fprintf(stderr,"native_nvenc_warn=register_event_fail\n");
+                }
+            }else{
+                useAsync=false;
+            }
+        }
 
         ID3D11Texture2D* texToReg=nullptr;
         if(yuv444){
             if(!ayuv.init(dev,UINT(outW),UINT(outH))){fprintf(stderr,"native_nvenc_fail=ayuv_init\n");close();return false;}
             texToReg=ayuv.ayuvTex.Get();
+        }else if(useHlslNv12&&hlslNv12.init(dev,UINT(outW),UINT(outH),tenBit)){
+            texToReg=hlslNv12.yuvTex.Get();
         }else{
+            if(useHlslNv12){fprintf(stderr,"native_nvenc_warn=hlsl_nv12_fallback\n");useHlslNv12=false;}
             if(!yuv420.init(dev,vdev,vctx,srcW,srcH,outW,outH,fps,tenBit)){
                 fprintf(stderr,"native_nvenc_fail=yuv420_init\n");close();return false;
             }
@@ -447,7 +667,7 @@ struct NativeNvenc {
         auto& rc=encCfg.rcParams;
         rc.averageBitRate=uint32_t(newKbps)*1000;
         rc.maxBitRate=uint32_t(newKbps)*1000;
-        rc.vbvBufferSize=uint32_t(std::max<int64_t>(int64_t(newKbps)*(gameMode?1200:1500)/fps,65536));
+        rc.vbvBufferSize=vbvFor(newKbps);
         rc.vbvInitialDelay=rc.vbvBufferSize;
         initParams.encodeConfig=&encCfg;
         NV_ENC_RECONFIGURE_PARAMS rec{};
@@ -461,13 +681,18 @@ struct NativeNvenc {
     bool encode(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11VideoDevice* vdev,ID3D11VideoContext* vctx,
                 ID3D11Texture2D* srcBgra,uint64_t frameId,bool forceIdr,
                 std::vector<uint8_t>& outBytes,bool& outIsKey){
-        outBytes.clear();outIsKey=false;
+        outBytes.clear();outIsKey=false;lastConvMs=0.0;lastEncMs=0.0;
         if(!openOk||!session||!registered||!bitstream)return false;
+        auto t0=std::chrono::steady_clock::now();
         if(yuv444){
             if(!ayuv.convert(dev,ctx,srcBgra))return false;
+        }else if(useHlslNv12){
+            if(!hlslNv12.convert(dev,ctx,srcBgra))return false;
         }else{
             if(!yuv420.convert(vdev,vctx,srcBgra))return false;
         }
+        auto t1=std::chrono::steady_clock::now();
+        lastConvMs=std::chrono::duration<double,std::milli>(t1-t0).count();
 
         NV_ENC_MAP_INPUT_RESOURCE map{};
         map.version=NV_ENC_MAP_INPUT_RESOURCE_VER;
@@ -488,12 +713,20 @@ struct NativeNvenc {
         pic.encodePicFlags=forceIdr?(NV_ENC_PIC_FLAG_FORCEIDR|NV_ENC_PIC_FLAG_OUTPUT_SPSPPS):0u;
         pic.inputTimeStamp=frameId;
         pic.frameIdx=uint32_t(frameId);
+        if(useAsync&&asyncEvent)pic.completionEvent=asyncEvent;
 
         st=api.nvEncEncodePicture(session,&pic);
-        if(st!=NV_ENC_SUCCESS){
+        if(st!=NV_ENC_SUCCESS&&!(useAsync&&st==NV_ENC_ERR_NEED_MORE_INPUT)){
             fprintf(stderr,"native_nvenc_encode_fail=%d\n",int(st));
             api.nvEncUnmapInputResource(session,map.mappedResource);
             return false;
+        }
+        if(useAsync&&asyncEvent){
+            if(WaitForSingleObject(asyncEvent,1000)!=WAIT_OBJECT_0){
+                fprintf(stderr,"native_nvenc_async_wait_fail\n");
+                api.nvEncUnmapInputResource(session,map.mappedResource);
+                return false;
+            }
         }
 
         NV_ENC_LOCK_BITSTREAM lock{};
@@ -512,17 +745,31 @@ struct NativeNvenc {
         }
         api.nvEncUnlockBitstream(session,bitstream);
         api.nvEncUnmapInputResource(session,map.mappedResource);
+        auto t2=std::chrono::steady_clock::now();
+        lastEncMs=std::chrono::duration<double,std::milli>(t2-t1).count();
         return !outBytes.empty();
     }
 
     void close(){
         if(session){
+            if(asyncEvent){
+                NV_ENC_EVENT_PARAMS evp{};
+                evp.version=NV_ENC_EVENT_PARAMS_VER;
+                evp.completionEvent=asyncEvent;
+                api.nvEncUnregisterAsyncEvent(session,&evp);
+                CloseHandle(asyncEvent);
+                asyncEvent=nullptr;
+            }
             if(bitstream){api.nvEncDestroyBitstreamBuffer(session,bitstream);bitstream=nullptr;}
             if(registered){api.nvEncUnregisterResource(session,registered);registered=nullptr;}
             api.nvEncDestroyEncoder(session);
             session=nullptr;
+        }else if(asyncEvent){
+            CloseHandle(asyncEvent);
+            asyncEvent=nullptr;
         }
         ayuv.reset();
+        hlslNv12.reset();
         yuv420.reset();
         if(dll){FreeLibrary(dll);dll=nullptr;}
         memset(&api,0,sizeof(api));

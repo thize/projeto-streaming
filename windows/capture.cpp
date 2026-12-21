@@ -747,7 +747,10 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
-    double start=0,sumMs=0,maxMs=0,lastPacket=0,lastRestart=-1;
+    double start=0,sumMs=0,maxMs=0,sumConvMs=0,sumEncMs=0,sumSteadyMs=0,lastPacket=0,lastRestart=-1;
+    int steadyCount=0,desktopHits=0,idleHits=0,waitTimeouts=0;
+    std::vector<double> frameMs;
+    frameMs.reserve(2048);
     int digits=-1,pendingRate=0;
     bool recover=false;
     AVFrame* packetFrame=av_frame_alloc();
@@ -829,11 +832,27 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         bool seenMouseUpdate=false;
         bool formatChecked=false;
         double lastCapStart=0;
-        const double desktopMinInterval=0.85/double(fps);
-        const double cursorMinInterval=0.98/double(fps);
+        const double desktopMinInterval=0.65/double(fps);
+        const double cursorMinInterval=0.95/double(fps);
         const double idleInterval=1.0/6.0;
         cursorEmitter.resetCache();
         fprintf(stderr,"capture_mode=direct_dxgi source_size=%dx%d target_size=%dx%d cursor_sync=%d\n",srcW,srcH,outW,outH,int(cursorSyncEnabled));
+        if(wantNativeNvenc){
+            d3dCtx->lock(d3dCtx->lock_ctx);
+            nativeActive=nativeNvenc.open(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
+            d3dCtx->unlock(d3dCtx->lock_ctx);
+            if(nativeActive){
+                fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d cbr=%d async=%d split=%d hlsl_nv12=%d twopass=%d refs=%d slices=%d\n",
+                    encName,outW,outH,int(nativeNvenc.yuv444),int(nativeNvenc.tenBit),int(gameMode),
+                    int(nativeNvenc.rfiSupported),int(nativeNvenc.intraRefreshActive),
+                    int(nativeNvenc.useCbr),int(nativeNvenc.useAsync),nativeNvenc.splitMode,
+                    int(nativeNvenc.useHlslNv12),nativeNvenc.twoPassMode,nativeNvenc.refCount,nativeNvenc.slicesPerFrame);
+            }else{
+                nativeFailed=true;
+                fprintf(stderr,"native_nvenc=fallback\n");
+            }
+        }
         recovery.begin(now());
 
         while(!count||!limit||now()-start<limit){
@@ -853,18 +872,22 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
 
             double tPre=now();
             double activeMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
-            UINT waitMs=4;
+            UINT waitMs=2;
             if(hasDesktop&&(force||change||count==0||cursorModeChanged)){
                 waitMs=0;
             }else if(hasDesktop&&pendingDirty){
                 double rem=(lastCapStart+activeMin)-tPre;
-                waitMs=(rem<=0.0005)?0u:UINT(std::min(4,std::max(1,int(std::floor(rem*1000.0)))));
+                waitMs=(rem<=0.0005)?0u:UINT(std::min(2,std::max(1,int(std::floor(rem*1000.0)))));
             }
             bool desktopChanged=false;
             bool cursorChanged=false;
             DXGI_OUTDUPL_FRAME_INFO fi{};
             ComPtr<IDXGIResource> res;
             HRESULT hr=dupl->AcquireNextFrame(waitMs,&fi,&res);
+            bool zeroCopyHeld=false;
+            ID3D11Texture2D* directTex=nullptr;
+            ComPtr<ID3D11Texture2D> heldFrameTex;
+            const bool zeroCopyOpt=!getenv("STREAM_ZERO_COPY_DXGI")||strcmp(getenv("STREAM_ZERO_COPY_DXGI"),"0")!=0;
             if(hr==S_OK){
                 recovery.received(now());
                 if(fi.LastPresentTime.QuadPart!=0){
@@ -881,11 +904,19 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             }
                             formatChecked=true;
                         }
-                        d3dCtx->lock(d3dCtx->lock_ctx);
-                        d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),frameTex.Get());
-                        d3dCtx->unlock(d3dCtx->lock_ctx);
+                        if(zeroCopyOpt&&nativeActive&&localCursorActive&&hasDesktop&&fi.LastMouseUpdateTime.QuadPart==0){
+                            // Zero-copy direct pass: encode straight from DXGI acquired surface, no CopyResource.
+                            heldFrameTex=frameTex;
+                            directTex=heldFrameTex.Get();
+                            zeroCopyHeld=true;
+                        }else{
+                            d3dCtx->lock(d3dCtx->lock_ctx);
+                            d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),frameTex.Get());
+                            d3dCtx->unlock(d3dCtx->lock_ctx);
+                        }
                         hasDesktop=true;
                         desktopChanged=true;
+                        ++desktopHits;
                     }
                 }
                 if(fi.LastMouseUpdateTime.QuadPart!=0){
@@ -911,10 +942,13 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
                     }
                 }
-                dupl->ReleaseFrame();
+                if(!zeroCopyHeld){
+                    dupl->ReleaseFrame();
+                }
                 if(desktopChanged){pendingDirty=true;pendingDesktopDirty=true;}
                 else if(!localCursorActive&&cursorChanged){pendingDirty=true;}
             }else if(hr==DXGI_ERROR_WAIT_TIMEOUT){
+                ++waitTimeouts;
                 if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.25)){
                     wakeDisplayPower();
                     if(seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
@@ -941,15 +975,30 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 recover=true;break;
             }
 
-            if(!hasDesktop)continue;
+            if(!hasDesktop){
+                if(zeroCopyHeld){heldFrameTex.Reset();dupl->ReleaseFrame();}
+                continue;
+            }
             double tNow=now();
             double effMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
+            bool isIdleFire=!(force||change||count==0||cursorModeChanged||(pendingDirty&&(tNow-lastCapStart>=effMin)))&&(tNow-lastCapStart>=idleInterval);
             bool shouldEncode=force||change||count==0||cursorModeChanged||
                 (pendingDirty&&(tNow-lastCapStart>=effMin))||
-                (tNow-lastCapStart>=idleInterval);
-            if(!shouldEncode)continue;
+                isIdleFire;
+            if(!shouldEncode){
+                if(zeroCopyHeld){
+                    // Keep latest frame cached if we skipped encoding this tick due to rate pacing.
+                    d3dCtx->lock(d3dCtx->lock_ctx);
+                    d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
+                    d3dCtx->unlock(d3dCtx->lock_ctx);
+                    heldFrameTex.Reset();dupl->ReleaseFrame();
+                }
+                continue;
+            }
+            if(isIdleFire)++idleHits;
 
             if(expected&&(count==0||recovery.recheck(fps))&&!correctDisplayDevice(d3dCtx->device,selected,expected,identity)){
+                if(zeroCopyHeld){heldFrameTex.Reset();dupl->ReleaseFrame();}
                 if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
                 recover=true;break;
             }
@@ -959,25 +1008,15 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             pendingDirty=false;
             pendingDesktopDirty=false;
             cursorModeChanged=false;
-            d3dCtx->lock(d3dCtx->lock_ctx);
-            ID3D11Texture2D* srcForNv12=localCursorActive
-                ?compositor.desktopTex.Get()
-                :compositor.composite(d3dCtx->device,d3dCtx->device_context);
-            d3dCtx->unlock(d3dCtx->lock_ctx);
-
-            if(!nativeActive&&!nativeFailed&&wantNativeNvenc){
+            ID3D11Texture2D* srcForNv12=nullptr;
+            if(zeroCopyHeld&&directTex){
+                srcForNv12=directTex;
+            }else{
                 d3dCtx->lock(d3dCtx->lock_ctx);
-                nativeActive=nativeNvenc.open(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
-                    encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
+                srcForNv12=localCursorActive
+                    ?compositor.desktopTex.Get()
+                    :compositor.composite(d3dCtx->device,d3dCtx->device_context);
                 d3dCtx->unlock(d3dCtx->lock_ctx);
-                if(nativeActive){
-                    fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d\n",
-                        encName,outW,outH,int(nativeNvenc.yuv444),int(nativeNvenc.tenBit),int(gameMode),
-                        int(nativeNvenc.rfiSupported),int(nativeNvenc.intraRefreshActive));
-                }else{
-                    nativeFailed=true;
-                    fprintf(stderr,"native_nvenc=fallback\n");
-                }
             }
 
             if(nativeActive){
@@ -998,7 +1037,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                     d3dCtx->lock(d3dCtx->lock_ctx);
                     bool encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
                         srcForNv12,uint64_t(count),force||count==0,nativeOut,nativeKey);
+                    if(zeroCopyHeld&&(count==0||(count%12)==0)){
+                        d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
+                    }
                     d3dCtx->unlock(d3dCtx->lock_ctx);
+                    if(zeroCopyHeld){heldFrameTex.Reset();dupl->ReleaseFrame();zeroCopyHeld=false;}
                     if(encOk){
                         double encDone=now();
                         ++count;
@@ -1013,9 +1056,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         }
                         lastPacket=encDone;
                         sumMs+=ms;maxMs=std::max(maxMs,ms);
+                        sumConvMs+=nativeNvenc.lastConvMs;
+                        sumEncMs+=nativeNvenc.lastEncMs;
+                        if(count>1){sumSteadyMs+=ms;++steadyCount;if(frameMs.size()<2048)frameMs.push_back(ms);}
                         if(nativeKey){++keys;lastKey=count;}
                         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(nativeKey));
-                        if(trace)fprintf(stderr,"CAP %d %.7f %.7f bytes=%u\n",count,capStart,encDone,outSize);
+                        if(trace)fprintf(stderr,"CAP %d %.7f %.7f conv=%.3f enc=%.3f bytes=%u\n",count,capStart,encDone,nativeNvenc.lastConvMs,nativeNvenc.lastEncMs,outSize);
                         if(count==1){
                             if(fwrite(&encId,1,1,stdout)!=1)exit(7);
                             start=now();
@@ -1042,6 +1088,13 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         exit(6);
                     }
                 }
+            }
+            if(zeroCopyHeld){
+                d3dCtx->lock(d3dCtx->lock_ctx);
+                d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
+                d3dCtx->unlock(d3dCtx->lock_ctx);
+                heldFrameTex.Reset();dupl->ReleaseFrame();zeroCopyHeld=false;
+                srcForNv12=compositor.desktopTex.Get();
             }
 
             if(!ffConverterOpened){
@@ -1122,7 +1175,18 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     }while(recover);
 
     av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
-    if(count)fprintf(stderr,"encoded=%d keyframes=%d encode_mean_ms=%.4f encode_max_ms=%.4f\n",count,keys,sumMs/count,maxMs);
+    if(count){
+        double p50=0,p95=0;
+        if(!frameMs.empty()){
+            std::sort(frameMs.begin(),frameMs.end());
+            p50=frameMs[frameMs.size()/2];
+            p95=frameMs[std::min(frameMs.size()-1,(frameMs.size()*95)/100)];
+        }
+        double dur=std::max(0.001,now()-start);
+        fprintf(stderr,"encoded=%d keyframes=%d cap_fps=%.2f encode_mean_ms=%.4f steady_mean_ms=%.4f conv_mean_ms=%.4f enc_mean_ms=%.4f encode_p50_ms=%.4f encode_p95_ms=%.4f encode_max_ms=%.4f desktop_hits=%d idle_hits=%d wait_timeouts=%d\n",
+            count,keys,double(count)/dur,sumMs/count,steadyCount?sumSteadyMs/steadyCount:sumMs/count,
+            sumConvMs/count,sumEncMs/count,p50,p95,maxMs,desktopHits,idleHits,waitTimeouts);
+    }
     return 0;
 }
 

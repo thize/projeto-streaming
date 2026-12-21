@@ -1,0 +1,153 @@
+{
+  "captured_at": "2026-12-21T14:20:00-03:00",
+  "hardware": {
+    "host": "DESKTOP-UBL9KTP (AMD Ryzen 7 5700X3D, RTX 4070 SUPER, Driver 621.47, SudoVDA 2880x1800@60)",
+    "client": "Apple M5, 24 GB RAM, macOS 27.2.1",
+    "network": "Tailscale WireGuard direct (~56-60 ms RTT)",
+    "workload": "windows/scene.cpp (D3D11 1920x1080 60 Hz animated bars + moving square)"
+  },
+  "artemis_apollo": {
+    "hevc_2880x1800_60_cold": {
+      "codec": "HEVC Main (4:2:0)",
+      "bitrate_kbps": 30000,
+      "fps": 59.89,
+      "drop_pct": 0.0,
+      "jitter_drop_pct": 0.0,
+      "rtt_ms": 56.0,
+      "rtt_var_ms": 1.0,
+      "host_min_ms": 1.5,
+      "host_avg_ms": 4.8,
+      "host_max_ms": 19.5,
+      "decode_avg_ms": 2.75,
+      "queue_avg_ms": 0.01,
+      "render_avg_ms": 1.45,
+      "client_total_ms": 4.21,
+      "host_plus_client_ms": 9.01,
+      "log": "/tmp/Artemis-1797862051.log"
+    },
+    "hevc_2880x1800_60_warm_yuv444_requested": {
+      "codec": "HEVC Main (4:2:0 fallback)",
+      "yuv444_requested": true,
+      "yuv444_actual": false,
+      "bitrate_kbps": 30000,
+      "fps": 59.96,
+      "drop_pct": 0.0,
+      "jitter_drop_pct": 0.0,
+      "rtt_ms": 56.0,
+      "rtt_var_ms": 1.0,
+      "host_min_ms": 1.3,
+      "host_avg_ms": 2.1,
+      "host_max_ms": 20.8,
+      "decode_avg_ms": 2.55,
+      "queue_avg_ms": 0.01,
+      "render_avg_ms": 1.32,
+      "client_total_ms": 3.88,
+      "host_plus_client_ms": 5.98,
+      "log": "/tmp/Artemis-1797862079.log"
+    },
+    "hevc_1920x1080_120": {
+      "codec": "HEVC Main (4:2:0)",
+      "bitrate_kbps": 30000,
+      "fps": 62.73,
+      "drop_pct": 0.0,
+      "jitter_drop_pct": 0.0,
+      "rtt_ms": 61.0,
+      "rtt_var_ms": 3.0,
+      "host_min_ms": 0.1,
+      "host_avg_ms": 1.8,
+      "host_max_ms": 5.1,
+      "decode_avg_ms": 2.07,
+      "queue_avg_ms": 0.01,
+      "render_avg_ms": 1.12,
+      "client_total_ms": 3.20,
+      "host_plus_client_ms": 5.00,
+      "log": "/tmp/Artemis-1797862098.log"
+    }
+  },
+  "tailremote_v2_2_0": {
+    "hevc_2880x1800_60": {
+      "encoder": "hevc_mf (GPU 2)",
+      "capture": "gdi_software",
+      "color_convert": "cpu_bt709",
+      "network_path": "direct",
+      "target_bitrate_kbps": 4834,
+      "max_bitrate_kbps": 50000,
+      "sample1_frames": 396,
+      "sample1_total_encode_s": 3.9004232,
+      "sample2_frames": 496,
+      "sample2_total_encode_s": 4.5536048,
+      "delta_fps_5s": 20.0,
+      "host_delta_encode_ms": 6.53,
+      "host_overall_avg_encode_ms": 9.18
+    }
+  },
+  "stream_baseline_58fa6c9": {
+    "host_capture_standalone": {
+      "hevc_2880x1800_60_420_game": {
+        "frames": 181,
+        "duration_s": 3.0,
+        "fps": 60.3,
+        "bytes": 2989196,
+        "encode_mean_ms": 3.4376,
+        "encode_max_ms": 43.0424
+      },
+      "hevc_2880x1800_60_444_desktop": {
+        "frames": 182,
+        "duration_s": 3.0,
+        "fps": 60.7,
+        "bytes": 3190054,
+        "encode_mean_ms": 5.9737,
+        "encode_max_ms": 62.3898
+      },
+      "hevc_1728x1080_120_420_game": {
+        "frames": 182,
+        "duration_s": 3.0,
+        "fps": 60.7,
+        "bytes": 1587376,
+        "encode_mean_ms": 2.7710,
+        "encode_max_ms": 37.7099
+      }
+    },
+    "live_mac_win_tailscale": {
+      "hevc_2880x1800_60_420_game": {
+        "decoded": 86,
+        "submitted": 86,
+        "completed": 86,
+        "superseded": 0,
+        "lost": 0,
+        "late": 0,
+        "nacks": 1,
+        "gpu_errors": 0,
+        "rtt_ms_steady": 58.6,
+        "bytes": 2333374,
+        "note": "Initial 8s cadence ~7-8 fps suspected capture idle/pacing issue; will diagnose and fix in Phase 2"
+      },
+      "hevc_2880x1800_60_444_desktop": {
+        "decoded": 125,
+        "submitted": 125,
+        "completed": 125,
+        "superseded": 0,
+        "lost": 0,
+        "late": 0,
+        "nacks": 1,
+        "gpu_errors": 0,
+        "rtt_ms_steady": 59.1,
+        "yuv444": true,
+        "bytes": 3503234
+      },
+      "hevc_1920x1080_120_420_game": {
+        "decoded": 540,
+        "submitted": 536,
+        "completed": 536,
+        "superseded": 4,
+        "lost": 0,
+        "late": 0,
+        "nacks": 0,
+        "gpu_errors": 0,
+        "rtt_ms_steady": 58.6,
+        "fps": 59.9,
+        "bytes": 4485708
+      }
+    }
+  }
+}
