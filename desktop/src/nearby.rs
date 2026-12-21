@@ -1660,7 +1660,7 @@ mod tests {
         roots.add(id.cert.into())?;
         let client_cfg = ClientConfig::with_root_certificates(Arc::new(roots))?;
 
-        let mut c4 = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut c4 = Endpoint::client("0.0.0.0:0".parse()?)?;
         c4.set_default_client_config(client_cfg.clone());
         let (srv4, cli4) = tokio::try_join!(
             async {
@@ -1683,7 +1683,7 @@ mod tests {
         cli4.close(0u32.into(), b"done");
 
         if ep_v6.is_some() {
-            let mut c6 = Endpoint::client("[::1]:0".parse()?)?;
+            let mut c6 = Endpoint::client("[::]:0".parse()?)?;
             c6.set_default_client_config(client_cfg);
             let (srv6, cli6) = tokio::try_join!(
                 async {
