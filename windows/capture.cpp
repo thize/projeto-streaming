@@ -486,10 +486,9 @@ struct CursorCompositor {
             td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
             td.SampleDesc.Count=1;
             td.Usage=D3D11_USAGE_DEFAULT;
-            td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(dev->CreateTexture2D(&td,nullptr,&desktopTex)))return false;
             if(FAILED(dev->CreateShaderResourceView(desktopTex.Get(),nullptr,&desktopSrv)))return false;
-            td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(dev->CreateTexture2D(&td,nullptr,&compositedTex)))return false;
             if(FAILED(dev->CreateRenderTargetView(compositedTex.Get(),nullptr,&compositedRtv)))return false;
             texW=width;texH=height;
