@@ -107,11 +107,27 @@ impl Theme {
     }
 }
 
-struct GuestJoinForm {
-    addr: Option<SocketAddr>,
-    password: String,
-    show_password: bool,
-    error: Option<&'static str>,
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ClientMode {
+    #[default]
+    Direct,
+    ManualInvite,
+    GuestPassword,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ClientField {
+    #[default]
+    None,
+    Ip,
+    Secret,
+}
+
+fn filter_ip_chars(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '[' | ']'))
+        .take(64)
+        .collect()
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -268,7 +284,13 @@ struct Lobby {
     client_cmd: Option<std::sync::mpsc::SyncSender<String>>,
     guest_mode: Option<GuestMode>,
     guest_password: Option<String>,
-    guest_join: Option<GuestJoinForm>,
+    client_ip: String,
+    client_mode: ClientMode,
+    client_secret: String,
+    show_secret: bool,
+    focus_field: ClientField,
+    compare_code: Option<String>,
+    scanning: bool,
     panel: Option<access_panel::Panel>,
     status: String,
     routes: Vec<SocketAddr>,
@@ -288,15 +310,17 @@ impl Lobby {
         client_clip: &mut bool,
         client_library: &mut bool,
         client_catalog: &mut ClientCatalog,
-        guest_join: &mut Option<GuestJoinForm>,
+        client_secret: &mut String,
+        show_secret: &mut bool,
+        compare_code: &mut Option<String>,
     ) {
         *mic = false;
         *client_clip = false;
         *client_library = false;
         client_catalog.clear();
-        if let Some(form) = guest_join.as_mut() {
-            form.password.clear();
-        }
+        client_secret.clear();
+        *show_secret = false;
+        *compare_code = None;
     }
     fn clear_grants(&mut self) {
         Self::clear_grants_fields(
@@ -304,7 +328,9 @@ impl Lobby {
             &mut self.client_clip,
             &mut self.client_library,
             &mut self.client_catalog,
-            &mut self.guest_join,
+            &mut self.client_secret,
+            &mut self.show_secret,
+            &mut self.compare_code,
         );
     }
     fn clear_guest_host(&mut self) {
@@ -314,9 +340,373 @@ impl Lobby {
         self.guest_password = None;
         self.guest_mode = None;
     }
-    fn close_guest_join(&mut self) {
+    fn set_client_mode(&mut self, next: ClientMode) {
+        let target = if self.client_mode == next {
+            ClientMode::Direct
+        } else {
+            next
+        };
         self.clear_grants();
-        self.guest_join = None;
+        self.focus_field = ClientField::None;
+        self.client_mode = target;
+        self.status = match target {
+            ClientMode::Direct => {
+                "Ative o compartilhamento no computador. Na primeira vez, autorize no host."
+            }
+            ClientMode::ManualInvite => {
+                "Cole o convite stream:// gerado pelo host e clique em Conectar."
+            }
+            ClientMode::GuestPassword => {
+                "Informe o IP e a senha de visualização (12–128 ASCII sem espaços)."
+            }
+        }
+        .into();
+    }
+    fn resolve_client_addr(&self) -> Option<SocketAddr> {
+        let raw = self.client_ip.trim();
+        if raw.is_empty() {
+            self.saved_devices
+                .devices
+                .iter()
+                .find(|d| self.nearby.contains(&d.address))
+                .map(|d| d.address)
+                .or_else(|| self.nearby.first().copied())
+                .or_else(|| self.saved_devices.devices.first().map(|d| d.address))
+        } else {
+            stream_access::lan::destination(raw)
+        }
+    }
+    fn connect_client(&mut self, cx: &mut Context<Self>) {
+        if self.result.is_some() {
+            return;
+        }
+        self.focus_field = ClientField::None;
+        match self.client_mode {
+            ClientMode::Direct => {
+                let Some(addr) = self.resolve_client_addr() else {
+                    self.clear_grants();
+                    self.status = "Digite ou escolha um IP local/Tailscale válido (ex.: 192.168.1.50 ou 100.x.y.z).".into();
+                    cx.notify();
+                    return;
+                };
+                if self.client_ip.trim().is_empty() {
+                    self.client_ip = addr.ip().to_string();
+                }
+                self.join(addr, cx);
+            }
+            ClientMode::ManualInvite => {
+                let raw = if self.client_secret.trim().is_empty() {
+                    cx.read_from_clipboard()
+                        .and_then(|i| i.text())
+                        .unwrap_or_default()
+                } else {
+                    self.client_secret.clone()
+                };
+                let Some((addr, code)) = quick::split(&raw) else {
+                    self.clear_grants();
+                    self.status = "Cole um convite completo (stream://…) para conectar.".into();
+                    cx.notify();
+                    return;
+                };
+                let code = code.to_owned();
+                self.connecting_addr = None;
+                self.connecting_cert = None;
+                self.confirm_forget = None;
+                self.clear_grants();
+                let mut target = self.library.hosts[0].clone();
+                target.address = addr;
+                target.paired = None;
+                target.listen = self.library.hosts[0].listen;
+                let mic = false;
+                let clip = false;
+                let lib = false;
+                if session_state::active(target.address) {
+                    self.status = "Sessão já aberta.".into();
+                } else {
+                    match launch(&target, mic, clip, lib, LaunchMode::Invite(code), None) {
+                        Ok((result, _)) => {
+                            self.result = Some(result);
+                            self.client_cmd = None;
+                            self.status = format!("Abrindo sessão em {}…", target.address);
+                        }
+                        Err(_) => self.status = "Não foi possível abrir o player.".into(),
+                    }
+                }
+                cx.notify();
+            }
+            ClientMode::GuestPassword => {
+                let Some(addr) = self.resolve_client_addr() else {
+                    self.status = "Digite ou escolha um IP local/Tailscale válido (ex.: 192.168.1.50 ou 100.x.y.z).".into();
+                    cx.notify();
+                    return;
+                };
+                if !stream_access::valid(&self.client_secret) {
+                    self.status = "Use de 12 a 128 caracteres ASCII sem espaços.".into();
+                    cx.notify();
+                    return;
+                }
+                let mut password = std::mem::take(&mut self.client_secret);
+                self.connecting_addr = None;
+                self.connecting_cert = None;
+                self.confirm_forget = None;
+                self.clear_grants();
+                let mut target = self.library.hosts[0].clone();
+                target.address = addr;
+                target.paired = None;
+                target.listen = self.library.hosts[0].listen;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let launched = launch(
+                    &target,
+                    false,
+                    false,
+                    false,
+                    LaunchMode::Guest(password.clone()),
+                    Some(tx),
+                );
+                password.clear();
+                match launched {
+                    Ok((result, _)) => {
+                        self.status = format!("Conectando como convidado a {}…", addr.ip());
+                        self.progress = Some(rx);
+                        self.result = Some(result);
+                        self.client_cmd = None;
+                    }
+                    Err(_) => self.status = "Falha ao iniciar o cliente convidado.".into(),
+                }
+                cx.notify();
+            }
+        }
+    }
+    fn run_scan_now(&mut self, cx: &mut Context<Self>) {
+        if self.scanning || self.result.is_some() {
+            return;
+        }
+        self.scanning = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let list = cx
+                .background_executor()
+                .spawn(async { quick::scan() })
+                .await;
+            let _ = this.update(cx, move |s, cx| {
+                s.scanning = false;
+                if s.client_ip.trim().is_empty() && list.len() == 1 {
+                    s.client_ip = list[0].ip().to_string();
+                }
+                if s.nearby != list {
+                    if s.result.is_none()
+                        && !s.nearby.is_empty()
+                        && s.nearby.first() != list.first()
+                    {
+                        s.clear_grants();
+                    }
+                    s.nearby = list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn run_diagnose(&mut self, cx: &mut Context<Self>) {
+        let exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)));
+        let Some(exe) = exe else {
+            self.status = "Não foi possível localizar stream.exe.".into();
+            cx.notify();
+            return;
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let out = std::env::temp_dir().join(format!("stream-diagnostic-{stamp}.json"));
+        let filename = out
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "diagnostic.json".into());
+        self.status = "Gerando diagnóstico…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let ok = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut cmd = Command::new(exe);
+                    quick::quiet(&mut cmd);
+                    cmd.arg("diagnose")
+                        .arg(&out)
+                        .status()
+                        .is_ok_and(|s| s.success())
+                })
+                .await;
+            let _ = this.update(cx, move |s, cx| {
+                s.status = if ok {
+                    format!("Diagnóstico salvo na pasta temporária: {filename}")
+                } else {
+                    "Falha ao gerar diagnóstico.".into()
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn handle_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if self.devices.editing {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let simple = std::env::args_os().len() == 1;
+        if self.panel.is_some() || !simple || self.tab != ViewTab::Client {
+            self.act(key, cx);
+            return;
+        }
+        let cmd_mod = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        match self.focus_field {
+            ClientField::Ip => {
+                match key {
+                    "escape" => {
+                        self.focus_field = ClientField::None;
+                        cx.notify();
+                        return;
+                    }
+                    "enter" => {
+                        self.connect_client(cx);
+                        return;
+                    }
+                    "backspace" => {
+                        if self.client_ip.pop().is_some() {
+                            self.clear_grants();
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "v" if cmd_mod => {
+                        let pasted = cx
+                            .read_from_clipboard()
+                            .and_then(|i| i.text())
+                            .unwrap_or_default();
+                        let clean = filter_ip_chars(pasted.trim());
+                        if !clean.is_empty() {
+                            self.clear_grants();
+                            self.client_ip = clean;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                if cmd_mod || event.keystroke.modifiers.alt {
+                    return;
+                }
+                let text = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .or((key.len() == 1).then_some(key));
+                if let Some(raw) = text {
+                    let clean = filter_ip_chars(raw);
+                    if !clean.is_empty() && self.client_ip.len() < 64 {
+                        let avail = 64 - self.client_ip.len();
+                        let add: String = clean.chars().take(avail).collect();
+                        if !add.is_empty() {
+                            self.clear_grants();
+                            self.client_ip.push_str(&add);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            ClientField::Secret => {
+                match key {
+                    "escape" => {
+                        self.focus_field = ClientField::None;
+                        cx.notify();
+                        return;
+                    }
+                    "enter" => {
+                        self.connect_client(cx);
+                        return;
+                    }
+                    "backspace" => {
+                        if self.client_secret.pop().is_some() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "v" if cmd_mod => {
+                        let pasted = cx
+                            .read_from_clipboard()
+                            .and_then(|i| i.text())
+                            .unwrap_or_default();
+                        let trimmed = pasted.trim();
+                        let limit = if self.client_mode == ClientMode::GuestPassword {
+                            128
+                        } else {
+                            4096
+                        };
+                        self.client_secret.clear();
+                        for b in trimmed.bytes() {
+                            let ok = if self.client_mode == ClientMode::GuestPassword {
+                                b.is_ascii_graphic()
+                            } else {
+                                b >= 0x20 && b != 0x7f
+                            };
+                            if ok && self.client_secret.len() < limit {
+                                self.client_secret.push(b as char);
+                            }
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+                if cmd_mod || event.keystroke.modifiers.alt {
+                    return;
+                }
+                let text = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .or((key.len() == 1).then_some(key));
+                if let Some(raw) = text {
+                    let limit = if self.client_mode == ClientMode::GuestPassword {
+                        128
+                    } else {
+                        4096
+                    };
+                    let mut changed = false;
+                    for b in raw.bytes() {
+                        let ok = if self.client_mode == ClientMode::GuestPassword {
+                            b.is_ascii_graphic()
+                        } else {
+                            b >= 0x20 && b != 0x7f
+                        };
+                        if ok && self.client_secret.len() < limit {
+                            self.client_secret.push(b as char);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+            }
+            ClientField::None => {
+                if !cmd_mod
+                    && !event.keystroke.modifiers.alt
+                    && key.len() == 1
+                    && key.as_bytes()[0].is_ascii_digit()
+                {
+                    self.clear_grants();
+                    self.focus_field = ClientField::Ip;
+                    if self.client_ip.len() < 64 {
+                        self.client_ip.push_str(key);
+                    }
+                    cx.notify();
+                    return;
+                }
+                self.act(key, cx);
+            }
+        }
     }
     fn start_guest(&mut self, mode: GuestMode, password: String) {
         if !stream_access::valid(&password) {
@@ -362,103 +752,6 @@ impl Lobby {
             self.status = "Canal ocupado. Tente novamente.".into();
         }
     }
-    fn submit_guest_join(&mut self, cx: &mut Context<Self>) {
-        if self.result.is_some() {
-            return;
-        }
-        let Some(form) = self.guest_join.as_mut() else {
-            return;
-        };
-        let Some(addr) = form.addr else {
-            form.error = Some("Escolha um PC próximo ou cole um IPv4 privado válido.");
-            cx.notify();
-            return;
-        };
-        if !stream_access::valid(&form.password) {
-            form.error = Some("Use de 12 a 128 caracteres ASCII sem espaços.");
-            cx.notify();
-            return;
-        }
-        let mut password = std::mem::take(&mut form.password);
-        self.guest_join = None;
-        self.connecting_addr = None;
-        self.connecting_cert = None;
-        self.confirm_forget = None;
-        self.clear_grants();
-        let mut target = self.library.hosts[0].clone();
-        target.address = addr;
-        target.paired = None;
-        target.listen = true;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let launched = launch(
-            &target,
-            false,
-            false,
-            false,
-            LaunchMode::Guest(password.clone()),
-            Some(tx),
-        );
-        password.clear();
-        match launched {
-            Ok((result, _)) => {
-                self.status = format!("Conectando como convidado a {}…", addr.ip());
-                self.progress = Some(rx);
-                self.result = Some(result);
-                self.client_cmd = None;
-            }
-            Err(_) => self.status = "Falha ao iniciar o cliente convidado.".into(),
-        }
-        cx.notify();
-    }
-    fn guest_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        match key {
-            "escape" => {
-                self.close_guest_join();
-                cx.notify();
-                return;
-            }
-            "enter" => {
-                self.submit_guest_join(cx);
-                return;
-            }
-            "backspace" => {
-                if let Some(form) = self.guest_join.as_mut() {
-                    form.password.pop();
-                    form.error = None;
-                }
-                cx.notify();
-                return;
-            }
-            _ => {}
-        }
-        if event.keystroke.modifiers.control
-            || event.keystroke.modifiers.platform
-            || event.keystroke.modifiers.alt
-        {
-            return;
-        }
-        let text = event
-            .keystroke
-            .key_char
-            .as_deref()
-            .or((key.len() == 1).then_some(key));
-        if let Some(raw) = text
-            && let Some(form) = self.guest_join.as_mut()
-        {
-            let mut changed = false;
-            for b in raw.bytes() {
-                if b.is_ascii_graphic() && form.password.len() < 128 {
-                    form.password.push(b as char);
-                    changed = true;
-                }
-            }
-            if changed {
-                form.error = None;
-                cx.notify();
-            }
-        }
-    }
     fn available(&mut self) {
         self.clear_grants();
         self.clear_guest_host();
@@ -486,11 +779,13 @@ impl Lobby {
             target.listen = saved.listen;
         } else {
             target.listen = true;
+            target.overlay = self.library.hosts[0].overlay;
         }
         let mic = self.mic;
         let clip = self.client_clip;
         let library = self.client_library;
         self.confirm_forget = None;
+        self.client_ip = addr.ip().to_string();
         self.clear_grants();
         let (tx, rx) = std::sync::mpsc::channel();
         match launch(&target, mic, clip, library, LaunchMode::Connect, Some(tx)) {
@@ -544,9 +839,77 @@ impl Lobby {
         }
         let address = self.routes[self.route];
         match key {
-            "tab-client" => self.tab = ViewTab::Client,
-            "tab-host" => self.tab = ViewTab::Host,
-            "tab-prefs" => self.tab = ViewTab::Preferences,
+            "tab-client" => {
+                self.focus_field = ClientField::None;
+                self.tab = ViewTab::Client;
+            }
+            "tab-host" => {
+                self.focus_field = ClientField::None;
+                self.tab = ViewTab::Host;
+            }
+            "tab-prefs" => {
+                self.focus_field = ClientField::None;
+                self.tab = ViewTab::Preferences;
+            }
+            "focus-ip" => self.focus_field = ClientField::Ip,
+            "focus-secret" => self.focus_field = ClientField::Secret,
+            "mode-manual" if self.result.is_none() => {
+                self.set_client_mode(ClientMode::ManualInvite);
+            }
+            "mode-guest" if self.result.is_none() => {
+                self.set_client_mode(ClientMode::GuestPassword);
+            }
+            "scan-now" => return self.run_scan_now(cx),
+            "diagnose" => return self.run_diagnose(cx),
+            "clear-grants" if self.result.is_none() => {
+                self.clear_grants();
+                self.status = "Recursos temporários desativados.".into();
+            }
+            "connect-primary" => return self.connect_client(cx),
+            "paste-ip" if self.result.is_none() => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                let clean = filter_ip_chars(text.trim());
+                if !clean.is_empty() {
+                    self.clear_grants();
+                    self.client_ip = clean;
+                    self.focus_field = ClientField::None;
+                }
+            }
+            "secret-paste" if self.result.is_none() => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default();
+                let trimmed = text.trim();
+                if self.client_mode == ClientMode::GuestPassword {
+                    if stream_access::valid(trimmed) {
+                        self.client_secret.clear();
+                        self.client_secret.push_str(trimmed);
+                    } else {
+                        self.status = "Senha inválida (12 a 128 ASCII sem espaços).".into();
+                    }
+                } else if trimmed.len() <= 4096 {
+                    self.client_secret = trimmed.to_owned();
+                }
+            }
+            "secret-toggle" => self.show_secret = !self.show_secret,
+            "secret-clear" => self.client_secret.clear(),
+            "allow" | "desktop" | "deny" => {
+                if let Some(code) = self.request.take()
+                    && let Some(host) = self.listener.as_mut()
+                {
+                    let _ = host.reply(&format!("{key} {code}"));
+                    self.availability = if key != "deny" {
+                        "Salvando acesso…"
+                    } else {
+                        "Acesso recusado"
+                    }
+                    .into();
+                }
+            }
             "enable" if self.sharing.is_none() => self.available(),
             "disable" => {
                 self.clear_grants();
@@ -605,101 +968,13 @@ impl Lobby {
                     self.availability = "Convidado • nova senha pronta".into();
                 }
             }
-            "guest-join"
-                if std::env::args_os().len() == 1
-                    && self.request.is_none()
-                    && self.sharing.is_none()
-                    && self.result.is_none() =>
-            {
-                self.clear_grants();
-                self.guest_join = Some(GuestJoinForm {
-                    addr: self.nearby.first().copied(),
-                    password: String::new(),
-                    show_password: false,
-                    error: None,
-                });
-            }
-            "guest-cancel" => self.close_guest_join(),
-            "guest-paste-ip" => {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .unwrap_or_default();
-                if let Some(addr) = quick::parse_lan_ip(text.trim()) {
-                    let changed = self
-                        .guest_join
-                        .as_ref()
-                        .is_some_and(|g| g.addr != Some(addr));
-                    if changed {
-                        self.clear_grants();
-                    }
-                    if let Some(form) = self.guest_join.as_mut() {
-                        form.addr = Some(addr);
-                        form.error = None;
-                    }
-                } else if let Some(form) = self.guest_join.as_mut() {
-                    form.error = Some("Copie um IPv4 privado válido (ex.: 192.168.1.50).");
-                }
-            }
-            "guest-paste-pw" => {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .unwrap_or_default();
-                let pass = text.trim();
-                if let Some(form) = self.guest_join.as_mut() {
-                    if stream_access::valid(pass) {
-                        form.password.clear();
-                        form.password.push_str(pass);
-                        form.error = None;
-                    } else {
-                        form.error = Some("Senha inválida (12 a 128 ASCII sem espaços).");
-                    }
-                }
-            }
-            "guest-toggle-pw" => {
-                if let Some(form) = self.guest_join.as_mut() {
-                    form.show_password = !form.show_password;
-                }
-            }
-            "guest-clear-pw" => {
-                if let Some(form) = self.guest_join.as_mut() {
-                    form.password.clear();
-                    form.error = None;
-                }
-            }
-            "guest-submit" => return self.submit_guest_join(cx),
-            "allow" | "desktop" | "deny" => {
-                if let Some(code) = self.request.take()
-                    && let Some(host) = self.listener.as_mut()
-                {
-                    let _ = host.reply(&format!("{key} {code}"));
-                    self.availability = if key != "deny" {
-                        "Salvando acesso…"
-                    } else {
-                        "Acesso recusado"
-                    }
-                    .into();
-                }
-            }
             "enter"
                 if std::env::args_os().len() == 1
                     && self.panel.is_none()
-                    && self.guest_join.is_none()
                     && self.request.is_none()
-                    && (!self.nearby.is_empty() || !self.saved_devices.devices.is_empty()) =>
+                    && self.tab == ViewTab::Client =>
             {
-                let target = self
-                    .saved_devices
-                    .devices
-                    .iter()
-                    .find(|d| self.nearby.contains(&d.address))
-                    .map(|d| d.address)
-                    .or_else(|| self.nearby.first().copied())
-                    .or_else(|| self.saved_devices.devices.first().map(|d| d.address));
-                if let Some(addr) = target {
-                    return self.join(addr, cx);
-                }
+                return self.connect_client(cx);
             }
             "enter" if self.request.is_some() && self.panel.is_none() => return,
             "clip" if self.result.is_none() && std::env::args_os().len() == 1 => {
@@ -911,20 +1186,32 @@ impl Lobby {
                     }
                     _ => {}
                 }
-                if line == "connected"
-                    && let Some(addr) = self.connecting_addr
-                {
-                    let _ =
-                        self.saved_devices
-                            .remember(addr, self.connecting_cert.clone(), unix_now());
-                }
                 self.status = match line.strip_prefix("compare ") {
-                    Some(code) => format!("Confira {code} no Windows e autorize o acesso."),
+                    Some(code) => {
+                        self.compare_code = Some(code.to_owned());
+                        "Compare os números. Se coincidirem, confirme o acesso no computador."
+                            .into()
+                    }
                     None if line == "mic-on" => "Microfone autorizado".into(),
                     None if line == "mic-denied" => "Microfone recusado".into(),
-                    None if line == "connected" && self.status.starts_with("Microfone") =>
-                        format!("Conectado • {} • Ctrl+Alt+Shift+Q ou Esc para sair.", self.status),
-                    None if line == "connected" => "Conectado • Ctrl+Alt+Shift+Q sai do controle completo. Esc sai do modo mouse.".into(),
+                    None if line == "connected" => {
+                        self.compare_code = None;
+                        if let Some(addr) = self.connecting_addr {
+                            let _ = self.saved_devices.remember(
+                                addr,
+                                self.connecting_cert.clone(),
+                                unix_now(),
+                            );
+                        }
+                        if self.status.starts_with("Microfone") {
+                            format!(
+                                "Conectado • {} • Ctrl+Alt+Shift+Q ou Esc para sair.",
+                                self.status
+                            )
+                        } else {
+                            "Conectado • Ctrl+Alt+Shift+Q sai do controle completo. Esc sai do modo mouse.".into()
+                        }
+                    }
                     _ => continue,
                 };
                 cx.notify()
@@ -1089,292 +1376,136 @@ impl Lobby {
         }
         cx.notify();
     }
-    fn render_guest_join(
+    fn render_unified_bottom(
         &self,
-        form: &GuestJoinForm,
+        active_tab: ViewTab,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let masked = if form.show_password {
-            form.password.clone()
-        } else {
-            "•".repeat(form.password.len())
-        };
-        let target_label = form
-            .addr
-            .map_or_else(|| "nenhum IP selecionado".into(), |a| a.ip().to_string());
+        if active_tab == ViewTab::Host {
+            let primary = if self.sharing.is_some() {
+                ("stop", "Parar transmissão", true)
+            } else if self.listener.is_some() {
+                ("disable", "Pausar acesso", true)
+            } else {
+                ("enable", "Ativar acesso", false)
+            };
+            let route = self.routes[self.route];
+            return div()
+                .h(px(56.))
+                .bg(rgb(theme.card))
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme.dim))
+                        .child(format!("{route}  ·  UDP 4343")),
+                )
+                .child(
+                    div()
+                        .id(primary.0)
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(rgb(if primary.2 {
+                            theme.danger_soft
+                        } else {
+                            theme.blue
+                        }))
+                        .text_color(rgb(if primary.2 {
+                            theme.danger
+                        } else {
+                            theme.on_blue
+                        }))
+                        .hover(move |s| {
+                            s.bg(rgb(if primary.2 {
+                                theme.hover
+                            } else {
+                                theme.blue_hover
+                            }))
+                        })
+                        .child(primary.1)
+                        .on_click(cx.listener(move |s, _, _, cx| s.act(primary.0, cx))),
+                )
+                .into_any_element();
+        }
+        let connecting = self.result.is_some();
         div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| s.guest_key(event, cx)))
-            .size_full()
-            .bg(rgb(theme.canvas))
-            .text_color(rgb(theme.text))
+            .h(px(56.))
+            .bg(rgb(theme.card))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .px_4()
             .flex()
-            .flex_col()
+            .items_center()
+            .justify_between()
             .child(
                 div()
-                    .bg(rgb(theme.card))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .px_4()
-                    .py_3()
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Stream"))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(theme.dim))
-                                    .child("/ Entrar com senha"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("guest-back-top")
+                            .id("diagnose")
                             .cursor_pointer()
                             .rounded_md()
                             .px_3()
-                            .py_1()
+                            .py_2()
                             .text_sm()
                             .bg(rgb(theme.soft))
                             .border_1()
                             .border_color(rgb(theme.line))
                             .hover(move |s| s.bg(rgb(theme.hover)))
-                            .child("Voltar")
-                            .on_click(cx.listener(|s, _, _, cx| s.act("guest-cancel", cx))),
+                            .child("Diagnóstico")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("diagnose", cx))),
+                    )
+                    .child(
+                        div()
+                            .id("footer-access")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .bg(rgb(theme.soft))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .hover(move |s| s.bg(rgb(theme.hover)))
+                            .child("Acessos")
+                            .on_click(cx.listener(|s, _, _, cx| s.act("p", cx))),
                     ),
             )
             .child(
-                div().flex_1().p_4().flex().flex_col().gap_3().child(
-                    div()
-                        .bg(rgb(theme.card))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .rounded_lg()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Entrar com senha (só visualizar)"),
-                                )
-                                .child(div().text_xs().text_color(rgb(theme.dim)).child(
-                                    "Sem registro no cofre, sem controle e sem recursos extras.",
-                                )),
-                        )
-                        .children(self.nearby.iter().take(3).enumerate().map(|(i, &addr)| {
-                            let selected = form.addr == Some(addr);
-                            div()
-                                .id(("guest-pc", i))
-                                .flex()
-                                .justify_between()
-                                .items_center()
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .border_1()
-                                .border_color(rgb(if selected { theme.blue } else { theme.line }))
-                                .bg(rgb(if selected {
-                                    theme.accent_soft
-                                } else {
-                                    theme.soft
-                                }))
-                                .hover(move |s| s.bg(rgb(theme.hover)))
-                                .child(format!("Windows  ·  {}", addr.ip()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(if selected {
-                                            theme.link
-                                        } else {
-                                            theme.dim
-                                        }))
-                                        .child(if selected {
-                                            "● Selecionado"
-                                        } else {
-                                            "Escolher"
-                                        }),
-                                )
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    let changed =
-                                        s.guest_join.as_ref().is_some_and(|g| g.addr != Some(addr));
-                                    if changed {
-                                        s.clear_grants();
-                                    }
-                                    if let Some(g) = s.guest_join.as_mut() {
-                                        g.addr = Some(addr);
-                                        g.error = None;
-                                    }
-                                    cx.notify();
-                                }))
+                div()
+                    .id("connect-primary")
+                    .cursor_pointer()
+                    .rounded_md()
+                    .px_5()
+                    .py_2()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(if connecting { theme.soft } else { theme.blue }))
+                    .text_color(rgb(if connecting { theme.dim } else { theme.on_blue }))
+                    .hover(move |s| {
+                        s.bg(rgb(if connecting {
+                            theme.soft
+                        } else {
+                            theme.blue_hover
                         }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(theme.dim))
-                                        .child(format!("Destino: {target_label}")),
-                                )
-                                .child(
-                                    div()
-                                        .id("guest-paste-ip")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_3()
-                                        .py_1()
-                                        .text_sm()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .hover(move |s| s.bg(rgb(theme.hover)))
-                                        .child("Usar IP colado")
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("guest-paste-ip", cx)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .rounded_md()
-                                .bg(rgb(theme.soft))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .text_color(rgb(if masked.is_empty() {
-                                    theme.dim
-                                } else {
-                                    theme.text
-                                }))
-                                .child(if masked.is_empty() {
-                                    "Digite a senha (12–128 ASCII sem espaços)".to_owned()
-                                } else {
-                                    masked
-                                }),
-                        )
-                        .child(
-                            div().flex().gap_2().children(
-                                [
-                                    ("guest-paste-pw", "Colar senha"),
-                                    (
-                                        "guest-toggle-pw",
-                                        if form.show_password {
-                                            "Ocultar"
-                                        } else {
-                                            "Mostrar"
-                                        },
-                                    ),
-                                    ("guest-clear-pw", "Limpar"),
-                                ]
-                                .into_iter()
-                                .map(|(id, label)| {
-                                    div()
-                                        .id(id)
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_3()
-                                        .py_1()
-                                        .text_sm()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .hover(move |s| s.bg(rgb(theme.hover)))
-                                        .child(label)
-                                        .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
-                                }),
-                            ),
-                        )
-                        .when_some(form.error, |d, err| {
-                            d.child(
-                                div()
-                                    .rounded_md()
-                                    .bg(rgb(theme.danger_soft))
-                                    .px_3()
-                                    .py_2()
-                                    .text_xs()
-                                    .text_color(rgb(theme.danger))
-                                    .child(err),
-                            )
-                        })
-                        .child(
-                            div()
-                                .border_t_1()
-                                .border_color(rgb(theme.line))
-                                .pt_3()
-                                .flex()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme.dim))
-                                        .child("Enter entrar  ·  Esc cancelar"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .id("guest-cancel")
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_3()
-                                                .py_2()
-                                                .text_sm()
-                                                .bg(rgb(theme.soft))
-                                                .border_1()
-                                                .border_color(rgb(theme.line))
-                                                .text_color(rgb(theme.danger))
-                                                .hover(move |s| s.bg(rgb(theme.danger_soft)))
-                                                .child("Cancelar")
-                                                .on_click(cx.listener(|s, _, _, cx| {
-                                                    s.act("guest-cancel", cx)
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("guest-submit")
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_3()
-                                                .py_2()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .bg(rgb(theme.blue))
-                                                .text_color(rgb(theme.on_blue))
-                                                .hover(move |s| s.bg(rgb(theme.blue_hover)))
-                                                .child("Entrar (só visualizar)")
-                                                .on_click(cx.listener(|s, _, _, cx| {
-                                                    s.act("guest-submit", cx)
-                                                })),
-                                        ),
-                                ),
-                        ),
-                ),
+                    })
+                    .child(if connecting {
+                        "Conectando…"
+                    } else {
+                        "Conectar"
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.act("connect-primary", cx))),
             )
             .into_any_element()
     }
@@ -1388,9 +1519,6 @@ impl Render for Lobby {
         }
         if let Some(panel) = &self.panel {
             return panel.render(self, theme, cx);
-        }
-        if let Some(form) = &self.guest_join {
-            return self.render_guest_join(form, theme, cx);
         }
         let picked = &self.library.hosts[self.selected];
         let simple = std::env::args_os().len() == 1;
@@ -1415,7 +1543,7 @@ impl Render for Lobby {
             "Host"
         };
         let actions = if self.sharing.is_some() {
-            vec![("copy", "Copiar convite"), ("stop", "Parar transmissão")]
+            vec![("copy", "Copiar convite")]
         } else if self.request.is_some() {
             vec![
                 ("deny", "Recusar"),
@@ -1423,7 +1551,7 @@ impl Render for Lobby {
                 ("desktop", "Autorizar controle completo"),
             ]
         } else {
-            let mut buttons = vec![
+            vec![
                 (
                     "screen",
                     if self.confirm {
@@ -1433,18 +1561,7 @@ impl Render for Lobby {
                     },
                 ),
                 ("demo", "Demo"),
-            ];
-            if cfg!(windows) && simple {
-                buttons.insert(
-                    0,
-                    if self.listener.is_some() {
-                        ("disable", "Pausar acesso")
-                    } else {
-                        ("enable", "Ativar acesso")
-                    },
-                );
-            }
-            buttons
+            ]
         };
         let catalog_note = match self.client_catalog.last_result.as_deref() {
             Some("opened") => Some("Aberto"),
@@ -1455,35 +1572,108 @@ impl Render for Lobby {
             Some("failed") => Some("Falhou"),
             _ => None,
         };
-        let mut client_scope = vec!["Tela e mouse"];
-        if cfg!(windows) && self.mic {
-            client_scope.push("Microfone");
-        }
-        if self.client_clip {
-            client_scope.push("Texto");
-        }
-        if self.client_library {
-            client_scope.push("Biblioteca");
-        }
-        let scope_summary = client_scope.join("  ·  ");
-        let client_badge = if self.result.is_some() {
+        let scope_summary = match self.client_mode {
+            ClientMode::GuestPassword => {
+                if self.library.hosts[0].listen {
+                    "Somente visualização · som do PC (sem registro)".to_owned()
+                } else {
+                    "Somente visualização (sem som e sem registro)".to_owned()
+                }
+            }
+            ClientMode::ManualInvite => {
+                let mut parts = vec!["Convite manual", "Tela e mouse"];
+                if self.library.hosts[0].listen {
+                    parts.push("Som");
+                }
+                if self.library.hosts[0].overlay {
+                    parts.push("Overlay");
+                }
+                parts.join(" · ")
+            }
+            ClientMode::Direct => {
+                let mut parts = vec!["Tela e mouse"];
+                if self.library.hosts[0].listen {
+                    parts.push("Som");
+                }
+                if self.library.hosts[0].overlay {
+                    parts.push("Overlay");
+                }
+                let mut temps = Vec::new();
+                if cfg!(windows) && self.mic {
+                    temps.push("Mic");
+                }
+                if self.client_clip {
+                    temps.push("Texto");
+                }
+                if self.client_library {
+                    temps.push("Biblioteca");
+                }
+                let mut line = parts.join(" · ");
+                if !temps.is_empty() {
+                    line.push_str(" · Temporários: ");
+                    line.push_str(&temps.join(", "));
+                }
+                line
+            }
+        };
+        let client_badge = if self.compare_code.is_some() {
+            ("● Aguardando código".to_owned(), true)
+        } else if self.result.is_some() {
             ("● Em sessão".to_owned(), true)
+        } else if self.scanning {
+            ("● Buscando…".to_owned(), false)
         } else if !self.nearby.is_empty() {
             (format!("● {} disponível", self.nearby.len()), true)
         } else {
-            ("● Buscando…".to_owned(), false)
+            ("● Pronto".to_owned(), false)
         };
         let host_badge_text = if self.request.is_some() {
             "● Aguardando autorização"
         } else if self.sharing.is_some() {
-            "● Transmitindo"
+            "● Compartilhando"
         } else if self.listener.is_some() {
             "● Aceitando conexões"
         } else {
-            "● Pausado"
+            "● Desligado"
         };
         let host_badge_ok = self.listener.is_some() || self.sharing.is_some();
-
+        let ip_display = if self.client_ip.is_empty() {
+            "Escolha um PC ou digite o IP".to_owned()
+        } else if self.focus_field == ClientField::Ip {
+            format!("{}|", self.client_ip)
+        } else {
+            self.client_ip.clone()
+        };
+        let secret_display = if self.client_secret.is_empty() {
+            if self.client_mode == ClientMode::GuestPassword {
+                "Senha de visualização (12–128 ASCII sem espaços)".to_owned()
+            } else {
+                "Cole o convite stream://…".to_owned()
+            }
+        } else {
+            let shown = if self.client_mode == ClientMode::GuestPassword && !self.show_secret {
+                "•".repeat(self.client_secret.len())
+            } else {
+                self.client_secret.clone()
+            };
+            if self.focus_field == ClientField::Secret {
+                format!("{shown}|")
+            } else {
+                shown
+            }
+        };
+        let mode_detail = match self.client_mode {
+            ClientMode::GuestPassword => {
+                "A senha permite somente visualização. O aparelho não será registrado."
+            }
+            ClientMode::ManualInvite => {
+                "Convite manual não cria vínculo persistente e desativa extras temporários."
+            }
+            ClientMode::Direct => {
+                "Texto copiado pode incluir senhas. O PC host também precisa autorizar cada recurso."
+            }
+        };
+        let is_pairing = self.compare_code.is_some();
         let unseen_nearby: Vec<SocketAddr> = self
             .nearby
             .iter()
@@ -1501,199 +1691,203 @@ impl Render for Lobby {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .when(!self.saved_devices.devices.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .bg(rgb(theme.card))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .rounded_lg()
-                                .p_4()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
+                    .child(
+                        div()
+                            .bg(rgb(theme.card))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .rounded_lg()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Meus dispositivos salvos"),
+                                    )
+                                    .child(
+                                        div()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(theme.soft))
+                                            .text_color(rgb(theme.dim))
+                                            .child(saved_count_label.clone()),
+                                    ),
+                            )
+                            .when(self.saved_devices.devices.is_empty(), |card| {
+                                card.child(
                                     div()
+                                        .text_xs()
+                                        .text_color(rgb(theme.dim))
+                                        .child("Conecte-se a um computador uma vez para salvá-lo aqui permanentemente (inclusive via Tailscale ou IP manual)."),
+                                )
+                            })
+                            .children(self.saved_devices.devices.iter().take(6).enumerate().map(
+                                |(i, dev)| {
+                                    let addr = dev.address;
+                                    let online = self.nearby.contains(&addr);
+                                    let confirming = self.confirm_forget == Some(addr);
+                                    let fav = dev.favorite;
+                                    let hud = dev.overlay;
+                                    div()
+                                        .id(("saved-pc", i))
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
+                                        .rounded_md()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(rgb(if online {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.soft
+                                        }))
+                                        .border_1()
+                                        .border_color(rgb(theme.line))
                                         .child(
                                             div()
-                                                .text_lg()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Meus dispositivos salvos"),
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .id(("saved-fav", i))
+                                                        .cursor_pointer()
+                                                        .text_sm()
+                                                        .text_color(rgb(if fav {
+                                                            theme.warn
+                                                        } else {
+                                                            theme.dim
+                                                        }))
+                                                        .child(if fav { "★" } else { "☆" })
+                                                        .on_click(cx.listener(
+                                                            move |s, _, _, cx| {
+                                                                let _ = s
+                                                                    .saved_devices
+                                                                    .toggle_favorite(addr);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(
+                                                            div()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_sm()
+                                                                .child(dev.display_name()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgb(if online {
+                                                                    theme.ok
+                                                                } else {
+                                                                    theme.dim
+                                                                }))
+                                                                .child(format!(
+                                                                    "{}  ·  {}",
+                                                                    if online {
+                                                                        "● Online"
+                                                                    } else {
+                                                                        "● Salvo"
+                                                                    },
+                                                                    addr.ip()
+                                                                )),
+                                                        ),
+                                                ),
                                         )
                                         .child(
                                             div()
-                                                .rounded_md()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .bg(rgb(theme.soft))
-                                                .text_color(rgb(theme.dim))
-                                                .child(saved_count_label.clone()),
-                                        ),
-                                )
-                                .children(self.saved_devices.devices.iter().take(6).enumerate().map(
-                                    |(i, dev)| {
-                                        let addr = dev.address;
-                                        let online = self.nearby.contains(&addr);
-                                        let confirming = self.confirm_forget == Some(addr);
-                                        let fav = dev.favorite;
-                                        let hud = dev.overlay;
-                                        div()
-                                            .id(("saved-pc", i))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_2()
-                                            .bg(rgb(if online {
-                                                theme.accent_soft
-                                            } else {
-                                                theme.soft
-                                            }))
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id(("saved-fav", i))
-                                                            .cursor_pointer()
-                                                            .text_sm()
-                                                            .text_color(rgb(if fav {
-                                                                theme.warn
-                                                            } else {
-                                                                theme.dim
-                                                            }))
-                                                            .child(if fav { "★" } else { "☆" })
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    let _ = s
-                                                                        .saved_devices
-                                                                        .toggle_favorite(addr);
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .child(
-                                                                div()
-                                                                    .font_weight(
-                                                                        FontWeight::SEMIBOLD,
-                                                                    )
-                                                                    .text_sm()
-                                                                    .child(dev.display_name()),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .text_color(rgb(if online {
-                                                                        theme.ok
-                                                                    } else {
-                                                                        theme.dim
-                                                                    }))
-                                                                    .child(format!(
-                                                                        "{}  ·  {}",
-                                                                        if online {
-                                                                            "● Online"
-                                                                        } else {
-                                                                            "● Salvo"
-                                                                        },
-                                                                        addr.ip()
-                                                                    )),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .id(("saved-hud", i))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .text_xs()
-                                                            .bg(rgb(if hud {
-                                                                theme.ok_soft
-                                                            } else {
-                                                                theme.card
-                                                            }))
-                                                            .text_color(rgb(if hud {
-                                                                theme.ok
-                                                            } else {
-                                                                theme.dim
-                                                            }))
-                                                            .border_1()
-                                                            .border_color(rgb(theme.line))
-                                                            .child("HUD")
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    let _ = s
-                                                                        .saved_devices
-                                                                        .toggle_overlay(addr);
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(("saved-forget", i))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .text_xs()
-                                                            .bg(rgb(theme.danger_soft))
-                                                            .text_color(rgb(theme.danger))
-                                                            .child(if confirming {
-                                                                "Confirmar?"
-                                                            } else {
-                                                                "Esquecer"
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    s.forget_saved(addr, cx);
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(("saved-connect", i))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_3()
-                                                            .py_1()
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .bg(rgb(theme.blue))
-                                                            .text_color(rgb(theme.on_blue))
-                                                            .child("Conectar →")
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    s.join(addr, cx);
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
-                                    },
-                                )),
-                        )
-                    })
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .id(("saved-hud", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .bg(rgb(if hud {
+                                                            theme.ok_soft
+                                                        } else {
+                                                            theme.card
+                                                        }))
+                                                        .text_color(rgb(if hud {
+                                                            theme.ok
+                                                        } else {
+                                                            theme.dim
+                                                        }))
+                                                        .border_1()
+                                                        .border_color(rgb(theme.line))
+                                                        .child("HUD")
+                                                        .on_click(cx.listener(
+                                                            move |s, _, _, cx| {
+                                                                let _ = s
+                                                                    .saved_devices
+                                                                    .toggle_overlay(addr);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("saved-forget", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .text_xs()
+                                                        .bg(rgb(theme.danger_soft))
+                                                        .text_color(rgb(theme.danger))
+                                                        .child(if confirming {
+                                                            "Confirmar?"
+                                                        } else {
+                                                            "Esquecer"
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |s, _, _, cx| {
+                                                                s.forget_saved(addr, cx);
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("saved-connect", i))
+                                                        .cursor_pointer()
+                                                        .rounded_md()
+                                                        .px_3()
+                                                        .py_1()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .bg(rgb(theme.blue))
+                                                        .text_color(rgb(theme.on_blue))
+                                                        .child("Conectar →")
+                                                        .on_click(cx.listener(
+                                                            move |s, _, _, cx| {
+                                                                s.join(addr, cx);
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                },
+                            )),
+                    )
                     .child(
                         div()
                             .bg(rgb(theme.card))
@@ -1709,11 +1903,14 @@ impl Render for Lobby {
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .pb_2()
+                                    .border_b_1()
+                                    .border_color(rgb(theme.line))
                                     .child(
                                         div()
-                                            .text_lg()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Computadores próximos"),
+                                            .child("Conectar ou parear"),
                                     )
                                     .child(
                                         div()
@@ -1727,7 +1924,9 @@ impl Render for Lobby {
                                             } else {
                                                 theme.soft
                                             }))
-                                            .text_color(rgb(if client_badge.1 {
+                                            .text_color(rgb(if self.compare_code.is_some() {
+                                                theme.link
+                                            } else if client_badge.1 {
                                                 theme.ok
                                             } else {
                                                 theme.dim
@@ -1735,233 +1934,316 @@ impl Render for Lobby {
                                             .child(client_badge.0),
                                     ),
                             )
-                            .when(unseen_nearby.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .rounded_md()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .p_3()
-                                        .text_sm()
-                                        .text_color(rgb(theme.dim))
-                                        .child(if self.saved_devices.devices.is_empty() {
-                                            "Buscando na rede… Abra o Stream no PC para aparecer aqui, ou conecte por IP."
-                                        } else {
-                                            "Nenhum computador novo na rede local. Use um dispositivo salvo acima ou conecte por IP."
-                                        }),
-                                )
-                            })
-                            .children(unseen_nearby.iter().take(3).enumerate().map(|(i, &addr)| {
+                            .child(
                                 div()
-                                    .id(("pc", i))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_2()
-                                    .bg(rgb(theme.accent_soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.dim))
+                                            .child("Endereço do PC (rede local, IP ou Tailscale)"),
+                                    )
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_col()
+                                            .items_center()
+                                            .gap_2()
                                             .child(
                                                 div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .id("ip-input")
+                                                    .flex_1()
+                                                    .cursor_text()
+                                                    .rounded_md()
+                                                    .bg(rgb(theme.soft))
+                                                    .border_1()
+                                                    .border_color(rgb(
+                                                        if self.focus_field == ClientField::Ip {
+                                                            theme.blue
+                                                        } else {
+                                                            theme.line
+                                                        },
+                                                    ))
+                                                    .px_3()
+                                                    .py_2()
                                                     .text_sm()
-                                                    .child("Computador Windows"),
+                                                    .text_color(rgb(if self.client_ip.is_empty() {
+                                                        theme.dim
+                                                    } else {
+                                                        theme.text
+                                                    }))
+                                                    .child(ip_display)
+                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                        s.act("focus-ip", cx)
+                                                    })),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme.dim))
-                                                    .child(addr.ip().to_string()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(theme.blue))
-                                            .text_color(rgb(theme.on_blue))
-                                            .child("Conectar →"),
-                                    )
-                                    .on_click(cx.listener(move |s, _, _, cx| s.join(addr, cx)))
-                            }))
-                            .when(self.sharing.is_none(), |d| {
-                                d.child(
-                                    div()
-                                        .border_t_1()
-                                        .border_color(rgb(theme.line))
-                                        .pt_3()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .id("ip")
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_3()
-                                                .py_2()
-                                                .text_sm()
-                                                .bg(rgb(theme.soft))
-                                                .border_1()
-                                                .border_color(rgb(theme.line))
-                                                .hover(move |s| s.bg(rgb(theme.hover)))
-                                                .child("Conectar por IP")
-                                                .on_click(cx.listener(|s, _, _, cx| s.act("ip", cx))),
-                                        )
-                                        .when(self.result.is_none(), |r| {
-                                            r.child(
-                                                div()
-                                                    .id("guest-join")
+                                                    .id("paste-ip")
                                                     .cursor_pointer()
                                                     .rounded_md()
                                                     .px_3()
                                                     .py_2()
-                                                    .text_sm()
+                                                    .text_xs()
                                                     .bg(rgb(theme.soft))
                                                     .border_1()
                                                     .border_color(rgb(theme.line))
                                                     .hover(move |s| s.bg(rgb(theme.hover)))
-                                                    .child("Entrar com senha")
+                                                    .child("Colar")
                                                     .on_click(cx.listener(|s, _, _, cx| {
-                                                        s.act("guest-join", cx)
+                                                        s.act("paste-ip", cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("scan-now")
+                                                    .cursor_pointer()
+                                                    .rounded_md()
+                                                    .px_3()
+                                                    .py_2()
+                                                    .text_xs()
+                                                    .bg(rgb(theme.soft))
+                                                    .border_1()
+                                                    .border_color(rgb(theme.line))
+                                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                                    .child(if self.scanning {
+                                                        "Buscando…"
+                                                    } else {
+                                                        "Buscar na rede"
+                                                    })
+                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                        s.act("scan-now", cx)
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .when(unseen_nearby.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme.dim))
+                                        .child(if self.saved_devices.devices.is_empty() {
+                                            "Buscando PCs… Você também pode digitar o IP LAN ou Tailscale."
+                                        } else {
+                                            "Nenhum PC novo na LAN. Use seus dispositivos salvos acima ou digite um IP."
+                                        }),
+                                )
+                            })
+                            .when(!unseen_nearby.is_empty(), |d| {
+                                d.child(div().flex().flex_wrap().gap_2().children(
+                                    unseen_nearby.iter().take(3).enumerate().map(|(i, &addr)| {
+                                        let label = addr.ip().to_string();
+                                        let selected = self.client_ip.trim() == label;
+                                        div()
+                                            .id(("pc", i))
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .border_1()
+                                            .border_color(rgb(if selected {
+                                                theme.blue
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .bg(rgb(if selected {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.soft
+                                            }))
+                                            .text_color(rgb(if selected {
+                                                theme.link
+                                            } else {
+                                                theme.text
+                                            }))
+                                            .hover(move |s| s.bg(rgb(theme.hover)))
+                                            .child(format!("{}  ·  Usar", label))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                if s.client_ip.trim() != label {
+                                                    s.clear_grants();
+                                                }
+                                                s.client_ip = label.clone();
+                                                s.focus_field = ClientField::None;
+                                                cx.notify();
+                                            }))
+                                    }),
+                                ))
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_5()
+                                    .child({
+                                        let checked = self.client_mode == ClientMode::ManualInvite;
+                                        div()
+                                            .id("mode-manual")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_sm()
+                                            .child(
+                                                div()
+                                                    .w(px(15.))
+                                                    .h(px(15.))
+                                                    .rounded_sm()
+                                                    .border_1()
+                                                    .border_color(rgb(if checked {
+                                                        theme.blue
+                                                    } else {
+                                                        theme.line
+                                                    }))
+                                                    .bg(rgb(if checked {
+                                                        theme.blue
+                                                    } else {
+                                                        theme.soft
+                                                    }))
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.on_blue))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(if checked { "✓" } else { "" }),
+                                            )
+                                            .child("Convite manual")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.act("mode-manual", cx)
+                                            }))
+                                    })
+                                    .child({
+                                        let checked = self.client_mode == ClientMode::GuestPassword;
+                                        div()
+                                            .id("mode-guest")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_sm()
+                                            .child(
+                                                div()
+                                                    .w(px(15.))
+                                                    .h(px(15.))
+                                                    .rounded_sm()
+                                                    .border_1()
+                                                    .border_color(rgb(if checked {
+                                                        theme.blue
+                                                    } else {
+                                                        theme.line
+                                                    }))
+                                                    .bg(rgb(if checked {
+                                                        theme.blue
+                                                    } else {
+                                                        theme.soft
+                                                    }))
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.on_blue))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(if checked { "✓" } else { "" }),
+                                            )
+                                            .child("Entrar com senha")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.act("mode-guest", cx)
+                                            }))
+                                    }),
+                            )
+                            .when(self.client_mode != ClientMode::Direct, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id("secret-input")
+                                                .flex_1()
+                                                .cursor_text()
+                                                .rounded_md()
+                                                .bg(rgb(theme.soft))
+                                                .border_1()
+                                                .border_color(rgb(
+                                                    if self.focus_field == ClientField::Secret {
+                                                        theme.blue
+                                                    } else {
+                                                        theme.line
+                                                    },
+                                                ))
+                                                .px_3()
+                                                .py_2()
+                                                .text_sm()
+                                                .text_color(rgb(if self.client_secret.is_empty() {
+                                                    theme.dim
+                                                } else {
+                                                    theme.text
+                                                }))
+                                                .child(secret_display)
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.act("focus-secret", cx)
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("secret-paste")
+                                                .cursor_pointer()
+                                                .rounded_md()
+                                                .px_2()
+                                                .py_2()
+                                                .text_xs()
+                                                .bg(rgb(theme.soft))
+                                                .border_1()
+                                                .border_color(rgb(theme.line))
+                                                .hover(move |s| s.bg(rgb(theme.hover)))
+                                                .child("Colar")
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.act("secret-paste", cx)
+                                                })),
+                                        )
+                                        .when(self.client_mode == ClientMode::GuestPassword, |r| {
+                                            r.child(
+                                                div()
+                                                    .id("secret-toggle")
+                                                    .cursor_pointer()
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_2()
+                                                    .text_xs()
+                                                    .bg(rgb(theme.soft))
+                                                    .border_1()
+                                                    .border_color(rgb(theme.line))
+                                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                                    .child(if self.show_secret {
+                                                        "Ocultar"
+                                                    } else {
+                                                        "Mostrar"
+                                                    })
+                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                        s.act("secret-toggle", cx)
                                                     })),
                                             )
                                         })
                                         .child(
                                             div()
-                                                .id("paste")
+                                                .id("secret-clear")
                                                 .cursor_pointer()
                                                 .rounded_md()
-                                                .px_3()
+                                                .px_2()
                                                 .py_2()
-                                                .text_sm()
+                                                .text_xs()
                                                 .bg(rgb(theme.soft))
                                                 .border_1()
                                                 .border_color(rgb(theme.line))
                                                 .hover(move |s| s.bg(rgb(theme.hover)))
-                                                .child("Colar convite")
-                                                .on_click(
-                                                    cx.listener(|s, _, _, cx| s.act("paste", cx)),
-                                                ),
+                                                .child("Limpar")
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.act("secret-clear", cx)
+                                                })),
                                         ),
                                 )
                             }),
-                    )
-                    .when(
-                        self.result.is_some() && !self.client_catalog.names.is_empty(),
-                        |d| {
-                            d.child(
-                                div()
-                                    .bg(rgb(theme.card))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .rounded_lg()
-                                    .p_4()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_between()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("Biblioteca do host"),
-                                            )
-                                            .when_some(catalog_note, |r, note| {
-                                                r.child(
-                                                    div()
-                                                        .rounded_md()
-                                                        .bg(rgb(theme.warn_soft))
-                                                        .px_2()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .text_color(rgb(theme.warn))
-                                                        .child(note),
-                                                )
-                                            }),
-                                    )
-                                    .child(div().flex().flex_wrap().gap_2().children(
-                                        self.client_catalog.names.iter().enumerate().map(
-                                            |(idx, name)| {
-                                                let running =
-                                                    self.client_catalog.running.contains(&idx);
-                                                let owned =
-                                                    self.client_catalog.owned.contains(&idx);
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .rounded_md()
-                                                    .bg(rgb(theme.soft))
-                                                    .border_1()
-                                                    .border_color(rgb(theme.line))
-                                                    .px_2()
-                                                    .py_1()
-                                                    .text_xs()
-                                                    .child(name.clone())
-                                                    .child(
-                                                        div()
-                                                            .id(("cat-open", idx))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .bg(rgb(theme.blue))
-                                                            .text_color(rgb(theme.on_blue))
-                                                            .child(if running {
-                                                                "Retomar"
-                                                            } else {
-                                                                "Abrir"
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    s.send_catalog_cmd(idx as u8);
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                    .when(owned, |item| {
-                                                        item.child(
-                                                            div()
-                                                                .id(("cat-stop", idx))
-                                                                .cursor_pointer()
-                                                                .rounded_md()
-                                                                .px_2()
-                                                                .py_1()
-                                                                .bg(rgb(theme.danger_soft))
-                                                                .text_color(rgb(theme.danger))
-                                                                .child("Encerrar")
-                                                                .on_click(cx.listener(
-                                                                    move |s, _, _, cx| {
-                                                                        s.send_catalog_cmd(
-                                                                            32 + idx as u8,
-                                                                        );
-                                                                        cx.notify();
-                                                                    },
-                                                                )),
-                                                        )
-                                                    })
-                                            },
-                                        ),
-                                    )),
-                            )
-                        },
                     )
                     .child(
                         div()
@@ -1979,11 +2261,12 @@ impl Render for Lobby {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .gap_1()
                                     .child(
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Recursos da próxima conexão"),
+                                            .child("Recursos da sessão"),
                                     )
                                     .child(
                                         div()
@@ -1997,27 +2280,169 @@ impl Render for Lobby {
                                     .id("open-prefs-link")
                                     .cursor_pointer()
                                     .rounded_md()
-                                    .px_2()
+                                    .px_3()
                                     .py_1()
                                     .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(theme.soft))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
                                     .text_color(rgb(theme.link))
-                                    .hover(move |s| s.bg(rgb(theme.soft)))
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
                                     .child("Preferências →")
                                     .on_click(cx.listener(|s, _, _, cx| s.act("tab-prefs", cx))),
                             ),
                     )
                     .child(
                         div()
-                            .rounded_md()
-                            .bg(rgb(theme.soft))
+                            .rounded_lg()
+                            .bg(rgb(if is_pairing {
+                                theme.accent_soft
+                            } else {
+                                theme.soft
+                            }))
                             .border_1()
-                            .border_color(rgb(theme.line))
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child(self.status.clone()),
+                            .border_color(rgb(if is_pairing {
+                                theme.blue
+                            } else {
+                                theme.line
+                            }))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when_some(self.compare_code.clone(), |c, code| {
+                                c.child(
+                                    div()
+                                        .text_3xl()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.blue))
+                                        .child(code),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme.text))
+                                    .child(self.status.clone()),
+                            )
+                            .when(!is_pairing, |c| {
+                                c.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme.dim))
+                                        .child(mode_detail),
+                                )
+                            })
+                            .when(
+                                self.result.is_some() && !self.client_catalog.names.is_empty(),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .border_t_1()
+                                            .border_color(rgb(theme.line))
+                                            .pt_2()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_between()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child("Biblioteca do host"),
+                                                    )
+                                                    .when_some(catalog_note, |r, note| {
+                                                        r.child(
+                                                            div()
+                                                                .rounded_md()
+                                                                .bg(rgb(theme.warn_soft))
+                                                                .px_2()
+                                                                .py_1()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme.warn))
+                                                                .child(note),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(div().flex().flex_wrap().gap_2().children(
+                                                self.client_catalog.names.iter().enumerate().map(
+                                                    |(idx, name)| {
+                                                        let running = self
+                                                            .client_catalog
+                                                            .running
+                                                            .contains(&idx);
+                                                        let owned = self
+                                                            .client_catalog
+                                                            .owned
+                                                            .contains(&idx);
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .rounded_md()
+                                                            .bg(rgb(theme.card))
+                                                            .border_1()
+                                                            .border_color(rgb(theme.line))
+                                                            .px_2()
+                                                            .py_1()
+                                                            .text_xs()
+                                                            .child(name.clone())
+                                                            .child(
+                                                                div()
+                                                                    .id(("cat-open", idx))
+                                                                    .cursor_pointer()
+                                                                    .rounded_md()
+                                                                    .px_2()
+                                                                    .py_1()
+                                                                    .bg(rgb(theme.blue))
+                                                                    .text_color(rgb(theme.on_blue))
+                                                                    .child(if running {
+                                                                        "Retomar"
+                                                                    } else {
+                                                                        "Abrir"
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |s, _, _, cx| {
+                                                                            s.send_catalog_cmd(
+                                                                                idx as u8,
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    )),
+                                                            )
+                                                            .when(owned, |item| {
+                                                                item.child(
+                                                                    div()
+                                                                        .id(("cat-stop", idx))
+                                                                        .cursor_pointer()
+                                                                        .rounded_md()
+                                                                        .px_2()
+                                                                        .py_1()
+                                                                        .bg(rgb(theme.danger_soft))
+                                                                        .text_color(rgb(
+                                                                            theme.danger,
+                                                                        ))
+                                                                        .child("Encerrar")
+                                                                        .on_click(cx.listener(
+                                                                            move |s, _, _, cx| {
+                                                                                s.send_catalog_cmd(
+                                                                                    32 + idx as u8,
+                                                                                );
+                                                                                cx.notify();
+                                                                            },
+                                                                        )),
+                                                                )
+                                                            })
+                                                    },
+                                                ),
+                                            )),
+                                    )
+                                },
+                            ),
                     ),
                 ViewTab::Host => div()
                     .flex()
@@ -2515,17 +2940,185 @@ impl Render for Lobby {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
-                                    .gap_1()
+                                    .items_center()
+                                    .justify_between()
                                     .child(
                                         div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Recursos opcionais (próxima conexão)"),
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Áudio, tela e controles"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.dim))
+                                                    .child("Preferências mantidas entre conexões."),
+                                            ),
+                                    ),
+                            )
+                            .child({
+                                let on = self.library.hosts[0].listen;
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(theme.line))
+                                    .pt_3()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Ouvir som do computador"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.dim))
+                                                    .child("Receber áudio do host quando enviado (tecla A)."),
+                                            ),
                                     )
-                                    .child(div().text_xs().text_color(rgb(theme.dim)).child(
-                                        "Permissões temporárias são desativadas ao encerrar ou trocar de destino.",
-                                    )),
+                                    .child(
+                                        div()
+                                            .id("pref-audio")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .border_1()
+                                            .border_color(rgb(if on {
+                                                theme.blue
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .bg(rgb(if on { theme.blue } else { theme.soft }))
+                                            .text_color(rgb(if on {
+                                                theme.on_blue
+                                            } else {
+                                                theme.dim
+                                            }))
+                                            .child(if on { "Ativo" } else { "Desligado" })
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.act("a", cx)),
+                                            ),
+                                    )
+                            })
+                            .child({
+                                let on = self.library.hosts[0].overlay;
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(theme.line))
+                                    .pt_3()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Overlay de estatísticas"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.dim))
+                                                    .child("Métricas sobre o vídeo (Ctrl+Alt+Shift+O no player)."),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("pref-overlay")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .border_1()
+                                            .border_color(rgb(if on {
+                                                theme.blue
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .bg(rgb(if on { theme.blue } else { theme.soft }))
+                                            .text_color(rgb(if on {
+                                                theme.on_blue
+                                            } else {
+                                                theme.dim
+                                            }))
+                                            .child(if on { "Ativo" } else { "Desligado" })
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.act("o", cx)),
+                                            ),
+                                    )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .bg(rgb(theme.card))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .rounded_lg()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Recursos temporários desta conexão"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme.dim))
+                                                    .child("Desativados automaticamente ao trocar de PC ou modo."),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("clear-grants")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(theme.soft))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .hover(move |s| s.bg(rgb(theme.hover)))
+                                            .child("Limpar acessos")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.act("clear-grants", cx)
+                                            })),
+                                    ),
                             )
                             .when(cfg!(windows), |d| {
                                 let on = self.mic;
@@ -2684,26 +3277,10 @@ impl Render for Lobby {
                                 div()
                                     .border_t_1()
                                     .border_color(rgb(theme.line))
-                                    .pt_3()
-                                    .flex()
-                                    .justify_end()
-                                    .child(
-                                        div()
-                                            .id("prefs-back")
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_2()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(theme.blue))
-                                            .text_color(rgb(theme.on_blue))
-                                            .hover(move |s| s.bg(rgb(theme.blue_hover)))
-                                            .child("Voltar para Cliente")
-                                            .on_click(
-                                                cx.listener(|s, _, _, cx| s.act("tab-client", cx)),
-                                            ),
-                                    ),
+                                    .pt_2()
+                                    .text_xs()
+                                    .text_color(rgb(theme.dim))
+                                    .child("Texto copiado pode incluir senhas e substituir o conteúdo nos dois aparelhos. O PC também precisa permitir cada recurso."),
                             ),
                     ),
             }
@@ -2821,7 +3398,7 @@ impl Render for Lobby {
         div()
             .track_focus(&self.focus)
             .on_key_down(
-                cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| s.act(&event.keystroke.key, cx)),
+                cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| s.handle_key(event, cx)),
             )
             .size_full()
             .bg(rgb(theme.canvas))
@@ -2830,11 +3407,11 @@ impl Render for Lobby {
             .flex_col()
             .child(
                 div()
+                    .h(px(54.))
                     .bg(rgb(theme.card))
                     .border_b_1()
                     .border_color(rgb(theme.line))
                     .px_4()
-                    .py_3()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2854,7 +3431,7 @@ impl Render for Lobby {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(theme.dim))
-                                    .child("/ Rede local"),
+                                    .child("Rede local"),
                             ),
                     )
                     .when(simple, |h| {
@@ -2869,7 +3446,7 @@ impl Render for Lobby {
                                 .border_color(rgb(theme.line))
                                 .children(
                                     [
-                                        ("tab-client", "Cliente".to_owned(), ViewTab::Client),
+                                        ("tab-client", "Computadores".to_owned(), ViewTab::Client),
                                         ("tab-host", host_label.to_owned(), ViewTab::Host),
                                         ("tab-prefs", prefs_label, ViewTab::Preferences),
                                     ]
@@ -2905,7 +3482,18 @@ impl Render for Lobby {
                         )
                     }),
             )
-            .child(div().flex_1().p_4().child(body))
+            .child(
+                div()
+                    .id("body-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(body),
+            )
+            .when(simple, |root| {
+                root.child(self.render_unified_bottom(active_tab, theme, cx))
+            })
             .into_any_element()
     }
 }
@@ -3056,9 +3644,14 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        let simple_win = std::env::args_os().len() == 1;
         let bounds = Bounds::centered(
             None,
-            size(px(640.), px(560. + hosts.len() as f32 * 56.)),
+            if simple_win {
+                size(px(600.), px(700.))
+            } else {
+                size(px(640.), px(560. + hosts.len() as f32 * 56.))
+            },
             cx,
         );
         cx.open_window(
@@ -3157,8 +3750,10 @@ fn main() -> anyhow::Result<()> {
                                 if this
                                     .update(cx, move |s, cx| {
                                         if s.nearby != list {
+                                            if s.client_ip.trim().is_empty() && list.len() == 1 {
+                                                s.client_ip = list[0].ip().to_string();
+                                            }
                                             if s.result.is_none()
-                                                && s.guest_join.is_none()
                                                 && !s.nearby.is_empty()
                                                 && s.nearby.first() != list.first()
                                             {
@@ -3179,6 +3774,12 @@ fn main() -> anyhow::Result<()> {
                         })
                         .detach();
                     }
+                    let saved_devices = SavedDevices::load_default();
+                    let initial_ip = saved_devices
+                        .devices
+                        .first()
+                        .map(|d| d.address.ip().to_string())
+                        .unwrap_or_default();
                     let mut lobby = Lobby {
                         devices: devices::Devices::default(),
                         listener: None,
@@ -3188,7 +3789,7 @@ fn main() -> anyhow::Result<()> {
                         progress: None,
                         active,
                         library,
-                        saved_devices: SavedDevices::load_default(),
+                        saved_devices,
                         connecting_addr: None,
                         connecting_cert: None,
                         confirm_forget: None,
@@ -3202,7 +3803,13 @@ fn main() -> anyhow::Result<()> {
                         client_cmd: None,
                         guest_mode: None,
                         guest_password: None,
-                        guest_join: None,
+                        client_ip: initial_ip,
+                        client_mode: ClientMode::Direct,
+                        client_secret: String::new(),
+                        show_secret: false,
+                        focus_field: ClientField::None,
+                        compare_code: None,
+                        scanning: false,
                         panel: None,
                         routes: quick::routes(),
                         route: 0,
@@ -3293,16 +3900,32 @@ mod tests {
         let mut cat = ClientCatalog::default();
         cat.set_extras(16, "99");
         cat.apply_frame(br#"["alpha"]"#);
-        let mut guest_join = Some(GuestJoinForm {
-            addr: None,
-            password: "SecretPassword123".into(),
-            show_password: true,
-            error: None,
-        });
-        Lobby::clear_grants_fields(&mut mic, &mut clip, &mut lib, &mut cat, &mut guest_join);
+        let mut secret = "SecretPassword123".to_owned();
+        let mut show_secret = true;
+        let mut compare_code = Some("123456".to_owned());
+        Lobby::clear_grants_fields(
+            &mut mic,
+            &mut clip,
+            &mut lib,
+            &mut cat,
+            &mut secret,
+            &mut show_secret,
+            &mut compare_code,
+        );
         assert!(!mic && !clip && !lib);
         assert!(cat.names.is_empty());
         assert!(cat.nonce.is_none());
-        assert!(guest_join.unwrap().password.is_empty());
+        assert!(secret.is_empty());
+        assert!(!show_secret);
+        assert!(compare_code.is_none());
+    }
+
+    #[test]
+    fn ip_filter_and_destination_accept_lan_tailscale_and_ula() {
+        assert_eq!(filter_ip_chars(" 100.64.10.2!x "), "100.64.10.2");
+        assert!(stream_access::lan::destination("192.168.1.50").is_some());
+        assert!(stream_access::lan::destination("100.64.10.2").is_some());
+        assert!(stream_access::lan::destination("fd7a:115c:a1e0::1").is_some());
+        assert!(stream_access::lan::destination("8.8.8.8").is_none());
     }
 }

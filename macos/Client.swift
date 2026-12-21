@@ -208,7 +208,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         show("Confira o endereço antes de conectar.")
     }
 
-    let window = NSWindow(contentRect: NSMakeRect(0, 0, 560, 594),
+    let window = NSWindow(contentRect: NSMakeRect(0, 0, 600, 700),
                           styleMask: [.titled, .closable, .miniaturizable],
                           backing: .buffered, defer: false)
     let hostPanel = HostPanel()
@@ -216,22 +216,24 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     var savedDevices = SavedDeviceStore()
     var discoveredHosts = [String]()
     @objc func share() { hostPanel.open() }
-    let ip = NSComboBox(frame: NSMakeRect(38, 268, 356, 28))
+    let ip = NSComboBox(frame: NSMakeRect(38, 330, 396, 28))
     let heading = NSTextField(labelWithString: "Conectar ou parear")
     let hint = NSTextField(labelWithString: "Buscando na rede local…")
     let guest = NSButton(checkboxWithTitle: "Entrar com senha", target:nil, action:nil)
     let manual = NSButton(checkboxWithTitle: "Convite manual", target: nil, action: nil)
     var scanning = false
-    let token = NSSecureTextField(frame: NSMakeRect(38, 180, 484, 26))
+    let token = NSSecureTextField(frame: NSMakeRect(38, 244, 524, 26))
     let comparison = NSTextField(labelWithString: "")
     let status = NSTextField(wrappingLabelWithString: "")
     let button = NSButton(title: "Conectar", target: nil, action: nil)
-    private let tabs = NSSegmentedControl(labels: ["Computadores", "Preferências"], trackingMode: .selectOne, target: nil, action: nil)
-    private let computersView = NSView(frame: NSMakeRect(0, 58, 560, 482))
-    private let preferencesView = NSView(frame: NSMakeRect(0, 58, 560, 482))
+    private let tabs = NSSegmentedControl(labels: ["Computadores", "Host", "Preferências"], trackingMode: .selectOne, target: nil, action: nil)
+    private let computersView = NSView(frame: NSMakeRect(0, 56, 600, 590))
+    private let hostView = NSView(frame: NSMakeRect(0, 0, 600, 646))
+    private let preferencesView = NSView(frame: NSMakeRect(0, 56, 600, 590))
+    private let clientFooter = NSView(frame: NSMakeRect(0, 0, 600, 56))
     private let savedCountLabel = NSTextField(labelWithString: "0 salvos")
-    private let savedScroll = NSScrollView(frame: NSMakeRect(34, 370, 492, 72))
-    private let savedListContainer = NSView(frame: NSMakeRect(0, 0, 492, 72))
+    private let savedScroll = NSScrollView(frame: NSMakeRect(36, 454, 528, 86))
+    private let savedListContainer = NSView(frame: NSMakeRect(0, 0, 512, 86))
     private let statusPill = NSTextField(labelWithString: "● Buscando…")
     private let scopeSummary = NSTextField(labelWithString: "")
     private let scanButton = NSButton(title: "Buscar na rede", target: nil, action: nil)
@@ -370,14 +372,21 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
 
 
+    private var hostPrepared = false
     @objc private func switchTab() {
-        let onPrefs = tabs.selectedSegment == 1
-        computersView.isHidden = onPrefs
-        preferencesView.isHidden = !onPrefs
+        let seg = tabs.selectedSegment
+        computersView.isHidden = seg != 0
+        hostView.isHidden = seg != 1
+        preferencesView.isHidden = seg != 2
+        clientFooter.isHidden = seg == 1
+        if seg == 1 && !hostPrepared {
+            hostPrepared = true
+            hostPanel.prepare()
+        }
     }
 
     @objc private func openPreferences() {
-        tabs.selectedSegment = 1
+        tabs.selectedSegment = 2
         switchTab()
     }
 
@@ -407,11 +416,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let items = savedDevices.devices
         savedCountLabel.stringValue = items.count == 1 ? "1 salvo" : "\(items.count) salvos"
         for sub in savedListContainer.subviews { sub.removeFromSuperview() }
-        let width: CGFloat = 476
+        let width: CGFloat = 512
         if items.isEmpty {
-            savedListContainer.frame = NSMakeRect(0, 0, width, 68)
+            savedListContainer.frame = NSMakeRect(0, 0, width, 82)
             let empty = NSTextField(wrappingLabelWithString: "Conecte-se a um computador uma vez para salvá-lo aqui permanentemente (inclusive via Tailscale ou IP manual).")
-            empty.frame = NSMakeRect(4, 18, width - 8, 36)
+            empty.frame = NSMakeRect(4, 24, width - 8, 36)
             empty.font = .systemFont(ofSize: 11.5)
             empty.textColor = ClientTheme.dim
             savedListContainer.addSubview(empty)
@@ -419,7 +428,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
         let onlineEndpoints = Set(discoveredHosts.compactMap { StreamAddress($0)?.endpoint })
         let rowHeight: CGFloat = 34
-        let totalHeight = max(72, CGFloat(items.count) * rowHeight)
+        let totalHeight = max(86, CGFloat(items.count) * rowHeight)
         savedListContainer.frame = NSMakeRect(0, 0, width, totalHeight)
         let busy = process != nil
         for (idx, dev) in items.enumerated() {
@@ -448,7 +457,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 ? dev.address + (online ? "  ·  Online" : "  ·  Salvo")
                 : "\(dev.name)  ·  \(dev.address)"
             let label = NSTextField(labelWithString: caption)
-            label.frame = NSMakeRect(46, 6, 222, 18)
+            label.frame = NSMakeRect(46, 6, 258, 18)
             label.font = .systemFont(ofSize: 12, weight: .medium)
             label.textColor = ClientTheme.text
             label.lineBreakMode = .byTruncatingTail
@@ -456,7 +465,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
             let connectBtn = NSButton(title: "Conectar", target: self, action: #selector(connectSavedDevice(_:)))
             connectBtn.tag = idx
-            connectBtn.frame = NSMakeRect(272, 3, 74, 24)
+            connectBtn.frame = NSMakeRect(308, 3, 74, 24)
             connectBtn.bezelStyle = .rounded
             connectBtn.controlSize = .small
             connectBtn.isEnabled = !busy
@@ -464,7 +473,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
             let renameBtn = NSButton(title: "Nome", target: self, action: #selector(renameSavedDevice(_:)))
             renameBtn.tag = idx
-            renameBtn.frame = NSMakeRect(348, 3, 56, 24)
+            renameBtn.frame = NSMakeRect(384, 3, 56, 24)
             renameBtn.bezelStyle = .rounded
             renameBtn.controlSize = .small
             renameBtn.isEnabled = !busy
@@ -472,7 +481,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
             let forgetBtn = NSButton(title: "Esquecer", target: self, action: #selector(forgetSavedDevice(_:)))
             forgetBtn.tag = idx
-            forgetBtn.frame = NSMakeRect(406, 3, 66, 24)
+            forgetBtn.frame = NSMakeRect(442, 3, 66, 24)
             forgetBtn.bezelStyle = .rounded
             forgetBtn.controlSize = .small
             forgetBtn.contentTintColor = ClientTheme.danger
@@ -571,7 +580,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func refreshChrome() {
         guard uiBuilt else { return }
         let tempCount = temporaryOptions.filter { options[$0].state == .on }.count
-        tabs.setLabel(tempCount > 0 ? "Preferências (\(tempCount))" : "Preferências", forSegment: 1)
+        let hostLabel = hostPanel.hasPendingRequest ? "● Pedido" : (hostPanel.isSharing ? "● Host" : "Host")
+        tabs.setLabel(hostLabel, forSegment: 1)
+        tabs.setLabel(tempCount > 0 ? "Preferências (\(tempCount))" : "Preferências", forSegment: 2)
 
         if guest.state == .on {
             var line = options[0].state == .on
@@ -631,7 +642,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let pairing = !comparison.isHidden
         statusCard?.fill = pairing ? ClientTheme.accentSoft : ClientTheme.soft
         statusCard?.border = pairing ? ClientTheme.blue : ClientTheme.line
-        status.frame = pairing ? NSMakeRect(204, 16, 318, 60) : NSMakeRect(36, 46, 488, 36)
+        status.frame = pairing ? NSMakeRect(204, 40, 356, 76) : NSMakeRect(38, 70, 524, 54)
         detail.isHidden = pairing
     }
 
@@ -643,56 +654,56 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let canvas = ClientSurface(frame: root.bounds, fill: ClientTheme.canvas)
         root.addSubview(canvas)
 
-        let topBar = ClientSurface(frame: NSMakeRect(0, 540, 560, 54), fill: ClientTheme.card)
-        let topLine = ClientSurface(frame: NSMakeRect(0, 540, 560, 1), fill: ClientTheme.line)
+        let topBar = ClientSurface(frame: NSMakeRect(0, 646, 600, 54), fill: ClientTheme.card)
+        let topLine = ClientSurface(frame: NSMakeRect(0, 646, 600, 1), fill: ClientTheme.line)
         root.addSubview(topBar)
         root.addSubview(topLine)
 
-        let brandIcon = NSImageView(frame: NSMakeRect(18, 557, 20, 20))
+        let brandIcon = NSImageView(frame: NSMakeRect(18, 663, 20, 20))
         brandIcon.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: "Stream")
         brandIcon.contentTintColor = ClientTheme.blue
         root.addSubview(brandIcon)
 
         let brand = NSTextField(labelWithString: "Stream")
-        brand.frame = NSMakeRect(44, 555, 64, 24)
+        brand.frame = NSMakeRect(44, 661, 64, 24)
         brand.font = .systemFont(ofSize: 16, weight: .semibold)
         brand.textColor = ClientTheme.text
         root.addSubview(brand)
 
-        let subtitle = NSTextField(labelWithString: "Cliente macOS")
-        subtitle.frame = NSMakeRect(108, 558, 108, 18)
+        let subtitle = NSTextField(labelWithString: "Rede local")
+        subtitle.frame = NSMakeRect(108, 664, 96, 18)
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.textColor = ClientTheme.dim
         root.addSubview(subtitle)
 
-        tabs.frame = NSMakeRect(306, 553, 236, 28)
+        tabs.frame = NSMakeRect(226, 659, 356, 28)
         tabs.selectedSegment = 0
         tabs.target = self
         tabs.action = #selector(switchTab)
         root.addSubview(tabs)
 
-        // Tab 0 · Computadores (Meus dispositivos salvos + Conectar/parear)
-        let savedCard = ClientSurface(frame: NSMakeRect(20, 362, 520, 114), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        // Tab 0 · Computadores (layout unificado 600×700 com Meus dispositivos salvos)
+        let savedCard = ClientSurface(frame: NSMakeRect(20, 444, 560, 132), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(savedCard)
 
-        let savedIcon = NSImageView(frame: NSMakeRect(36, 449, 18, 18))
+        let savedIcon = NSImageView(frame: NSMakeRect(38, 548, 18, 18))
         savedIcon.image = NSImage(systemSymbolName: "bookmark.fill", accessibilityDescription: nil)
         savedIcon.contentTintColor = ClientTheme.blue
         computersView.addSubview(savedIcon)
 
         let savedHeading = NSTextField(labelWithString: "Meus dispositivos salvos")
-        savedHeading.frame = NSMakeRect(60, 447, 260, 22)
+        savedHeading.frame = NSMakeRect(62, 546, 280, 22)
         savedHeading.font = .systemFont(ofSize: 14, weight: .semibold)
         savedHeading.textColor = ClientTheme.text
         computersView.addSubview(savedHeading)
 
-        savedCountLabel.frame = NSMakeRect(360, 449, 162, 18)
+        savedCountLabel.frame = NSMakeRect(398, 548, 164, 18)
         savedCountLabel.alignment = .right
         savedCountLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
         savedCountLabel.textColor = ClientTheme.dim
         computersView.addSubview(savedCountLabel)
 
-        savedScroll.frame = NSMakeRect(34, 370, 492, 72)
+        savedScroll.frame = NSMakeRect(36, 454, 528, 86)
         savedScroll.drawsBackground = false
         savedScroll.hasVerticalScroller = true
         savedScroll.autohidesScrollers = true
@@ -700,131 +711,143 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         savedScroll.documentView = savedListContainer
         computersView.addSubview(savedScroll)
 
-        let card1 = ClientSurface(frame: NSMakeRect(20, 166, 520, 188), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let card1 = ClientSurface(frame: NSMakeRect(20, 232, 560, 200), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(card1)
 
-        let hostIcon = NSImageView(frame: NSMakeRect(38, 322, 22, 22))
+        let hostIcon = NSImageView(frame: NSMakeRect(38, 396, 22, 22))
         hostIcon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
         hostIcon.contentTintColor = ClientTheme.blue
         computersView.addSubview(hostIcon)
 
-        heading.frame = NSMakeRect(68, 321, 246, 24)
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        heading.frame = NSMakeRect(68, 395, 280, 24)
+        heading.font = .systemFont(ofSize: 16, weight: .semibold)
         heading.textColor = ClientTheme.text
         computersView.addSubview(heading)
 
-        statusPill.frame = NSMakeRect(322, 323, 200, 20)
+        statusPill.frame = NSMakeRect(360, 397, 202, 20)
         statusPill.alignment = .right
         statusPill.font = .systemFont(ofSize: 12, weight: .semibold)
         statusPill.textColor = ClientTheme.ok
         computersView.addSubview(statusPill)
 
-        computersView.addSubview(ClientSurface(frame: NSMakeRect(38, 313, 484, 1), fill: ClientTheme.line))
+        computersView.addSubview(ClientSurface(frame: NSMakeRect(38, 386, 524, 1), fill: ClientTheme.line))
 
         let ipLabel = NSTextField(labelWithString: "Endereço do PC (rede local, Tailscale ou IP)")
-        ipLabel.frame = NSMakeRect(38, 290, 340, 18)
+        ipLabel.frame = NSMakeRect(38, 362, 360, 18)
         ipLabel.font = .systemFont(ofSize: 12)
         ipLabel.textColor = ClientTheme.dim
         computersView.addSubview(ipLabel)
 
-        ip.frame = NSMakeRect(38, 259, 356, 28)
+        ip.frame = NSMakeRect(38, 330, 396, 28)
         ip.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         ip.delegate = self
         ip.placeholderString = "Escolha um PC ou digite o IP"
         ip.stringValue = UserDefaults.standard.string(forKey: "ip") ?? savedDevices.devices.first?.address ?? ""
         computersView.addSubview(ip)
 
-        scanButton.frame = NSMakeRect(402, 258, 120, 30)
+        scanButton.frame = NSMakeRect(442, 329, 120, 30)
         scanButton.target = self
         scanButton.action = #selector(scanNow)
         computersView.addSubview(scanButton)
 
-        hint.frame = NSMakeRect(38, 238, 484, 18)
+        hint.frame = NSMakeRect(38, 307, 524, 18)
         hint.textColor = ClientTheme.dim
         hint.font = .systemFont(ofSize: 12)
         computersView.addSubview(hint)
 
-        manual.frame = NSMakeRect(38, 210, 168, 22)
+        manual.frame = NSMakeRect(38, 278, 168, 22)
         manual.target = self
         manual.action = #selector(selectManual)
         computersView.addSubview(manual)
 
-        guest.frame = NSMakeRect(216, 210, 180, 22)
+        guest.frame = NSMakeRect(220, 278, 180, 22)
         guest.target = self
         guest.action = #selector(selectGuest)
         computersView.addSubview(guest)
 
-        token.frame = NSMakeRect(38, 178, 484, 26)
+        token.frame = NSMakeRect(38, 244, 524, 26)
         token.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         token.isHidden = true
         token.delegate = self
         token.placeholderString = "Código ou deixe em branco se já salvou"
         computersView.addSubview(token)
 
-        let card2 = ClientSurface(frame: NSMakeRect(20, 96, 520, 62), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let card2 = ClientSurface(frame: NSMakeRect(20, 152, 560, 68), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(card2)
 
-        let lockIcon = NSImageView(frame: NSMakeRect(38, 117, 20, 20))
+        let lockIcon = NSImageView(frame: NSMakeRect(38, 176, 20, 20))
         lockIcon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
         lockIcon.contentTintColor = ClientTheme.dim
         computersView.addSubview(lockIcon)
 
         let scopeTitle = NSTextField(labelWithString: "Recursos da sessão")
-        scopeTitle.frame = NSMakeRect(66, 129, 320, 18)
+        scopeTitle.frame = NSMakeRect(66, 188, 340, 18)
         scopeTitle.font = .systemFont(ofSize: 13, weight: .semibold)
         scopeTitle.textColor = ClientTheme.text
         computersView.addSubview(scopeTitle)
 
-        scopeSummary.frame = NSMakeRect(66, 107, 336, 18)
+        scopeSummary.frame = NSMakeRect(66, 166, 368, 18)
         scopeSummary.font = .systemFont(ofSize: 12)
         scopeSummary.textColor = ClientTheme.dim
         scopeSummary.lineBreakMode = .byTruncatingTail
         computersView.addSubview(scopeSummary)
 
-        prefsLink.frame = NSMakeRect(408, 112, 116, 30)
+        prefsLink.frame = NSMakeRect(446, 171, 116, 30)
         prefsLink.target = self
         prefsLink.action = #selector(openPreferences)
         computersView.addSubview(prefsLink)
 
-        let sCard = ClientSurface(frame: NSMakeRect(20, 8, 520, 80), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
+        let sCard = ClientSurface(frame: NSMakeRect(20, 14, 560, 126), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
         statusCard = sCard
         computersView.addSubview(sCard)
 
-        comparison.frame = NSMakeRect(36, 26, 160, 36)
-        comparison.font = .monospacedDigitSystemFont(ofSize: 26, weight: .semibold)
+        comparison.frame = NSMakeRect(38, 56, 160, 40)
+        comparison.font = .monospacedDigitSystemFont(ofSize: 28, weight: .semibold)
         comparison.textColor = ClientTheme.blue
         comparison.isHidden = true
         computersView.addSubview(comparison)
 
-        status.frame = NSMakeRect(36, 44, 488, 36)
+        status.frame = NSMakeRect(38, 70, 524, 54)
         status.font = .systemFont(ofSize: 12.5, weight: .medium)
         computersView.addSubview(status)
 
-        detail.frame = NSMakeRect(36, 12, 488, 30)
+        detail.frame = NSMakeRect(38, 22, 524, 42)
         detail.font = .systemFont(ofSize: 11.5)
         detail.textColor = ClientTheme.dim
         computersView.addSubview(detail)
 
         root.addSubview(computersView)
 
-        // Tab 1 · Preferências (agrupadas como no Protótipo 1, cards do Protótipo 2)
-        let prefCardA = ClientSurface(frame: NSMakeRect(20, 310, 520, 156), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        // Tab 1 · Host (HostPanel embutido na mesma janela 600×700)
+        hostPanel.embed(in: hostView, ownerWindow: window)
+        hostPanel.onStatusChanged = { [weak self] in self?.refreshChrome() }
+        hostPanel.onOpenRequested = { [weak self] in
+            guard let self else { return }
+            self.hostPrepared = true
+            self.tabs.selectedSegment = 1
+            self.switchTab()
+        }
+        hostView.isHidden = true
+        root.addSubview(hostView)
+
+        // Tab 2 · Preferências (layout unificado 600×700)
+        let prefCardA = ClientSurface(frame: NSMakeRect(20, 316, 560, 254), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardA)
 
         let prefTitleA = NSTextField(labelWithString: "Áudio, tela e controles")
-        prefTitleA.frame = NSMakeRect(38, 436, 290, 20)
+        prefTitleA.frame = NSMakeRect(38, 536, 320, 20)
         prefTitleA.font = .systemFont(ofSize: 14, weight: .semibold)
         prefTitleA.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleA)
 
-        overlayOption.frame = NSMakeRect(338, 435, 184, 22)
+        overlayOption.frame = NSMakeRect(378, 535, 184, 22)
         overlayOption.target = self
         overlayOption.action = #selector(optionChanged)
         overlayOption.toolTip = "Exibir métricas em tempo real sobre o vídeo (Ctrl+Alt+Shift+O na janela do player)"
         preferencesView.addSubview(overlayOption)
 
         let prefSubA = NSTextField(labelWithString: "Preferências mantidas entre conexões.")
-        prefSubA.frame = NSMakeRect(38, 416, 460, 16)
+        prefSubA.frame = NSMakeRect(38, 512, 480, 16)
         prefSubA.font = .systemFont(ofSize: 12)
         prefSubA.textColor = ClientTheme.dim
         preferencesView.addSubview(prefSubA)
@@ -832,29 +855,29 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let persistentOrder = [0, 5, 6, 4]
         for (row, idx) in persistentOrder.enumerated() {
             let opt = options[idx]
-            opt.frame = NSMakeRect(38, 387 - CGFloat(row * 24), 484, 22)
+            opt.frame = NSMakeRect(38, 464 - CGFloat(row * 34), 524, 24)
             opt.target = self
             opt.action = #selector(optionChanged)
             preferencesView.addSubview(opt)
         }
 
-        let prefCardB = ClientSurface(frame: NSMakeRect(20, 106, 520, 194), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let prefCardB = ClientSurface(frame: NSMakeRect(20, 16, 560, 284), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardB)
 
         let prefTitleB = NSTextField(labelWithString: "Recursos temporários desta conexão")
-        prefTitleB.frame = NSMakeRect(38, 270, 320, 20)
+        prefTitleB.frame = NSMakeRect(38, 266, 340, 20)
         prefTitleB.font = .systemFont(ofSize: 14, weight: .semibold)
         prefTitleB.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleB)
 
         resetAccess.target = self
         resetAccess.action = #selector(clearTemporaryAccess)
-        resetAccess.frame = NSMakeRect(384, 264, 138, 28)
+        resetAccess.frame = NSMakeRect(424, 260, 138, 28)
         resetAccess.toolTip = "Desativar microfone, câmeras e texto para a próxima conexão"
         preferencesView.addSubview(resetAccess)
 
         let prefSubB = NSTextField(labelWithString: "Desativados automaticamente ao trocar de PC ou modo.")
-        prefSubB.frame = NSMakeRect(38, 250, 340, 16)
+        prefSubB.frame = NSMakeRect(38, 242, 380, 16)
         prefSubB.font = .systemFont(ofSize: 11.5)
         prefSubB.textColor = ClientTheme.dim
         preferencesView.addSubview(prefSubB)
@@ -862,14 +885,14 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let tempOrder = [1, 2, 3, 7]
         for (row, idx) in tempOrder.enumerated() {
             let opt = options[idx]
-            opt.frame = NSMakeRect(38, 221 - CGFloat(row * 24), 484, 22)
+            opt.frame = NSMakeRect(38, 194 - CGFloat(row * 34), 524, 24)
             opt.target = self
             opt.action = #selector(authorize)
             preferencesView.addSubview(opt)
         }
 
         let privacyNote = NSTextField(wrappingLabelWithString: "Texto copiado pode incluir senhas e substituir o conteúdo nos dois aparelhos. O PC também precisa permitir cada recurso.")
-        privacyNote.frame = NSMakeRect(38, 112, 484, 30)
+        privacyNote.frame = NSMakeRect(38, 30, 524, 34)
         privacyNote.font = .systemFont(ofSize: 11.5)
         privacyNote.textColor = ClientTheme.dim
         preferencesView.addSubview(privacyNote)
@@ -877,25 +900,23 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         preferencesView.isHidden = true
         root.addSubview(preferencesView)
 
-        // Barra inferior fixa (Host + Diagnóstico + Conectar)
-        let bottomBar = ClientSurface(frame: NSMakeRect(0, 0, 560, 56), fill: ClientTheme.card)
-        let bottomLine = ClientSurface(frame: NSMakeRect(0, 55, 560, 1), fill: ClientTheme.line)
-        root.addSubview(bottomBar)
-        root.addSubview(bottomLine)
+        // Barra inferior fixa (Diagnóstico + Conectar — visível em Computadores e Preferências)
+        let bottomBar = ClientSurface(frame: NSMakeRect(0, 0, 600, 56), fill: ClientTheme.card)
+        let bottomLine = ClientSurface(frame: NSMakeRect(0, 55, 600, 1), fill: ClientTheme.line)
+        clientFooter.addSubview(bottomBar)
+        clientFooter.addSubview(bottomLine)
 
-        let shareButton = NSButton(title: "Compartilhar este Mac", target: self, action: #selector(share))
-        shareButton.frame = NSMakeRect(18, 12, 180, 32)
-        root.addSubview(shareButton)
+        diagnostics.button.frame = NSMakeRect(20, 12, 136, 32)
+        clientFooter.addSubview(diagnostics.button)
 
-        diagnostics.button.frame = NSMakeRect(206, 12, 130, 32)
-        root.addSubview(diagnostics.button)
-
-        button.frame = NSMakeRect(400, 12, 142, 32)
+        button.frame = NSMakeRect(438, 12, 142, 32)
         button.bezelColor = ClientTheme.blue
         button.target = self
         button.action = #selector(connect)
         button.keyEquivalent = "\r"
-        root.addSubview(button)
+        clientFooter.addSubview(button)
+
+        root.addSubview(clientFooter)
 
         options[0].state = .on
         for i in [5,6] { options[i].state = UserDefaults.standard.bool(forKey: "disabled-\(i)") ? .off : .on }

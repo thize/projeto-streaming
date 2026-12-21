@@ -144,14 +144,14 @@ final class HostPanel: NSObject, NSWindowDelegate {
         return [video,control,"Após alterar uma permissão, reabra o Stream se o macOS pedir. Para testar sem capturar a tela, use Criar sala e escolha uma demonstração."].joined(separator:"\n\n")
     }
     @objc private func showPermissions() {
-        guard window.attachedSheet == nil else { return }
+        guard activeWindow.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Permissões deste Mac"
         alert.informativeText = Self.permissionReport(capture:CGPreflightScreenCaptureAccess(), input:AXIsProcessTrusted())
         alert.addButton(withTitle:"Fechar")
         alert.addButton(withTitle:"Gravação de Tela")
         alert.addButton(withTitle:"Acessibilidade")
-        alert.beginSheetModal(for:window) { [weak self] choice in
+        alert.beginSheetModal(for:activeWindow) { [weak self] choice in
             let section: String
             switch choice {
             case .alertSecondButtonReturn: section = "Privacy_ScreenCapture"
@@ -166,7 +166,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private let roomButton = NSButton(title:"Criar sala…",target:nil,action:nil)
     private var room: RoomPanel?
     @objc private func createRoom() {
-        guard rosterReady, process == nil, window.attachedSheet == nil,
+        guard rosterReady, process == nil, activeWindow.attachedSheet == nil,
               let ip = address.titleOfSelectedItem,
               let monitor = display.selectedItem?.representedObject as? NSNumber else { return }
         let choices = devices.itemArray.compactMap { item -> RoomPanel.Device? in
@@ -177,7 +177,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
                               apps:target.itemArray.compactMap { $0.representedObject as? NSRunningApplication },
                               executable:executable,environment:env)
         room = sheet
-        sheet.present(on:window)
+        sheet.present(on:activeWindow)
     }
     private let address = NSPopUpButton()
     private let target = NSPopUpButton()
@@ -332,8 +332,15 @@ final class HostPanel: NSObject, NSWindowDelegate {
             hostBadge.textColor = HostTheme.dim
         }
         start.bezelColor = process != nil ? .systemRed : HostTheme.blue
+        onStatusChanged?()
     }
 
+    private weak var embeddedWindow: NSWindow?
+    private var activeWindow: NSWindow { embeddedWindow ?? window }
+    var onStatusChanged: (() -> Void)?
+    var onOpenRequested: (() -> Void)?
+    var isSharing: Bool { process != nil }
+    var hasPendingRequest: Bool { !code.stringValue.isEmpty }
     override init() {
         super.init()
         window.isReleasedWhenClosed = false
@@ -650,14 +657,14 @@ final class HostPanel: NSObject, NSWindowDelegate {
         previousApps = nil
         let alert = appAlert
         appAlert = nil
-        if let alert { window.endSheet(alert.window,returnCode:.cancel) }
+        if let alert { activeWindow.endSheet(alert.window,returnCode:.cancel) }
     }
     private func requestApp(_ byte: Int) {
         guard libraryAllowed, apps.nonce == nonce, nonce != nil else { return }
         let running = runningApps()
         guard let request = apps.request(byte,count:urls.count,running:running) else { return }
         let i = request.index
-        guard appAlert == nil, window.attachedSheet == nil, opening == nil, closing == nil else {
+        guard appAlert == nil, activeWindow.attachedSheet == nil, opening == nil, closing == nil else {
             reportApps("busy",i); return
         }
         guard apps.available(request,running:running),
@@ -672,9 +679,9 @@ final class HostPanel: NSObject, NSWindowDelegate {
         appAlert = alert
         DispatchQueue.main.asyncAfter(deadline:deadline) { [weak self, weak alert] in
             guard let self, let alert, self.appAlert === alert else { return }
-            self.window.endSheet(alert.window,returnCode:.cancel)
+            self.activeWindow.endSheet(alert.window,returnCode:.cancel)
         }
-        alert.beginSheetModal(for:window) { [weak self, weak alert] response in
+        alert.beginSheetModal(for:activeWindow) { [weak self, weak alert] response in
             guard let self, let alert, self.appAlert === alert else { return }
             self.appAlert = nil
             self.performApp(request,confirmed:response == .alertSecondButtonReturn && DispatchTime.now() < deadline)
@@ -863,8 +870,24 @@ final class HostPanel: NSObject, NSWindowDelegate {
         if !enroll.isEnabled { enroll.state = .off }
         refreshHostChrome()
     }
-    func open() {
-        if window.attachedSheet != nil { window.makeKeyAndOrderFront(nil); return }
+    func embed(in container: NSView, ownerWindow: NSWindow) {
+        embeddedWindow = ownerWindow
+        guard let source = window.contentView else { return }
+        let width = container.bounds.width
+        let canvas = HostSurface(frame: container.bounds, fill: HostTheme.canvas)
+        let topExt = HostSurface(frame: NSMakeRect(0, 588, width, 58), fill: HostTheme.card)
+        let topLineExt = HostSurface(frame: NSMakeRect(0, 588, width, 1), fill: HostTheme.line)
+        let footerExt = HostSurface(frame: NSMakeRect(0, 0, width, 56), fill: HostTheme.card)
+        let footerLineExt = HostSurface(frame: NSMakeRect(0, 55, width, 1), fill: HostTheme.line)
+        for bg in [canvas, topExt, topLineExt, footerExt, footerLineExt] { container.addSubview(bg) }
+        let wrapper = NSView(frame: NSMakeRect(floor((width - 510) / 2), 0, 510, 646))
+        for view in source.subviews {
+            view.removeFromSuperview()
+            wrapper.addSubview(view)
+        }
+        container.addSubview(wrapper)
+    }
+    func prepare() {
         if process == nil {
             address.removeAllItems()
             var v6 = Set<String>()
@@ -920,6 +943,15 @@ final class HostPanel: NSObject, NSWindowDelegate {
             state.stringValue = "Compartilhamento desligado. O vínculo fica salvo até ser revogado."
             refresh()
         }
+    }
+    func open() {
+        if embeddedWindow != nil {
+            prepare()
+            onOpenRequested?()
+            return
+        }
+        if window.attachedSheet != nil { window.makeKeyAndOrderFront(nil); return }
+        prepare()
         window.makeKeyAndOrderFront(nil)
     }
     private func stillSelected(_ row: [String:String], _ version: UUID) -> Bool {
