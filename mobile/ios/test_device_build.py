@@ -32,5 +32,13 @@ class DeviceBuildTest(unittest.TestCase):
         self.assertIn("CODE_SIGN_STYLE=Manual",settings(self.p))
         self.assertIn("PROVISIONING_PROFILE_SPECIFIER="+self.p["UUID"].upper(),settings(self.p))
 
+    def test_xcode_managed_build(self):
+        managed = self.p | dict(IsXcodeManaged=True)
+        cfg = settings(managed)
+        self.assertIn("CODE_SIGN_STYLE=Automatic", cfg)
+        self.assertIn("CODE_SIGN_IDENTITY=Apple Development", cfg)
+        self.assertIn("DEVELOPMENT_TEAM=TEAM000001", cfg)
+        self.assertFalse(any(item.startswith("PROVISIONING_PROFILE_SPECIFIER=") for item in cfg))
+
 if __name__=="__main__":
     unittest.main()

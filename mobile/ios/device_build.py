@@ -38,6 +38,9 @@ def development(profile, now):
 
 def settings(profile):
     team = profile["TeamIdentifier"][0]
+    if profile.get("IsXcodeManaged"):
+        return ["CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development",
+                "DEVELOPMENT_TEAM="+team]
     identifier = str(uuid.UUID(profile["UUID"])).upper()
     return ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=Apple Development",
             "DEVELOPMENT_TEAM="+team, "PROVISIONING_PROFILE_SPECIFIER="+identifier]
