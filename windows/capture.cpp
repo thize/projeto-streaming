@@ -38,6 +38,29 @@ static void check(int r,const char* op){
 #pragma comment(lib,"winmm.lib")
 using Microsoft::WRL::ComPtr;
 
+static bool matchesMonitorIdentity(const wchar_t* name,const wchar_t* identity){
+    if(!name||!identity||!*name||!*identity)return false;
+    if(!_wcsnicmp(identity,L"adapter:",8)){
+        for(DWORD i=0;i<64;++i){
+            DISPLAY_DEVICEW dev{};dev.cb=sizeof dev;
+            if(!EnumDisplayDevicesW(nullptr,i,&dev,0))break;
+            if(!(dev.StateFlags&DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))continue;
+            if(_wcsicmp(dev.DeviceName,name))continue;
+            wchar_t actual[512]{};
+            if(dev.DeviceID[0]||dev.DeviceString[0]){
+                swprintf_s(actual,L"adapter:%ls|%ls",dev.DeviceID,dev.DeviceString);
+            }else{
+                swprintf_s(actual,L"adapter:%ls",dev.DeviceName);
+            }
+            return !_wcsicmp(actual,identity);
+        }
+        return false;
+    }
+    DISPLAY_DEVICEW monitor{};monitor.cb=sizeof monitor;
+    return EnumDisplayDevicesW(name,0,&monitor,EDD_GET_DEVICE_INTERFACE_NAME)&&
+           !_wcsicmp(monitor.DeviceID,identity);
+}
+
 // DDA uses the default D3D11 adapter. Never assume GDI display order is DXGI order.
 static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const wchar_t* identity=nullptr){
     ComPtr<IDXGIFactory1> factory;
@@ -53,9 +76,7 @@ static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const
         if(!desc.AttachedToDesktop)continue;
         if(!route){printf("%u %ls\n",i,desc.DeviceName);continue;}
         if(_wcsicmp(desc.DeviceName,name))continue;
-        DISPLAY_DEVICEW monitor{};monitor.cb=sizeof monitor;
-        bool same=EnumDisplayDevicesW(name,0,&monitor,EDD_GET_DEVICE_INTERFACE_NAME)&&
-                  !_wcsicmp(monitor.DeviceID,identity);
+        bool same=matchesMonitorIdentity(name,identity);
         route->consider(i,true,true,same);
     }
     return 0;
@@ -65,12 +86,10 @@ static bool correctDisplayDevice(ID3D11Device* d3dDevice,UINT index,const wchar_
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIOutput> output;
     DXGI_OUTPUT_DESC desc{};
-    DISPLAY_DEVICEW monitor{};monitor.cb=sizeof monitor;
     return SUCCEEDED(d3dDevice->QueryInterface(IID_PPV_ARGS(&device)))&&
         SUCCEEDED(device->GetAdapter(&adapter))&&SUCCEEDED(adapter->EnumOutputs(index,&output))&&
         SUCCEEDED(output->GetDesc(&desc))&&desc.AttachedToDesktop&&
-        !_wcsicmp(desc.DeviceName,name)&&EnumDisplayDevicesW(name,0,&monitor,EDD_GET_DEVICE_INTERFACE_NAME)&&
-        !_wcsicmp(monitor.DeviceID,identity);
+        !_wcsicmp(desc.DeviceName,name)&&matchesMonitorIdentity(name,identity);
 }
 static bool correctDisplay(AVFrame* frame,UINT index,const wchar_t* name,const wchar_t* identity){
     auto hw=(AVHWFramesContext*)frame->hw_frames_ctx->data;
@@ -192,7 +211,7 @@ static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits
                 if(digits>=0&&digits<6&&ch>='0'&&ch<='9'){
                     pendingRate=pendingRate*10+ch-'0';++digits;continue;
                 }
-                if(ch=='\n'&&digits==6&&pendingRate>=500&&pendingRate<=100000)
+                if(ch=='\n'&&digits==6&&pendingRate>=500&&pendingRate<=500000)
                     requested=pendingRate;
                 if(ch=='I')force=true;
                 if(ch=='R'&&canRecover)recover=true;
@@ -1027,7 +1046,7 @@ int main(int argc,char** argv){
     } timer_period;
     if(argc!=7 || (strcmp(argv[1],"gfxcapture") && strcmp(argv[1],"ddagrab")))return 1;
     int fps=atoi(argv[4]),rate=atoi(argv[5]),limit=atoi(argv[6]);
-    if(fps<15||fps>144||rate<500||rate>100000)return 1;
+    if(fps<10||fps>500||rate<500||rate>500000)return 1;
     unsigned char id=!strcmp(argv[3],"h264_nvenc")?1:!strcmp(argv[3],"hevc_nvenc")?2:!strcmp(argv[3],"av1_nvenc")?3:0;
     if(!id)return 1;
     _setmode(_fileno(stdout),_O_BINARY);
