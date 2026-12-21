@@ -798,7 +798,17 @@ impl Devices {
             }
             #[cfg(windows)]
             {
-                if crate::display::has_virtual_display() {
+                let detected = self.cover_screens.iter().any(|(_, label)| {
+                    let low = label.to_ascii_lowercase();
+                    low.contains("mttvdd")
+                        || low.contains("sudomaker")
+                        || low.contains("sudovda")
+                        || low.contains("parsec")
+                        || low.contains("virtual display")
+                        || low.contains("iddsampledriver")
+                        || low.contains("vdd")
+                });
+                if detected {
                     ("Detectado (VDD)", true)
                 } else {
                     ("Não instalado", false)

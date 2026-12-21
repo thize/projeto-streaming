@@ -874,7 +874,7 @@ pub(crate) async fn send_session_with_hello(
     };
     #[cfg(windows)]
     let client_display_mode = client_profile
-        .filter(|_| (match_display || virtual_display))
+        .filter(|_| match_display || virtual_display)
         .filter(|p| p.width > 0 && p.height > 0)
         .map(|p| format!("{}x{}@{}", p.width, p.height, video_req.fps.unwrap_or(60)));
     #[cfg(windows)]
