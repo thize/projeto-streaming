@@ -64,6 +64,7 @@ pub struct VideoRequest {
     pub cursor_sync: bool,
     pub yuv444: bool,
     pub game_mode: bool,
+    pub virtual_display: bool,
 }
 
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
@@ -529,15 +530,33 @@ pub fn source(
                     .env_remove("STREAM_LOOPBACK")
                     .env_remove("STREAM_ADAPT");
             } else {
-                if video_req.max_height > 0 {
-                    command.env("STREAM_MAX_HEIGHT", video_req.max_height.to_string());
-                } else if video_req.fps.is_some() {
-                    command.env_remove("STREAM_MAX_HEIGHT");
-                }
-                if video_req.max_width > 0 {
-                    command.env("STREAM_MAX_WIDTH", video_req.max_width.to_string());
-                } else if video_req.fps.is_some() {
-                    command.env_remove("STREAM_MAX_WIDTH");
+                if video_req.virtual_display {
+                    let vw = if video_req.max_width > 0 {
+                        video_req.max_width
+                    } else {
+                        1920
+                    };
+                    let vh = if video_req.max_height > 0 {
+                        video_req.max_height
+                    } else {
+                        1080
+                    };
+                    command
+                        .env("STREAM_VIRTUAL_DISPLAY", "1")
+                        .env("STREAM_MAX_WIDTH", vw.to_string())
+                        .env("STREAM_MAX_HEIGHT", vh.to_string());
+                } else {
+                    command.env_remove("STREAM_VIRTUAL_DISPLAY");
+                    if video_req.max_height > 0 {
+                        command.env("STREAM_MAX_HEIGHT", video_req.max_height.to_string());
+                    } else if video_req.fps.is_some() {
+                        command.env_remove("STREAM_MAX_HEIGHT");
+                    }
+                    if video_req.max_width > 0 {
+                        command.env("STREAM_MAX_WIDTH", video_req.max_width.to_string());
+                    } else if video_req.fps.is_some() {
+                        command.env_remove("STREAM_MAX_WIDTH");
+                    }
                 }
                 if video_req.adapt {
                     command.env("STREAM_ADAPT", "1");

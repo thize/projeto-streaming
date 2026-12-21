@@ -3,6 +3,20 @@ import Darwin
 import Security
 import UniformTypeIdentifiers
 
+// Only for the CLI child launched by a sharing panel. Keep the original
+// Process alive through shutdown, even if a new session replaces it.
+enum SharingService {
+    static func stop(_ child: Process?, commands: FileHandle?) {
+        defer { try? commands?.close() }
+        guard let child, child.isRunning else { return }
+        // Arm before writing: a stalled child can also leave a full input pipe.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) {
+            if child.isRunning { child.terminate() }
+        }
+        try? commands?.write(contentsOf: Data("quit\n".utf8))
+    }
+}
+
 private enum HostTheme {
     private static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -285,7 +299,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
             "Gravação de Tela sem autorização confirmada. Para transmitir uma tela ou um aplicativo, permita a captura para o Stream."
         let control = input ? "Acessibilidade disponível." :
             "Acessibilidade sem autorização confirmada. Para controlar um aplicativo em primeiro plano, permita o acesso para o Stream. Somente visualizar dispensa essa permissão."
-        return [video, control, "Após alterar uma permissão, reabra o Stream se o macOS pedir. Para testar sem capturar a tela, use Criar sala e escolha uma demonstração."].joined(separator: "\n\n")
+        return [video, control, "Após alterar uma permissão, reabra o Stream se o macOS pedir."].joined(separator: "\n\n")
     }
     @objc private func showPermissions() {
         guard activeWindow.attachedSheet == nil else { return }
@@ -304,22 +318,6 @@ final class HostPanel: NSObject, NSWindowDelegate {
             }
             self?.openSettings(url)
         }
-    }
-
-    private let roomButton = NSButton(title: "Criar sala…", target: nil, action: nil)
-    private var room: RoomPanel?
-    @objc private func createRoom() {
-        guard rosterReady, activeWindow.attachedSheet == nil,
-              let monitor = display.selectedItem?.representedObject as? NSNumber else { return }
-        let choices = devices.itemArray.compactMap { item -> RoomPanel.Device? in
-            guard let row = item.representedObject as? [String: String], let id = row["id"] else { return nil }
-            return RoomPanel.Device(id: id, label: item.title, control: row["profile"] == "Desktop")
-        }
-        let sheet = RoomPanel(devices: choices, address: primaryIP, display: monitor.stringValue, name: display.titleOfSelectedItem ?? "Tela",
-                              apps: target.itemArray.compactMap { $0.representedObject as? NSRunningApplication },
-                              executable: executable, environment: env)
-        room = sheet
-        sheet.present(on: activeWindow)
     }
 
     private(set) var localIPs: [String] = []
@@ -351,11 +349,47 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private let writeQueue = DispatchQueue(label: "stream.host.commands")
     private let library = NSButton(title: "Escolher apps…", target: nil, action: nil)
     private let camera = NSButton(checkboxWithTitle: "Prévia da câmera", target: nil, action: nil)
+    private let webcamPopup = NSPopUpButton()
+    private let allowVirtualDisplay = NSButton(checkboxWithTitle: "Permitir que clientes criem Monitor Virtual (CGVirtualDisplay)", target: nil, action: nil)
+    private let defaultGrantPopup = NSPopUpButton()
+    private let virtualDisplayBadge = NSTextField(labelWithString: "● Nativo do macOS disponível")
     private let preview = NSImageView()
     private var expiration: Timer?
     private var urls: [URL] = []
     private let rename = NSButton(title: "Nome", target: nil, action: nil)
     private let devices = NSPopUpButton()
+    static let permControl: UInt32 = 1 << 0
+    static let permClipboard: UInt32 = 1 << 1
+    static let permMicrophone: UInt32 = 1 << 2
+    static let permWebcam: UInt32 = 1 << 3
+    static let permDisplay: UInt32 = 1 << 4
+    static let permApps: UInt32 = 1 << 5
+    static let permAll: UInt32 = 0x3f
+    let permCtrlBtn = NSButton(checkboxWithTitle: "Controle", target: nil, action: nil)
+    let permMicBtn = NSButton(checkboxWithTitle: "Mic", target: nil, action: nil)
+    let permCamBtn = NSButton(checkboxWithTitle: "Webcam", target: nil, action: nil)
+    let permClipBtn = NSButton(checkboxWithTitle: "Clipboard", target: nil, action: nil)
+    let permDispBtn = NSButton(checkboxWithTitle: "Monitor Virtual", target: nil, action: nil)
+    let permAppsBtn = NSButton(checkboxWithTitle: "Apps", target: nil, action: nil)
+    private var peerPermButtons: [(NSButton, UInt32)] {
+        [
+            (permCtrlBtn, Self.permControl),
+            (permMicBtn, Self.permMicrophone),
+            (permCamBtn, Self.permWebcam),
+            (permClipBtn, Self.permClipboard),
+            (permDispBtn, Self.permDisplay),
+            (permAppsBtn, Self.permApps)
+        ]
+    }
+    static func parsePerms(_ raw: String?, profile: String?) -> UInt32 {
+        if let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let clean = raw.lowercased().hasPrefix("0x") ? String(raw.dropFirst(2)) : raw
+            if let v = UInt32(clean, radix: 16), (v & ~permAll) == 0 {
+                return v
+            }
+        }
+        return profile == "View" ? 0 : permAll
+    }
     private let pinTitle = NSTextField(labelWithString: "")
     private let pinHint = NSTextField(labelWithString: "Digite o PIN de 4 dígitos exibido na tela do cliente.")
     private let pinField = NSTextField()
@@ -371,7 +405,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
 
     private let hostBadge = NSTextField(labelWithString: "● Pausado")
     private let footerHint = NSTextField(labelWithString: "Todos os IPs · UDP 4343")
-    private let settingsNote = NSTextField(wrappingLabelWithString: "As alterações são salvas automaticamente e aplicadas imediatamente enquanto nenhuma sessão estiver ativa.")
+    private let settingsNote = NSTextField(wrappingLabelWithString: "As alterações são salvas automaticamente e aplicadas enquanto nenhuma sessão estiver ativa.")
     private var statusCard: HostSurface?
     private var topStatusCardRef: HostSurface?
     private var statusTitleRef: NSTextField?
@@ -385,6 +419,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private var permBannerViews: [NSView] = []
     private var mainViews: [NSView] = []
     private var settingsViews: [NSView] = []
+    private var settingsHostView = NSView(frame: NSMakeRect(0, 0, 560, 490))
     private var pinViews: [NSView] = []
     private var pwViews: [NSView] = []
     private var pwCardRef: HostSurface?
@@ -451,13 +486,13 @@ final class HostPanel: NSObject, NSWindowDelegate {
 
     private let display = NSPopUpButton()
     static let maxBitrateOptions: [(title: String, kbps: Int)] = [
-        ("Sem limite (até 100 Mbps)", 0),
+        ("Sem limite (até 500 Mbps)", 0),
+        ("150 Mbps", 150000),
         ("50 Mbps", 50000),
         ("25 Mbps", 25000),
         ("12 Mbps", 12000)
     ]
     private let maxBitrate = NSPopUpButton()
-    private let allowClientDisplay = NSButton(checkboxWithTitle: "Permitir ajuste de resolução pelo cliente", target: nil, action: nil)
     private let adjustment = NSTextField(wrappingLabelWithString: "")
     private var sessionTarget: Int?
     private var sessionMaxKbps: Int = 100_000
@@ -468,99 +503,111 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let compact = hasMissingPermissions
         if adjustingSession {
             if compact {
-                caption.frame = NSMakeRect(34, 176, 442, 38)
-                allowControl.frame = NSMakeRect(34, 176, 442, 28)
-                state.frame = NSMakeRect(34, 130, 442, 42)
-                adjustment.frame = NSMakeRect(34, 84, 442, 42)
+                caption.frame = NSMakeRect(34, 148, 442, 34)
+                allowControl.frame = NSMakeRect(34, 150, 442, 26)
+                state.frame = NSMakeRect(34, 108, 442, 36)
+                adjustment.frame = NSMakeRect(34, 68, 442, 36)
             } else {
-                caption.frame = NSMakeRect(34, 208, 442, 38)
-                allowControl.frame = NSMakeRect(34, 204, 442, 28)
-                state.frame = NSMakeRect(34, 162, 442, 42)
-                adjustment.frame = NSMakeRect(34, 118, 442, 40)
+                caption.frame = NSMakeRect(34, 200, 442, 38)
+                allowControl.frame = NSMakeRect(34, 196, 442, 28)
+                state.frame = NSMakeRect(34, 152, 442, 42)
+                adjustment.frame = NSMakeRect(34, 108, 442, 40)
             }
         } else {
             if compact {
-                caption.frame = NSMakeRect(34, 174, 442, 40)
-                allowControl.frame = NSMakeRect(34, 176, 442, 28)
-                state.frame = NSMakeRect(34, 118, 442, 52)
-                adjustment.frame = NSMakeRect(34, 72, 442, 42)
+                caption.frame = NSMakeRect(34, 144, 442, 38)
+                allowControl.frame = NSMakeRect(34, 148, 442, 26)
+                state.frame = NSMakeRect(34, 84, 442, 54)
+                adjustment.frame = NSMakeRect(34, 68, 442, 36)
             } else {
-                caption.frame = NSMakeRect(34, 196, 442, 50)
-                allowControl.frame = NSMakeRect(34, 204, 442, 28)
-                state.frame = NSMakeRect(34, 124, 442, 68)
-                adjustment.frame = NSMakeRect(34, 118, 442, 40)
+                caption.frame = NSMakeRect(34, 188, 442, 50)
+                allowControl.frame = NSMakeRect(34, 196, 442, 28)
+                state.frame = NSMakeRect(34, 118, 442, 66)
+                adjustment.frame = NSMakeRect(34, 108, 442, 40)
             }
         }
     }
 
     private func applyMainLayout() {
         if hasMissingPermissions {
-            permBannerCard.frame = NSMakeRect(20, 496, 470, 84)
+            permBannerCard.frame = NSMakeRect(20, 502, 470, 76)
             permTitle.frame = NSMakeRect(34, 554, 442, 18)
-            permDetail.frame = NSMakeRect(34, 534, 442, 16)
+            permDetail.frame = NSMakeRect(34, 536, 442, 16)
             if !permissionStatus.capture && !permissionStatus.input {
-                permScreenBtn.frame = NSMakeRect(34, 502, 186, 26)
-                permAccessBtn.frame = NSMakeRect(228, 502, 170, 26)
+                permScreenBtn.frame = NSMakeRect(34, 507, 186, 24)
+                permAccessBtn.frame = NSMakeRect(228, 507, 170, 24)
             } else if !permissionStatus.capture {
-                permScreenBtn.frame = NSMakeRect(34, 502, 210, 26)
+                permScreenBtn.frame = NSMakeRect(34, 507, 210, 24)
             } else {
-                permAccessBtn.frame = NSMakeRect(34, 502, 200, 26)
+                permAccessBtn.frame = NSMakeRect(34, 507, 200, 24)
             }
-            topStatusCardRef?.frame = NSMakeRect(20, 416, 470, 72)
-            statusTitleRef?.frame = NSMakeRect(34, 462, 280, 18)
-            hostBadge.frame = NSMakeRect(316, 462, 158, 18)
-            ipListField.frame = NSMakeRect(34, 422, 320, 34)
-            copyIPButton.frame = NSMakeRect(362, 426, 112, 28)
+            topStatusCardRef?.frame = NSMakeRect(20, 426, 470, 68)
+            statusTitleRef?.frame = NSMakeRect(34, 470, 280, 16)
+            hostBadge.frame = NSMakeRect(316, 470, 158, 16)
+            ipListField.frame = NSMakeRect(34, 432, 320, 34)
+            copyIPButton.frame = NSMakeRect(362, 435, 112, 28)
 
-            let base: CGFloat = 314
+            let base: CGFloat = 330
+            pwCardRef?.frame = NSMakeRect(20, base, 470, 88)
+            hostPwTitle.frame = NSMakeRect(34, base + 64, 290, 16)
+            hostPwBadge.frame = NSMakeRect(336, base + 64, 138, 16)
+            hostPwHint.frame = NSMakeRect(34, base + 36, 442, 24)
+            setHostPwBtn.frame = NSMakeRect(34, base + 6, 160, 26)
+            clearHostPwBtn.frame = NSMakeRect(202, base + 6, 106, 26)
+            pinTitle.frame = NSMakeRect(34, base + 64, 442, 16)
+            pinHint.frame = NSMakeRect(34, base + 44, 442, 16)
+            pinField.frame = NSMakeRect(34, base + 7, 106, 30)
+            pinAllowControl.frame = NSMakeRect(150, base + 11, 136, 22)
+            pinDeny.frame = NSMakeRect(290, base + 9, 88, 28)
+            pinConfirm.frame = NSMakeRect(384, base + 9, 92, 28)
+
+            pairedCardRef?.frame = NSMakeRect(20, 198, 470, 124)
+            pairedTitleRef?.frame = NSMakeRect(34, 298, 300, 18)
+            devices.frame = NSMakeRect(32, 264, 254, 26)
+            rename.frame = NSMakeRect(294, 263, 82, 28)
+            revoke.frame = NSMakeRect(382, 263, 94, 28)
+            permCtrlBtn.frame = NSMakeRect(34, 232, 136, 22)
+            permMicBtn.frame = NSMakeRect(178, 232, 136, 22)
+            permCamBtn.frame = NSMakeRect(322, 232, 146, 22)
+            permClipBtn.frame = NSMakeRect(34, 206, 136, 22)
+            permDispBtn.frame = NSMakeRect(178, 206, 136, 22)
+            permAppsBtn.frame = NSMakeRect(322, 206, 146, 22)
+
+            statusCard?.frame = NSMakeRect(20, 64, 470, 126)
+        } else {
+            topStatusCardRef?.frame = NSMakeRect(20, 502, 470, 76)
+            statusTitleRef?.frame = NSMakeRect(34, 552, 280, 18)
+            hostBadge.frame = NSMakeRect(316, 552, 158, 18)
+            ipListField.frame = NSMakeRect(34, 512, 320, 34)
+            copyIPButton.frame = NSMakeRect(362, 515, 112, 28)
+
+            let base: CGFloat = 400
             pwCardRef?.frame = NSMakeRect(20, base, 470, 94)
             hostPwTitle.frame = NSMakeRect(34, base + 68, 290, 18)
             hostPwBadge.frame = NSMakeRect(336, base + 68, 138, 18)
-            hostPwHint.frame = NSMakeRect(34, base + 38, 442, 28)
+            hostPwHint.frame = NSMakeRect(34, base + 38, 442, 26)
             setHostPwBtn.frame = NSMakeRect(34, base + 8, 160, 26)
             clearHostPwBtn.frame = NSMakeRect(202, base + 8, 106, 26)
             pinTitle.frame = NSMakeRect(34, base + 68, 442, 18)
-            pinHint.frame = NSMakeRect(34, base + 48, 442, 16)
-            pinField.frame = NSMakeRect(34, base + 10, 106, 32)
-            pinAllowControl.frame = NSMakeRect(150, base + 15, 136, 22)
-            pinDeny.frame = NSMakeRect(290, base + 11, 88, 28)
-            pinConfirm.frame = NSMakeRect(384, base + 11, 92, 28)
+            pinHint.frame = NSMakeRect(34, base + 46, 442, 16)
+            pinField.frame = NSMakeRect(34, base + 8, 106, 32)
+            pinAllowControl.frame = NSMakeRect(150, base + 13, 136, 22)
+            pinDeny.frame = NSMakeRect(290, base + 10, 88, 28)
+            pinConfirm.frame = NSMakeRect(384, base + 10, 92, 28)
 
-            pairedCardRef?.frame = NSMakeRect(20, 230, 470, 76)
-            pairedTitleRef?.frame = NSMakeRect(34, 282, 300, 18)
-            devices.frame = NSMakeRect(32, 242, 254, 28)
-            rename.frame = NSMakeRect(294, 241, 82, 30)
-            revoke.frame = NSMakeRect(382, 241, 94, 30)
+            pairedCardRef?.frame = NSMakeRect(20, 260, 470, 132)
+            pairedTitleRef?.frame = NSMakeRect(34, 366, 300, 18)
+            devices.frame = NSMakeRect(32, 330, 254, 28)
+            rename.frame = NSMakeRect(294, 329, 82, 30)
+            revoke.frame = NSMakeRect(382, 329, 94, 30)
+            permCtrlBtn.frame = NSMakeRect(34, 296, 136, 22)
+            permMicBtn.frame = NSMakeRect(178, 296, 136, 22)
+            permCamBtn.frame = NSMakeRect(322, 296, 146, 22)
+            permClipBtn.frame = NSMakeRect(34, 270, 136, 22)
+            permDispBtn.frame = NSMakeRect(178, 270, 136, 22)
+            permAppsBtn.frame = NSMakeRect(322, 270, 146, 22)
 
-            statusCard?.frame = NSMakeRect(20, 64, 470, 158)
-        } else {
-            topStatusCardRef?.frame = NSMakeRect(20, 492, 470, 84)
-            statusTitleRef?.frame = NSMakeRect(34, 548, 280, 18)
-            hostBadge.frame = NSMakeRect(316, 548, 158, 18)
-            ipListField.frame = NSMakeRect(34, 504, 320, 38)
-            copyIPButton.frame = NSMakeRect(362, 508, 112, 30)
-
-            let base: CGFloat = 378
-            pwCardRef?.frame = NSMakeRect(20, base, 470, 104)
-            hostPwTitle.frame = NSMakeRect(34, base + 78, 290, 18)
-            hostPwBadge.frame = NSMakeRect(336, base + 78, 138, 18)
-            hostPwHint.frame = NSMakeRect(34, base + 42, 442, 30)
-            setHostPwBtn.frame = NSMakeRect(34, base + 10, 160, 28)
-            clearHostPwBtn.frame = NSMakeRect(202, base + 10, 106, 28)
-            pinTitle.frame = NSMakeRect(34, base + 78, 442, 18)
-            pinHint.frame = NSMakeRect(34, base + 56, 442, 16)
-            pinField.frame = NSMakeRect(34, base + 14, 106, 34)
-            pinAllowControl.frame = NSMakeRect(150, base + 20, 136, 22)
-            pinDeny.frame = NSMakeRect(290, base + 16, 88, 30)
-            pinConfirm.frame = NSMakeRect(384, base + 16, 92, 30)
-
-            pairedCardRef?.frame = NSMakeRect(20, 266, 470, 102)
-            pairedTitleRef?.frame = NSMakeRect(34, 342, 300, 18)
-            devices.frame = NSMakeRect(32, 302, 254, 28)
-            rename.frame = NSMakeRect(294, 300, 82, 30)
-            revoke.frame = NSMakeRect(382, 300, 94, 30)
-
-            statusCard?.frame = NSMakeRect(20, 66, 470, 190)
+            statusCard?.frame = NSMakeRect(20, 66, 470, 186)
         }
         applyStatusTextLayout()
     }
@@ -603,6 +650,9 @@ final class HostPanel: NSObject, NSWindowDelegate {
         return e
     }
 
+    func makeSettingsView() -> NSView {
+        settingsHostView
+    }
     func setSettingsVisible(_ visible: Bool) {
         settingsVisible = visible
         applyVisibility()
@@ -692,11 +742,15 @@ final class HostPanel: NSObject, NSWindowDelegate {
 
     private func loadPersistedSettings() {
         autoListen.state = (defaults.object(forKey: "host.autoListen") as? Bool ?? true) ? .on : .off
-        defaultGrantControl.state = (defaults.object(forKey: "host.defaultGrantControl") as? Bool ?? true) ? .on : .off
-        allowClientDisplay.state = (defaults.object(forKey: "host.allowClientDisplay") as? Bool ?? true) ? .on : .off
+        let grantCtrl = defaults.object(forKey: "host.defaultGrantControl") as? Bool ?? true
+        defaultGrantControl.state = grantCtrl ? .on : .off
+        defaultGrantPopup.selectItem(at: grantCtrl ? 0 : 1)
+        allowVirtualDisplay.state = (defaults.object(forKey: "host.allowVirtualDisplay") as? Bool ?? true) ? .on : .off
         sound.state = (defaults.object(forKey: "host.audio") as? Bool ?? true) ? .on : .off
         text.state = defaults.bool(forKey: "host.clipboard") ? .on : .off
-        camera.state = defaults.bool(forKey: "host.camera") ? .on : .off
+        let camOn = defaults.bool(forKey: "host.camera")
+        camera.state = camOn ? .on : .off
+        webcamPopup.selectItem(at: camOn ? 1 : 0)
         isolate.state = defaults.bool(forKey: "host.isolate") ? .on : .off
         let mIdx = defaults.integer(forKey: "host.maxBitrate")
         if mIdx >= 0 && mIdx < maxBitrate.numberOfItems { maxBitrate.selectItem(at: mIdx) }
@@ -705,7 +759,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private func savePersistedSettings() {
         defaults.set(autoListen.state == .on, forKey: "host.autoListen")
         defaults.set(defaultGrantControl.state == .on, forKey: "host.defaultGrantControl")
-        defaults.set(allowClientDisplay.state == .on, forKey: "host.allowClientDisplay")
+        defaults.set(allowVirtualDisplay.state == .on, forKey: "host.allowVirtualDisplay")
         defaults.set(sound.state == .on, forKey: "host.audio")
         defaults.set(text.state == .on, forKey: "host.clipboard")
         defaults.set(camera.state == .on, forKey: "host.camera")
@@ -744,22 +798,32 @@ final class HostPanel: NSObject, NSWindowDelegate {
             return field
         }
 
-        // Header na linha y == 596 (exatamente 3 subviews diretas — preservado por HostPanelTest).
+        // Header na linha y == 596 (limpo, sem "Criar sala…").
         let title = NSTextField(labelWithString: "Este Mac")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         title.textColor = HostTheme.text
         let permissions = NSButton(title: "Permissões…", target: self, action: #selector(showPermissions))
         permissions.toolTip = "Verificar Gravação de Tela e Acessibilidade"
-        roomButton.target = self
-        roomButton.action = #selector(createRoom)
 
         hostBadge.alignment = .right
         hostBadge.font = .systemFont(ofSize: 12, weight: .semibold)
         hostBadge.textColor = HostTheme.dim
 
+        let vdispAvailable = NSClassFromString("CGVirtualDisplay") != nil
+        virtualDisplayBadge.stringValue = vdispAvailable ? "● Nativo do macOS disponível" : "○ Indisponível"
+        virtualDisplayBadge.textColor = vdispAvailable ? HostTheme.ok : HostTheme.dim
+        virtualDisplayBadge.alignment = .right
+        virtualDisplayBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        allowVirtualDisplay.target = self; allowVirtualDisplay.action = #selector(updateOptions)
+
+        defaultGrantPopup.addItems(withTitles: ["Controle completo", "Somente visualizar"])
+        defaultGrantPopup.target = self; defaultGrantPopup.action = #selector(defaultGrantChanged)
+
+        webcamPopup.addItems(withTitles: ["Desativada", "Prévia na janela do Host (160×90)"])
+        webcamPopup.target = self; webcamPopup.action = #selector(webcamChanged)
+
         maxBitrate.addItems(withTitles: Self.maxBitrateOptions.map(\.title))
         maxBitrate.target = self; maxBitrate.action = #selector(updateOptions)
-        allowClientDisplay.target = self; allowClientDisplay.action = #selector(updateOptions)
         display.target = self; display.action = #selector(updateOptions)
         ipListField.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
         ipListField.textColor = HostTheme.text
@@ -776,9 +840,21 @@ final class HostPanel: NSObject, NSWindowDelegate {
         sound.target = self; sound.action = #selector(updateOptions)
         text.target = self; text.action = #selector(updateOptions)
         camera.target = self; camera.action = #selector(updateOptions)
+        camera.isHidden = true
         autoListen.target = self; autoListen.action = #selector(updateOptions)
         defaultGrantControl.target = self; defaultGrantControl.action = #selector(updateOptions)
-        devices.target = self; devices.action = #selector(updateOptions)
+        defaultGrantControl.isHidden = true
+        devices.target = self; devices.action = #selector(selectedDeviceChanged)
+        for (btn, _) in peerPermButtons {
+            btn.controlSize = .small
+            btn.font = .systemFont(ofSize: 11.5)
+            btn.target = self
+            btn.action = #selector(peerPermissionChanged)
+            btn.isEnabled = false
+        }
+        allowVirtualDisplay.isHidden = true
+        text.isHidden = true
+        webcamPopup.isHidden = true
 
         caption.textColor = HostTheme.dim
         caption.font = .systemFont(ofSize: 12)
@@ -832,14 +908,25 @@ final class HostPanel: NSObject, NSWindowDelegate {
         let pairedTitle = label("Dispositivos pareados", size: 13, weight: .semibold, color: HostTheme.text)
         pairedTitleRef = pairedTitle
 
-        // Settings cards (Configurações do Host — modelo Apollo: hardware, políticas e permissões)
-        let setTitle = label("Configurações do Host", size: 16, weight: .semibold, color: HostTheme.text)
-        let setSub = label("Resolução, FPS, bitrate e codec são escolhidos em cada Cliente.", size: 12, color: HostTheme.dim)
-        let setCard1 = HostSurface(frame: NSMakeRect(20, 366, 470, 160), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let setCard1Title = label("Políticas, tela e teto do host", size: 13, weight: .semibold, color: HostTheme.text)
-        let maxBitrateLbl = label("Teto de bitrate:", size: 11.5, color: HostTheme.dim)
-        let setCard2 = HostSurface(frame: NSMakeRect(20, 120, 470, 234), fill: HostTheme.card, border: HostTheme.line, radius: 9)
-        let setCard2Title = label("Áudio, aplicativo, câmera e texto", size: 13, weight: .semibold, color: HostTheme.text)
+        // Settings view (Configurações do Host — 3 cards claros em container próprio para a tela unificada de Config.)
+        settingsHostView = NSView(frame: NSMakeRect(0, 0, 560, 496))
+        let cardDisplay = HostSurface(frame: NSMakeRect(0, 344, 560, 146), fill: HostTheme.card, border: HostTheme.line, radius: 10)
+        let cardDisplayTitle = label("Tela e Monitor", size: 13.5, weight: .semibold, color: HostTheme.text)
+        let displayLbl = label("Monitor físico padrão:", size: 12, color: HostTheme.dim)
+        let maxBitrateLbl = label("Limite de bitrate:", size: 12, color: HostTheme.dim)
+
+        let cardAudio = HostSurface(frame: NSMakeRect(0, 206, 560, 126), fill: HostTheme.card, border: HostTheme.line, radius: 10)
+        let cardAudioTitle = label("Hardware de Áudio e Webcam", size: 13.5, weight: .semibold, color: HostTheme.text)
+        let voiceLbl = label("Saída da voz do cliente:", size: 12, color: HostTheme.dim)
+        let perClientHint = NSTextField(wrappingLabelWithString: "Controle, Mic, Webcam, Clipboard, Monitor Virtual e Apps são configurados por cliente em Host → Dispositivos pareados (estilo Artemis).")
+        perClientHint.font = .systemFont(ofSize: 11.5)
+        perClientHint.textColor = HostTheme.dim
+
+        let cardAccess = HostSurface(frame: NSMakeRect(0, 36, 560, 156), fill: HostTheme.card, border: HostTheme.line, radius: 10)
+        let cardAccessTitle = label("Acesso e Aplicativo", size: 13.5, weight: .semibold, color: HostTheme.text)
+        let grantLbl = label("Permissão padrão:", size: 12, color: HostTheme.dim)
+        let scopeLbl = label("Escopo:", size: 12, color: HostTheme.dim)
+
         settingsNote.font = .systemFont(ofSize: 11.5)
         settingsNote.textColor = HostTheme.dim
 
@@ -847,19 +934,22 @@ final class HostPanel: NSObject, NSWindowDelegate {
         footerHint.textColor = HostTheme.dim
 
         let fixedRows: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (title, 20, 596, 150, 30), (permissions, 180, 596, 146, 32), (roomButton, 336, 596, 154, 32),
+            (title, 20, 596, 280, 30), (permissions, 336, 596, 154, 32),
             (adjustment, 34, 118, 442, 40), (caption, 34, 196, 442, 50), (allowControl, 34, 204, 442, 28),
             (state, 34, 124, 442, 68), (preview, 34, 74, 100, 56),
             (code, 34, 76, 196, 38), (receive, 230, 78, 118, 32), (send, 354, 78, 124, 32),
             (deny, 244, 78, 104, 32), (approve, 354, 78, 124, 32),
             (footerHint, 20, 18, 276, 20), (start, 304, 12, 186, 32),
-            (access, 0, 0, 10, 10), (configure, 0, 0, 10, 10)
+            (access, 0, 0, 10, 10), (configure, 0, 0, 10, 10),
+            (camera, 0, 0, 10, 10), (defaultGrantControl, 0, 0, 10, 10)
         ]
         let mainLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (topStatusCard, 20, 492, 470, 84), (statusTitle, 34, 548, 280, 18), (hostBadge, 316, 548, 158, 18),
-            (ipListField, 34, 504, 320, 38), (copyIPButton, 362, 508, 112, 30),
-            (pairedCard, 20, 266, 470, 102), (pairedTitle, 34, 342, 300, 18),
-            (devices, 32, 302, 254, 28), (rename, 294, 300, 82, 30), (revoke, 382, 300, 94, 30)
+            (topStatusCard, 20, 502, 470, 76), (statusTitle, 34, 552, 280, 18), (hostBadge, 316, 552, 158, 18),
+            (ipListField, 34, 512, 320, 34), (copyIPButton, 362, 515, 112, 28),
+            (pairedCard, 20, 260, 470, 132), (pairedTitle, 34, 366, 300, 18),
+            (devices, 32, 330, 254, 28), (rename, 294, 329, 82, 30), (revoke, 382, 329, 94, 30),
+            (permCtrlBtn, 34, 296, 136, 22), (permMicBtn, 178, 296, 136, 22), (permCamBtn, 322, 296, 146, 22),
+            (permClipBtn, 34, 270, 136, 22), (permDispBtn, 178, 270, 136, 22), (permAppsBtn, 322, 270, 146, 22)
         ]
         let permLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (permBannerCard, 20, 496, 470, 84),
@@ -882,19 +972,25 @@ final class HostPanel: NSObject, NSWindowDelegate {
             (pinConfirm, 384, 394, 92, 30)
         ]
         let settingsLayout: [(NSView, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (setTitle, 22, 554, 466, 24), (setSub, 22, 534, 466, 16),
-            (setCard1, 20, 366, 470, 160), (setCard1Title, 34, 498, 340, 18),
-            (autoListen, 34, 468, 220, 22), (defaultGrantControl, 256, 468, 226, 22),
-            (allowClientDisplay, 34, 442, 444, 22),
-            (display, 32, 408, 446, 28),
-            (maxBitrateLbl, 34, 380, 110, 18), (maxBitrate, 146, 374, 332, 26),
-            (setCard2, 20, 120, 470, 234), (setCard2Title, 34, 326, 340, 18),
-            (sound, 34, 294, 220, 22), (text, 260, 294, 214, 22),
-            (camera, 34, 264, 220, 22), (isolate, 260, 264, 214, 22),
-            (returnAudio, 32, 224, 446, 28),
-            (target, 32, 184, 446, 28),
-            (library, 32, 140, 200, 30),
-            (settingsNote, 24, 74, 462, 34)
+            (cardDisplay, 0, 344, 560, 140),
+            (cardDisplayTitle, 18, 456, 240, 20), (virtualDisplayBadge, 280, 457, 262, 18),
+            (displayLbl, 18, 416, 150, 18), (display, 172, 410, 370, 26),
+            (maxBitrateLbl, 18, 374, 150, 18), (maxBitrate, 172, 368, 370, 26),
+
+            (cardAudio, 0, 206, 560, 126),
+            (cardAudioTitle, 18, 304, 300, 20),
+            (sound, 18, 276, 260, 22),
+            (voiceLbl, 18, 244, 150, 18), (returnAudio, 172, 238, 370, 26),
+            (perClientHint, 18, 212, 524, 26),
+
+            (cardAccess, 0, 36, 560, 156),
+            (cardAccessTitle, 18, 164, 250, 20), (autoListen, 268, 163, 274, 22),
+            (grantLbl, 18, 124, 120, 18), (defaultGrantPopup, 142, 118, 170, 26),
+            (library, 326, 116, 216, 28),
+            (scopeLbl, 18, 86, 62, 18), (target, 82, 80, 460, 26),
+            (isolate, 82, 52, 460, 22),
+
+            (settingsNote, 4, 2, 552, 28)
         ]
 
         for (view, x, y, w, h) in fixedRows {
@@ -925,7 +1021,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
         for (view, x, y, w, h) in settingsLayout {
             view.frame = NSMakeRect(x, y, w, h)
-            root.addSubview(view)
+            settingsHostView.addSubview(view)
             settingsViews.append(view)
         }
 
@@ -1310,26 +1406,39 @@ final class HostPanel: NSObject, NSWindowDelegate {
         toggle()
     }
 
+    @objc private func defaultGrantChanged() {
+        defaultGrantControl.state = defaultGrantPopup.indexOfSelectedItem == 0 ? .on : .off
+        updateOptions()
+    }
+    @objc private func webcamChanged() {
+        camera.state = webcamPopup.indexOfSelectedItem == 1 ? .on : .off
+        updateOptions()
+    }
     @objc private func updateOptions() {
         let idle = !activeStream
-        roomButton.isEnabled = idle && rosterReady
         autoListen.isEnabled = true
         defaultGrantControl.isEnabled = true
+        defaultGrantPopup.isEnabled = true
+        allowVirtualDisplay.isEnabled = idle
         if guest { target.selectItem(at: 0); text.state = .off }
         text.isEnabled = idle && !guest
         target.isEnabled = idle && !guest
         let selected = target.selectedItem?.representedObject != nil
         if !selected { isolate.state = .off }
         isolate.isEnabled = idle && selected
-        returnAudio.isEnabled = idle && selected && returnAudio.numberOfItems > 1
-        if !selected { returnAudio.selectItem(at: 0) }
+        returnAudio.isEnabled = idle && returnAudio.numberOfItems > 1
         if returnAudio.indexOfSelectedItem > 0 { sound.state = .off }
         camera.isEnabled = idle && selected
+        webcamPopup.isEnabled = idle && selected
         library.isEnabled = idle && selected && isolate.state == .off
-        if !selected { camera.state = .off }
+        if !selected {
+            camera.state = .off
+            webcamPopup.selectItem(at: 0)
+        }
         if isolate.state == .on { sound.state = .off }
         sound.isEnabled = idle && isolate.state == .off && returnAudio.indexOfSelectedItem <= 0
-        display.isEnabled = idle; maxBitrate.isEnabled = idle; allowClientDisplay.isEnabled = idle
+        display.isEnabled = idle
+        maxBitrate.isEnabled = idle
         savePersistedSettings()
         refreshHostChrome()
         restartIfIdle()
@@ -1339,13 +1448,15 @@ final class HostPanel: NSObject, NSWindowDelegate {
         embeddedWindow = ownerWindow
         guard let source = window.contentView else { return }
         let width = container.bounds.width
+        let height = container.bounds.height
+        let topOffset = max(0, height - 646)
         let canvas = HostSurface(frame: container.bounds, fill: HostTheme.canvas)
-        let topExt = HostSurface(frame: NSMakeRect(0, 588, width, 58), fill: HostTheme.card)
-        let topLineExt = HostSurface(frame: NSMakeRect(0, 588, width, 1), fill: HostTheme.line)
+        let topExt = HostSurface(frame: NSMakeRect(0, height - 58, width, 58), fill: HostTheme.card)
+        let topLineExt = HostSurface(frame: NSMakeRect(0, height - 58, width, 1), fill: HostTheme.line)
         let footerExt = HostSurface(frame: NSMakeRect(0, 0, width, 56), fill: HostTheme.card)
         let footerLineExt = HostSurface(frame: NSMakeRect(0, 55, width, 1), fill: HostTheme.line)
         for bg in [canvas, topExt, topLineExt, footerExt, footerLineExt] { container.addSubview(bg) }
-        let wrapper = NSView(frame: NSMakeRect(floor((width - 510) / 2), 0, 510, 646))
+        let wrapper = NSView(frame: NSMakeRect(floor((width - 510) / 2), floor(topOffset / 2), 510, 646))
         for view in source.subviews {
             view.removeFromSuperview()
             wrapper.addSubview(view)
@@ -1383,11 +1494,18 @@ final class HostPanel: NSObject, NSWindowDelegate {
                             self.returnAudio.select(self.returnAudio.lastItem)
                         }
                     }
+                    if desiredReturnAudio == nil,
+                       let autoItem = self.returnAudio.itemArray.dropFirst().first(where: { item in
+                           let low = (item.representedObject as? String ?? "").lowercased()
+                           return low.contains("blackhole") || low.contains("cable input") || low.contains("voicemeeter")
+                       }) {
+                        self.returnAudio.select(autoItem)
+                    }
                     self.refreshHostChrome()
                 }
             }
             target.removeAllItems()
-            target.addItem(withTitle: "Somente visualizar (tela inteira)")
+            target.addItem(withTitle: "Tela inteira (somente visualizar)")
             for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app != NSRunningApplication.current {
                 target.addItem(withTitle: "Controlar " + (app.localizedName ?? "aplicativo") + " (\(app.processIdentifier))")
                 target.lastItem?.representedObject = app
@@ -1470,8 +1588,52 @@ final class HostPanel: NSObject, NSWindowDelegate {
         rename.isEnabled = available
         if !available { devices.addItem(withTitle: rosterReady ? "Nenhum dispositivo pareado" : "Registros indisponíveis") }
         devices.toolTip = rosterReady ? nil : "Confira as Chaves e reabra o painel para tentar novamente."
-        roomButton.isEnabled = !activeStream && rosterReady
+        syncPeerPermissionButtons()
         refreshHostChrome()
+    }
+    private func syncPeerPermissionButtons() {
+        let row = rosterReady ? (devices.selectedItem?.representedObject as? [String: String]) : nil
+        let mask = row.map { Self.parsePerms($0["perms"], profile: $0["profile"]) } ?? 0
+        for (btn, bit) in peerPermButtons {
+            btn.isEnabled = row != nil
+            btn.state = (row != nil && (mask & bit) != 0) ? .on : .off
+        }
+    }
+    @objc private func selectedDeviceChanged() {
+        syncPeerPermissionButtons()
+        updateOptions()
+    }
+    @objc private func peerPermissionChanged() {
+        guard rosterReady, let row = devices.selectedItem?.representedObject as? [String: String],
+              let id = row["id"], let revision = row["revision"] else { return }
+        var mask: UInt32 = 0
+        for (btn, bit) in peerPermButtons where btn.state == .on {
+            mask |= bit
+        }
+        let hex = String(format: "0x%x", mask)
+        var updated = row
+        updated["perms"] = hex
+        updated["profile"] = (mask & Self.permControl) != 0 ? "Desktop" : "View"
+        devices.selectedItem?.representedObject = updated
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = ["set-peer-perms", id, revision, hex]
+        DispatchQueue.global().async {
+            do {
+                try p.run()
+                p.waitUntilExit()
+                let ok = p.terminationStatus == 0
+                DispatchQueue.main.async {
+                    self.state.stringValue = ok ? "Permissões do dispositivo atualizadas." : "Não foi possível atualizar as permissões."
+                    self.refresh()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.state.stringValue = error.localizedDescription
+                    self.refresh()
+                }
+            }
+        }
     }
     @objc private func remove() {
         guard rosterReady, let row = devices.selectedItem?.representedObject as? [String: String],
@@ -1501,7 +1663,6 @@ final class HostPanel: NSObject, NSWindowDelegate {
         resetAdjustment()
         permissionTimer?.invalidate()
         permissionTimer = nil
-        room?.dismiss(); room = nil
         service?.stop(); service = nil
         activeStream = false
         clear()
@@ -1573,13 +1734,14 @@ final class HostPanel: NSObject, NSWindowDelegate {
         if fixed && password == nil { state.stringValue = "Defina uma senha nas Chaves primeiro."; return }
         if guest { e["STREAM_GUEST"] = fixed ? "fixed" : "temporary" }
         e["STREAM_MAC_DISPLAY"] = monitor.stringValue
+        e["STREAM_PER_CLIENT_PERMS"] = "1"
         e["STREAM_DEFAULT_GRANT"] = defaultGrantControl.state == .on ? "desktop" : "view"
-        e["STREAM_ALLOW_CLIENT_DISPLAY_MODE"] = allowClientDisplay.state == .on ? "1" : "0"
         let ceilingIdx = max(0, min(Self.maxBitrateOptions.count - 1, maxBitrate.indexOfSelectedItem))
         let ceilingKbps = Self.maxBitrateOptions[ceilingIdx].kbps
         if ceilingKbps > 0 { e["STREAM_HOST_MAX_KBPS"] = String(ceilingKbps) }
         e["STREAM_PANEL"] = "1"
-        e["STREAM_CLIPBOARD"] = text.state == .on ? "1" : "0"
+        e["STREAM_CLIPBOARD"] = "1"
+        text.state = .on
         e["STREAM_LOOPBACK"] = sound.state == .on ? "1" : "0"
         e["STREAM_RELIABLE"] = "1"; e["STREAM_UI_VIEW"] = "1"
         application = target.selectedItem?.representedObject as? NSRunningApplication
@@ -1588,11 +1750,12 @@ final class HostPanel: NSObject, NSWindowDelegate {
             if isolate.state == .on { e["STREAM_MAC_APP"] = String(app.processIdentifier) }
             e["STREAM_GAME_PID"] = String(app.processIdentifier); e["STREAM_INPUT"] = "1"
         }
-        if application != nil, let endpoint = returnAudio.selectedItem?.representedObject as? String {
+        if let endpoint = returnAudio.selectedItem?.representedObject as? String {
             e["STREAM_MIC_RETURN"] = endpoint
         }
         if libraryAllowed { e["STREAM_LIBRARY"] = "1" }
-        if application != nil && camera.state == .on { e["STREAM_PREVIEW"] = "1" }
+        e["STREAM_PREVIEW"] = "1"
+        camera.state = .on
         p.environment = e; p.arguments = ["available", "0.0.0.0:4343"]
         p.executableURL = executable; p.standardInput = input; p.standardOutput = output
         do { try p.run() } catch { state.stringValue = error.localizedDescription; return }

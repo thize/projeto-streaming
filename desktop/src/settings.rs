@@ -6,7 +6,19 @@ fn default_true() -> bool {
 }
 
 fn default_resolution() -> String {
-    "native".to_owned()
+    "host_native".to_owned()
+}
+
+fn default_custom_width() -> u16 {
+    1920
+}
+
+fn default_custom_height() -> u16 {
+    1080
+}
+
+fn default_resolution_scale() -> u16 {
+    100
 }
 
 fn default_fps() -> u16 {
@@ -15,6 +27,22 @@ fn default_fps() -> u16 {
 
 fn default_codec() -> String {
     "auto".to_owned()
+}
+
+fn default_display_target() -> String {
+    "host".to_owned()
+}
+
+fn default_window_mode() -> String {
+    "windowed".to_owned()
+}
+
+fn default_audio_channels() -> String {
+    "stereo".to_owned()
+}
+
+fn default_webcam_mode() -> String {
+    "off".to_owned()
 }
 
 fn default_mouse_mode() -> String {
@@ -40,18 +68,33 @@ pub struct ClientSettings {
     pub session_mode: String,
     #[serde(default = "default_resolution")]
     pub resolution: String,
+    #[serde(default = "default_custom_width")]
+    pub custom_width: u16,
+    #[serde(default = "default_custom_height")]
+    pub custom_height: u16,
+    #[serde(default = "default_resolution_scale")]
+    pub resolution_scale: u16,
     #[serde(default = "default_fps")]
     pub fps: u16,
     pub bitrate_kbps: u32,
     #[serde(default = "default_codec")]
     pub codec: String,
+    #[serde(default)]
+    pub display_target: String,
+    #[serde(default)]
+    pub window_mode: String,
     pub hdr: bool,
     #[serde(default = "default_true")]
     pub yuv444: bool,
     pub vsync: bool,
+    pub frame_pacing: bool,
     pub fullscreen: bool,
     #[serde(default = "default_true")]
     pub audio_fec: bool,
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: String,
+    #[serde(default = "default_webcam_mode")]
+    pub webcam_mode: String,
     pub match_host_display: bool,
     #[serde(default = "default_mouse_mode")]
     pub mouse_mode: String,
@@ -68,14 +111,22 @@ impl Default for ClientSettings {
         Self {
             session_mode: default_session_mode(),
             resolution: default_resolution(),
+            custom_width: default_custom_width(),
+            custom_height: default_custom_height(),
+            resolution_scale: default_resolution_scale(),
             fps: default_fps(),
             bitrate_kbps: 0,
             codec: default_codec(),
+            display_target: default_display_target(),
+            window_mode: default_window_mode(),
             hdr: false,
             yuv444: true,
             vsync: false,
+            frame_pacing: false,
             fullscreen: false,
             audio_fec: true,
+            audio_channels: default_audio_channels(),
+            webcam_mode: default_webcam_mode(),
             match_host_display: false,
             mouse_mode: default_mouse_mode(),
             audio: true,
@@ -96,9 +147,13 @@ pub struct HostSettings {
     pub send_audio: bool,
     #[serde(default = "default_true")]
     pub allow_client_display_mode: bool,
+    #[serde(default = "default_true")]
+    pub allow_virtual_display: bool,
     pub max_bitrate_kbps: u32,
     #[serde(default = "default_encoder_backend")]
     pub encoder_backend: String,
+    #[serde(default)]
+    pub webcam_mode: String,
     pub clipboard: bool,
     pub camera_preview: bool,
     pub camera_obs: bool,
@@ -118,8 +173,10 @@ impl Default for HostSettings {
             auto_listen: true,
             send_audio: true,
             allow_client_display_mode: true,
+            allow_virtual_display: true,
             max_bitrate_kbps: 0,
             encoder_backend: default_encoder_backend(),
+            webcam_mode: default_webcam_mode(),
             clipboard: false,
             camera_preview: false,
             camera_obs: false,
@@ -186,14 +243,33 @@ impl AppSettings {
         let Ok(mut parsed) = serde_json::from_slice::<Self>(&bytes) else {
             return fallback;
         };
+        if parsed.client.resolution == "native" {
+            parsed.client.resolution = default_resolution();
+        }
         if !matches!(
             parsed.client.resolution.as_str(),
-            "native" | "720p" | "1080p" | "1440p" | "4k"
+            "host_native"
+                | "client_native"
+                | "client_safe"
+                | "720p"
+                | "1080p"
+                | "1440p"
+                | "2560x1080"
+                | "3440x1440"
+                | "4k"
+                | "custom"
         ) {
             parsed.client.resolution = default_resolution();
         }
-        if !matches!(parsed.client.fps, 30 | 60 | 90 | 120 | 144) {
+        parsed.client.custom_width = parsed.client.custom_width.clamp(640, 7680) & !1;
+        parsed.client.custom_height = parsed.client.custom_height.clamp(360, 4320) & !1;
+        parsed.client.resolution_scale = parsed.client.resolution_scale.clamp(50, 200);
+        if !(10..=500).contains(&parsed.client.fps) {
             parsed.client.fps = default_fps();
+        }
+        if parsed.client.bitrate_kbps != 0 && !(500..=500_000).contains(&parsed.client.bitrate_kbps)
+        {
+            parsed.client.bitrate_kbps = 0;
         }
         if !matches!(
             parsed.client.codec.as_str(),
@@ -201,12 +277,63 @@ impl AppSettings {
         ) {
             parsed.client.codec = default_codec();
         }
+        if parsed.client.display_target.is_empty() {
+            parsed.client.display_target = if parsed.client.match_host_display {
+                "host_match".to_owned()
+            } else {
+                default_display_target()
+            };
+        }
+        if !matches!(
+            parsed.client.display_target.as_str(),
+            "host" | "host_match" | "virtual"
+        ) {
+            parsed.client.display_target = default_display_target();
+        }
+        parsed.client.match_host_display = parsed.client.display_target == "host_match";
+        if parsed.client.window_mode.is_empty() {
+            parsed.client.window_mode = if parsed.client.fullscreen {
+                "fullscreen".to_owned()
+            } else {
+                default_window_mode()
+            };
+        }
+        if !matches!(
+            parsed.client.window_mode.as_str(),
+            "windowed" | "fullscreen"
+        ) {
+            parsed.client.window_mode = default_window_mode();
+        }
+        parsed.client.fullscreen = parsed.client.window_mode == "fullscreen";
+        if !matches!(parsed.client.audio_channels.as_str(), "stereo" | "5.1") {
+            parsed.client.audio_channels = default_audio_channels();
+        }
+        if !matches!(
+            parsed.client.webcam_mode.as_str(),
+            "off" | "obs" | "preview"
+        ) {
+            parsed.client.webcam_mode = default_webcam_mode();
+        }
         if !matches!(parsed.client.mouse_mode.as_str(), "absolute" | "relative") {
             parsed.client.mouse_mode = default_mouse_mode();
         }
         if !matches!(parsed.client.session_mode.as_str(), "desktop" | "game") {
             parsed.client.session_mode = default_session_mode();
         }
+        if parsed.host.webcam_mode.is_empty() {
+            parsed.host.webcam_mode = if parsed.host.camera_obs {
+                "obs".to_owned()
+            } else if parsed.host.camera_preview {
+                "preview".to_owned()
+            } else {
+                default_webcam_mode()
+            };
+        }
+        if !matches!(parsed.host.webcam_mode.as_str(), "off" | "obs" | "preview") {
+            parsed.host.webcam_mode = default_webcam_mode();
+        }
+        parsed.host.camera_obs = parsed.host.webcam_mode == "obs";
+        parsed.host.camera_preview = parsed.host.webcam_mode == "preview";
         if !matches!(parsed.host.default_grant.as_str(), "desktop" | "view") {
             parsed.host.default_grant = default_grant();
         }
@@ -254,9 +381,17 @@ mod tests {
         assert_eq!(s.client.session_mode, "desktop");
         assert!(s.client.yuv444);
         assert!(!s.client.vsync);
+        assert!(!s.client.frame_pacing);
         assert!(!s.client.fullscreen);
+        assert_eq!(s.client.window_mode, "windowed");
+        assert_eq!(s.client.display_target, "host");
+        assert_eq!(s.client.resolution, "host_native");
+        assert_eq!(s.client.custom_width, 1920);
+        assert_eq!(s.client.custom_height, 1080);
+        assert_eq!(s.client.resolution_scale, 100);
+        assert_eq!(s.client.audio_channels, "stereo");
+        assert_eq!(s.client.webcam_mode, "off");
         assert!(s.client.audio_fec);
-        assert_eq!(s.client.resolution, "native");
         assert_eq!(s.client.fps, 60);
         assert_eq!(s.client.bitrate_kbps, 0);
         assert_eq!(s.client.codec, "auto");
@@ -268,23 +403,37 @@ mod tests {
         assert!(s.host.auto_listen);
         assert!(s.host.send_audio);
         assert!(s.host.allow_client_display_mode);
+        assert!(s.host.allow_virtual_display);
+        assert_eq!(s.host.webcam_mode, "off");
         assert_eq!(s.host.max_bitrate_kbps, 0);
         assert_eq!(s.host.encoder_backend, "auto");
         assert!(s.host.default_grant_is_desktop());
         assert!(!s.client.clipboard && !s.host.clipboard);
 
-        s.client.resolution = "1440p".into();
-        s.client.fps = 120;
+        s.client.resolution = "custom".into();
+        s.client.custom_width = 3440;
+        s.client.custom_height = 1440;
+        s.client.resolution_scale = 125;
+        s.client.fps = 165;
         s.client.bitrate_kbps = 35_000;
         s.client.codec = "hevc".into();
         s.client.hdr = true;
+        s.client.frame_pacing = true;
+        s.client.window_mode = "fullscreen".into();
         s.client.fullscreen = true;
-        s.client.match_host_display = true;
+        s.client.display_target = "virtual".into();
+        s.client.match_host_display = false;
+        s.client.audio_channels = "5.1".into();
+        s.client.webcam_mode = "obs".into();
         s.client.mouse_mode = "relative".into();
         s.client.overlay = true;
         s.client.clipboard = true;
         s.host.send_audio = false;
         s.host.allow_client_display_mode = false;
+        s.host.allow_virtual_display = false;
+        s.host.webcam_mode = "preview".into();
+        s.host.camera_preview = true;
+        s.host.camera_obs = false;
         s.host.max_bitrate_kbps = 25_000;
         s.host.encoder_backend = "nvenc".into();
         s.host.default_grant = "view".into();
@@ -296,21 +445,30 @@ mod tests {
         assert_eq!(reloaded.host, s.host);
         assert!(!reloaded.host.default_grant_is_desktop());
 
-        // Legacy partial JSON keeps defaults for new fields and ignores removed display_mode.
+        // Legacy partial JSON migrates native/fullscreen/match_host_display/camera fields cleanly.
         std::fs::write(
             &path,
-            br#"{"client":{"overlay":true,"resolution":"invalid"},"host":{"display_mode":"1920x1080@60"}}"#,
+            br#"{"client":{"overlay":true,"resolution":"native","fullscreen":true,"match_host_display":true,"custom_width":333,"resolution_scale":999},"host":{"display_mode":"1920x1080@60","camera_obs":true}}"#,
         )
         .unwrap();
         let partial = AppSettings::load_from(path.clone());
         assert!(partial.client.overlay);
         assert!(partial.client.audio);
-        assert_eq!(partial.client.resolution, "native");
+        assert_eq!(partial.client.resolution, "host_native");
+        assert_eq!(partial.client.display_target, "host_match");
+        assert!(partial.client.match_host_display);
+        assert_eq!(partial.client.window_mode, "fullscreen");
+        assert!(partial.client.fullscreen);
+        assert_eq!(partial.client.custom_width, 640);
+        assert_eq!(partial.client.resolution_scale, 200);
         assert_eq!(partial.client.fps, 60);
+        assert_eq!(partial.host.webcam_mode, "obs");
+        assert!(partial.host.camera_obs && !partial.host.camera_preview);
         assert!(
             partial.host.auto_listen
                 && partial.host.send_audio
                 && partial.host.allow_client_display_mode
+                && partial.host.allow_virtual_display
         );
 
         // Corrupt JSON gracefully falls back to defaults.

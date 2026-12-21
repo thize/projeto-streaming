@@ -81,7 +81,7 @@ extension HostPanel {
         applyRoster([a,b,viewer],version:initial)
         precondition(rosterReady && devices.numberOfItems == 3 && Set(devices.itemTitles).count == 3)
         precondition(devices.itemTitle(at: 0).contains("iPhone"))
-        precondition(roomButton.isEnabled && revoke.isEnabled && rename.isEnabled)
+        precondition(revoke.isEnabled && rename.isEnabled)
         // Exercise Artemis 4-digit PIN pairing flow alongside legacy 6-digit approval.
         event("pin-request 192.168.1.10 NotebookSala")
         precondition(pinRequestPending && hasPendingRequest && pinTitle.stringValue.contains("NotebookSala"))
@@ -109,7 +109,7 @@ extension HostPanel {
         precondition(!stillSelected(a,initial) && stillSelected(b,initial))
         refreshID = UUID()
         applyRoster(nil,version:refreshID)
-        precondition(!rosterReady && !roomButton.isEnabled && !revoke.isEnabled && !rename.isEnabled)
+        precondition(!rosterReady && !revoke.isEnabled && !rename.isEnabled)
         precondition(devices.selectedItem?.representedObject == nil)
         applyRoster([a,b],version:initial)
         precondition(!rosterReady && !stillSelected(b,initial))
@@ -151,5 +151,5 @@ extension HostPanel {
     }
 }
 SWIFT
-swiftc "$work/Host.swift" macos/Room.swift macos/StreamAddress.swift -o "$work/test"
+swiftc "$work/Host.swift" macos/StreamAddress.swift -o "$work/test"
 "$work/test"

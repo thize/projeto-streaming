@@ -192,15 +192,58 @@ extension Capture {
               let fps = Int(CommandLine.arguments[2]), let rate = Int(CommandLine.arguments[3]),
               (15...144).contains(fps), (500...100000).contains(rate) else { throw CaptureError.display }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { throw CaptureError.permission }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        let displays = content.displays.sorted { $0.displayID < $1.displayID }
-        guard displays.indices.contains(id) else { throw CaptureError.display }
         let environment = ProcessInfo.processInfo.environment
+        let wantVirtual = environment["STREAM_VIRTUAL_DISPLAY"] == "1" && environment["STREAM_MAC_APP"] == nil
+        var virtualDisplay: StreamVirtualDisplay?
+        defer { virtualDisplay?.invalidate() }
+        var requestedMaxW: Int? = try environment["STREAM_MAX_WIDTH"].map { raw in
+            guard let width = Int(raw), (640...7680).contains(width) else { throw CaptureError.display }
+            return width
+        }
+        var requestedMaxH: Int? = try environment["STREAM_MAX_HEIGHT"].map { raw in
+            guard let height = Int(raw), (360...4320).contains(height) else { throw CaptureError.display }
+            return height
+        }
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        var displays = content.displays.sorted { $0.displayID < $1.displayID }
+        var chosenVirtual: SCDisplay?
+        if wantVirtual && StreamVirtualDisplay.isAvailable() {
+            let vw = max(640, min(5120, (requestedMaxW ?? 1920) & ~1))
+            let vh = max(360, min(2880, (requestedMaxH ?? 1080) & ~1))
+            if let vdisp = StreamVirtualDisplay(width: UInt(vw), height: UInt(vh), refreshRate: Double(fps), hiDPI: false, name: "Stream Virtual Display") {
+                virtualDisplay = vdisp
+                let targetID = vdisp.displayID
+                for _ in 0..<20 {
+                    content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    displays = content.displays.sorted { $0.displayID < $1.displayID }
+                    if let found = displays.first(where: { $0.displayID == targetID }) {
+                        chosenVirtual = found
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if chosenVirtual == nil {
+                    FileHandle.standardError.write(Data("Monitor virtual não apareceu no ScreenCaptureKit; usando tela física.\n".utf8))
+                    virtualDisplay?.invalidate()
+                    virtualDisplay = nil
+                }
+            } else {
+                FileHandle.standardError.write(Data("Não foi possível criar Monitor Virtual; usando tela física.\n".utf8))
+            }
+        }
+        guard !displays.isEmpty else { throw CaptureError.display }
         let display: SCDisplay
-        if let value = environment["STREAM_MAC_DISPLAY"] {
-            guard let number = UInt32(value), let chosen = displays.first(where: { $0.displayID == number }) else { throw CaptureError.display }
+        if let chosenVirtual {
+            display = chosenVirtual
+            // Virtual display is already sized to target resolution.
+            requestedMaxW = nil
+            requestedMaxH = nil
+        } else if let value = environment["STREAM_MAC_DISPLAY"], let number = UInt32(value), let chosen = displays.first(where: { $0.displayID == number }) {
             display = chosen
-        } else { display = displays[id] }
+        } else {
+            guard displays.indices.contains(id) else { throw CaptureError.display }
+            display = displays[id]
+        }
         let filter: SCContentFilter
         if let value = environment["STREAM_MAC_APP"] {
             guard let pid = Int32(value), pid > 1,
@@ -221,14 +264,8 @@ extension Capture {
         let mode = CGDisplayCopyDisplayMode(display.displayID)
         config.width = (mode?.pixelWidth ?? display.width) & ~1
         config.height = (mode?.pixelHeight ?? display.height) & ~1
-        let maxW: Int? = try environment["STREAM_MAX_WIDTH"].map { raw in
-            guard let width = Int(raw), (640...7680).contains(width) else { throw CaptureError.display }
-            return width
-        }
-        let maxH: Int? = try environment["STREAM_MAX_HEIGHT"].map { raw in
-            guard let height = Int(raw), (360...4320).contains(height) else { throw CaptureError.display }
-            return height
-        }
+        let maxW = requestedMaxW
+        let maxH = requestedMaxH
         var scaleFactor = 1.0
         if let maxW, config.width > maxW {
             scaleFactor = min(scaleFactor, Double(maxW) / Double(config.width))

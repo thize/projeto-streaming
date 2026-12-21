@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Grants {
     View,
     Play,
@@ -27,6 +27,30 @@ impl Grants {
         self == Self::Voice
     }
 }
+pub const PERM_CONTROL: u32 = 1 << 0; // 0x01: mouse, keyboard, gamepad, touch/pen
+pub const PERM_CLIPBOARD: u32 = 1 << 1; // 0x02: bidirectional text clipboard (EXT1 TEXT)
+pub const PERM_MICROPHONE: u32 = 1 << 2; // 0x04: client mic passthrough
+pub const PERM_WEBCAM: u32 = 1 << 3; // 0x08: client webcam passthrough (OBS + preview)
+pub const PERM_DISPLAY: u32 = 1 << 4; // 0x10: virtual display & display mode matching
+pub const PERM_APPS: u32 = 1 << 5; // 0x20: app library launch/resume/close
+pub const PERM_ALL: u32 = 0x3f;
+
+pub fn parse_perms_hex(raw: &str) -> Result<u32> {
+    let trimmed = raw.trim();
+    let value = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)?
+    } else {
+        u32::from_str_radix(trimmed, 16)
+            .or_else(|_| trimmed.parse::<u32>())
+            .context("máscara de permissões inválida")?
+    };
+    ensure!(value & !PERM_ALL == 0, "permissões inválidas");
+    Ok(value)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
@@ -36,8 +60,22 @@ pub struct Identity {
     pub grants: Grants,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perms: Option<u32>,
 }
 impl Identity {
+    pub fn default_perms_for(grants: Grants) -> u32 {
+        match grants {
+            Grants::Desktop | Grants::Mouse => PERM_ALL,
+            Grants::Voice => PERM_CONTROL | PERM_MICROPHONE,
+            Grants::Play => PERM_CONTROL,
+            Grants::View => 0,
+        }
+    }
+    pub fn effective_perms(&self) -> u32 {
+        self.perms
+            .map_or_else(|| Self::default_perms_for(self.grants), |m| m & PERM_ALL)
+    }
     pub fn generate(grants: Grants) -> Result<Self> {
         let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
         Ok(Self {
@@ -46,6 +84,7 @@ impl Identity {
             key: rand::random(),
             grants,
             name: String::new(),
+            perms: None,
         })
     }
     pub fn invitation(&self) -> String {
@@ -193,10 +232,12 @@ impl Vault {
     fn summary(&self, id: &str) -> Result<serde_json::Value> {
         use sha2::{Digest, Sha256};
         let host = self.host(id)?;
+        let perms = format!("0x{:x}", host.effective_perms());
         let mut obj = serde_json::json!({
             "id": id,
             "profile": host.grants,
             "revision": format!("{:x}", Sha256::digest(host.cert)),
+            "perms": perms,
         });
         if !host.name.is_empty() {
             obj["name"] = serde_json::Value::String(host.name);
@@ -254,6 +295,63 @@ impl Vault {
     pub fn save_host(&self, id: &str, identity: &Identity) -> Result<()> {
         let _lock = self.writer()?;
         self.store(id, true, &serde_json::to_vec(identity)?)
+    }
+    #[cfg(target_os = "macos")]
+    fn replace_account(&self, account: &str, data: &[u8]) -> Result<()> {
+        let _ = crate::apple::vault("delete", account, &[]);
+        crate::apple::vault("add", account, data)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn replace_account(&self, account: &str, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.0)?;
+        let path = self.0.join(account);
+        #[cfg(target_os = "linux")]
+        let old = std::fs::read(&path).ok();
+        let tmp = self
+            .0
+            .join(format!("{account}.{}.tmp", rand::random::<u64>()));
+        let encrypted = seal(data, true)?;
+        let mut file = std::fs::File::create_new(&tmp)?;
+        if let Err(error) = file.write_all(&encrypted).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            #[cfg(target_os = "linux")]
+            let _ = crate::linux::delete(&encrypted);
+            return Err(error.into());
+        }
+        drop(file);
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            #[cfg(target_os = "linux")]
+            let _ = crate::linux::delete(&encrypted);
+            return Err(error.into());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(previous) = old {
+            let _ = crate::linux::delete(&previous);
+        }
+        Ok(())
+    }
+    pub fn set_permissions(&self, id: &str, revision: &str, mask: u32) -> Result<()> {
+        ensure!(mask & !PERM_ALL == 0, "permissões inválidas");
+        let _lock = self.writer()?;
+        ensure!(
+            self.summary(id)?["revision"] == revision,
+            "o pareamento mudou, atualize a lista"
+        );
+        let mut identity = self.host(id)?;
+        let clean = mask & PERM_ALL;
+        identity.perms = Some(clean);
+        if clean & PERM_CONTROL == 0 {
+            identity.grants = Grants::View;
+        } else if identity.grants == Grants::View {
+            identity.grants = Grants::Desktop;
+        }
+        let path = self.path(id, true)?;
+        let account = path.file_name().unwrap().to_str().unwrap();
+        self.replace_account(account, &serde_json::to_vec(&identity)?)
     }
     pub fn host(&self, id: &str) -> Result<Identity> {
         Ok(serde_json::from_slice(&self.load(id, true)?)?)
@@ -399,17 +497,36 @@ fn identity_name_serde_compat_and_password_account_excluded_from_host_prefix() {
     assert!(!HOST_PASSWORD_ACCOUNT.starts_with("host-"));
     let id = Identity::generate(Grants::Desktop).unwrap();
     assert!(id.name.is_empty());
+    assert!(id.perms.is_none());
+    assert_eq!(id.effective_perms(), PERM_ALL);
     let json = serde_json::to_value(&id).unwrap();
     assert!(json.get("name").is_none());
+    assert!(json.get("perms").is_none());
     let decoded: Identity = serde_json::from_value(json).unwrap();
     assert!(decoded.name.is_empty());
+    assert_eq!(decoded.effective_perms(), PERM_ALL);
 
     let mut named = id;
     named.name = "iPhone de Giovani".into();
+    named.perms = Some(PERM_CONTROL | PERM_CLIPBOARD);
     let named_json = serde_json::to_value(&named).unwrap();
     assert_eq!(named_json["name"], "iPhone de Giovani");
+    assert_eq!(named_json["perms"], PERM_CONTROL | PERM_CLIPBOARD);
     let decoded_named: Identity = serde_json::from_value(named_json).unwrap();
     assert_eq!(decoded_named.name, "iPhone de Giovani");
+    assert_eq!(
+        decoded_named.effective_perms(),
+        PERM_CONTROL | PERM_CLIPBOARD
+    );
+
+    let view = Identity::generate(Grants::View).unwrap();
+    assert_eq!(view.effective_perms(), 0);
+    assert_eq!(parse_perms_hex("0x3f").unwrap(), PERM_ALL);
+    assert_eq!(parse_perms_hex("15").unwrap(), 0x15);
+    assert_eq!(parse_perms_hex("0").unwrap(), 0);
+    assert!(parse_perms_hex("0x40").is_err());
+    assert!(parse_perms_hex("0xff").is_err());
+    assert!(parse_perms_hex("bad").is_err());
 }
 
 #[cfg(all(test, windows))]
@@ -434,11 +551,19 @@ fn protected_pair_roundtrip() {
     let list = vault.permissions().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["profile"], "View");
-    assert_eq!(list[0].as_object().unwrap().len(), 3);
-    let revision = list[0]["revision"].as_str().unwrap();
+    assert_eq!(list[0]["perms"], "0x0");
+    assert_eq!(list[0].as_object().unwrap().len(), 4);
+    let revision = list[0]["revision"].as_str().unwrap().to_owned();
+    vault
+        .set_permissions("tablet", &revision, PERM_CONTROL | PERM_MICROPHONE)
+        .unwrap();
+    let updated = vault.permissions().unwrap();
+    assert_eq!(updated[0]["profile"], "Desktop");
+    assert_eq!(updated[0]["perms"], "0x5");
+    assert!(vault.set_permissions("tablet", "badrev", 0).is_err());
     vault.forget("tablet", true).unwrap();
     vault.create("tablet", Grants::Play).unwrap();
-    assert!(vault.revoke("tablet", revision).is_err());
+    assert!(vault.revoke("tablet", &revision).is_err());
     let new = vault.permissions().unwrap();
     vault
         .revoke("tablet", new[0]["revision"].as_str().unwrap())

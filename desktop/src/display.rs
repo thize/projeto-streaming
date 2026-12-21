@@ -24,8 +24,37 @@ struct Screen {
     device: DISPLAY_DEVICEW,
     key: String,
     monitor: String,
+    has_monitor_node: bool,
+}
+fn adapter_monitor_id(d: &DISPLAY_DEVICEW) -> String {
+    let id = text(&d.DeviceID);
+    let desc = text(&d.DeviceString);
+    if id.is_empty() && desc.is_empty() {
+        format!("adapter:{}", text(&d.DeviceName))
+    } else {
+        format!("adapter:{id}|{desc}")
+    }
+}
+fn is_virtual_label(combined_lower: &str) -> bool {
+    combined_lower.contains("mttvdd")
+        || combined_lower.contains("sudomaker")
+        || combined_lower.contains("sudovda")
+        || combined_lower.contains("parsec")
+        || combined_lower.contains("virtual display")
+        || combined_lower.contains("iddsampledriver")
+        || combined_lower.contains("vdd")
 }
 impl Screen {
+    fn is_virtual(&self) -> bool {
+        let combined = format!(
+            "{}|{}|{}",
+            text(&self.device.DeviceString),
+            text(&self.device.DeviceID),
+            self.monitor
+        )
+        .to_ascii_lowercase();
+        is_virtual_label(&combined)
+    }
     fn all() -> Vec<Self> {
         let mut outputs = Vec::new();
         for i in 0..64 {
@@ -44,20 +73,30 @@ impl Screen {
                 cb: d.cb,
                 ..Default::default()
             };
-            if unsafe { EnumDisplayDevicesW(d.DeviceName.as_ptr(), 0, &mut monitor, 1) } == 0 {
-                continue;
-            }
-            let identity = [
-                text(&d.DeviceName),
-                text(&d.DeviceID),
-                text(&monitor.DeviceID),
-            ]
-            .join("|");
+            let (monitor_id, has_monitor_node) =
+                if unsafe { EnumDisplayDevicesW(d.DeviceName.as_ptr(), 0, &mut monitor, 1) } != 0 {
+                    let id = text(&monitor.DeviceID);
+                    if !id.is_empty() {
+                        (id, true)
+                    } else if Self::read_mode(&d.DeviceName).is_ok() {
+                        (adapter_monitor_id(&d), false)
+                    } else {
+                        continue;
+                    }
+                } else if Self::read_mode(&d.DeviceName).is_ok() {
+                    // Virtual/headless display adapters (e.g. SudoMaker Virtual Display Adapter)
+                    // have no child PnP monitor node; identify them by their adapter metadata.
+                    (adapter_monitor_id(&d), false)
+                } else {
+                    continue;
+                };
+            let identity = [text(&d.DeviceName), text(&d.DeviceID), monitor_id.clone()].join("|");
             let key = format!("{:x}", Sha256::digest(identity));
             outputs.push(Self {
                 device: d,
                 key,
-                monitor: text(&monitor.DeviceID),
+                monitor: monitor_id,
+                has_monitor_node,
             });
         }
         outputs
@@ -169,6 +208,7 @@ pub(crate) enum DesktopTarget {
     Physical {
         name: [u16; 32],
         monitor: String,
+        has_monitor_node: bool,
     },
     #[cfg(test)]
     Simulated(Option<Bounds>),
@@ -196,6 +236,7 @@ impl DesktopTarget {
         let target = Self::Physical {
             name: screen.device.DeviceName,
             monitor: screen.monitor.clone(),
+            has_monitor_node: screen.has_monitor_node,
         };
         target
             .bounds()
@@ -207,7 +248,11 @@ impl DesktopTarget {
         match self {
             #[cfg(test)]
             Self::Simulated(bounds) => *bounds,
-            Self::Physical { name, monitor } => {
+            Self::Physical {
+                name,
+                monitor,
+                has_monitor_node,
+            } => {
                 let d = Screen::read_mode(name).ok()?;
                 let fields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
                 if d.dmFields & fields != fields {
@@ -215,20 +260,42 @@ impl DesktopTarget {
                 }
                 // SAFETY: the display settings union includes DM_POSITION.
                 let origin = unsafe { d.Anonymous1.Anonymous2.dmPosition };
-                let mut current = DISPLAY_DEVICEW {
-                    cb: size_of::<DISPLAY_DEVICEW>() as u32,
-                    ..Default::default()
+                let current_id = if *has_monitor_node {
+                    let mut current = DISPLAY_DEVICEW {
+                        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                        ..Default::default()
+                    };
+                    // SAFETY: name was copied from EnumDisplayDevicesW and the output
+                    // structure is sized. Check identity after reading the geometry.
+                    if unsafe { EnumDisplayDevicesW(name.as_ptr(), 0, &mut current, 1) } == 0
+                        || current.StateFlags & DISPLAY_DEVICE_ACTIVE == 0
+                    {
+                        return None;
+                    }
+                    text(&current.DeviceID)
+                } else {
+                    let target_name = text(name);
+                    let mut matched = None;
+                    for i in 0..64 {
+                        let mut dev = DISPLAY_DEVICEW {
+                            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                            ..Default::default()
+                        };
+                        if unsafe { EnumDisplayDevicesW(null(), i, &mut dev, 0) } == 0 {
+                            break;
+                        }
+                        if dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0
+                            && text(&dev.DeviceName).eq_ignore_ascii_case(&target_name)
+                        {
+                            matched = Some(adapter_monitor_id(&dev));
+                            break;
+                        }
+                    }
+                    matched?
                 };
-                // SAFETY: name was copied from EnumDisplayDevicesW and the output
-                // structure is sized. Check identity after reading the geometry.
-                if unsafe { EnumDisplayDevicesW(name.as_ptr(), 0, &mut current, 1) } == 0
-                    || current.StateFlags & DISPLAY_DEVICE_ACTIVE == 0
-                {
-                    return None;
-                }
                 verified_bounds(
                     monitor,
-                    &text(&current.DeviceID),
+                    &current_id,
                     (origin.x, origin.y, d.dmPelsWidth, d.dmPelsHeight),
                 )
             }
@@ -252,6 +319,14 @@ fn input_rechecks_monitor_identity_and_physical_extent() {
     assert_eq!(verified_bounds("Panel-A", "panel-a", bounds), Some(bounds));
     assert_eq!(verified_bounds("Panel-A", "Panel-B", bounds), None);
     assert_eq!(verified_bounds("", "", bounds), None);
+    let adapter_id = "adapter:root\\sudomaker\\sudovda|SudoMaker Virtual Display Adapter";
+    assert_eq!(
+        verified_bounds(adapter_id, adapter_id, (0, 0, 1440, 900)),
+        Some((0, 0, 1440, 900))
+    );
+    assert!(is_virtual_label(&adapter_id.to_ascii_lowercase()));
+    assert!(is_virtual_label("parsec virtual display adapter"));
+    assert!(!is_virtual_label("nvidia geforce rtx 4070 super"));
     for bad in [
         (0, 0, 1, 1080),
         (0, 0, 1920, 0),
@@ -261,6 +336,10 @@ fn input_rechecks_monitor_identity_and_physical_extent() {
         assert_eq!(verified_bounds("A", "A", bad), None);
     }
 }
+pub fn has_virtual_display() -> bool {
+    Screen::all().iter().any(Screen::is_virtual)
+}
+
 pub fn list() -> Result<()> {
     let routes = outputs().unwrap_or_default();
     for d in Screen::all() {
@@ -435,14 +514,24 @@ impl Session {
         self.mode.is_some()
     }
     pub fn begin(source: &str) -> Result<Self> {
-        Self::begin_with(source, None)
+        Self::begin_with(
+            source,
+            None,
+            false,
+            std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() == Ok("1"),
+        )
     }
-    pub fn begin_with(source: &str, client_mode: Option<&str>) -> Result<Self> {
+    pub fn begin_with(
+        source: &str,
+        client_mode: Option<&str>,
+        prefer_virtual: bool,
+        allow_client_mode: bool,
+    ) -> Result<Self> {
         let mut session = Self::default();
         let key = std::env::var("STREAM_COVER_KEY").ok();
         let host_mode = std::env::var_os("STREAM_DISPLAY_MODE").is_some();
-        let allow_client_mode =
-            std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() == Ok("1");
+        let allow_client_mode = allow_client_mode
+            && std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() != Ok("0");
         if std::env::var("STREAM_PRIVATE_WINDOW").as_deref() == Ok("1") {
             ensure!(
                 source == "window"
@@ -453,7 +542,8 @@ impl Session {
                 "privacidade exige janela explícita"
             );
         }
-        let want_client_mode = !host_mode && allow_client_mode && client_mode.is_some();
+        let want_client_mode =
+            !host_mode && (allow_client_mode || prefer_virtual) && client_mode.is_some();
         if !host_mode && !want_client_mode && key.is_none() {
             return Ok(session);
         }
@@ -469,18 +559,36 @@ impl Session {
                 std::env::current_exe()?,
                 &["display-worker", source],
             )?);
-        } else if let Some(requested_mode) = client_mode.filter(|_| allow_client_mode) {
-            let resolved_key = std::env::var("STREAM_DISPLAY_KEY").ok().or_else(|| {
-                capture_target().ok().and_then(|(_, name, monitor)| {
-                    Screen::all()
-                        .into_iter()
-                        .find(|s| {
-                            text(&s.device.DeviceName).eq_ignore_ascii_case(&name)
-                                && s.monitor.eq_ignore_ascii_case(&monitor)
+        } else if let Some(requested_mode) =
+            client_mode.filter(|_| allow_client_mode || prefer_virtual)
+        {
+            let virtual_key = if prefer_virtual && std::env::var_os("STREAM_DISPLAY_KEY").is_none()
+            {
+                Screen::all()
+                    .into_iter()
+                    .find(Screen::is_virtual)
+                    .map(|s| s.key)
+            } else {
+                None
+            };
+            let resolved_key = std::env::var("STREAM_DISPLAY_KEY")
+                .ok()
+                .or(virtual_key)
+                .or_else(|| {
+                    allow_client_mode
+                        .then(|| {
+                            capture_target().ok().and_then(|(_, name, monitor)| {
+                                Screen::all()
+                                    .into_iter()
+                                    .find(|s| {
+                                        text(&s.device.DeviceName).eq_ignore_ascii_case(&name)
+                                            && s.monitor.eq_ignore_ascii_case(&monitor)
+                                    })
+                                    .map(|s| s.key)
+                            })
                         })
-                        .map(|s| s.key)
-                })
-            });
+                        .flatten()
+                });
             if let Some(target_key) = resolved_key {
                 match Worker::launch_env(
                     std::env::current_exe()?,

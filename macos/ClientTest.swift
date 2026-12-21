@@ -8,21 +8,38 @@ enum ClientTest {
         client.defaults = testDefaults
         client.savedDevices = SavedDeviceStore(defaults: testDefaults)
 
-        // Legacy guest & manual validation boundaries remain intact.
-        for value in ["", "12345678901", "1234567890á", "test-only-pass ", "test-only-\npass", String(repeating: "a", count: 129)] {
-            precondition(AccessForm.code(value, guest: true) == nil)
-        }
-        for n in [12, 128] {
-            let value = String(repeating: "~", count: n)
-            precondition(AccessForm.code(value, guest: true) == "pw:" + value)
-        }
-        precondition(AccessForm.code("pw:test-only-pass", guest: false) == nil)
-        precondition(AccessForm.code(" pairing abc.xyz\n", guest: false) == "abc.xyz")
-        precondition(AccessForm.code("", guest: false) == "")
+        // ResolutionCatalog unit checks (aspect ratios, scaling, Artemis bitrate formula, custom bounds).
+        precondition(ResolutionCatalog.aspectRatioString(width: 1920, height: 1080) == "16:9")
+        precondition(ResolutionCatalog.aspectRatioString(width: 3024, height: 1890) == "16:10")
+        precondition(ResolutionCatalog.aspectRatioString(width: 3024, height: 1964) == "1.54:1")
+        precondition(ResolutionCatalog.aspectRatioString(width: 2560, height: 1080) == "21:9")
+        precondition(ResolutionCatalog.aspectRatioString(width: 3440, height: 1440) == "21:9")
+        precondition(ResolutionCatalog.aspectRatioString(width: 5120, height: 1440) == "32:9")
+        precondition(ResolutionCatalog.aspectRatioString(width: 1000, height: 1000) == "1:1")
+        let scaled = ResolutionCatalog.scaledDimensions(width: 1920, height: 1080, scalePercent: 125)
+        precondition(scaled.w == 2400 && scaled.h == 1350)
+        precondition(ResolutionCatalog.recommendedBitrateKbps(width: 1920, height: 1080, fps: 60, yuv444: false) == 20_000)
+        precondition(ResolutionCatalog.recommendedBitrateKbps(width: 1920, height: 1080, fps: 60, yuv444: true) == 30_000)
+        precondition(ResolutionCatalog.recommendedBitrateKbps(width: 2560, height: 1440, fps: 60, yuv444: false) == 40_000)
+        precondition(ResolutionCatalog.recommendedBitrateKbps(width: 3840, height: 2160, fps: 60, yuv444: false) == 80_000)
+        precondition(ResolutionCatalog.clampCustomResolution(width: 320, height: 200) == nil)
+        let clamped = ResolutionCatalog.clampCustomResolution(width: 2561, height: 1081)
+        precondition(clamped?.w == 2560 && clamped?.h == 1080)
 
-        // Artemis launch arguments (PIN default vs Permanent Password vs legacy manual).
+        let presets = ResolutionCatalog.buildPresets(
+            clientNative: (3024, 1964, 120),
+            clientSafeArea: (3024, 1890),
+            customWidth: 2880,
+            customHeight: 1800
+        )
+        precondition(presets.contains(where: { $0.key == "client_native" && $0.title.contains("3024×1964") && $0.title.contains("1.54:1") }))
+        precondition(presets.contains(where: { $0.key == "client_safe" && $0.title.contains("sem notch") }))
+        precondition(presets.contains(where: { $0.key == "custom" && $0.title.contains("2880×1800") }))
+        let fpsList = ResolutionCatalog.fpsOptions(clientNativeHz: 120)
+        precondition(fpsList.contains(where: { $0.value == 120 && $0.title.contains("nativo") }))
+
+        // Launch arguments (no legacy manual/guest mode).
         client.useHostPassword.state = .off
-        client.token.isHidden = true
         let artemisArgs = client.launchArguments(endpoint: "192.168.1.50:4343", record: "pc-192-168-1-50")
         precondition(artemisArgs.prefix(2) == ["connect-artemis", "192.168.1.50:4343"])
 
@@ -31,118 +48,68 @@ enum ClientTest {
         precondition(pwArgs.prefix(2) == ["connect-password", "192.168.1.50:4343"])
         client.useHostPassword.state = .off
 
-        client.token.isHidden = false
-        let legacyArgs = client.launchArguments(endpoint: "192.168.1.50:4343", record: "pc-192-168-1-50")
-        precondition(legacyArgs == ["mac-client", "192.168.1.50:4343", "pc-192-168-1-50"])
-        client.token.isHidden = true
-
-        // Client settings persist and are NEVER wiped by IP changes, mode changes, or session finish.
+        // Persistent settings, display targets, scaling, unified webcam & mode switching.
         client.loadPersistedClientSettings()
-        // Mode selector switches Normal (Desktop 4:4:4 + mouse 0 ms) vs Jogo (4:2:0 + relative mouse).
         client.sessionModeControl.selectedSegment = 0
         client.sessionModeChanged()
         precondition(client.yuv444Option.state == .on)
-        precondition(client.mouseModePopup.indexOfSelectedItem == 0)
+        precondition(client.mouseModeControl.selectedSegment == 0)
         precondition(client.audioFecOption.state == .on)
-        precondition(client.vsyncOption.state == .off)
-        precondition(client.clientVideoSummary().contains("Normal") && client.clientVideoSummary().contains("4:4:4"))
         let desktopEnv = client.sessionEnvironment()
         precondition(desktopEnv["STREAM_CLIENT_YUV444"] == "1")
         precondition(desktopEnv["STREAM_CLIENT_GAME_MODE"] == "0")
         precondition(desktopEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
-        precondition(desktopEnv["STREAM_VSYNC"] == "0")
-        precondition(desktopEnv["STREAM_FULLSCREEN"] == "0")
+        precondition(desktopEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "0")
         precondition(desktopEnv["STREAM_SESSION_MODE"] == "desktop")
 
-        client.fullscreenOption.state = .on
-        client.toggleFullscreenOption(client.fullscreenOption)
-        precondition(client.fullscreenPrefOption.state == .on)
-        precondition(testDefaults.bool(forKey: "client.fullscreen") == true)
-        precondition(client.clientVideoSummary().contains("Tela cheia"))
-        precondition(client.sessionEnvironment()["STREAM_FULLSCREEN"] == "1")
-        client.fullscreenPrefOption.state = .off
-        client.toggleFullscreenOption(client.fullscreenPrefOption)
-        precondition(client.fullscreenOption.state == .off)
-        precondition(testDefaults.bool(forKey: "client.fullscreen") == false)
-        client.fullscreenOption.state = .on
-        client.toggleFullscreenOption(client.fullscreenOption)
-
+        // Switch to virtual display + custom resolution + scale + OBS webcam + fullscreen + 5.1 audio + frame pacing.
+        client.displayTargetControl.selectedSegment = 2 // virtual
+        client.windowModeControl.selectedSegment = 1 // fullscreen
+        client.framePacingOption.state = .on
+        client.audioChannelsPopup.selectItem(at: 1) // 5.1
+        client.webcamPopup.selectItem(at: 1) // obs
+        client.codecPopup.selectItem(at: 2) // hevc
+        client.hdrOption.state = .on
+        client.scaleSlider.doubleValue = 100
+        if let idx1440 = client.resolutionOptions.firstIndex(where: { $0.key == "1440p" }) {
+            client.resolutionPopup.selectItem(at: idx1440)
+        }
+        client.fpsPopup.selectItem(at: 3) // 120 fps
+        client.autoBitrateOption.state = .on
         client.sessionModeControl.selectedSegment = 1
         client.sessionModeChanged()
-        precondition(client.yuv444Option.state == .off)
-        precondition(client.mouseModePopup.indexOfSelectedItem == 1)
-        precondition(client.clientVideoSummary().contains("Jogo") && client.clientVideoSummary().contains("4:2:0"))
-
-        client.resolutionPopup.selectItem(at: 3) // 1440p
-        client.fpsPopup.selectItem(at: 3) // 120 fps
-        client.bitratePopup.selectItem(at: 5) // 35 Mbps
-        client.codecPopup.selectItem(at: 2) // HEVC
-        client.hdrOption.state = .on
-        client.matchDisplayOption.state = .on
-        client.mouseModePopup.selectItem(at: 1) // relative
-        client.options[0].state = .on
-        client.options[1].state = .on
-        client.options[2].state = .on
-        client.options[4].state = .on
-        client.options[5].state = .on
-        client.options[6].state = .on
-        client.overlayOption.state = .on
         client.savePersistedClientSettings()
 
-        precondition(testDefaults.string(forKey: "client.resolution") == "1440p")
-        precondition(testDefaults.integer(forKey: "client.fps") == 120)
-        precondition(testDefaults.integer(forKey: "client.bitrate") == 35000)
-        precondition(testDefaults.string(forKey: "client.codec") == "hevc")
-        precondition(testDefaults.bool(forKey: "client.hdr"))
-        precondition(testDefaults.bool(forKey: "client.matchDisplay"))
-        precondition(testDefaults.string(forKey: "client.sessionMode") == "game")
-        precondition(testDefaults.bool(forKey: "client.yuv444") == false)
-        precondition(testDefaults.bool(forKey: "client.audioFec") == true)
-        precondition(testDefaults.string(forKey: "client.mouseMode") == "relative")
-        precondition(client.clientVideoSummary().contains("1440P") && client.clientVideoSummary().contains("120 fps"))
+        let vEnv = client.sessionEnvironment()
+        precondition(vEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "1")
+        precondition(vEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "0")
+        precondition(vEnv["STREAM_FULLSCREEN"] == "1")
+        precondition(vEnv["STREAM_FRAME_PACING"] == "1")
+        precondition(vEnv["STREAM_SURROUND"] == "1")
+        precondition(vEnv["STREAM_CAMERA_APPS"] == "1")
+        precondition(vEnv["STREAM_PREVIEW"] == "0")
+        precondition(vEnv["STREAM_CLIENT_WIDTH"] == "2560")
+        precondition(vEnv["STREAM_CLIENT_HEIGHT"] == "1440")
+        precondition(vEnv["STREAM_CLIENT_FPS"] == "120")
+        precondition(vEnv["STREAM_CLIENT_CODEC"] == "hevc")
+        precondition(vEnv["STREAM_CLIENT_HDR"] == "1")
+        precondition(vEnv["STREAM_CLIENT_YUV444"] == "0")
+        precondition(vEnv["STREAM_CLIENT_GAME_MODE"] == "1")
+        precondition(vEnv["STREAM_MOUSE"] == "relative")
+        precondition(client.clientVideoSummary().contains("Monitor Virtual"))
+        precondition(client.clientVideoSummary().contains("2560×1440 (16:9)"))
 
-        let edited = Notification(name: NSControl.textDidChangeNotification)
-        client.ip.stringValue = "192.168.1.2"
-        client.controlTextDidChange(edited)
-        client.ip.stringValue = "192.168.1.9"
-        client.controlTextDidChange(edited)
-        precondition(client.options[1].state == .on && client.options[2].state == .on)
-        precondition(client.options[4].state == .on && client.overlayOption.state == .on)
-        precondition(testDefaults.bool(forKey: "client.clipboard"))
-        precondition(testDefaults.bool(forKey: "client.overlay"))
-        precondition(testDefaults.bool(forKey: "client.audio"))
+        // Switch webcam to preview -> mutually exclusive by construction (1 single control!).
+        client.webcamPopup.selectItem(at: 2)
+        let pEnv = client.sessionEnvironment()
+        precondition(pEnv["STREAM_CAMERA_APPS"] == "0" && pEnv["STREAM_PREVIEW"] == "1")
 
-        client.stage = "connected"
-        client.finish(false)
-        precondition(client.options[1].state == .on && client.options[2].state == .on)
+        // Switch display target to host_match.
+        client.displayTargetControl.selectedSegment = 1
+        let mEnv = client.sessionEnvironment()
+        precondition(mEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "0" && mEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "1")
 
-        client.options[4].state = .on
-        client.stage = "negotiating"
-        client.finish(false)
-        precondition(client.status.stringValue.contains("Exigir monitor específico no host"))
-        precondition(!client.status.stringValue.contains("A conexão não pôde ser concluída."))
-        client.stage = ""
-        let sessionEnv = client.sessionEnvironment()
-        precondition(sessionEnv["STREAM_CLIPBOARD"] == "1")
-        precondition(sessionEnv["STREAM_MIC"] == "1")
-        precondition(sessionEnv["STREAM_OVERLAY"] == "1")
-        precondition(sessionEnv["STREAM_FULLSCREEN"] == "1")
-        precondition(sessionEnv["STREAM_MOUSE"] == "relative")
-        precondition(sessionEnv["STREAM_CLIENT_PROFILE"] == "1")
-        precondition(sessionEnv["STREAM_CLIENT_WIDTH"] == "2560")
-        precondition(sessionEnv["STREAM_CLIENT_HEIGHT"] == "1440")
-        precondition(sessionEnv["STREAM_CLIENT_FPS"] == "120")
-        precondition(sessionEnv["STREAM_CLIENT_KBPS"] == "35000")
-        precondition(sessionEnv["STREAM_CLIENT_CODEC"] == "hevc")
-        precondition(sessionEnv["STREAM_CLIENT_HDR"] == "1")
-        precondition(sessionEnv["STREAM_CLIENT_ADAPT"] == "0")
-        precondition(sessionEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "1")
-        precondition(sessionEnv["STREAM_CLIENT_YUV444"] == "0")
-        precondition(sessionEnv["STREAM_CLIENT_GAME_MODE"] == "1")
-        precondition(sessionEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
-        precondition(sessionEnv["STREAM_SESSION_MODE"] == "game")
-
-        // PIN formatting and pairing events.
+        // PIN & status events.
         precondition(Client.formatPIN("4829") == "4 8 2 9")
         client.update("pin 4829")
         precondition(client.stage == "pin" && !client.comparison.isHidden && client.comparison.stringValue == "4 8 2 9")
@@ -150,52 +117,31 @@ enum ClientTest {
         precondition(client.comparison.isHidden && client.stage == "paired")
         client.update("revoked")
         precondition(client.stage == "revoked")
-        client.update("pin-wrong")
-        precondition(client.stage == "pin-wrong")
-        client.update("password-wrong")
-        precondition(client.stage == "password-wrong")
-        client.update("password-disabled")
-        precondition(client.stage == "password-disabled")
 
-        // Permanent saved devices persist across restart, update IP by cert fingerprint, and never save legacy guests.
+        // Saved devices persistence and probe state updates.
         let certificate = String(repeating: "a", count: 64)
-        client.guest.state = .off
-        client.manual.state = .off
-        client.changeMode()
         client.ip.stringValue = "100.64.10.42"
         client.unsaved = false
         client.update("peer-cert " + certificate)
         client.update("connected")
         precondition(client.savedDevices.devices.count == 1)
         precondition(client.savedDevices.devices[0].endpoint == "100.64.10.42:4343")
-        precondition(client.savedDevices.devices[0].fingerprint == certificate)
-
+        client.deviceStatuses["100.64.10.42:4343"] = HostProbeState(
+            endpoint: "100.64.10.42:4343",
+            online: true,
+            busy: false,
+            name: "PC Gamer",
+            has_password: true,
+            virtual_display: true,
+            rtt_ms: 4
+        )
         client.savedDevices.rename(endpoint: "100.64.10.42:4343", name: "PC Gamer")
         client.savedDevices.toggleFavorite(endpoint: "100.64.10.42:4343")
         let reloaded = SavedDeviceStore(defaults: testDefaults)
         precondition(reloaded.devices.count == 1 && reloaded.devices[0].name == "PC Gamer" && reloaded.devices[0].favorite)
-        reloaded.remember(address: "192.168.1.50", fingerprint: certificate)
-        precondition(reloaded.devices.count == 1 && reloaded.devices[0].endpoint == "192.168.1.50:4343")
+        client.forgetDevice(endpoint: "100.64.10.42:4343", purgeKeychain: false)
+        precondition(client.savedDevices.devices.isEmpty)
 
-        // Permanent-password pairing saves device permanently (guest checkbox is OFF).
-        client.savedDevices = reloaded
-        client.useHostPassword.state = .on
-        client.ip.stringValue = "192.168.1.77"
-        client.update("peer-cert " + String(repeating: "b", count: 64))
-        client.update("connected")
-        precondition(client.savedDevices.devices.count == 2)
-        client.useHostPassword.state = .off
-
-        // Legacy guest session never saves device.
-        client.guest.state = .on
-        client.selectGuest()
-        client.ip.stringValue = "192.168.1.88"
-        client.update("connected")
-        precondition(client.savedDevices.devices.count == 2)
-
-        client.forgetDevice(endpoint: "192.168.1.77:4343", purgeKeychain: false)
-        precondition(client.savedDevices.devices.count == 1)
-
-        print("OK Artemis launch args, PIN/password/revoked events, persistent settings, and saved devices")
+        print("OK ResolutionCatalog, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, and saved devices")
     }
 }

@@ -68,5 +68,5 @@ extension HostPanel {
     }
 }
 SWIFT
-swiftc "$work/Host.swift" macos/Room.swift macos/StreamAddress.swift -o "$work/test"
+swiftc "$work/Host.swift" macos/StreamAddress.swift -o "$work/test"
 "$work/test"

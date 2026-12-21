@@ -72,20 +72,31 @@ import Cocoa
         _ = NSApplication.shared
         let host = HostPanel()
         let content = host.window.contentView!
-        let ceiling = HostPanel.maxBitrateOptions[3]
+        let ceiling = HostPanel.maxBitrateOptions[4]
         precondition(ceiling.kbps == 12000)
         // Host exposes bitrate ceiling only (no resolution/FPS presets — those belong to the Client).
-        let menu = content.subviews.compactMap { $0 as? NSPopUpButton }.first {
-            $0.itemTitles.contains("Sem limite (até 100 Mbps)")
+        let settingsView = host.makeSettingsView()
+        let menu = settingsView.subviews.compactMap { $0 as? NSPopUpButton }.first {
+            $0.itemTitles.contains("Sem limite (até 500 Mbps)")
         }!
-        precondition(menu.numberOfItems == 4)
-        menu.selectItem(at: 3)
+        precondition(menu.numberOfItems == 5)
+        menu.selectItem(at: 4)
         precondition(menu.titleOfSelectedItem == ceiling.title)
-        precondition(content.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
+        precondition(HostPanel.parsePerms("0x15", profile: "View") == 0x15)
+        precondition(HostPanel.parsePerms(nil, profile: "Desktop") == HostPanel.permAll)
+        precondition(HostPanel.parsePerms(nil, profile: "View") == 0)
+        let permBtns = [host.permCtrlBtn, host.permMicBtn, host.permCamBtn, host.permClipBtn, host.permDispBtn, host.permAppsBtn]
+        for (i, a) in permBtns.enumerated() {
+            precondition(content.bounds.contains(a.frame))
+            for (j, b) in permBtns.enumerated() where j > i {
+                precondition(!a.frame.intersects(b.frame))
+            }
+        }
+        precondition(settingsView.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
             !$0.itemTitles.contains("Rede limitada · 720p · 30 fps · 1,5 Mbps")
         })
         let header = content.subviews.filter { $0.frame.minY == 596 }
-        precondition(header.count == 3)
+        precondition(header.count == 2)
         for view in header {
             precondition(content.bounds.contains(view.frame))
             precondition(view.fittingSize.width <= view.frame.width)
@@ -95,6 +106,10 @@ import Cocoa
         }
         let button = header.compactMap { $0 as? NSButton }.first { $0.title == "Permissões…" }
         precondition(button?.target === host && button?.action != nil)
+        // Confirm "Criar sala…" button is completely gone.
+        precondition(content.subviews.compactMap { $0 as? NSButton }.allSatisfy {
+            !$0.title.contains("sala")
+        })
 
         // Inline missing-permissions banner & Settings deep-link buttons across all 4 states.
         var openedURLs: [URL] = []
@@ -125,8 +140,10 @@ import Cocoa
         host.refreshPermissionStatus()
         precondition(!host.hasMissingPermissions && host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
 
+        // Verify report no longer mentions "Criar sala".
+        precondition(!HostPanel.permissionReport(capture: false, input: false).contains("Criar sala"))
         // Host no longer exposes an IP selector popup (listens on all local IPv4 + IPv6 interfaces).
-        precondition(content.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
+        precondition(settingsView.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
             !$0.itemTitles.contains("127.0.0.1") && !$0.itemTitles.contains("::1")
         })
         precondition(!host.localIPs.isEmpty)

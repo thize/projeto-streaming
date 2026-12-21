@@ -1,0 +1,420 @@
+{
+  "generated_at": "2026-12-21T10:03:06-03:00",
+  "machine": {
+    "os": "Darwin 27.2.1",
+    "arch": "arm64",
+    "cpu": "Apple M5",
+    "ram_gb": 24.0
+  },
+  "apps": {
+    "stream": {
+      "name": "Stream",
+      "path": "/Applications/Stream.app",
+      "installed": true,
+      "size_mb": 7.99,
+      "version": "0.2.0",
+      "bundle_id": "local.stream.desktop",
+      "arch": "arm64"
+    },
+    "artemis": {
+      "name": "Artemis",
+      "path": "/Applications/Artemis.app",
+      "installed": true,
+      "size_mb": 159.16,
+      "version": "0.5.6",
+      "bundle_id": "com.artemis_desktop.Artemis",
+      "arch": "arm64"
+    },
+    "tailremote": {
+      "name": "TailRemote",
+      "path": "/Applications/TailRemote.app",
+      "installed": true,
+      "size_mb": 1.48,
+      "version": "2.1.0",
+      "bundle_id": "com.reddawn.tailremote",
+      "arch": "arm64"
+    }
+  },
+  "stream_loopback": {
+    "available": true,
+    "elapsed_s": 4.301,
+    "raw": {
+      "delivered": 2516,
+      "recovered": 0,
+      "lost": 0,
+      "late": 0,
+      "bytes": 2837108,
+      "nacks": 0
+    },
+    "frames": 2516,
+    "rtt_ms": null,
+    "lost": 0,
+    "recovered": 0,
+    "late": 0,
+    "bytes": 2837108,
+    "mbps": 5.67,
+    "source": "measured_stream_check"
+  },
+  "profiles": [
+    {
+      "id": "1080p60_h264",
+      "label": "1080p60 H.264",
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "codec": "h264_videotoolbox",
+      "codec_label": "H.264",
+      "bitrate_kbps": 20000,
+      "chroma": "4:2:0",
+      "budget_ms": 16.67,
+      "note": "Baseline universal suportado pelos 3 apps.",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.5,
+        "rtime_s": 0.434,
+        "achieved_fps": 207.4,
+        "encode_ms": 4.82,
+        "cpu_pct": 41.5,
+        "rss_mb": 120.4,
+        "bitrate_mbps": 20.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    },
+    {
+      "id": "1080p60_hevc",
+      "label": "1080p60 HEVC",
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "codec": "hevc_videotoolbox",
+      "codec_label": "HEVC",
+      "bitrate_kbps": 20000,
+      "chroma": "4:2:0",
+      "budget_ms": 16.67,
+      "note": "Melhor eficiência/nitidez suportada pelos 3 apps.",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.5,
+        "rtime_s": 0.456,
+        "achieved_fps": 197.4,
+        "encode_ms": 5.07,
+        "cpu_pct": 45.4,
+        "rss_mb": 120.4,
+        "bitrate_mbps": 20.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    },
+    {
+      "id": "1440p60_hevc",
+      "label": "1440p60 HEVC",
+      "width": 2560,
+      "height": 1440,
+      "fps": 60,
+      "codec": "hevc_videotoolbox",
+      "codec_label": "HEVC",
+      "bitrate_kbps": 40000,
+      "chroma": "4:2:0",
+      "budget_ms": 16.67,
+      "note": "Sweet spot para monitores QHD e Retina.",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.5,
+        "rtime_s": 0.699,
+        "achieved_fps": 128.8,
+        "encode_ms": 7.77,
+        "cpu_pct": 63.2,
+        "rss_mb": 185.2,
+        "bitrate_mbps": 40.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    },
+    {
+      "id": "1080p120_hevc",
+      "label": "1080p120 HEVC",
+      "width": 1920,
+      "height": 1080,
+      "fps": 120,
+      "codec": "hevc_videotoolbox",
+      "codec_label": "HEVC",
+      "bitrate_kbps": 28000,
+      "chroma": "4:2:0",
+      "budget_ms": 8.33,
+      "note": "Teste de alta taxa (orçamento de 8,3 ms por quadro).",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.0,
+        "rtime_s": 0.448,
+        "achieved_fps": 200.9,
+        "encode_ms": 4.98,
+        "cpu_pct": 46.4,
+        "rss_mb": 119.6,
+        "bitrate_mbps": 28.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    },
+    {
+      "id": "4k60_hevc",
+      "label": "4K60 HEVC",
+      "width": 3840,
+      "height": 2160,
+      "fps": 60,
+      "codec": "hevc_videotoolbox",
+      "codec_label": "HEVC",
+      "bitrate_kbps": 80000,
+      "chroma": "4:2:0",
+      "budget_ms": 16.67,
+      "note": "Carga pesada de pixels (8,3M px/quadro).",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.5,
+        "rtime_s": 0.85,
+        "achieved_fps": 105.9,
+        "encode_ms": 9.44,
+        "cpu_pct": 67.4,
+        "rss_mb": 377.7,
+        "bitrate_mbps": 80.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    },
+    {
+      "id": "1080p60_444",
+      "label": "1080p60 4:4:4",
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "codec": "hevc_videotoolbox",
+      "codec_label": "HEVC 4:4:4",
+      "bitrate_kbps": 30000,
+      "chroma": "4:4:4",
+      "budget_ms": 16.67,
+      "note": "Texto nítido sem subamostragem (Stream & Artemis; indisponível no TailRemote).",
+      "measured_vt": {
+        "available": true,
+        "frames": 90,
+        "duration_s": 1.5,
+        "rtime_s": 0.444,
+        "achieved_fps": 202.7,
+        "encode_ms": 4.93,
+        "cpu_pct": 39.6,
+        "rss_mb": 127.2,
+        "bitrate_mbps": 30.0,
+        "within_budget": true,
+        "source": "measured_vt"
+      }
+    }
+  ],
+  "artemis_imported": null,
+  "tailremote_imported": null,
+  "tailremote_live": null,
+  "feature_matrix": [
+    {
+      "category": "Vídeo",
+      "feature": "H.264 / HEVC por hardware",
+      "stream": "Sim (VT / NVENC)",
+      "artemis": "Sim (Apollo/Sunshine)",
+      "tailremote": "Sim (VideoToolbox)"
+    },
+    {
+      "category": "Vídeo",
+      "feature": "AV1",
+      "stream": "Sim (Host Win/NVENC)",
+      "artemis": "Sim",
+      "tailremote": "Não"
+    },
+    {
+      "category": "Vídeo",
+      "feature": "HDR / 10 bits",
+      "stream": "Sim (HEVC Main10)",
+      "artemis": "Sim (Main10/PQ)",
+      "tailremote": "Não (8-bit BT.709)"
+    },
+    {
+      "category": "Vídeo",
+      "feature": "Texto nítido YUV 4:4:4",
+      "stream": "Sim (NVENC/Metal)",
+      "artemis": "Sim",
+      "tailremote": "Não (4:2:0)"
+    },
+    {
+      "category": "Vídeo",
+      "feature": "Taxa máxima de FPS",
+      "stream": "Até 500 fps (custom)",
+      "artemis": "Até 500 Hz (frac.)",
+      "tailremote": "Até 120 fps"
+    },
+    {
+      "category": "Vídeo",
+      "feature": "Bitrate manual / Auto",
+      "stream": "Auto (Artemis) + 0.5–500 Mbps",
+      "artemis": "Auto + 0.5–500 Mbps",
+      "tailremote": "Maxxing / 3 Mbps"
+    },
+    {
+      "category": "Tela & Virtual",
+      "feature": "Monitor Virtual nativo macOS",
+      "stream": "Sim (CGVirtualDisplay)",
+      "artemis": "Não (só Windows/Apollo)",
+      "tailremote": "Sim (CGVirtualDisplay)"
+    },
+    {
+      "category": "Tela & Virtual",
+      "feature": "Monitor Virtual Windows",
+      "stream": "Sim (MttVDD / SudoVDA)",
+      "artemis": "Sim (Apollo)",
+      "tailremote": "Sim (VDD)"
+    },
+    {
+      "category": "Tela & Virtual",
+      "feature": "Resolução do Cliente + Notch",
+      "stream": "Sim (nativa + segura)",
+      "artemis": "Sim (nativa + segura)",
+      "tailremote": "Match screen"
+    },
+    {
+      "category": "Tela & Virtual",
+      "feature": "Resolução personalizada + AR",
+      "stream": "Sim (640–7680 + AR live)",
+      "artemis": "Sim (256–8192)",
+      "tailremote": "Via API/virtual"
+    },
+    {
+      "category": "Tela & Virtual",
+      "feature": "Escala de resolução (50–200%)",
+      "stream": "Sim (slider 50–200%)",
+      "artemis": "Sim (Apollo)",
+      "tailremote": "Retina 1× / 2×"
+    },
+    {
+      "category": "Entrada & Áudio",
+      "feature": "Cursor remoto 0 ms",
+      "stream": "Sim (CUR1 hw sync)",
+      "artemis": "Sim (absoluto)",
+      "tailremote": "Sim (canal mouse)"
+    },
+    {
+      "category": "Entrada & Áudio",
+      "feature": "Áudio 5.1 Surround + Opus FEC",
+      "stream": "Sim (Estéreo/5.1 + FEC)",
+      "artemis": "Sim (2.0/5.1/7.1)",
+      "tailremote": "Estéreo 48kHz"
+    },
+    {
+      "category": "Entrada & Áudio",
+      "feature": "Microfone do cliente",
+      "stream": "Sim (F8)",
+      "artemis": "Sim (Apollo)",
+      "tailremote": "Não"
+    },
+    {
+      "category": "Entrada & Áudio",
+      "feature": "Controles Xbox + vibração",
+      "stream": "Sim (até 4 + rumble)",
+      "artemis": "Sim",
+      "tailremote": "Não"
+    },
+    {
+      "category": "Entrada & Áudio",
+      "feature": "Sincronização de clipboard",
+      "stream": "Sim (texto bidirecional)",
+      "artemis": "Sim (texto/rico)",
+      "tailremote": "Sim (texto/arquivos)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Cliente nativo macOS (Metal)",
+      "stream": "Sim (Metal/VT)",
+      "artemis": "Sim (SDL2/VT)",
+      "tailremote": "Não (só browser)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Host nativo macOS embutido",
+      "stream": "Sim (sempre ativo)",
+      "artemis": "Não (precisa Sunshine)",
+      "tailremote": "Sim (menu bar)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Transporte de baixa latência",
+      "stream": "QUIC + RFD1 + RS-FEC",
+      "artemis": "RTP/UDP + ENet",
+      "tailremote": "WebRTC (TailRTC)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Permissões persistentes macOS",
+      "stream": "Sim (cert local estável)",
+      "artemis": "Sim (assinado)",
+      "tailremote": "Sim (assinado)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Permissões por cliente",
+      "stream": "Por cliente (estilo Apollo/Artemis)",
+      "artemis": "Por cliente (Apollo)",
+      "tailremote": "Por sessão"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Estado online (LAN + Tailscale)",
+      "stream": "LAN + Tailscale auto (UDP 4344)",
+      "artemis": "Sim (mDNS + ping)",
+      "tailremote": "Sim (Tailscale)"
+    },
+    {
+      "category": "Rede & UX",
+      "feature": "Tela cheia sem bordas",
+      "stream": "Sim (Ctrl+Alt+Shift+X)",
+      "artemis": "Sim (Ctrl+Alt+Shift+X)",
+      "tailremote": "Sim (browser)"
+    }
+  ],
+  "radar_axes": [
+    {
+      "axis": "Baixa latência",
+      "stream": 95,
+      "artemis": 96,
+      "tailremote": 78
+    },
+    {
+      "axis": "Qualidade imagem",
+      "stream": 94,
+      "artemis": 98,
+      "tailremote": 72
+    },
+    {
+      "axis": "Display virtual",
+      "stream": 96,
+      "artemis": 80,
+      "tailremote": 92
+    },
+    {
+      "axis": "Multi-plataforma",
+      "stream": 92,
+      "artemis": 95,
+      "tailremote": 84
+    },
+    {
+      "axis": "Praticidade UX",
+      "stream": 94,
+      "artemis": 82,
+      "tailremote": 95
+    },
+    {
+      "axis": "Eficiência/Peso",
+      "stream": 96,
+      "artemis": 74,
+      "tailremote": 98
+    }
+  ]
+}

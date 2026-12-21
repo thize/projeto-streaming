@@ -62,6 +62,19 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string(&info)?);
                 Ok(())
             }
+            [a, rest @ ..] if a == "probe-hosts" => {
+                let mut addrs = Vec::new();
+                for raw in rest.iter().take(64) {
+                    let parsed = raw.parse::<std::net::SocketAddr>().or_else(|_| {
+                        raw.parse::<std::net::IpAddr>()
+                            .map(|ip| std::net::SocketAddr::new(ip, 4343))
+                    })?;
+                    addrs.push(parsed);
+                }
+                let results = nearby::probe_hosts(&addrs).await;
+                println!("{}", serde_json::to_string(&results)?);
+                Ok(())
+            }
             [a, addr] if a == "connect" => nearby::connect(addr.parse()?, None).await,
             [a, addr] if a == "connect-artemis" => {
                 nearby::connect_artemis(addr.parse()?, &nearby::local_hostname()).await
@@ -118,6 +131,9 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             [a, id, revision] if a == "revoke-peer" => pair::Vault::local()?.revoke(id, revision),
+            [a, id, revision, mask] if a == "set-peer-perms" => {
+                pair::Vault::local()?.set_permissions(id, revision, pair::parse_perms_hex(mask)?)
+            }
             #[cfg(target_os = "macos")]
             [a, addr, id] if a == "mac-client" => {
                 let mut code = String::new();

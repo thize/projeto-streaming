@@ -114,6 +114,7 @@ impl Reservations {
                     &cert,
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     crate::nearby::local_hostname(),
                 )
                 .await

@@ -291,6 +291,51 @@ pub struct DiscoveredHost {
     pub address: SocketAddr,
     pub name: String,
     pub has_password: bool,
+    pub busy: bool,
+    pub virtual_display: bool,
+    pub via_tailscale: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct HostProbeResult {
+    pub endpoint: String,
+    pub online: bool,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub virtual_display: bool,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
+}
+
+pub const PERM_CONTROL: u32 = 1 << 0;
+pub const PERM_CLIPBOARD: u32 = 1 << 1;
+pub const PERM_MICROPHONE: u32 = 1 << 2;
+pub const PERM_WEBCAM: u32 = 1 << 3;
+pub const PERM_DISPLAY: u32 = 1 << 4;
+pub const PERM_APPS: u32 = 1 << 5;
+pub const PERM_ALL: u32 = 0x3f;
+
+pub fn parse_perms_hex(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        u32::from_str_radix(trimmed, 16)
+            .ok()
+            .or_else(|| trimmed.parse::<u32>().ok())?
+    };
+    (val & !PERM_ALL == 0).then_some(val)
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
@@ -300,6 +345,20 @@ pub struct HostPeer {
     pub revision: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub perms: String,
+}
+
+impl HostPeer {
+    pub fn perms_mask(&self) -> u32 {
+        if let Some(m) = parse_perms_hex(&self.perms) {
+            return m;
+        }
+        match self.profile.as_str() {
+            "View" => 0,
+            _ => PERM_ALL,
+        }
+    }
 }
 
 fn stream_bin() -> anyhow::Result<std::path::PathBuf> {
@@ -319,7 +378,7 @@ pub fn scan_info() -> Vec<DiscoveredHost> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
+            let mut parts = line.splitn(6, '\t');
             let ip = parts.next()?.trim();
             let addr: SocketAddr = format!("{ip}:4343").parse().ok()?;
             if own.contains(&addr) {
@@ -327,6 +386,9 @@ pub fn scan_info() -> Vec<DiscoveredHost> {
             }
             let name = parts.next().unwrap_or("").trim().to_owned();
             let has_password = parts.next().unwrap_or("0").trim() == "1";
+            let busy = parts.next().unwrap_or("0").trim() == "1";
+            let virtual_display = parts.next().unwrap_or("0").trim() == "1";
+            let via_tailscale = parts.next().unwrap_or("lan").trim() == "tailscale";
             Some(DiscoveredHost {
                 address: addr,
                 name: if name.is_empty() {
@@ -335,9 +397,34 @@ pub fn scan_info() -> Vec<DiscoveredHost> {
                     name
                 },
                 has_password,
+                busy,
+                virtual_display,
+                via_tailscale,
             })
         })
         .collect()
+}
+
+pub fn probe_hosts(addrs: &[SocketAddr]) -> Vec<HostProbeResult> {
+    if addrs.is_empty() {
+        return vec![];
+    }
+    let Ok(exe) = stream_bin() else {
+        return vec![];
+    };
+    let mut cmd = Command::new(exe);
+    quiet(&mut cmd);
+    cmd.arg("probe-hosts");
+    for addr in addrs.iter().take(64) {
+        cmd.arg(addr.to_string());
+    }
+    let Ok(out) = cmd.output() else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
 }
 
 pub fn host_password_status() -> bool {
@@ -396,6 +483,18 @@ pub fn revoke_host_peer(id: &str, revision: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         out.status.success(),
         "A autorização mudou ou o cofre recusou a revogação."
+    );
+    Ok(())
+}
+
+pub fn set_host_peer_perms(id: &str, revision: &str, mask: u32) -> anyhow::Result<()> {
+    let mut cmd = Command::new(stream_bin()?);
+    quiet(&mut cmd);
+    let hex = format!("0x{:x}", mask & PERM_ALL);
+    let out = cmd.args(["set-peer-perms", id, revision, &hex]).output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "Não foi possível atualizar as permissões deste dispositivo."
     );
     Ok(())
 }

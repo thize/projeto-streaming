@@ -25,9 +25,8 @@ clang++ -O2 -std=c++17 -fobjc-arc macos/MetalResizeTest.mm -framework GameContro
 target/test-metal-resize
 clang++ -std=c++17 -fobjc-arc macos/DesktopInputTest.mm -framework GameController -framework CoreHaptics -framework Cocoa -o target/test-desktop-input
 target/test-desktop-input
-swiftc macos/Host.swift macos/Room.swift macos/StreamAddress.swift macos/HostPanelTest.swift -o target/test-host-panel
+swiftc macos/Host.swift macos/StreamAddress.swift macos/HostPanelTest.swift -o target/test-host-panel
 target/test-host-panel
-sh macos/test-room-permissions.sh
 bash windows/test-capture-route.sh
 swiftc mobile/ios/Stream/SessionBitrate.swift mobile/ios/SessionBitrateTest.swift -o target/test-ios-bitrate
 target/test-ios-bitrate

@@ -38,6 +38,52 @@ pub struct HostInfo {
     pub name: String,
     pub has_password: bool,
     pub v: u8,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub virtual_display: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct HostProbeResult {
+    pub endpoint: String,
+    pub online: bool,
+    pub busy: bool,
+    pub name: String,
+    pub has_password: bool,
+    pub virtual_display: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+fn virtual_display_available() -> bool {
+    if std::env::var("STREAM_ALLOW_VIRTUAL_DISPLAY").as_deref() == Ok("0") {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(windows)]
+    {
+        crate::display::has_virtual_display()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
+struct BusyGuard(Arc<AtomicBool>);
+impl BusyGuard {
+    fn enter(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag.clone())
+    }
+}
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 pub fn sanitize_device_name(raw: &str) -> String {
@@ -201,6 +247,7 @@ async fn accept_any(ep: &Endpoint, extra: Option<&Endpoint>) -> Option<quinn::In
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn advertise_any(
     primary: &UdpSocket,
     extra: Option<&UdpSocket>,
@@ -208,15 +255,16 @@ async fn advertise_any(
     cert: &[u8],
     paired: Arc<AtomicBool>,
     has_password: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
     host_name: String,
 ) -> Result<()> {
     if let Some(extra) = extra {
         tokio::select! {
-            r = advertise(primary, addr, cert, paired.clone(), has_password.clone(), host_name.clone()) => r,
-            r = advertise(extra, addr, cert, paired, has_password, host_name) => r,
+            r = advertise(primary, addr, cert, paired.clone(), has_password.clone(), busy.clone(), host_name.clone()) => r,
+            r = advertise(extra, addr, cert, paired, has_password, busy, host_name) => r,
         }
     } else {
-        advertise(primary, addr, cert, paired, has_password, host_name).await
+        advertise(primary, addr, cert, paired, has_password, busy, host_name).await
     }
 }
 
@@ -246,7 +294,142 @@ pub async fn scan() -> Result<()> {
     Ok(())
 }
 
+fn find_tailscale_bin() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ]
+    } else if cfg!(windows) {
+        &[
+            "tailscale.exe",
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ]
+    } else {
+        &[
+            "tailscale",
+            "/usr/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ]
+    };
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p);
+            }
+        } else {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn parse_tailscale_status_json(bytes: &[u8]) -> Vec<(std::net::IpAddr, String)> {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Vec::new();
+    };
+    if val.get("BackendState").and_then(serde_json::Value::as_str) != Some("Running") {
+        return Vec::new();
+    }
+    let Some(peers) = val.get("Peer").and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for peer in peers.values() {
+        if peer.get("Online").and_then(serde_json::Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(ips) = peer
+            .get("TailscaleIPs")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let parsed: Vec<std::net::IpAddr> = ips
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(|s| s.parse::<std::net::IpAddr>().ok())
+            .filter(|ip| local(SocketAddr::new(*ip, 4343)))
+            .collect();
+        let chosen = parsed
+            .iter()
+            .copied()
+            .find(|ip| ip.is_ipv4())
+            .or_else(|| parsed.first().copied());
+        let Some(ip) = chosen else {
+            continue;
+        };
+        let fallback_name = peer
+            .get("HostName")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                peer.get("DNSName")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|d| d.trim_end_matches('.').split('.').next())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("Tailscale PC");
+        out.push((ip, sanitize_device_name(fallback_name)));
+    }
+    out
+}
+
+async fn discover_tailscale_peers() -> Vec<(std::net::IpAddr, String)> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(first) = find_tailscale_bin() {
+        candidates.push(first);
+    }
+    if cfg!(target_os = "macos") {
+        for p in [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ] {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() && !candidates.contains(&pb) {
+                candidates.push(pb);
+            }
+        }
+    } else if cfg!(windows) {
+        for p in [
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ] {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() && !candidates.contains(&pb) {
+                candidates.push(pb);
+            }
+        }
+    }
+    for bin in candidates {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.args(["status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(Ok(out)) = timeout(Duration::from_millis(1500), cmd.output()).await
+            && out.status.success()
+        {
+            return parse_tailscale_status_json(&out.stdout);
+        }
+    }
+    Vec::new()
+}
+
 pub async fn scan_info() -> Result<()> {
+    let ts_task = tokio::spawn(discover_tailscale_peers());
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.set_broadcast(true)?;
     let mut buf = [0; 64];
@@ -267,30 +450,48 @@ pub async fn scan_info() -> Result<()> {
         })
         .await;
     }
+    let ts_peers = ts_task.await.unwrap_or_default();
     let mut tasks = tokio::task::JoinSet::new();
-    for ip in found {
+    for ip in found.iter().copied() {
         tasks.spawn(async move {
             let addr = SocketAddr::new(ip, 4343);
             let info = probe_info(addr).await.unwrap_or(HostInfo {
                 name: format!("PC {ip}"),
                 has_password: false,
                 v: 1,
+                busy: false,
+                virtual_display: false,
             });
-            (ip, info)
+            Some((ip, info, "lan"))
+        });
+    }
+    for (ip, ts_name) in ts_peers.into_iter().take(32) {
+        if found.contains(&ip) {
+            continue;
+        }
+        tasks.spawn(async move {
+            let addr = SocketAddr::new(ip, 4343);
+            let mut info = probe_info(addr).await.ok()?;
+            if info.name.trim().is_empty() {
+                info.name = ts_name;
+            }
+            Some((ip, info, "tailscale"))
         });
     }
     let mut rows = Vec::new();
     while let Some(res) = tasks.join_next().await {
-        if let Ok(item) = res {
+        if let Ok(Some(item)) = res {
             rows.push(item);
         }
     }
-    rows.sort_by_key(|(ip, _)| *ip);
-    for (ip, info) in rows {
+    rows.sort_by_key(|(ip, _, _)| *ip);
+    for (ip, info, source) in rows {
         println!(
-            "{ip}\t{}\t{}",
+            "{ip}\t{}\t{}\t{}\t{}\t{source}",
             sanitize_device_name(&info.name),
-            u8::from(info.has_password)
+            u8::from(info.has_password),
+            u8::from(info.busy),
+            u8::from(info.virtual_display)
         );
     }
     Ok(())
@@ -302,9 +503,11 @@ pub(crate) async fn advertise(
     cert: &[u8],
     paired: Arc<AtomicBool>,
     has_password: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
     host_name: String,
 ) -> Result<()> {
     let mut buf = [0; 64];
+    let has_vdisplay = virtual_display_available();
     loop {
         let (n, peer) = socket.recv_from(&mut buf).await?;
         if !local(peer) || (&buf[..n] != SEARCH && &buf[..n] != HELLO && &buf[..n] != INFO) {
@@ -325,7 +528,9 @@ pub(crate) async fn advertise(
             let payload = serde_json::to_vec(&HostInfo {
                 name: host_name.clone(),
                 has_password: has_password.load(Ordering::Relaxed),
-                v: 2,
+                v: 3,
+                busy: busy.load(Ordering::Relaxed),
+                virtual_display: has_vdisplay,
             })?;
             let answer = [INFO, &payload].concat();
             let _ = socket.send_to(&answer, peer).await;
@@ -441,7 +646,7 @@ async fn approve_pin(
         anyhow::bail!("limite de aparelhos");
     }
     println!("pin-request {} {}", c.remote_address().ip(), client_name);
-    let (pin, grants) = loop {
+    let (pin, grants, perms) = loop {
         let decision = tokio::select! {
             _ = c.closed() => anyhow::bail!("cliente saiu"),
             cmd = commands.recv() => cmd.context("launcher encerrado")?,
@@ -453,15 +658,29 @@ async fn approve_pin(
             println!("pin-denied");
             return Ok(None);
         }
-        if let Some(code) = decision.strip_prefix("pin ")
-            && stream_access::valid_pin(code.trim())
-        {
-            break (code.trim().to_owned(), Grants::Desktop);
+        if let Some(rest) = decision.strip_prefix("pin ") {
+            let mut parts = rest.split_whitespace();
+            if let Some(code) = parts.next()
+                && stream_access::valid_pin(code)
+            {
+                if let Some(mask_raw) = parts.next() {
+                    if let Ok(mask) = crate::pair::parse_perms_hex(mask_raw) {
+                        let g = if mask & crate::pair::PERM_CONTROL != 0 {
+                            Grants::Desktop
+                        } else {
+                            Grants::View
+                        };
+                        break (code.to_owned(), g, mask);
+                    }
+                } else {
+                    break (code.to_owned(), Grants::Desktop, crate::pair::PERM_ALL);
+                }
+            }
         }
         if let Some(code) = decision.strip_prefix("pin-view ")
             && stream_access::valid_pin(code.trim())
         {
-            break (code.trim().to_owned(), Grants::View);
+            break (code.trim().to_owned(), Grants::View, 0);
         }
     };
     let (msg_b, shared_key) = stream_access::spake2_pin_host_step(&pin, &msg_a)?;
@@ -489,6 +708,7 @@ async fn approve_pin(
 
     let mut new_id = identity.clone();
     new_id.grants = grants;
+    new_id.perms = Some(perms);
     new_id.key = rand::random();
     new_id.name = client_name.clone();
     tx.write_all(&[1u8]).await?;
@@ -550,6 +770,7 @@ async fn approve_password(
     let server_tag = stream_access::pair_tag(&shared_key, b"server", &binding);
     let mut new_id = identity.clone();
     new_id.grants = default_grant;
+    new_id.perms = Some(Identity::default_perms_for(default_grant));
     new_id.key = rand::random();
     new_id.name = client_name.clone();
     tx.write_all(&[1u8]).await?;
@@ -606,6 +827,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
     let timed = std::env::var("STREAM_GUEST").as_deref() == Ok("temporary");
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let mut failures = 0u32;
+    let busy_flag = Arc::new(AtomicBool::new(false));
     let handle = async {
         loop {
             ensure!(stream_access::valid(&pass));
@@ -635,6 +857,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
             if let Ok((c, key)) = auth {
                 failures = 0;
                 println!("guest-active");
+                let _busy = BusyGuard::enter(&busy_flag);
                 let _ = net::send_allowed(c, key, "desktop", Grants::View).await;
                 if timed {
                     deadline = tokio::time::Instant::now();
@@ -655,6 +878,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
             &id.cert,
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
+            busy_flag.clone(),
             local_hostname(),
         )=>result
     }
@@ -727,6 +951,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
         let has_password_flag = Arc::new(AtomicBool::new(
             vault.host_password().ok().flatten().is_some(),
         ));
+        let busy_flag = Arc::new(AtomicBool::new(false));
         let mut records: Vec<_> = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
         // QUIC keeps a closing socket during the drain period. Retry only that bind error.
         let started = tokio::time::Instant::now();
@@ -858,13 +1083,16 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                 .await??;
                             let live_records: Vec<_> = peers
                                 .iter()
-                                .filter(|(name, prev)| {
-                                    vault.host(name).is_ok_and(|cur| {
-                                        cur.key == prev.key && cur.grants == prev.grants
-                                    })
+                                .filter_map(|(name, prev)| {
+                                    let cur = vault.host(name).ok()?;
+                                    (cur.key == prev.key).then_some((
+                                        cur.key,
+                                        cur.grants,
+                                        cur.effective_perms(),
+                                    ))
                                 })
-                                .map(|(_, id)| (id.key, id.grants))
                                 .collect();
+                            let _busy = BusyGuard::enter(&busy_flag);
                             net::send_session_with_hello(
                                 c,
                                 tx,
@@ -888,6 +1116,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     &identity.cert,
                     paired_flag.clone(),
                     has_password_flag.clone(),
+                    busy_flag.clone(),
                     host_name.clone(),
                 );
                 tokio::pin!(session, announce);
@@ -898,7 +1127,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                             has_password_flag.store(vault.host_password().ok().flatten().is_some(), Ordering::Relaxed);
                             if paired {
                                 for (name,previous) in &peers {
-                                    if !vault.host(name).is_ok_and(|id|id.key==previous.key && id.grants==previous.grants){
+                                    if !vault.host(name).is_ok_and(|id|id.key==previous.key){
                                         break 'sessions;
                                     }
                                 }
@@ -945,6 +1174,63 @@ pub async fn probe_info(addr: SocketAddr) -> Result<HostInfo> {
         }
     }
     anyhow::bail!("informações indisponíveis")
+}
+
+pub async fn probe_hosts(addrs: &[SocketAddr]) -> Vec<HostProbeResult> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (idx, &addr) in addrs.iter().take(64).enumerate() {
+        tasks.spawn(async move {
+            if !(local(addr) || addr.ip().is_loopback()) || addr.port() != 4343 {
+                return (
+                    idx,
+                    HostProbeResult {
+                        endpoint: addr.to_string(),
+                        online: false,
+                        busy: false,
+                        name: String::new(),
+                        has_password: false,
+                        virtual_display: false,
+                        rtt_ms: None,
+                    },
+                );
+            }
+            let started = std::time::Instant::now();
+            match probe_info(addr).await {
+                Ok(info) => (
+                    idx,
+                    HostProbeResult {
+                        endpoint: addr.to_string(),
+                        online: true,
+                        busy: info.busy,
+                        name: info.name,
+                        has_password: info.has_password,
+                        virtual_display: info.virtual_display,
+                        rtt_ms: Some(started.elapsed().as_millis().min(u32::MAX as u128) as u32),
+                    },
+                ),
+                Err(_) => (
+                    idx,
+                    HostProbeResult {
+                        endpoint: addr.to_string(),
+                        online: false,
+                        busy: false,
+                        name: String::new(),
+                        has_password: false,
+                        virtual_display: false,
+                        rtt_ms: None,
+                    },
+                ),
+            }
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(res) = tasks.join_next().await {
+        if let Ok(item) = res {
+            out.push(item);
+        }
+    }
+    out.sort_by_key(|(idx, _)| *idx);
+    out.into_iter().map(|(_, item)| item).collect()
 }
 
 async fn pair_pin(
@@ -1710,5 +1996,29 @@ mod tests {
             extra.close(0u32.into(), b"done");
         }
         Ok(())
+    }
+
+    #[test]
+    fn parses_tailscale_status_json_peers() {
+        let stopped = br#"{"BackendState":"Stopped","Peer":{"a":{"Online":true,"HostName":"pc","TailscaleIPs":["100.100.1.2"]}}}"#;
+        assert!(parse_tailscale_status_json(stopped).is_empty());
+        assert!(parse_tailscale_status_json(b"{invalid").is_empty());
+
+        let running = br#"{
+            "BackendState": "Running",
+            "Peer": {
+                "p1": {"Online": true, "HostName": "DESKTOP-GAME", "DNSName": "game.tail.ts.net.", "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.110.60.42"]},
+                "p2": {"Online": false, "HostName": "OFFLINE", "TailscaleIPs": ["100.110.60.99"]},
+                "p3": {"Online": true, "HostName": "", "DNSName": "linux-box.tail.ts.net.", "TailscaleIPs": ["fd7a:115c:a1e0::2"]},
+                "p4": {"Online": true, "HostName": "PUB", "TailscaleIPs": ["8.8.8.8"]}
+            }
+        }"#;
+        let mut parsed = parse_tailscale_status_json(running);
+        parsed.sort_by_key(|(ip, _)| ip.to_string());
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0.to_string(), "100.110.60.42");
+        assert_eq!(parsed[0].1, "DESKTOP-GAME");
+        assert_eq!(parsed[1].0.to_string(), "fd7a:115c:a1e0::2");
+        assert_eq!(parsed[1].1, "linux-box");
     }
 }

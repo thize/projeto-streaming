@@ -177,8 +177,12 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                 created_accounts.add(f"client-lan-{fp[:40]}.bin")
                 c2.wait(timeout=10)
                 perms = json.loads(sp.check_output([str(exe), "permissions"], env=BASE_ENV))
-                assert len(perms) == 1 and perms[0]["profile"] == "Desktop" and perms[0].get("name") == "TestClient", perms
-                print("OK 3. valid PIN pairs permanently (Desktop + name) and connects immediately")
+                assert len(perms) == 1 and perms[0]["profile"] == "Desktop" and perms[0].get("name") == "TestClient" and perms[0].get("perms") == "0x3f", perms
+                sp.run([str(exe), "set-peer-perms", perms[0]["id"], perms[0]["revision"], "0x15"], env=BASE_ENV, check=True)
+                perms_upd = json.loads(sp.check_output([str(exe), "permissions"], env=BASE_ENV))
+                assert perms_upd[0].get("perms") == "0x15", perms_upd
+                sp.run([str(exe), "set-peer-perms", perms_upd[0]["id"], perms_upd[0]["revision"], "0x3f"], env=BASE_ENV, check=True)
+                print("OK 3. valid PIN pairs permanently (Desktop + name + perms) and set-peer-perms updates live")
             finally:
                 stop_proc(c2)
 
@@ -211,7 +215,7 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
                 ),
                 (
                     {"STREAM_CLIENT_WIDTH": "0", "STREAM_CLIENT_HEIGHT": "0", "STREAM_CLIENT_FPS": "60", "STREAM_CLIENT_KBPS": "0", "STREAM_CLIENT_CODEC": "h264"},
-                    "session-profile 0x0 60fps 15000kbps h264_videotoolbox",
+                    "session-profile 0x0 60fps 20000kbps h264_videotoolbox",
                     "60 0 0 h264",
                 ),
             ]

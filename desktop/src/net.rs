@@ -389,12 +389,13 @@ pub(crate) async fn send_allowed(
     mode: &str,
     grants: crate::pair::Grants,
 ) -> Result<u32> {
-    send_session(c, &[(secret, grants)], mode, None).await
+    let perms = crate::pair::Identity::default_perms_for(grants);
+    send_session(c, &[(secret, grants, perms)], mode, None).await
 }
 fn authenticate(
     hello: &[u8; 36],
-    records: &[([u8; 32], crate::pair::Grants)],
-) -> Result<crate::pair::Grants> {
+    records: &[([u8; 32], crate::pair::Grants, u32)],
+) -> Result<(crate::pair::Grants, u32)> {
     ensure!(
         &hello[..4] == VERSION
             || &hello[..4] == b"MIC1"
@@ -402,14 +403,14 @@ fn authenticate(
             || &hello[..3] == b"CP2",
         "convite inválido"
     );
-    let mut grant = None;
-    for (key, profile) in records {
+    let mut found = None;
+    for (key, profile, perms) in records {
         if bool::from(key.ct_eq(&hello[4..])) {
-            ensure!(grant.is_none(), "credencial ambígua");
-            grant = Some(*profile);
+            ensure!(found.is_none(), "credencial ambígua");
+            found = Some((*profile, *perms & crate::pair::PERM_ALL));
         }
     }
-    grant.context("convite inválido")
+    found.context("convite inválido")
 }
 
 fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::StreamProfile>> {
@@ -457,6 +458,9 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     if std::env::var("STREAM_CLIENT_AUDIO_FEC").as_deref() != Ok("0") {
         ext_flags |= EXT_AUDIO_FEC;
     }
+    if std::env::var("STREAM_CLIENT_VIRTUAL_DISPLAY").as_deref() == Ok("1") {
+        ext_flags |= EXT_VIRTUAL_DISPLAY;
+    }
     let codec = std::env::var("STREAM_CLIENT_CODEC")
         .ok()
         .map_or(CODEC_AUTO, |v| parse_codec(&v));
@@ -472,19 +476,73 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     Ok(Some(p.validate()?))
 }
 
+fn peer_extras_mask(perms: u32) -> u8 {
+    let mut mask = 0u8;
+    if perms & crate::pair::PERM_CLIPBOARD != 0 {
+        mask |= crate::extras::TEXT;
+    }
+    if perms & crate::pair::PERM_WEBCAM != 0 {
+        mask |= crate::extras::CAMERA | crate::extras::VIRTUAL;
+    }
+    if perms & crate::pair::PERM_APPS != 0 {
+        mask |= crate::extras::LIBRARY;
+    }
+    if perms != 0 {
+        mask |= crate::extras::SCREEN;
+    }
+    mask
+}
+
+fn host_extras_allowed(per_client_mode: bool, has_commands: bool, perms: u32) -> u8 {
+    let peer = peer_extras_mask(perms);
+    if per_client_mode && has_commands {
+        let on = |k| std::env::var(k).as_deref() == Ok("1");
+        let hw = crate::extras::TEXT
+            | crate::extras::CAMERA
+            | (u8::from(on("STREAM_CAMERA_APPS")) * crate::extras::VIRTUAL)
+            | (u8::from(on("STREAM_LIBRARY")) * crate::extras::LIBRARY)
+            | (u8::from(on("STREAM_SELECTED_SCREEN")) * crate::extras::SCREEN);
+        hw & peer
+    } else {
+        crate::extras::flags() & peer
+    }
+}
+
 #[test]
 fn separate_device_permissions() {
-    use crate::pair::Grants::{Desktop, View};
-    let keys = [([1; 32], View), ([2; 32], Desktop)];
+    use crate::pair::{Grants::*, *};
+    let keys = [([1; 32], View, 0), ([2; 32], Desktop, PERM_ALL)];
     let mut hello = [1; 36];
     hello[..3].copy_from_slice(b"CP1");
-    assert!(authenticate(&hello, &keys).unwrap() == View);
+    assert_eq!(authenticate(&hello, &keys).unwrap(), (View, 0));
     assert!(authenticate(&hello, &keys[1..]).is_err());
     hello[4..].fill(2);
-    assert!(authenticate(&hello, &keys[1..]).unwrap() == Desktop);
+    assert_eq!(authenticate(&hello, &keys).unwrap(), (Desktop, PERM_ALL));
     assert!(authenticate(&hello, &[keys[1], keys[1]]).is_err());
     hello[0] = 0;
     assert!(authenticate(&hello, &keys).is_err());
+    // Per-client extras gating honors individual permission bits.
+    assert_eq!(peer_extras_mask(0), 0);
+    assert_eq!(
+        peer_extras_mask(PERM_CLIPBOARD),
+        crate::extras::TEXT | crate::extras::SCREEN
+    );
+    assert_eq!(
+        peer_extras_mask(PERM_WEBCAM),
+        crate::extras::CAMERA | crate::extras::VIRTUAL | crate::extras::SCREEN
+    );
+    assert_eq!(
+        peer_extras_mask(PERM_APPS),
+        crate::extras::LIBRARY | crate::extras::SCREEN
+    );
+    assert_eq!(
+        host_extras_allowed(true, true, PERM_CLIPBOARD) & crate::extras::TEXT,
+        crate::extras::TEXT
+    );
+    assert_eq!(
+        host_extras_allowed(true, true, PERM_CLIPBOARD) & crate::extras::CAMERA,
+        0
+    );
 }
 
 #[derive(Debug)]
@@ -500,7 +558,7 @@ impl std::error::Error for AuthRevoked {}
 
 pub(crate) async fn send_session(
     c: Connection,
-    records: &[([u8; 32], crate::pair::Grants)],
+    records: &[([u8; 32], crate::pair::Grants, u32)],
     mode: &str,
     commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
 ) -> Result<u32> {
@@ -533,7 +591,7 @@ pub(crate) async fn send_session_with_hello(
     mut ctrl: quinn::SendStream,
     mut auth: quinn::RecvStream,
     hello: [u8; 36],
-    records: &[([u8; 32], crate::pair::Grants)],
+    records: &[([u8; 32], crate::pair::Grants, u32)],
     mode: &str,
     commands: Option<&mut tokio::sync::mpsc::Receiver<String>>,
     #[cfg(debug_assertions)] demo: Option<DemoChannel<'_>>,
@@ -547,7 +605,7 @@ pub(crate) async fn send_session_with_hello(
     #[cfg(not(debug_assertions))]
     let demo_mask = 0;
     let fixture = demo_mask != 0;
-    let grants = match authenticate(&hello, records) {
+    let (grants, perms) = match authenticate(&hello, records) {
         Ok(g) => g,
         Err(err) => {
             if !fixture
@@ -572,8 +630,9 @@ pub(crate) async fn send_session_with_hello(
     };
     ensure!(c.max_datagram_size().unwrap_or(0) >= SIZE + 11);
 
-    let desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop;
-    let view_only = grants == crate::pair::Grants::View;
+    let allow_control = perms & crate::pair::PERM_CONTROL != 0;
+    let desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop && allow_control;
+    let view_only = !allow_control;
     ensure!(
         !fixture
             || (mode == "demo"
@@ -585,10 +644,23 @@ pub(crate) async fn send_session_with_hello(
     // handshake changes. Desktop input devices remain disabled.
     let ordered_protocol = desktop || demo_mask == crate::extras::LIBRARY;
     #[cfg(windows)]
-    let mut game = if desktop || (mode == "desktop" && grants == crate::pair::Grants::Mouse) {
-        crate::controls::Game::desktop()?
+    let mut game = if desktop
+        || (mode == "desktop" && grants == crate::pair::Grants::Mouse && allow_control)
+    {
+        match crate::controls::Game::desktop() {
+            Ok(g) => g,
+            Err(err) => {
+                eprintln!("desktop_target_error: {err}");
+                if !fixture {
+                    let _ = ctrl.write_all(b"DSP0").await;
+                    let _ = ctrl.finish();
+                    let _ = timeout(Duration::from_millis(500), ctrl.stopped()).await;
+                }
+                return Err(err);
+            }
+        }
     } else {
-        crate::controls::Game::new(mode != "demo" && grants.input())
+        crate::controls::Game::new(mode != "demo" && allow_control && grants.input())
     };
     #[cfg(windows)]
     let touch = (&hello[..3] == b"CP1" || &hello[..3] == b"CP2")
@@ -612,8 +684,10 @@ pub(crate) async fn send_session_with_hello(
         pads.enable_desktop();
     }
     #[cfg(target_os = "macos")]
-    let mut mac_input =
-        crate::apple::Input::session(mode != "demo" && (grants.input() || desktop)).await?;
+    let mut mac_input = crate::apple::Input::session(
+        mode != "demo" && allow_control && (grants.input() || desktop),
+    )
+    .await?;
     let mut watchdog = interval(Duration::from_millis(20));
 
     let caps = &hello[..3] == b"CP1" || &hello[..3] == b"CP2";
@@ -689,7 +763,7 @@ pub(crate) async fn send_session_with_hello(
         crate::display::capture_target().inspect_err(|_| println!("screen-unavailable"))?;
     }
     let microphone = wants_mic
-        && !view_only
+        && (perms & crate::pair::PERM_MICROPHONE != 0)
         && (grants.microphone() || commands.is_some())
         && mode != "demo"
         && std::env::var_os("STREAM_MIC_RETURN").is_some();
@@ -700,6 +774,7 @@ pub(crate) async fn send_session_with_hello(
     timeout(AUTH, auth.read_exact(&mut ready)).await??;
     // An optional channel refused by a host without a command pipe must
     // not prevent authentication and playback of the base session.
+    let per_client_perms = std::env::var("STREAM_PER_CLIENT_PERMS").as_deref() == Ok("1");
     let extras = if ready == [3] {
         let mut request = [0];
         timeout(AUTH, auth.read_exact(&mut request)).await??;
@@ -707,16 +782,17 @@ pub(crate) async fn send_session_with_hello(
             request[0],
             if fixture {
                 demo_mask
-            } else if view_only {
-                0
             } else if commands.is_none() {
-                if desktop && crate::extras::host_catalog_configured() {
+                if desktop
+                    && perms & crate::pair::PERM_APPS != 0
+                    && crate::extras::host_catalog_configured()
+                {
                     crate::extras::LIBRARY
                 } else {
                     0
                 }
             } else {
-                crate::extras::flags()
+                host_extras_allowed(per_client_perms, commands.is_some(), perms)
             },
         )?;
         if accepted
@@ -768,44 +844,58 @@ pub(crate) async fn send_session_with_hello(
     let host_max_fps = std::env::var("STREAM_MAX_FPS")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .map_or(144, |v| v.clamp(15, 144));
+        .map_or(500, |v| v.clamp(10, 500));
     let cursor_sync =
         rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
+    let allow_display = perms & crate::pair::PERM_DISPLAY != 0;
+    let virtual_display = allow_display
+        && client_profile.is_some_and(|p| p.virtual_display())
+        && std::env::var("STREAM_ALLOW_VIRTUAL_DISPLAY").as_deref() != Ok("0");
+    let allow_match_display =
+        allow_display && std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() != Ok("0");
+    let match_display = allow_match_display && client_profile.is_some_and(|p| p.match_display());
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut video_req = if let Some(p) = client_profile {
-        let req_fps = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(15, host_max_fps);
+        let req_fps = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(10, host_max_fps);
         media::VideoRequest {
             max_width: p.width,
             max_height: p.height,
             fps: Some(req_fps),
             adapt: p.adaptive(),
-            match_display: p.match_display(),
+            match_display,
             display_matched: false,
             cursor_sync,
             yuv444,
             game_mode,
+            virtual_display,
         }
     } else {
         media::VideoRequest::default()
     };
     #[cfg(windows)]
     let client_display_mode = client_profile
-        .filter(|p| p.match_display() && p.width > 0 && p.height > 0)
+        .filter(|_| (match_display || virtual_display))
+        .filter(|p| p.width > 0 && p.height > 0)
         .map(|p| format!("{}x{}@{}", p.width, p.height, video_req.fps.unwrap_or(60)));
     #[cfg(windows)]
-    let mut display = crate::display::Session::begin_with(mode, client_display_mode.as_deref())
-        .inspect_err(|_| {
-            if commands.is_some() {
-                println!("display-unavailable");
-            }
-        })?;
+    let mut display = crate::display::Session::begin_with(
+        mode,
+        client_display_mode.as_deref(),
+        virtual_display,
+        allow_match_display,
+    )
+    .inspect_err(|_| {
+        if commands.is_some() {
+            println!("display-unavailable");
+        }
+    })?;
     #[cfg(windows)]
     {
         video_req.display_matched = display.matched_mode();
     }
     let budget = std::env::var("STREAM_MAX_KBPS").map_or(Ok(0), |v| v.parse::<u32>())?;
     ensure!(
-        budget == 0 || (500..=200000).contains(&budget),
+        budget == 0 || (500..=600_000).contains(&budget),
         "limite inválido"
     );
     let requested = if let Some(p) = client_profile {
@@ -813,13 +903,13 @@ pub(crate) async fn send_session_with_hello(
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|&v| v > 0)
-            .unwrap_or(100_000)
-            .clamp(500, 100_000);
-        p.effective_kbps().min(host_max_kbps).clamp(500, 100_000)
+            .unwrap_or(500_000)
+            .clamp(500, 500_000);
+        p.effective_kbps().min(host_max_kbps).clamp(500, 500_000)
     } else {
         std::env::var("STREAM_KBPS").map_or(Ok(6000), |v| v.parse::<u32>())?
     };
-    ensure!((500..=100000).contains(&requested), "bitrate inválido");
+    ensure!((500..=500_000).contains(&requested), "bitrate inválido");
     let parity = if use_reliable_stream || rfd {
         0
     } else {
@@ -1369,7 +1459,7 @@ async fn demo_catalog(addr: SocketAddr) -> Result<()> {
             ctrl,
             auth,
             hello,
-            &[(key, view)],
+            &[(key, view, 0)],
             "demo",
             None,
             Some(DemoChannel::Catalog(&mut catalog)),
@@ -1402,7 +1492,7 @@ async fn demo_text(addr: SocketAddr) -> Result<()> {
         ctrl,
         auth,
         hello,
-        &[(key, view)],
+        &[(key, view, 0)],
         "demo",
         None,
         Some(DemoChannel::Text),
@@ -1548,6 +1638,10 @@ pub(crate) async fn client_with_status(
     if &ok == b"REV0" {
         status("revoked");
         return Err(AuthRevoked.into());
+    }
+    if &ok == b"DSP0" {
+        status("host-display-unavailable");
+        anyhow::bail!("monitor indisponível no host");
     }
     let desktop = &ok == b"DTP1";
     if desktop {
@@ -2143,14 +2237,14 @@ async fn idr_failed_pipe_does_not_count_as_written() -> Result<()> {
 
 #[test]
 fn cp2_authenticate_and_cp1_backward_compat() {
-    use crate::pair::Grants::Desktop;
-    let keys = [([7; 32], Desktop)];
+    use crate::pair::{Grants::Desktop, PERM_ALL};
+    let keys = [([7; 32], Desktop, PERM_ALL)];
     let mut cp1 = [7; 36];
     cp1[..4].copy_from_slice(&[b'C', b'P', b'1', 0]);
-    assert!(authenticate(&cp1, &keys).unwrap() == Desktop);
+    assert_eq!(authenticate(&cp1, &keys).unwrap(), (Desktop, PERM_ALL));
     let mut cp2 = [7; 36];
     cp2[..4].copy_from_slice(&[b'C', b'P', b'2', 1]);
-    assert!(authenticate(&cp2, &keys).unwrap() == Desktop);
+    assert_eq!(authenticate(&cp2, &keys).unwrap(), (Desktop, PERM_ALL));
     let mut bad = [7; 36];
     bad[..4].copy_from_slice(&[b'C', b'P', b'9', 0]);
     assert!(authenticate(&bad, &keys).is_err());
