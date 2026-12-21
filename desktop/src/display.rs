@@ -177,17 +177,25 @@ fn match_output(routes: &[(u32, String)], name: &str, hint: Option<u32>) -> Resu
     Ok(*index)
 }
 pub fn capture_target() -> Result<(u32, String, String)> {
+    capture_target_for(None)
+}
+pub fn capture_target_for(key_override: Option<&str>) -> Result<(u32, String, String)> {
     let routes = outputs()?;
-    let hint = std::env::var("STREAM_MONITOR")
-        .ok()
-        .map(|v| v.parse::<u32>())
-        .transpose()?;
-    let key = std::env::var("STREAM_DISPLAY_KEY").ok();
+    let hint = if key_override.is_some() {
+        None
+    } else {
+        std::env::var("STREAM_MONITOR")
+            .ok()
+            .map(|v| v.parse::<u32>())
+            .transpose()?
+    };
+    let env_key = std::env::var("STREAM_DISPLAY_KEY").ok();
+    let key = key_override.or(env_key.as_deref());
     let screen = Screen::all()
         .into_iter()
         .find(|s| {
-            if let Some(k) = key.as_ref() {
-                return &s.key == k;
+            if let Some(k) = key {
+                return s.key == k;
             }
             let name = text(&s.device.DeviceName);
             routes
@@ -215,15 +223,20 @@ pub(crate) enum DesktopTarget {
 }
 
 impl DesktopTarget {
+    #[allow(dead_code)]
     pub(crate) fn selected() -> Result<Self> {
+        Self::selected_for(None)
+    }
+    pub(crate) fn selected_for(key_override: Option<&str>) -> Result<Self> {
         let screens = Screen::all();
-        let screen = if screens.len() == 1
+        let screen = if key_override.is_none()
+            && screens.len() == 1
             && std::env::var_os("STREAM_MONITOR").is_none()
             && std::env::var_os("STREAM_DISPLAY_KEY").is_none()
         {
             &screens[0]
         } else {
-            let (_, name, monitor) = capture_target()?;
+            let (_, name, monitor) = capture_target_for(key_override)?;
             screens
                 .iter()
                 .find(|s| {
@@ -337,7 +350,61 @@ fn input_rechecks_monitor_identity_and_physical_extent() {
     }
 }
 pub fn has_virtual_display() -> bool {
-    Screen::all().iter().any(Screen::is_virtual)
+    crate::vdisplay::driver_available() || Screen::all().iter().any(Screen::is_virtual)
+}
+
+pub fn has_active_display() -> bool {
+    !Screen::all().is_empty() && outputs().is_ok_and(|o| !o.is_empty())
+}
+
+pub fn adapter_luid() -> Option<(i32, u32)> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("native")
+        .join("capture.exe");
+    let out = std::process::Command::new(exe)
+        .arg("--adapter-luid")
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut parts = text.split_whitespace();
+    let high = parts.next()?.parse::<i32>().ok()?;
+    let low = parts.next()?.parse::<u32>().ok()?;
+    Some((high, low))
+}
+
+pub fn wait_for_display_ready(device_name: &str, timeout: std::time::Duration) -> Result<String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(screen) = Screen::all()
+            .into_iter()
+            .find(|s| text(&s.device.DeviceName).eq_ignore_ascii_case(device_name))
+        {
+            let target = DesktopTarget::Physical {
+                name: screen.device.DeviceName,
+                monitor: screen.monitor.clone(),
+                has_monitor_node: screen.has_monitor_node,
+            };
+            if target.bounds().is_some()
+                && outputs().is_ok_and(|routes| {
+                    routes
+                        .iter()
+                        .any(|(_, n)| n.eq_ignore_ascii_case(device_name))
+                })
+            {
+                return Ok(screen.key);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("monitor virtual {device_name} não ficou disponível no DXGI a tempo");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub fn list() -> Result<()> {
@@ -508,24 +575,36 @@ pub struct Session {
     // Field order ensures the cover exits before the mode is restored.
     cover: Option<Worker>,
     mode: Option<Worker>,
+    virtual_created: bool,
 }
 impl Session {
     pub fn matched_mode(&self) -> bool {
-        self.mode.is_some()
+        self.mode.is_some() || self.virtual_created
     }
     pub fn begin(source: &str) -> Result<Self> {
-        Self::begin_with(
+        Self::begin_with_target(
             source,
             None,
             false,
             std::env::var("STREAM_ALLOW_CLIENT_DISPLAY_MODE").as_deref() == Ok("1"),
+            None,
         )
     }
+    #[allow(dead_code)]
     pub fn begin_with(
         source: &str,
         client_mode: Option<&str>,
         prefer_virtual: bool,
         allow_client_mode: bool,
+    ) -> Result<Self> {
+        Self::begin_with_target(source, client_mode, prefer_virtual, allow_client_mode, None)
+    }
+    pub fn begin_with_target(
+        source: &str,
+        client_mode: Option<&str>,
+        prefer_virtual: bool,
+        allow_client_mode: bool,
+        created_virtual_key: Option<&str>,
     ) -> Result<Self> {
         let mut session = Self::default();
         let key = std::env::var("STREAM_COVER_KEY").ok();
@@ -542,9 +621,11 @@ impl Session {
                 "privacidade exige janela explícita"
             );
         }
-        let want_client_mode =
-            !host_mode && (allow_client_mode || prefer_virtual) && client_mode.is_some();
-        if !host_mode && !want_client_mode && key.is_none() {
+        let want_client_mode = !host_mode
+            && created_virtual_key.is_none()
+            && (allow_client_mode || prefer_virtual)
+            && client_mode.is_some();
+        if !host_mode && !want_client_mode && created_virtual_key.is_none() && key.is_none() {
             return Ok(session);
         }
         ensure!(
@@ -552,9 +633,11 @@ impl Session {
             "demo não altera telas"
         );
         if source == "desktop" {
-            capture_target()?;
+            capture_target_for(created_virtual_key)?;
         }
-        if host_mode {
+        if created_virtual_key.is_some() {
+            session.virtual_created = true;
+        } else if host_mode {
             session.mode = Some(Worker::launch(
                 std::env::current_exe()?,
                 &["display-worker", source],
@@ -614,7 +697,7 @@ impl Session {
                 .context("tela a cobrir ausente")?;
             let name = text(&screen.device.DeviceName);
             if source == "desktop" {
-                let (_, captured, _) = capture_target()?;
+                let (_, captured, _) = capture_target_for(created_virtual_key)?;
                 ensure!(
                     !captured.eq_ignore_ascii_case(&name),
                     "a tela capturada não pode ser coberta"

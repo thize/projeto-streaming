@@ -1133,7 +1133,12 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                 }
                             }
                         }
-                        _=&mut session=>break,
+                        res=&mut session=>{
+                            if let Err(err)=res {
+                                eprintln!("session_error: {err:#}");
+                            }
+                            break;
+                        }
                     }
                 }
             }

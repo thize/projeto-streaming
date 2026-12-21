@@ -11,6 +11,9 @@ mod lobby_profiles;
 mod quick;
 mod session_state;
 mod settings;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod vdisplay;
 mod virtual_camera;
 use lobby_profiles::{Host, Library, SavedDevices};
 use settings::AppSettings;

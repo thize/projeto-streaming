@@ -29,6 +29,8 @@ mod tools;
 mod touch;
 mod update;
 #[cfg(windows)]
+mod vdisplay;
+#[cfg(windows)]
 mod video;
 #[cfg(all(test, windows))]
 #[allow(dead_code)]
@@ -116,6 +118,25 @@ async fn main() -> Result<()> {
             [a, n] if a == "pad-test" => gamepads::check(n.parse()?),
             #[cfg(windows)]
             [a] if a == "displays" => display::list(),
+            #[cfg(windows)]
+            [a] if a == "vdisplay-test" => {
+                let drv = vdisplay::driver_name().unwrap_or("none");
+                println!("driver={drv}");
+                anyhow::ensure!(drv != "none", "nenhum driver de monitor virtual disponível");
+                let guard = vdisplay::create(1920, 1080, 60, &[0x53; 32], display::adapter_luid())?;
+                let dev_name = guard.device_name().to_owned();
+                let backend = guard.backend_name();
+                let key =
+                    display::wait_for_display_ready(&dev_name, std::time::Duration::from_secs(4))?;
+                let (idx, _, _) = display::capture_target_for(Some(&key))?;
+                println!("OK vdisplay={dev_name} backend={backend} key={key} dxgi={idx}");
+                drop(guard);
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let still_there = display::capture_target_for(Some(&key)).is_ok();
+                println!("removed={}", !still_there);
+                anyhow::ensure!(!still_there, "monitor virtual não foi removido após Drop");
+                Ok(())
+            }
             #[cfg(windows)]
             [a, source] if a == "display-worker" => display::worker(source),
             #[cfg(windows)]

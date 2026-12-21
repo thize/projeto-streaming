@@ -92,9 +92,13 @@ pub struct Game {
     last_mode_seq: Option<u32>,
 }
 impl Game {
+    #[allow(dead_code)]
     pub fn desktop() -> anyhow::Result<Self> {
+        Self::desktop_for(None)
+    }
+    pub fn desktop_for(key_override: Option<&str>) -> anyhow::Result<Self> {
         let mut game = Self::default();
-        game.desktop = Some(crate::display::DesktopTarget::selected()?);
+        game.desktop = Some(crate::display::DesktopTarget::selected_for(key_override)?);
         Ok(game)
     }
     fn scan(&mut self, code: u8, down: bool) {

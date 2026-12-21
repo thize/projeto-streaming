@@ -643,11 +643,79 @@ pub(crate) async fn send_session_with_hello(
     // DTP1 is required by the mobile catalog. In the fixture only the wire
     // handshake changes. Desktop input devices remain disabled.
     let ordered_protocol = desktop || demo_mask == crate::extras::LIBRARY;
+    let host_max_fps = std::env::var("STREAM_MAX_FPS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(500, |v| v.clamp(10, 500));
+    #[cfg(windows)]
+    let (mut _vdisplay_guard, virtual_display_key) = {
+        let allow_vdisplay = (perms & crate::pair::PERM_DISPLAY != 0)
+            && std::env::var("STREAM_ALLOW_VIRTUAL_DISPLAY").as_deref() != Ok("0");
+        let want_vdisplay = mode == "desktop"
+            && !fixture
+            && allow_vdisplay
+            && (client_profile.is_some_and(|p| p.virtual_display())
+                || !crate::display::has_active_display());
+        if want_vdisplay && crate::vdisplay::driver_available() {
+            let (vw, vh, vfps) = match client_profile {
+                Some(p) if p.width >= 640 && p.height >= 360 => {
+                    let f = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(10, host_max_fps);
+                    (u32::from(p.width), u32::from(p.height), f)
+                }
+                Some(p) => {
+                    let f = if p.fps == 0 { 60 } else { u32::from(p.fps) }.clamp(10, host_max_fps);
+                    (1920, 1080, f)
+                }
+                None => (1920, 1080, 60.min(host_max_fps)),
+            };
+            let peer_key: [u8; 32] = hello[4..36].try_into().unwrap_or([0; 32]);
+            match tokio::task::spawn_blocking(move || {
+                let guard = crate::vdisplay::create(
+                    vw,
+                    vh,
+                    vfps,
+                    &peer_key,
+                    crate::display::adapter_luid(),
+                )?;
+                let key = crate::display::wait_for_display_ready(
+                    guard.device_name(),
+                    Duration::from_secs(4),
+                )?;
+                Ok::<_, anyhow::Error>((guard, key))
+            })
+            .await
+            {
+                Ok(Ok((guard, key))) => {
+                    eprintln!(
+                        "virtual_display_ready={} ({}) {}x{}@{}",
+                        guard.device_name(),
+                        guard.backend_name(),
+                        vw,
+                        vh,
+                        vfps
+                    );
+                    (Some(guard), Some(key))
+                }
+                Ok(Err(err)) => {
+                    eprintln!("virtual_display_create_failed: {err:#}");
+                    (None, None)
+                }
+                Err(err) => {
+                    eprintln!("virtual_display_create_join_failed: {err:#}");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        }
+    };
+    #[cfg(not(windows))]
+    let virtual_display_key: Option<String> = None;
     #[cfg(windows)]
     let mut game = if desktop
         || (mode == "desktop" && grants == crate::pair::Grants::Mouse && allow_control)
     {
-        match crate::controls::Game::desktop() {
+        match crate::controls::Game::desktop_for(virtual_display_key.as_deref()) {
             Ok(g) => g,
             Err(err) => {
                 eprintln!("desktop_target_error: {err}");
@@ -841,10 +909,6 @@ pub(crate) async fn send_session_with_hello(
     if commands.is_some() && microphone {
         println!("voice-ready");
     }
-    let host_max_fps = std::env::var("STREAM_MAX_FPS")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .map_or(500, |v| v.clamp(10, 500));
     let cursor_sync =
         rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
     let allow_display = perms & crate::pair::PERM_DISPLAY != 0;
@@ -868,9 +932,13 @@ pub(crate) async fn send_session_with_hello(
             yuv444,
             game_mode,
             virtual_display,
+            target_display_key: virtual_display_key.clone(),
         }
     } else {
-        media::VideoRequest::default()
+        media::VideoRequest {
+            target_display_key: virtual_display_key.clone(),
+            ..media::VideoRequest::default()
+        }
     };
     #[cfg(windows)]
     let client_display_mode = client_profile
@@ -878,11 +946,12 @@ pub(crate) async fn send_session_with_hello(
         .filter(|p| p.width > 0 && p.height > 0)
         .map(|p| format!("{}x{}@{}", p.width, p.height, video_req.fps.unwrap_or(60)));
     #[cfg(windows)]
-    let mut display = crate::display::Session::begin_with(
+    let mut display = crate::display::Session::begin_with_target(
         mode,
         client_display_mode.as_deref(),
         virtual_display,
         allow_match_display,
+        virtual_display_key.as_deref(),
     )
     .inspect_err(|_| {
         if commands.is_some() {

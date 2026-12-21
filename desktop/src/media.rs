@@ -65,6 +65,7 @@ pub struct VideoRequest {
     pub yuv444: bool,
     pub game_mode: bool,
     pub virtual_display: bool,
+    pub target_display_key: Option<String>,
 }
 
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
@@ -285,10 +286,10 @@ pub fn source(
         MacSource::Isolated(selector) => (Some(selector), None, None),
     };
     let fps = video_req.fps.map_or_else(
-        || number("STREAM_FPS", 60, 15, 144),
-        |v| Ok(v.clamp(15, 144)),
+        || number("STREAM_FPS", 60, 10, 500),
+        |v| Ok(v.clamp(10, 500)),
     )?;
-    let cap_fps = fps.saturating_mul(2).clamp(60, 240);
+    let cap_fps = fps.saturating_mul(2).clamp(60, 500);
 
     let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
     ensure!(
@@ -302,8 +303,14 @@ pub fn source(
     );
     ensure!((backend == "cpu") == (enc == "libx264"));
     #[cfg(windows)]
-    let target = if mode == "desktop" && (raw || env::var_os("STREAM_DISPLAY_KEY").is_some()) {
-        Some(crate::display::capture_target()?)
+    let target = if mode == "desktop"
+        && (raw
+            || env::var_os("STREAM_DISPLAY_KEY").is_some()
+            || video_req.target_display_key.is_some())
+    {
+        Some(crate::display::capture_target_for(
+            video_req.target_display_key.as_deref(),
+        )?)
     } else {
         None
     };

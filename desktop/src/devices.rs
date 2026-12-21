@@ -798,20 +798,31 @@ impl Devices {
             }
             #[cfg(windows)]
             {
-                let detected = self.cover_screens.iter().any(|(_, label)| {
-                    let low = label.to_ascii_lowercase();
-                    low.contains("mttvdd")
-                        || low.contains("sudomaker")
-                        || low.contains("sudovda")
-                        || low.contains("parsec")
-                        || low.contains("virtual display")
-                        || low.contains("iddsampledriver")
-                        || low.contains("vdd")
-                });
-                if detected {
-                    ("Detectado (VDD)", true)
+                if let Some(driver) = crate::vdisplay::driver_name() {
+                    (
+                        if driver == "SudoVDA" {
+                            "SudoVDA pronto (auto)"
+                        } else {
+                            "ParsecVDD pronto (auto)"
+                        },
+                        true,
+                    )
                 } else {
-                    ("Não instalado", false)
+                    let detected = self.cover_screens.iter().any(|(_, label)| {
+                        let low = label.to_ascii_lowercase();
+                        low.contains("mttvdd")
+                            || low.contains("sudomaker")
+                            || low.contains("sudovda")
+                            || low.contains("parsec")
+                            || low.contains("virtual display")
+                            || low.contains("iddsampledriver")
+                            || low.contains("vdd")
+                    });
+                    if detected {
+                        ("Detectado (VDD)", true)
+                    } else {
+                        ("Não instalado", false)
+                    }
                 }
             }
             #[cfg(not(any(target_os = "macos", windows)))]

@@ -61,6 +61,17 @@ static bool matchesMonitorIdentity(const wchar_t* name,const wchar_t* identity){
            !_wcsicmp(monitor.DeviceID,identity);
 }
 
+static int adapterLuid(){
+    ComPtr<IDXGIFactory1> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))||
+       FAILED(factory->EnumAdapters1(0,&adapter))||
+       FAILED(adapter->GetDesc1(&desc)))return 9;
+    printf("%ld %lu\n",long(desc.AdapterLuid.HighPart),(unsigned long)(desc.AdapterLuid.LowPart));
+    return 0;
+}
+
 // DDA uses the default D3D11 adapter. Never assume GDI display order is DXGI order.
 static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const wchar_t* identity=nullptr){
     ComPtr<IDXGIFactory1> factory;
@@ -1118,6 +1129,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
 int main(int argc,char** argv){
     enablePerMonitorDpiAwareness();
     if(argc==2&&!strcmp(argv[1],"--outputs"))return outputs();
+    if(argc==2&&!strcmp(argv[1],"--adapter-luid"))return adapterLuid();
     if(argc==3&&!strcmp(argv[1],"--cover"))return cover(argv[2]);
     SetPriorityClass(GetCurrentProcess(),HIGH_PRIORITY_CLASS);
     struct TimerPeriod {
