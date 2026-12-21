@@ -630,6 +630,71 @@ struct CursorCompositor {
 using Clock=std::chrono::steady_clock;
 static double now(){return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();}
 
+static void enablePerMonitorDpiAwareness(){
+    if(HMODULE user32=GetModuleHandleW(L"user32.dll")){
+        using SetDpiCtxFn=BOOL(WINAPI*)(HANDLE);
+        if(auto fn=reinterpret_cast<SetDpiCtxFn>(GetProcAddress(user32,"SetProcessDpiAwarenessContext"))){
+            if(fn(reinterpret_cast<HANDLE>(intptr_t(-4))))return;
+        }
+    }
+    SetProcessDPIAware();
+}
+
+static void wakeDisplayPower(){
+    SetThreadExecutionState(ES_CONTINUOUS|ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED);
+    INPUT in{};
+    in.type=INPUT_MOUSE;
+    in.mi.dwFlags=MOUSEEVENTF_MOVE;
+    SendInput(1,&in,sizeof(in));
+}
+
+struct DisplayAwakeGuard {
+    bool active=false;
+    explicit DisplayAwakeGuard(bool enable):active(enable){
+        if(active)wakeDisplayPower();
+    }
+    ~DisplayAwakeGuard(){
+        if(active)SetThreadExecutionState(ES_CONTINUOUS);
+    }
+};
+
+static bool seedDesktopFromGdi(AVD3D11VADeviceContext* d3dCtx,ID3D11Texture2D* dstTex,const RECT& deskRect,int srcW,int srcH){
+    if(!d3dCtx||!dstTex||srcW<2||srcH<2)return false;
+    if((deskRect.right-deskRect.left)!=srcW||(deskRect.bottom-deskRect.top)!=srcH)return false;
+    HDC screenDc=GetDC(nullptr);
+    if(!screenDc)return false;
+    HDC memDc=CreateCompatibleDC(screenDc);
+    if(!memDc){ReleaseDC(nullptr,screenDc);return false;}
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth=srcW;
+    bmi.bmiHeader.biHeight=-srcH;
+    bmi.bmiHeader.biPlanes=1;
+    bmi.bmiHeader.biBitCount=32;
+    bmi.bmiHeader.biCompression=BI_RGB;
+    void* bits=nullptr;
+    HBITMAP dib=CreateDIBSection(screenDc,&bmi,DIB_RGB_COLORS,&bits,nullptr,0);
+    if(!dib||!bits){
+        if(dib)DeleteObject(dib);
+        DeleteDC(memDc);
+        ReleaseDC(nullptr,screenDc);
+        return false;
+    }
+    HGDIOBJ oldBmp=SelectObject(memDc,dib);
+    BOOL ok=BitBlt(memDc,0,0,srcW,srcH,screenDc,deskRect.left,deskRect.top,SRCCOPY|CAPTUREBLT);
+    if(ok){
+        GdiFlush();
+        d3dCtx->lock(d3dCtx->lock_ctx);
+        d3dCtx->device_context->UpdateSubresource(dstTex,0,nullptr,bits,UINT(srcW*4),0);
+        d3dCtx->unlock(d3dCtx->lock_ctx);
+    }
+    if(oldBmp)SelectObject(memDc,oldBmp);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    ReleaseDC(nullptr,screenDc);
+    return ok!=FALSE;
+}
+
 static unsigned parseOutputIdx(const char* selector){
     if(!selector)return 0;
     const char* p=strstr(selector,"output_idx=");
@@ -745,6 +810,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         std::vector<uint8_t> nativeOut;
         AVCodecContext* c=nullptr;
         bool hasDesktop=false;
+        bool gdiSeeded=false;
+        double duplStart=now();
         bool pendingDirty=false;
         bool pendingDesktopDirty=false;
         bool syncShapeDirty=false;
@@ -837,12 +904,25 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 if(desktopChanged){pendingDirty=true;pendingDesktopDirty=true;}
                 else if(!localCursorActive&&cursorChanged){pendingDirty=true;}
             }else if(hr==DXGI_ERROR_WAIT_TIMEOUT){
+                if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.25)){
+                    wakeDisplayPower();
+                    if(seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
+                        hasDesktop=true;
+                        gdiSeeded=true;
+                        pendingDirty=true;
+                        pendingDesktopDirty=true;
+                        recovery.received(now());
+                        fprintf(stderr,"capture_seed=gdi %dx%d\n",srcW,srcH);
+                    }
+                }
                 if(!hasDesktop&&recovery.stalled(now())){
+                    fprintf(stderr,"AcquireNextFrame wait_timeout stalled\n");
                     if(!recovery.available())exit(5);
                     recover=true;break;
                 }
             }else if(hr==DXGI_ERROR_ACCESS_LOST||hr==DXGI_ERROR_INVALID_CALL){
-                if(!recovery.available()){fprintf(stderr,"AcquireNextFrame %08lx\n",hr);exit(5);}
+                fprintf(stderr,"AcquireNextFrame %08lx\n",hr);
+                if(!recovery.available())exit(5);
                 recover=true;break;
             }else{
                 fprintf(stderr,"AcquireNextFrame unexpected %08lx\n",hr);
@@ -1036,6 +1116,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
 }
 
 int main(int argc,char** argv){
+    enablePerMonitorDpiAwareness();
     if(argc==2&&!strcmp(argv[1],"--outputs"))return outputs();
     if(argc==3&&!strcmp(argv[1],"--cover"))return cover(argv[2]);
     SetPriorityClass(GetCurrentProcess(),HIGH_PRIORITY_CLASS);
@@ -1053,6 +1134,7 @@ int main(int argc,char** argv){
     if(!channel().empty())return id==1&&!strcmp(argv[1],"gfxcapture")?relay(limit):8;
 
     const bool desktop=!strcmp(argv[1],"ddagrab");
+    DisplayAwakeGuard awakeGuard(desktop);
     auto expected=_wgetenv(L"STREAM_EXPECT_DISPLAY"),identity=_wgetenv(L"STREAM_EXPECT_MONITOR");
     if(desktop&&(expected||identity)&&(!expected||!*expected||!identity||!*identity))return 9;
     const bool tenBit=(id!=1)&&getenv("STREAM_TEN")&&!strcmp(getenv("STREAM_TEN"),"1");

@@ -18,7 +18,7 @@ public:
     }
     std::string selector(int fps) const {
         auto slot = resolve();
-        if (!slot || fps < 15 || fps > 144) return {};
+        if (!slot || fps < 10 || fps > 500) return {};
         return "output_idx=" + std::to_string(*slot) + ":framerate=" +
                std::to_string(fps) + ":draw_mouse=1";
     }

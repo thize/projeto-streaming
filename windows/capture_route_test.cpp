@@ -33,9 +33,9 @@ int main() {
     assert(!invalid.resolve());
     CaptureRoute normal;
     normal.consider(0,true,true,true);
-    assert(normal.selector(14).empty() && normal.selector(145).empty());
-    assert(!normal.selector(15).empty() && !normal.selector(144).empty());
-    for(int fps=15;fps<=144;++fps){
+    assert(normal.selector(9).empty() && normal.selector(501).empty());
+    assert(!normal.selector(10).empty() && !normal.selector(500).empty());
+    for(int fps=10;fps<=500;++fps){
         CaptureRecovery graph;
         graph.begin(3.0);
         assert(!graph.stalled(3.999));
@@ -56,6 +56,6 @@ int main() {
         assert(graph.available());
         assert(graph.retry()==1);
     }
-    puts("OK 130 frame rates, stall threshold, identity recheck and bounded retries");
+    puts("OK 491 frame rates, stall threshold, identity recheck and bounded retries");
     puts("OK 1024 display routes, cursor, disconnection, replacement, ambiguity and limits");
 }
