@@ -35,7 +35,6 @@ static bool enabledFlag(const char *name) {
     const char *v = getenv(name);
     return v && !strcmp(v, "1");
 }
-static std::mutex gStdoutMu;
 #include "DesktopInput.h"
 static std::atomic<int64_t> lastIdrReqMs{0};
 static void requestIdrFromHost() {

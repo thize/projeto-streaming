@@ -1,4 +1,7 @@
 // Window-local input only. Desktop sessions use an ordered 24-byte record stream.
+#include <chrono>
+#include <mutex>
+static std::mutex gStdoutMu;
 static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
 static void (*onOverlayToggle)() = nullptr;
 static void (*onFullscreenToggle)(NSWindow *) = nullptr;
@@ -105,7 +108,8 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
 }
 static double scrollCarry[2]={};
 static double scrollPending[2]={};
-static CFTimeInterval lastScrollSent=0;
+static std::chrono::steady_clock::time_point lastScrollSent{};
+static bool hasLastScrollSent=false;
 static BOOL scrollFlushScheduled=NO;
 static void flushWheel(){
     int16_t outVals[2]={};
@@ -119,7 +123,8 @@ static void flushWheel(){
         if(outVals[i]!=0)any=true;
     }
     if(!any)return;
-    lastScrollSent=CACurrentMediaTime();
+    lastScrollSent=std::chrono::steady_clock::now();
+    hasLastScrollSent=true;
     uint8_t p[24]={};
     p[4]=17;
     for(int i=0;i<2;i++){
@@ -132,8 +137,8 @@ static void wheel(NSEvent *e){
     const double factor=e.hasPreciseScrollingDeltas?3:120;
     scrollPending[0]+=e.scrollingDeltaY*factor;
     scrollPending[1]+=-e.scrollingDeltaX*factor;
-    CFTimeInterval now=CACurrentMediaTime();
-    if(now-lastScrollSent>=0.008){
+    auto now=std::chrono::steady_clock::now();
+    if(!hasLastScrollSent||std::chrono::duration<double>(now-lastScrollSent).count()>=0.008){
         flushWheel();
         return;
     }
