@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const SHARD_PAYLOAD: usize = 1080;
+pub const MAX_SHARD_PAYLOAD: usize = 1360;
 pub const HEADER_LEN: usize = 16;
 pub const KIND_DATA: u8 = 20;
 pub const KIND_PARITY: u8 = 21;
@@ -116,6 +117,48 @@ unsafe fn mul_add_slice_neon(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8
 }
 
 #[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn mul_add_slice_avx2(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm_loadu_si128, _mm256_and_si256, _mm256_broadcastsi128_si256,
+        _mm256_loadu_si256, _mm256_set1_epi8, _mm256_shuffle_epi8, _mm256_srli_epi16,
+        _mm256_storeu_si256, _mm256_xor_si256,
+    };
+    let len = dst.len().min(src.len());
+    let mut i = 0;
+    // SAFETY: Caller verified AVX2 support and slice bounds.
+    unsafe {
+        let lo_v = _mm256_broadcastsi128_si256(_mm_loadu_si128(lo.as_ptr() as *const __m128i));
+        let hi_v = _mm256_broadcastsi128_si256(_mm_loadu_si128(hi.as_ptr() as *const __m128i));
+        let mask = _mm256_set1_epi8(0x0f);
+        while i + 32 <= len {
+            let s = _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i);
+            let d = _mm256_loadu_si256(dst.as_ptr().add(i) as *const __m256i);
+            let s_lo = _mm256_and_si256(s, mask);
+            let s_hi = _mm256_and_si256(_mm256_srli_epi16(s, 4), mask);
+            let prod = _mm256_xor_si256(
+                _mm256_shuffle_epi8(lo_v, s_lo),
+                _mm256_shuffle_epi8(hi_v, s_hi),
+            );
+            _mm256_storeu_si256(
+                dst.as_mut_ptr().add(i) as *mut __m256i,
+                _mm256_xor_si256(d, prod),
+            );
+            i += 32;
+        }
+        if i + 16 <= len {
+            mul_add_slice_ssse3(&mut dst[i..len], &src[i..len], lo, hi);
+            return;
+        }
+    }
+    if i < len {
+        for (d, &s) in dst[i..len].iter_mut().zip(src[i..len].iter()) {
+            *d ^= lo[(s & 0x0f) as usize] ^ hi[(s >> 4) as usize];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 unsafe fn mul_add_slice_ssse3(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
     use std::arch::x86_64::{
@@ -169,6 +212,19 @@ fn mul_add_slice(dst: &mut [u8], src: &[u8], coeff: u8, tables: &GfTables) {
         // SAFETY: NEON is always present on aarch64 and bounds are checked above.
         unsafe {
             mul_add_slice_neon(
+                &mut dst[..len],
+                &src[..len],
+                &tables.lo_tbl[coeff as usize],
+                &tables.hi_tbl[coeff as usize],
+            );
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len >= 32 && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: Runtime check confirmed AVX2 is available.
+        unsafe {
+            mul_add_slice_avx2(
                 &mut dst[..len],
                 &src[..len],
                 &tables.lo_tbl[coeff as usize],
@@ -266,28 +322,42 @@ pub struct DecodedFrame {
 pub struct FrameSender {
     next_frame_id: u32,
     fec_percent: u8,
+    shard_payload: usize,
     parity_bufs: Vec<Vec<u8>>,
     padded: Vec<u8>,
 }
 
 impl Default for FrameSender {
     fn default() -> Self {
-        Self::new(15)
+        Self::new(6)
     }
 }
 
 impl FrameSender {
     pub fn new(fec_percent: u8) -> Self {
+        Self::with_shard_payload(fec_percent, SHARD_PAYLOAD)
+    }
+
+    pub fn with_shard_payload(fec_percent: u8, shard_payload: usize) -> Self {
         Self {
             next_frame_id: 0,
-            fec_percent: fec_percent.clamp(10, 35),
+            fec_percent: fec_percent.clamp(4, 35),
+            shard_payload: shard_payload.clamp(600, MAX_SHARD_PAYLOAD),
             parity_bufs: Vec::new(),
             padded: Vec::new(),
         }
     }
 
     pub fn set_fec_percent(&mut self, pct: u8) {
-        self.fec_percent = pct.clamp(10, 35);
+        self.fec_percent = pct.clamp(4, 35);
+    }
+
+    pub fn shard_payload(&self) -> usize {
+        self.shard_payload
+    }
+
+    pub fn set_shard_payload(&mut self, shard_payload: usize) {
+        self.shard_payload = shard_payload.clamp(600, MAX_SHARD_PAYLOAD);
     }
 
     pub fn fec_percent(&self) -> u8 {
@@ -311,12 +381,12 @@ impl FrameSender {
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
         let flags = if keyframe { FLAG_KEYFRAME } else { 0 };
-        let max_block_bytes = MAX_DATA_SHARDS * SHARD_PAYLOAD;
+        let max_block_bytes = MAX_DATA_SHARDS * self.shard_payload;
         let block_count = frame.len().div_ceil(max_block_bytes);
         let tables = gf();
         let mut out = Vec::new();
         for (block_idx, block_data) in frame.chunks(max_block_bytes).enumerate() {
-            let k = block_data.len().div_ceil(SHARD_PAYLOAD);
+            let k = block_data.len().div_ceil(self.shard_payload);
             let shard_len = block_data.len().div_ceil(k);
             let last_shard_len = block_data.len() - (k - 1) * shard_len;
             let p = parity_count(k, self.fec_percent, keyframe);
@@ -640,7 +710,7 @@ impl FrameReceiver {
             || p > MAX_PARITY_SHARDS
             || k + p > 255
             || shard_len == 0
-            || shard_len > SHARD_PAYLOAD
+            || shard_len > MAX_SHARD_PAYLOAD
             || last_shard_len == 0
             || last_shard_len > shard_len
         {
@@ -1139,7 +1209,7 @@ mod tests {
     #[test]
     fn simd_mul_add_matches_scalar_for_all_coeffs_and_lengths() {
         let tables = gf();
-        for len in [1usize, 7, 15, 16, 17, 31, 32, 63, 1080] {
+        for len in [1usize, 7, 15, 16, 17, 31, 32, 33, 48, 63, 64, 1080, 1360] {
             let src = make_payload(len, 23);
             let base_dst = make_payload(len, 91);
             for coeff in 0u8..=255 {
@@ -1152,6 +1222,22 @@ mod tests {
                 assert_eq!(simd_dst, scalar_dst, "len={len} coeff={coeff}");
             }
         }
+    }
+
+    #[test]
+    fn adaptive_shard_payload_roundtrip_at_max_mtu() {
+        let payload = make_payload(12 * 1360 - 73, 41);
+        let mut tx = FrameSender::with_shard_payload(6, MAX_SHARD_PAYLOAD);
+        assert_eq!(tx.shard_payload(), MAX_SHARD_PAYLOAD);
+        let mut rx = FrameReceiver::default();
+        let pkts = tx.encode_frame(CODEC_HEVC, true, &payload);
+        let p_cnt = pkts[0][10] as usize;
+        assert!(p_cnt >= 2);
+        for p in &pkts[p_cnt..] {
+            assert!(rx.push(p, 0));
+        }
+        let (frames, idr) = rx.drain(0, 20);
+        assert!(!idr && frames.len() == 1 && frames[0].data == payload);
     }
 
     #[test]

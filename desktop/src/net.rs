@@ -87,10 +87,18 @@ fn bind_udp_socket(addr: SocketAddr, v6_only: bool) -> Result<std::net::UdpSocke
 }
 
 fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool) {
-    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
-    transport.initial_rtt(Duration::from_millis(50));
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    transport.congestion_controller_factory(Arc::new(bbr));
+    transport.initial_rtt(Duration::from_millis(30));
     transport.initial_mtu(1200);
     transport.min_mtu(1200);
+    transport.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
+    transport.send_fairness(false);
+    let mut ack = quinn::AckFrequencyConfig::default();
+    ack.max_ack_delay(Some(Duration::from_millis(5)));
+    ack.ack_eliciting_threshold(4u32.into());
+    transport.ack_frequency_config(Some(ack));
     transport.datagram_send_buffer_size(4 * 1024 * 1024);
     transport.datagram_receive_buffer_size(Some(4 * 1024 * 1024));
     transport.receive_window((16 * 1024 * 1024u32).into());
@@ -1105,7 +1113,14 @@ pub(crate) async fn send_session_with_hello(
         Some(tokio::spawn(async move {
             let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
             let mut reader = RawFrameReader::new(default_codec, cursor_sync);
-            let mut sender = engine::fec::FrameSender::new(15);
+            let max_dg = c_media
+                .max_datagram_size()
+                .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
+            let shard_payload = max_dg
+                .saturating_sub(engine::fec::HEADER_LEN)
+                .clamp(960, engine::fec::MAX_SHARD_PAYLOAD);
+            let base_fec: u8 = 6;
+            let mut sender = engine::fec::FrameSender::with_shard_payload(base_fec, shard_payload);
             let mut cursor_stream: Option<quinn::SendStream> = None;
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
@@ -1116,7 +1131,7 @@ pub(crate) async fn send_session_with_hello(
                         if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
                             last_idr = Some(Instant::now());
                             last_fec_bump = Instant::now();
-                            sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
+                            sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(b"I").await;
                             }
@@ -1130,7 +1145,7 @@ pub(crate) async fn send_session_with_hello(
                         if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
                             last_rfi = Some(Instant::now());
                             last_fec_bump = Instant::now();
-                            sender.set_fec_percent(sender.fec_percent().saturating_add(3).min(30));
+                            sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
                             }
@@ -1176,16 +1191,34 @@ pub(crate) async fn send_session_with_hello(
                                 }
                             }
                             RawStreamItem::Video(codec_id, frame) => {
-                                if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > 15 {
-                                    sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(15));
+                                if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > base_fec {
+                                    sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(base_fec));
                                     last_fec_bump = Instant::now();
                                 }
                                 let keyframe = detect_keyframe(codec_id, &frame);
-                                if frame.len() > engine::fec::MAX_FRAME_BYTES {
+                                let cur_max = engine::fec::MAX_BLOCKS
+                                    * engine::fec::MAX_DATA_SHARDS
+                                    * sender.shard_payload();
+                                if frame.len() > cur_max {
                                     eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
                                     continue;
                                 }
-                                for pkt in sender.encode_frame(codec_id, keyframe, &frame) {
+                                // Refresh shard size dynamically after MTU discovery settles.
+                                let live_dg = c_media
+                                    .max_datagram_size()
+                                    .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
+                                let live_payload = live_dg
+                                    .saturating_sub(engine::fec::HEADER_LEN)
+                                    .clamp(960, engine::fec::MAX_SHARD_PAYLOAD);
+                                if live_payload > sender.shard_payload() {
+                                    sender.set_shard_payload(live_payload);
+                                }
+                                let pkts = sender.encode_frame(codec_id, keyframe, &frame);
+                                let pace_large = pkts.len() >= 32;
+                                for (idx, pkt) in pkts.into_iter().enumerate() {
+                                    if pace_large && idx > 0 && idx % 20 == 0 {
+                                        tokio::task::yield_now().await;
+                                    }
                                     let bytes = bytes::Bytes::from(pkt);
                                     if c_media.send_datagram(bytes.clone()).is_err() {
                                         timeout(Duration::from_millis(500), c_media.send_datagram_wait(bytes)).await??;

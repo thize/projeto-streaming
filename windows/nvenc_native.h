@@ -377,11 +377,13 @@ struct NativeNvenc {
     AyuvConverter ayuv;
     HlslNv12Converter hlslNv12;
     DirectYuv420Converter yuv420;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> argbTex;
     HANDLE asyncEvent=nullptr;
-    bool useAsync=false;
-    bool useHlslNv12=false;
+    bool useAsync=true;
+    bool useHlslNv12=true;
+    bool useDirectArgb=false;
     bool useCbr=true;
-    int splitMode=0;
+    int splitMode=1;
     int twoPassMode=0;
     int refCount=5;
     int slicesPerFrame=1;
@@ -470,13 +472,15 @@ struct NativeNvenc {
         encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*10);
 
         useCbr=envInt("STREAM_NVENC_CBR",1)!=0;
-        useAsync=envInt("STREAM_NVENC_ASYNC",0)!=0;
-        useHlslNv12=envInt("STREAM_HLSL_NV12",0)!=0;
-        splitMode=envInt("STREAM_NVENC_SPLIT",0);
+        useAsync=envInt("STREAM_NVENC_ASYNC",1)!=0;
+        useHlslNv12=envInt("STREAM_HLSL_NV12",1)!=0;
+        useDirectArgb=(envInt("STREAM_NVENC_DIRECT_ARGB",0)!=0)&&!tenBit&&srcW==dstW&&srcH==dstH&&cid!=3;
+        splitMode=envInt("STREAM_NVENC_SPLIT",1);
         if(cid==1||(splitMode!=0&&splitMode!=1&&splitMode!=2&&splitMode!=3&&splitMode!=15))splitMode=0;
         twoPassMode=envInt("STREAM_NVENC_TWOPASS",0);
         refCount=std::max(1,std::min(16,envInt("STREAM_NVENC_REFS",cid==3?8:5)));
         slicesPerFrame=std::max(1,std::min(8,envInt("STREAM_NVENC_SLICES",1)));
+        if(useDirectArgb)bufferFmt=NV_ENC_BUFFER_FORMAT_ARGB;
 
         auto& rc=encCfg.rcParams;
         rc.rateControlMode=useCbr?NV_ENC_PARAMS_RC_CBR:NV_ENC_PARAMS_RC_VBR;
@@ -615,17 +619,35 @@ struct NativeNvenc {
         }
 
         ID3D11Texture2D* texToReg=nullptr;
-        if(yuv444){
-            if(!ayuv.init(dev,UINT(outW),UINT(outH))){fprintf(stderr,"native_nvenc_fail=ayuv_init\n");close();return false;}
-            texToReg=ayuv.ayuvTex.Get();
-        }else if(useHlslNv12&&hlslNv12.init(dev,UINT(outW),UINT(outH),tenBit)){
-            texToReg=hlslNv12.yuvTex.Get();
-        }else{
-            if(useHlslNv12){fprintf(stderr,"native_nvenc_warn=hlsl_nv12_fallback\n");useHlslNv12=false;}
-            if(!yuv420.init(dev,vdev,vctx,srcW,srcH,outW,outH,fps,tenBit)){
-                fprintf(stderr,"native_nvenc_fail=yuv420_init\n");close();return false;
+        if(useDirectArgb){
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width=UINT(outW);td.Height=UINT(outH);
+            td.MipLevels=1;td.ArraySize=1;
+            td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count=1;
+            td.Usage=D3D11_USAGE_DEFAULT;
+            td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            if(FAILED(dev->CreateTexture2D(&td,nullptr,&argbTex))){
+                fprintf(stderr,"native_nvenc_warn=argb_tex_fallback\n");
+                useDirectArgb=false;
+                bufferFmt=yuv444?NV_ENC_BUFFER_FORMAT_AYUV:(tenBit?NV_ENC_BUFFER_FORMAT_YUV420_10BIT:NV_ENC_BUFFER_FORMAT_NV12);
+            }else{
+                texToReg=argbTex.Get();
             }
-            texToReg=yuv420.yuvTex.Get();
+        }
+        if(!useDirectArgb){
+            if(yuv444){
+                if(!ayuv.init(dev,UINT(outW),UINT(outH))){fprintf(stderr,"native_nvenc_fail=ayuv_init\n");close();return false;}
+                texToReg=ayuv.ayuvTex.Get();
+            }else if(useHlslNv12&&hlslNv12.init(dev,UINT(outW),UINT(outH),tenBit)){
+                texToReg=hlslNv12.yuvTex.Get();
+            }else{
+                if(useHlslNv12){fprintf(stderr,"native_nvenc_warn=hlsl_nv12_fallback\n");useHlslNv12=false;}
+                if(!yuv420.init(dev,vdev,vctx,srcW,srcH,outW,outH,fps,tenBit)){
+                    fprintf(stderr,"native_nvenc_fail=yuv420_init\n");close();return false;
+                }
+                texToReg=yuv420.yuvTex.Get();
+            }
         }
 
         NV_ENC_REGISTER_RESOURCE reg{};
@@ -685,7 +707,9 @@ struct NativeNvenc {
         outBytes.clear();outIsKey=false;lastConvMs=0.0;lastEncMs=0.0;
         if(!openOk||!session||!registered||!bitstream)return false;
         auto t0=std::chrono::steady_clock::now();
-        if(yuv444){
+        if(useDirectArgb){
+            ctx->CopyResource(argbTex.Get(),srcBgra);
+        }else if(yuv444){
             if(!ayuv.convert(dev,ctx,srcBgra))return false;
         }else if(useHlslNv12){
             if(!hlslNv12.convert(dev,ctx,srcBgra))return false;
@@ -772,9 +796,10 @@ struct NativeNvenc {
         ayuv.reset();
         hlslNv12.reset();
         yuv420.reset();
+        argbTex.Reset();
         if(dll){FreeLibrary(dll);dll=nullptr;}
         memset(&api,0,sizeof(api));
-        openOk=false;yuv444=false;tenBit=false;rfiSupported=false;intraRefreshActive=false;
+        openOk=false;yuv444=false;tenBit=false;useDirectArgb=false;rfiSupported=false;intraRefreshActive=false;
     }
 
     ~NativeNvenc(){close();}

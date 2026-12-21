@@ -843,11 +843,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
             d3dCtx->unlock(d3dCtx->lock_ctx);
             if(nativeActive){
-                fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d cbr=%d async=%d split=%d hlsl_nv12=%d twopass=%d refs=%d slices=%d\n",
+                fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d cbr=%d async=%d split=%d hlsl_nv12=%d argb=%d twopass=%d refs=%d slices=%d\n",
                     encName,outW,outH,int(nativeNvenc.yuv444),int(nativeNvenc.tenBit),int(gameMode),
                     int(nativeNvenc.rfiSupported),int(nativeNvenc.intraRefreshActive),
                     int(nativeNvenc.useCbr),int(nativeNvenc.useAsync),nativeNvenc.splitMode,
-                    int(nativeNvenc.useHlslNv12),nativeNvenc.twoPassMode,nativeNvenc.refCount,nativeNvenc.slicesPerFrame);
+                    int(nativeNvenc.useHlslNv12),int(nativeNvenc.useDirectArgb),nativeNvenc.twoPassMode,nativeNvenc.refCount,nativeNvenc.slicesPerFrame);
             }else{
                 nativeFailed=true;
                 fprintf(stderr,"native_nvenc=fallback\n");
@@ -904,7 +904,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             }
                             formatChecked=true;
                         }
-                        if(zeroCopyOpt&&nativeActive&&localCursorActive&&hasDesktop&&fi.LastMouseUpdateTime.QuadPart==0){
+                        if(zeroCopyOpt&&nativeActive&&(localCursorActive||!compositor.visible||compositor.shapeBytes.empty())&&hasDesktop&&fi.LastMouseUpdateTime.QuadPart==0){
                             // Zero-copy direct pass: encode straight from DXGI acquired surface, no CopyResource.
                             heldFrameTex=frameTex;
                             directTex=heldFrameTex.Get();

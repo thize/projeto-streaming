@@ -9,7 +9,9 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <arpa/inet.h>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
+#include <pthread/qos.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -25,6 +27,7 @@ extern "C" {
 static uint32_t seqNo, posX, posY;
 static uint8_t keys;
 static CGSize videoSize;
+static std::atomic<int> gVideoW{0}, gVideoH{0};
 static void sendInput(MTKView *view, NSEvent *event = nullptr, bool heartbeat = false);
 static bool emitInput, mouse, pad, absolute, mic, muted, initialRelative;
 static bool enabledFlag(const char *name) {
@@ -306,7 +309,7 @@ static bool hasPendingMousePt = false;
 static NSPoint pendingMouseWinPt = NSZeroPoint;
 static void sendInputCoalesced(MTKView *view, NSEvent *event) {
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - lastMouseSent >= 0.004) {
+    if (now - lastMouseSent >= 0.002) {
         hasPendingMousePt = false;
         lastMouseSent = now;
         sendInput(view, event, false);
@@ -316,7 +319,7 @@ static void sendInputCoalesced(MTKView *view, NSEvent *event) {
     hasPendingMousePt = true;
     if (mouseTrailingScheduled) return;
     mouseTrailingScheduled = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         mouseTrailingScheduled = NO;
         if (!hasPendingMousePt) return;
         NSPoint pt = pendingMouseWinPt;
@@ -497,13 +500,19 @@ static void sendInput(MTKView *view, NSEvent *event, bool heartbeat) {
 }
 
 static std::mutex gate;
+static std::condition_variable renderWake;
 // Zero-queue 1-slot mailbox: always present the newest decoded frame immediately.
 static CVPixelBufferRef latest = nullptr;
+static CFTimeInterval latestEnqueueTime = 0;
 static std::atomic_bool hasPendingFrame{false};
+static std::atomic_bool renderNeedsRedraw{false};
+static std::atomic_bool useDirectRenderThread{false};
 static std::atomic_bool drawPending = false;
 static std::atomic_bool done = false;
 static std::atomic_int failure = 0;
-static unsigned decoded = 0, replaced = 0, submitted = 0, unavailable = 0;
+static unsigned decoded = 0, replaced = 0, submitted = 0;
+static std::atomic_uint unavailable{0};
+static std::thread gRenderThread;
 static std::atomic_uint completed{0}, gpuErrors{0};
 static std::atomic<uint64_t> streamBytes{0};
 static std::atomic<uint32_t> decodeUsEma{0};
@@ -515,7 +524,61 @@ static bool closed = false;
 static unsigned redraws = 0;
 static std::atomic_uint redrawn{0};
 
+struct StageStats {
+    std::mutex mu;
+    CFTimeInterval firstDecodeAt = 0;
+    CFTimeInterval lastDecodeAt = 0;
+    CFTimeInterval firstRenderAt = 0;
+    CFTimeInterval lastRenderAt = 0;
+    std::vector<double> decodeMs;
+    std::vector<double> queueMs;
+    std::vector<double> renderMs;
+
+    void recordDecode(double ms, CFTimeInterval now) {
+        std::lock_guard<std::mutex> g(mu);
+        if (firstDecodeAt == 0) firstDecodeAt = now;
+        lastDecodeAt = now;
+        if (decodeMs.size() < 4096) decodeMs.push_back(ms);
+    }
+    void recordQueueAndRender(double qMs, double rMs, CFTimeInterval now) {
+        std::lock_guard<std::mutex> g(mu);
+        if (firstRenderAt == 0) firstRenderAt = now;
+        lastRenderAt = now;
+        if (queueMs.size() < 4096) queueMs.push_back(qMs);
+        if (renderMs.size() < 4096) renderMs.push_back(rMs);
+    }
+    static double avg(const std::vector<double> &v) {
+        if (v.empty()) return 0.0;
+        double s = 0.0;
+        for (double x : v) s += x;
+        return s / double(v.size());
+    }
+    static double p95(std::vector<double> v) {
+        if (v.empty()) return 0.0;
+        std::sort(v.begin(), v.end());
+        return v[std::min(v.size() - 1, (v.size() * 95) / 100)];
+    }
+    void printSummary() {
+        std::lock_guard<std::mutex> g(mu);
+        const double decDur = (lastDecodeAt > firstDecodeAt) ? (lastDecodeAt - firstDecodeAt) : 0.0;
+        const double renDur = (lastRenderAt > firstRenderAt) ? (lastRenderAt - firstRenderAt) : 0.0;
+        const double rxFps = (decDur > 0.05 && decodeMs.size() > 1) ? double(decodeMs.size() - 1) / decDur : 0.0;
+        const double renFps = (renDur > 0.05 && renderMs.size() > 1) ? double(renderMs.size() - 1) / renDur : 0.0;
+        const double dAvg = avg(decodeMs), dP95 = p95(decodeMs);
+        const double qAvg = avg(queueMs);
+        const double rAvg = avg(renderMs), rP95 = p95(renderMs);
+        fprintf(stderr, "VideoToolbox decoded=%u submitted=%u superseded=%u status=%d completed=%u unavailable=%u gpuErrors=%u rx_fps=%.2f render_fps=%.2f decode_avg_ms=%.2f decode_p95_ms=%.2f queue_avg_ms=%.2f render_avg_ms=%.2f render_p95_ms=%.2f client_total_ms=%.2f\n",
+            decoded, submitted, replaced, failure.load(), completed.load(), unavailable.load(), gpuErrors.load(),
+            rxFps, renFps, dAvg, dP95, qAvg, rAvg, rP95, dAvg + qAvg + rAvg);
+    }
+};
+static StageStats gStageStats;
+
 static void requestDraw(MTKView *view) {
+    if (useDirectRenderThread.load(std::memory_order_acquire)) {
+        renderWake.notify_one();
+        return;
+    }
     if (drawPending.exchange(true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         drawPending = false;
@@ -528,20 +591,29 @@ static void requestDraw(MTKView *view) {
 }
 
 static bool enqueueFrame(CVPixelBufferRef pixel) {
-    std::lock_guard<std::mutex> guard(gate);
-    if (closed) { CVPixelBufferRelease(pixel); return false; }
-    if (latest) { CVPixelBufferRelease(latest); ++replaced; }
-    latest = pixel;
-    hasPendingFrame.store(true, std::memory_order_release);
-    ++decoded;
+    {
+        std::lock_guard<std::mutex> guard(gate);
+        if (closed) { CVPixelBufferRelease(pixel); return false; }
+        if (latest) { CVPixelBufferRelease(latest); ++replaced; }
+        latest = pixel;
+        latestEnqueueTime = CACurrentMediaTime();
+        hasPendingFrame.store(true, std::memory_order_release);
+        ++decoded;
+    }
+    if (useDirectRenderThread.load(std::memory_order_acquire)) {
+        renderWake.notify_one();
+    }
     return true;
 }
 
 static void closeFrames() {
-    std::lock_guard<std::mutex> guard(gate);
-    closed = true;
-    hasPendingFrame.store(false, std::memory_order_release);
-    if (latest) { CVPixelBufferRelease(latest); latest = nullptr; ++replaced; }
+    {
+        std::lock_guard<std::mutex> guard(gate);
+        closed = true;
+        hasPendingFrame.store(false, std::memory_order_release);
+        if (latest) { CVPixelBufferRelease(latest); latest = nullptr; ++replaced; }
+    }
+    renderWake.notify_all();
 }
 
 // Annex-B start-code parser & AVCC/HVCC builder for direct VideoToolbox decode.
@@ -555,9 +627,12 @@ static void parseAnnexBNalus(const uint8_t *data, size_t len, std::vector<AnnexB
     size_t i = 0;
     size_t nalStart = SIZE_MAX;
     while (i + 3 <= len) {
+        const uint8_t *z = static_cast<const uint8_t *>(memchr(data + i, 0, len - 2 - i));
+        if (!z) break;
+        i = size_t(z - data);
         size_t sc = 0;
-        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) sc = 3;
-        else if (i + 4 <= len && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) sc = 4;
+        if (data[i + 1] == 0 && data[i + 2] == 1) sc = 3;
+        else if (i + 4 <= len && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) sc = 4;
         if (sc) {
             if (nalStart != SIZE_MAX && i > nalStart) {
                 out.push_back({data + nalStart, i - nalStart});
@@ -571,6 +646,33 @@ static void parseAnnexBNalus(const uint8_t *data, size_t len, std::vector<AnnexB
     if (nalStart != SIZE_MAX && nalStart < len) {
         out.push_back({data + nalStart, len - nalStart});
     }
+}
+
+struct AvccBufferPool {
+    std::mutex mu;
+    std::vector<std::vector<uint8_t> *> freeList;
+    std::vector<uint8_t> *acquire() {
+        std::lock_guard<std::mutex> g(mu);
+        if (!freeList.empty()) {
+            auto *v = freeList.back();
+            freeList.pop_back();
+            v->clear();
+            return v;
+        }
+        return new std::vector<uint8_t>();
+    }
+    void release(std::vector<uint8_t> *v) {
+        std::lock_guard<std::mutex> g(mu);
+        if (freeList.size() < 8) freeList.push_back(v);
+        else delete v;
+    }
+    ~AvccBufferPool() {
+        for (auto *v : freeList) delete v;
+    }
+};
+static AvccBufferPool gAvccPool;
+static void releaseAvccBlock(void *refCon, void *, size_t) {
+    if (refCon) gAvccPool.release(static_cast<std::vector<uint8_t> *>(refCon));
 }
 
 static bool buildAvccFrame(uint8_t codecId, const uint8_t *data, size_t len,
@@ -740,9 +842,11 @@ static void decodeRawAv1(MTKView *view) {
             if (rc < 0) continue;
             while ((rc = avcodec_receive_frame(codec, frame)) >= 0) {
                 if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !frame->data[3]) continue;
-                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (CACurrentMediaTime() - decStart) * 1e6));
+                const CFTimeInterval decEnd = CACurrentMediaTime();
+                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
                 const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
                 decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
+                gStageStats.recordDecode(double(us) / 1000.0, decEnd);
                 const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
                 activeHdr.store(hdr, std::memory_order_relaxed);
                 CVPixelBufferRef pixel = CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
@@ -770,8 +874,8 @@ static void decodeRaw(MTKView *view) {
     VTDecompressionSessionRef session = nullptr;
     std::vector<std::vector<uint8_t>> paramSets;
     std::vector<uint8_t> frameBuf;
-    std::vector<uint8_t> avccBuf;
     std::vector<AnnexBNal> nalusBuf;
+    std::atomic_bool stopLoop{false};
     __block bool loggedErr = false;
 
     auto tearDown = [&]() {
@@ -819,6 +923,7 @@ static void decodeRaw(MTKView *view) {
             return false;
         }
         VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+        VTSessionSetProperty(session, kVTDecompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse);
         fprintf(stderr, "direct_vt=1 codec=%s\n", codecId == 2 ? "HEVC" : "H264");
         return true;
     };
@@ -832,21 +937,29 @@ static void decodeRaw(MTKView *view) {
         if (!readExactFd(STDIN_FILENO, frameBuf.data(), frameLen)) break;
         streamBytes.fetch_add(frameLen, std::memory_order_relaxed);
 
+        std::vector<uint8_t> *avccPtr = gAvccPool.acquire();
         bool psChanged = false;
-        if (!buildAvccFrame(codecId, frameBuf.data(), frameLen, paramSets, psChanged, avccBuf, nalusBuf)) continue;
-        if (psChanged || !session) {
-            if (!rebuildSession()) continue;
+        if (!buildAvccFrame(codecId, frameBuf.data(), frameLen, paramSets, psChanged, *avccPtr, nalusBuf)) {
+            gAvccPool.release(avccPtr);
+            continue;
         }
-        if (avccBuf.empty() || !session) continue;
+        if (psChanged || !session) {
+            if (!rebuildSession()) { gAvccPool.release(avccPtr); continue; }
+        }
+        if (avccPtr->empty() || !session) { gAvccPool.release(avccPtr); continue; }
 
+        CMBlockBufferCustomBlockSource src{};
+        src.version = kCMBlockBufferCustomBlockSourceVersion;
+        src.FreeBlock = releaseAvccBlock;
+        src.refCon = avccPtr;
         CMBlockBufferRef blockBuf = nullptr;
+        const size_t sampleSize = avccPtr->size();
         OSStatus st = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault,
-            avccBuf.data(), avccBuf.size(), kCFAllocatorNull, nullptr,
-            0, avccBuf.size(), 0, &blockBuf);
-        if (st != noErr || !blockBuf) continue;
+            avccPtr->data(), sampleSize, nullptr, &src,
+            0, sampleSize, 0, &blockBuf);
+        if (st != noErr || !blockBuf) { gAvccPool.release(avccPtr); continue; }
 
         CMSampleBufferRef sampleBuf = nullptr;
-        const size_t sampleSize = avccBuf.size();
         CMSampleTimingInfo timing{};
         timing.presentationTimeStamp = CMTimeMake(++ptsSeq, 60);
         timing.decodeTimeStamp = kCMTimeInvalid;
@@ -858,7 +971,7 @@ static void decodeRaw(MTKView *view) {
 
         const CFTimeInterval decStart = CACurrentMediaTime();
         VTDecodeInfoFlags infoFlags = 0;
-        __block bool stopLoop = false;
+        std::atomic_bool *stopPtr = &stopLoop;
         st = VTDecompressionSessionDecodeFrameWithOutputHandler(session, sampleBuf,
             kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags,
             ^(OSStatus status, VTDecodeInfoFlags, CVImageBufferRef img, CMTime, CMTime) {
@@ -870,9 +983,11 @@ static void decodeRaw(MTKView *view) {
                     return;
                 }
                 loggedErr = false;
-                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (CACurrentMediaTime() - decStart) * 1e6));
+                const CFTimeInterval decEnd = CACurrentMediaTime();
+                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
                 const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
                 decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
+                gStageStats.recordDecode(double(us) / 1000.0, decEnd);
                 CVPixelBufferRef pixel = CVPixelBufferRetain((CVPixelBufferRef)img);
                 CFTypeRef trc = CVBufferCopyAttachment(pixel, kCVImageBufferTransferFunctionKey, nullptr);
                 bool hdr = false;
@@ -882,7 +997,7 @@ static void decodeRaw(MTKView *view) {
                     CFRelease(trc);
                 }
                 activeHdr.store(hdr, std::memory_order_relaxed);
-                if (!enqueueFrame(pixel)) { stopLoop = true; return; }
+                if (!enqueueFrame(pixel)) { stopPtr->store(true, std::memory_order_release); return; }
                 requestDraw(view);
             });
         CFRelease(sampleBuf);
@@ -890,7 +1005,7 @@ static void decodeRaw(MTKView *view) {
             fprintf(stderr, "VT submit transient status=%d\n", (int)st);
             loggedErr = true;
         }
-        if (stopLoop) break;
+        if (stopLoop.load(std::memory_order_acquire)) break;
     }
     tearDown();
     done = true;
@@ -943,9 +1058,11 @@ static void decode(bool mkv, MTKView *view) {
             if (rc < 0) return 10;
             while ((rc = avcodec_receive_frame(codec, frame)) >= 0) {
                 if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !frame->data[3]) return 11;
-                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (CACurrentMediaTime() - decStart) * 1e6));
+                const CFTimeInterval decEnd = CACurrentMediaTime();
+                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
                 const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
                 decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
+                gStageStats.recordDecode(double(us) / 1000.0, decEnd);
                 const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
                 activeHdr.store(hdr, std::memory_order_relaxed);
                 if (hdr && !CVBufferHasAttachment((CVPixelBufferRef)frame->data[3], kCVImageBufferTransferFunctionKey)) {
@@ -1175,6 +1292,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 -(void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     closeFrames();
+    if (gRenderThread.joinable()) gRenderThread.join();
     [self clearLastFrame];
     if (desktopInput) { resetDesktop(); padsInput(false); }
     stopMotion();
@@ -1183,8 +1301,11 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 -(void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
     if (size.width > 0 && size.height > 0) {
         self.needsRedraw = YES;
+        renderNeedsRedraw.store(true, std::memory_order_release);
         handleCursorStateChanged();
-        if (self.lastPixel && view.window) {
+        if (useDirectRenderThread.load(std::memory_order_acquire)) {
+            renderWake.notify_one();
+        } else if (self.lastPixel && view.window) {
             dispatch_async(dispatch_get_main_queue(), ^{ [view draw]; });
         }
     }
@@ -1192,19 +1313,23 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 -(void)windowDidEnterFullScreen:(NSNotification *)notification {
     (void)notification;
     self.needsRedraw = YES;
+    renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;
     if (v) {
         [v refreshCursor];
-        if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
+        if (useDirectRenderThread.load(std::memory_order_acquire)) renderWake.notify_one();
+        else if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
     }
 }
 -(void)windowDidExitFullScreen:(NSNotification *)notification {
     (void)notification;
     self.needsRedraw = YES;
+    renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;
     if (v) {
         [v refreshCursor];
-        if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
+        if (useDirectRenderThread.load(std::memory_order_acquire)) renderWake.notify_one();
+        else if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
     }
 }
 -(void)drawInMTKView:(MTKView *)view {
@@ -1292,9 +1417,11 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     }
     uni.isEDR = (texture.pixelFormat == MTLPixelFormatRGBA16Float) ? 1 : 0;
 
+    const bool fullCover = fabs(target.size.width - bounds.size.width) < 0.5 &&
+                           fabs(target.size.height - bounds.size.height) < 0.5;
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = texture;
-    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rpd.colorAttachments[0].loadAction = fullCover ? MTLLoadActionDontCare : MTLLoadActionClear;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:rpd];
@@ -1315,41 +1442,62 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     }];
     return YES;
 }
--(void)drawVideo:(MTKView *)view offscreen:(id<MTLTexture>)target {
+-(void)drawVideoLayer:(CAMetalLayer *)layer view:(MTKView *)view offscreen:(id<MTLTexture>)target {
     if ((submitted - completed.load()) + (redraws - redrawn.load()) >= 2) return;
     CVPixelBufferRef frame = nullptr;
+    CFTimeInterval enqAt = 0;
     bool finished = done.load();
+    bool doRedraw = false;
     {
         std::lock_guard<std::mutex> guard(gate);
         frame = latest;
+        enqAt = latestEnqueueTime;
         latest = nullptr;
         hasPendingFrame.store(false, std::memory_order_release);
+        doRedraw = renderNeedsRedraw.exchange(false, std::memory_order_acq_rel) || self.needsRedraw;
     }
     if (!frame) {
         if (finished) {
             if (completed.load() != submitted || redrawn.load() != redraws) return;
+            bool shouldFinish = false;
+            {
+                std::lock_guard<std::mutex> guard(gate);
+                if (!closed) {
+                    closed = true;
+                    shouldFinish = true;
+                }
+            }
+            if (!shouldFinish) return;
             [self clearLastFrame];
-            fprintf(stderr, "VideoToolbox decoded=%u submitted=%u superseded=%u status=%d completed=%u unavailable=%u gpuErrors=%u\n",
-                decoded, submitted, replaced, failure.load(), completed.load(), unavailable, gpuErrors.load());
-            if (failure || !submitted || gpuErrors || decoded != submitted + replaced + unavailable) exit(1);
-            [NSApp terminate:nil];
+            gStageStats.printSummary();
+            fflush(stderr);
+            if (failure || !submitted || gpuErrors || decoded != submitted + replaced + unavailable.load()) {
+                _exit(1);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (gRenderThread.joinable()) gRenderThread.join();
+                [NSApp terminate:nil];
+            });
             return;
         }
-        if (!self.needsRedraw || !self.lastPixel) return;
+        if (!doRedraw || !self.lastPixel) return;
     }
-    if (!target && view && view.window && view.window.screen &&
-        activeHdr.load(std::memory_order_relaxed) &&
-        view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0 &&
-        view.colorPixelFormat != MTLPixelFormatRGBA16Float) {
-        view.colorPixelFormat = MTLPixelFormatRGBA16Float;
-        CAMetalLayer *ml = (CAMetalLayer *)view.layer;
-        if ([ml isKindOfClass:CAMetalLayer.class]) {
-            ml.wantsExtendedDynamicRangeContent = YES;
-            static CGColorSpaceRef edrSpace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
-            if (edrSpace) ml.colorspace = edrSpace;
-        }
+    if (!target && layer && activeHdr.load(std::memory_order_relaxed) &&
+        layer.pixelFormat != MTLPixelFormatRGBA16Float) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (view && view.window && view.window.screen &&
+                view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0 &&
+                view.colorPixelFormat != MTLPixelFormatRGBA16Float) {
+                view.colorPixelFormat = MTLPixelFormatRGBA16Float;
+                layer.wantsExtendedDynamicRangeContent = YES;
+                static CGColorSpaceRef edrSpace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+                if (edrSpace) layer.colorspace = edrSpace;
+            }
+        });
     }
-    id<CAMetalDrawable> surface = target ? nil : view.currentDrawable;
+    const CFTimeInterval renStart = CACurrentMediaTime();
+    const double qMs = (frame && enqAt > 0.0) ? fmax(0.0, (renStart - enqAt) * 1000.0) : 0.0;
+    id<CAMetalDrawable> surface = target ? nil : (layer ? [layer nextDrawable] : view.currentDrawable);
     id<MTLTexture> texture = target ?: surface.texture;
     id<MTLCommandBuffer> commands = [self.queue commandBuffer];
     if (!texture || !commands) {
@@ -1362,11 +1510,16 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
         self.lastImage = nil;
     }
     CVPixelBufferRef sourcePixel = CVPixelBufferRetain(_lastPixel);
-    CGSize prevSize = videoSize;
-    videoSize = CGSizeMake(CVPixelBufferGetWidth(sourcePixel), CVPixelBufferGetHeight(sourcePixel));
+    const int vw = int(CVPixelBufferGetWidth(sourcePixel));
+    const int vh = int(CVPixelBufferGetHeight(sourcePixel));
+    const int prevW = gVideoW.exchange(vw, std::memory_order_relaxed);
+    const int prevH = gVideoH.exchange(vh, std::memory_order_relaxed);
     self.needsRedraw = NO;
-    if (videoSize.width != prevSize.width || videoSize.height != prevSize.height) {
-        handleCursorStateChanged();
+    if (vw != prevW || vh != prevH) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            videoSize = CGSizeMake(vw, vh);
+            handleCursorStateChanged();
+        });
     }
 
     if (![self renderDirect:sourcePixel toTexture:texture commands:commands]) {
@@ -1379,19 +1532,30 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 
     [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
         if (buffer.status != MTLCommandBufferStatusCompleted) ++gpuErrors;
+        if (frame) {
+            const CFTimeInterval renDone = CACurrentMediaTime();
+            gStageStats.recordQueueAndRender(qMs, fmax(0.0, (renDone - renStart) * 1000.0), renDone);
+        }
         CVPixelBufferRelease(sourcePixel);
         if (frame) { CVPixelBufferRelease(frame); ++completed; }
         else ++redrawn;
-        if (hasPendingFrame.load(std::memory_order_acquire) && view) {
-            requestDraw(view);
-        }
-        if (done.load() && completed.load() == submitted && redrawn.load() == redraws && view) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [view draw]; });
+        if (useDirectRenderThread.load(std::memory_order_acquire)) {
+            renderWake.notify_one();
+        } else {
+            if (hasPendingFrame.load(std::memory_order_acquire) && view) {
+                requestDraw(view);
+            }
+            if (done.load() && completed.load() == submitted && redrawn.load() == redraws && view) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [view draw]; });
+            }
         }
     }];
     if (surface) [commands presentDrawable:surface];
     if (frame) ++submitted; else ++redraws;
     [commands commit];
+}
+-(void)drawVideo:(MTKView *)view offscreen:(id<MTLTexture>)target {
+    [self drawVideoLayer:nil view:view offscreen:target];
 }
 @end
 
@@ -1590,18 +1754,41 @@ int main() {
         view.paused = YES;
         view.enableSetNeedsDisplay = NO;
         CAMetalLayer *ml = (CAMetalLayer *)view.layer;
+        const bool vsyncOn = enabledFlag("STREAM_VSYNC");
         if ([ml isKindOfClass:CAMetalLayer.class]) {
-            ml.displaySyncEnabled = enabledFlag("STREAM_VSYNC");
+            ml.displaySyncEnabled = vsyncOn;
             ml.maximumDrawableCount = 3;
+            ml.presentsWithTransaction = NO;
+            ml.allowsNextDrawableTimeout = YES;
         }
         __attribute__((objc_precise_lifetime)) Renderer *renderer = [Renderer new];
         renderer.queue = [gpu newCommandQueue];
         renderer.context = [CIContext contextWithMTLDevice:gpu options:@{kCIContextCacheIntermediates: @NO}];
+        [renderer ensurePipelines:view.colorPixelFormat];
         view.delegate = renderer;
         window.delegate = renderer;
         window.contentView = view;
         window.title = @"Stream · Metal";
         installInput(window);
+        if ([ml isKindOfClass:CAMetalLayer.class] && enabledFlag("STREAM_RENDER_THREAD")) {
+            useDirectRenderThread.store(true, std::memory_order_release);
+            gRenderThread = std::thread([ml, view, renderer]() {
+                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+                for (;;) {
+                    @autoreleasepool {
+                        {
+                            std::unique_lock<std::mutex> lk(gate);
+                            renderWake.wait_for(lk, std::chrono::milliseconds(16), [] {
+                                return closed || hasPendingFrame.load(std::memory_order_acquire) ||
+                                       renderNeedsRedraw.load(std::memory_order_acquire) || done.load();
+                            });
+                            if (closed) break;
+                        }
+                        [renderer drawVideoLayer:ml view:view offscreen:nil];
+                    }
+                }
+            });
+        }
 
         overlayVisible = enabledFlag("STREAM_OVERLAY");
         overlayHud = [[OverlayHUDView alloc] initWithFrame:NSZeroRect];
@@ -1635,8 +1822,8 @@ int main() {
             const uint64_t curBytes = streamBytes.load(std::memory_order_relaxed);
             OverlaySnapshot snap{};
             snap.codecId = activeCodecId.load(std::memory_order_relaxed);
-            snap.width = int(videoSize.width);
-            snap.height = int(videoSize.height);
+            snap.width = gVideoW.load(std::memory_order_relaxed);
+            snap.height = gVideoH.load(std::memory_order_relaxed);
             snap.hdr = activeHdr.load(std::memory_order_relaxed);
             snap.yuv444 = activeYuv444.load(std::memory_order_relaxed);
             snap.sessionMode = getenv("STREAM_SESSION_MODE");
@@ -1646,7 +1833,7 @@ int main() {
             snap.decodeMs = double(decodeUsEma.load(std::memory_order_relaxed)) / 1000.0;
             snap.superseded = curSuperseded;
             snap.supersededDelta = curSuperseded - prevSuperseded;
-            snap.unavailable = unavailable;
+            snap.unavailable = unavailable.load(std::memory_order_relaxed);
             snap.gpuErrors = gpuErrors.load(std::memory_order_relaxed);
             snap.net = latestNet;
             prevTick = now;
