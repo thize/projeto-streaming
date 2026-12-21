@@ -1661,6 +1661,18 @@ impl Lobby {
                 };
                 let _ = self.settings.save();
             }
+            "client-shortcuts-never" => {
+                self.settings.client.capture_system_shortcuts = "never".into();
+                let _ = self.settings.save();
+            }
+            "client-shortcuts-fullscreen" => {
+                self.settings.client.capture_system_shortcuts = "fullscreen".into();
+                let _ = self.settings.save();
+            }
+            "client-shortcuts-always" => {
+                self.settings.client.capture_system_shortcuts = "always".into();
+                let _ = self.settings.save();
+            }
             "open-client-settings" => {
                 self.settings_tab = ViewTab::Client;
                 self.settings_open = true;
@@ -2491,6 +2503,17 @@ impl Lobby {
             "Cursor normal (Desktop)"
         }
         .to_owned();
+        let shortcuts_hint = match self.settings.client.capture_system_shortcuts.as_str() {
+            "never" => {
+                "Alt+Tab, Win e atalhos do sistema permanecem no cliente. Alterne na sessão com Ctrl+Alt+Shift+K."
+            }
+            "always" => {
+                "Passa Alt+Tab, Win, Cmd+Tab, Ctrl+Shift+Esc e PrintScreen ao host em janela e tela cheia (Ctrl+Alt+Shift+K alterna; Ctrl+Alt+Shift+Z pausa)."
+            }
+            _ => {
+                "Passa atalhos do sistema ao host automaticamente em tela cheia (Ctrl+Alt+Shift+K alterna na sessão)."
+            }
+        };
         let webcam_label = match self.settings.client.webcam_mode.as_str() {
             "obs" => "Apps (OBS Virtual Camera · 640×360)",
             "preview" => "Prévia na janela do Host (160×90)",
@@ -2846,7 +2869,7 @@ impl Lobby {
                     .child(Self::render_setting_row(
                         "client-toggle-overlay",
                         "Overlay de estatísticas",
-                        "Mostrar métricas ao vivo (Ctrl+Alt+Shift+S).",
+                        "Mostrar métricas ao vivo (Ctrl+Alt+Shift+O).",
                         self.settings.client.overlay,
                         theme,
                         cx,
@@ -2915,6 +2938,70 @@ impl Lobby {
                         theme,
                         cx,
                     ))
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .pt_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Capturar atalhos do sistema (Artemis)"),
+                            )
+                            .child(
+                                div().flex().gap_1().children(
+                                    [
+                                        ("client-shortcuts-never", "Nunca", "never"),
+                                        ("client-shortcuts-fullscreen", "Tela cheia", "fullscreen"),
+                                        ("client-shortcuts-always", "Sempre", "always"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(id, label, key)| {
+                                        let active =
+                                            self.settings.client.capture_system_shortcuts == key;
+                                        div()
+                                            .id(id)
+                                            .flex_1()
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .flex()
+                                            .justify_center()
+                                            .border_1()
+                                            .border_color(rgb(if active {
+                                                theme.blue
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .bg(rgb(if active {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.soft
+                                            }))
+                                            .text_color(rgb(if active {
+                                                theme.link
+                                            } else {
+                                                theme.dim
+                                            }))
+                                            .child(label)
+                                            .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
+                                    }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.dim))
+                                    .child(shortcuts_hint),
+                            ),
+                    )
                     .child(Self::render_setting_row(
                         "client-toggle-clip",
                         "Sincronizar clipboard (texto, imagens, arquivos)",
@@ -5091,7 +5178,8 @@ fn apply_client_env(
         } else {
             "absolute"
         },
-    );
+    )
+    .env("STREAM_CAPTURE_SYS_KEYS", &prefs.capture_system_shortcuts);
     if is_nearby {
         let (base_w, base_h) = match prefs.resolution.as_str() {
             "client_native" | "client_safe" => client_native_size.unwrap_or((0, 0)),
@@ -5717,6 +5805,7 @@ mod tests {
             webcam_mode: "obs".into(),
             match_host_display: false,
             mouse_mode: "relative".into(),
+            capture_system_shortcuts: "always".into(),
             audio: true,
             overlay: true,
             microphone: true,
@@ -5757,6 +5846,10 @@ mod tests {
         assert_eq!(
             envs.get("STREAM_MOUSE").map(String::as_str),
             Some("relative")
+        );
+        assert_eq!(
+            envs.get("STREAM_CAPTURE_SYS_KEYS").map(String::as_str),
+            Some("always")
         );
         assert_eq!(
             envs.get("STREAM_CLIENT_PROFILE").map(String::as_str),

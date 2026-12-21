@@ -18,10 +18,13 @@ Com a janela do player em foco, use o teclado físico, as setas, as teclas de fu
 | Alternar entre ponteiro absoluto e movimento relativo para jogos | Ctrl+Alt+Shift+M |
 | Minimizar | Ctrl+Alt+Shift+D |
 | Silenciar ou reativar o microfone autorizado | Ctrl+Alt+Shift+F8 |
-| Tela cheia no Mac | Ctrl+Alt+Shift+F |
-| Pausar ou retomar teclado, mouse e controles no Mac | Ctrl+Alt+Shift+Z |
+| Tela cheia | Ctrl+Alt+Shift+X (ou Ctrl+Alt+Shift+F) |
+| Alternar passagem de atalhos do sistema ao host (estilo Artemis: Nunca / Tela cheia / Sempre) | Ctrl+Alt+Shift+K |
+| Pausar ou retomar teclado, mouse, controles e captura de atalhos (Windows e macOS) | Ctrl+Alt+Shift+Z |
 
-No Mac, o menu **Enviar ao Windows** inclui Iniciar, Alt+Tab, Win+Tab, Win+D, Win+R, Gerenciador de Tarefas e outros atalhos. No cliente Windows, use Ctrl+Alt+Shift com 1 a 6 para essas primeiras seis ações na mesma ordem. Alguns atalhos ficam reservados pelo sistema local. Ctrl+Alt+Del, a área de trabalho segura e janelas elevadas não têm suporte garantido.
+Configure o modo inicial em **Config. → Cliente → Capturar atalhos do sistema (Artemis)** (**Nunca**, **Tela cheia** ou **Sempre**; padrão: **Tela cheia**, ou variável `STREAM_CAPTURE_SYS_KEYS=never|fullscreen|always`). No Windows, a captura usa um hook dedicado `WH_KEYBOARD_LL` (com filtro de AltGr ABNT2 e teclas ABNT2 `0x73`/`0x7e`). No macOS, usa `CGEventTap` (requer permissão de **Acessibilidade** para interceptar `Cmd+Tab`, Spotlight e outros atalhos globais).
+
+No Mac, o menu **Enviar ao Windows** inclui Iniciar, Alt+Tab, Win+Tab, Win+D, Win+R, Gerenciador de Tarefas e outros atalhos, além do toggle **Passar atalhos do sistema ao host**. No cliente Windows, use Ctrl+Alt+Shift com 1 a 6 para essas primeiras seis ações na mesma ordem. Ctrl+Alt+Del, a área de trabalho segura e janelas elevadas não têm suporte garantido pelo sistema operacional.
 
 O mouse inclui arrasto, botão central, dois botões laterais e rolagem vertical e horizontal. O player solta os comandos ao perder o foco. No Mac, clique dentro da imagem, fora das faixas pretas.
 

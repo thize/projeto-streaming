@@ -206,6 +206,12 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         ("Apps (OBS Virtual Camera · 640×360)", "obs"),
         ("Prévia na janela do Host (160×90)", "preview")
     ]
+    static let shortcutCaptureOptions: [(title: String, key: String)] = [
+        ("Nunca", "never"),
+        ("Tela cheia", "fullscreen"),
+        ("Sempre", "always")
+    ]
+    var accessibilityGranted: () -> Bool = { AXIsProcessTrusted() }
 
     let window = NSWindow(
         contentRect: NSMakeRect(0, 0, 640, 740),
@@ -278,7 +284,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let hdrOption = NSButton(checkboxWithTitle: "HDR / 10 bits", target: nil, action: nil)
     let vsyncOption = NSButton(checkboxWithTitle: "V-Sync (evita tearing)", target: nil, action: nil)
     let framePacingOption = NSButton(checkboxWithTitle: "Suavização de quadros (Frame Pacing)", target: nil, action: nil)
-    let overlayOption = NSButton(checkboxWithTitle: "Overlay de estatísticas (Ctrl+Alt+Shift+S)", target: nil, action: nil)
+    let overlayOption = NSButton(checkboxWithTitle: "Overlay de estatísticas (Ctrl+Alt+Shift+O)", target: nil, action: nil)
 
     let audioOption = NSButton(checkboxWithTitle: "Ouvir som do computador", target: nil, action: nil)
     let audioChannelsPopup = NSPopUpButton()
@@ -286,6 +292,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let micOption = NSButton(checkboxWithTitle: "Enviar microfone (F8)", target: nil, action: nil)
     let mouseModeControl = NSSegmentedControl(labels: ["Cursor normal (Desktop)", "Mouse de jogo (Relativo)"], trackingMode: .selectOne, target: nil, action: nil)
     private let mouseModeHint = NSTextField(labelWithString: "Alterne durante a sessão com Ctrl+Alt+Shift+M.")
+    let shortcutCaptureControl = NSSegmentedControl(labels: ["Nunca", "Tela cheia", "Sempre"], trackingMode: .selectOne, target: nil, action: nil)
+    private let shortcutCaptureHint = NSTextField(wrappingLabelWithString: "")
+    private let shortcutAccessButton = NSButton(title: "Acessibilidade →", target: nil, action: nil)
     let gamepadsOption = NSButton(checkboxWithTitle: "Controles Xbox (até 4)", target: nil, action: nil)
     let rumbleOption = NSButton(checkboxWithTitle: "Vibração", target: nil, action: nil)
     let clipboardOption = NSButton(checkboxWithTitle: "Clipboard (texto, imagens, arquivos)", target: nil, action: nil)
@@ -533,6 +542,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         return Self.audioChannelOptions[idx].key
     }
 
+    func selectedShortcutCaptureKey() -> String {
+        let idx = max(0, min(Self.shortcutCaptureOptions.count - 1, shortcutCaptureControl.selectedSegment))
+        return Self.shortcutCaptureOptions[idx].key
+    }
+
     func recommendedBitrateKbps() -> Int {
         let eff = effectiveResolution()
         return ResolutionCatalog.recommendedBitrateKbps(
@@ -655,6 +669,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
         mouseModeControl.selectedSegment = mKey == "relative" ? 1 : 0
 
+        let scKey = defaults.string(forKey: "client.captureSystemShortcuts") ?? "fullscreen"
+        if let idx = Self.shortcutCaptureOptions.firstIndex(where: { $0.key == scKey }) {
+            shortcutCaptureControl.selectedSegment = idx
+        } else {
+            shortcutCaptureControl.selectedSegment = 1
+        }
+
         gamepadsOption.state = (defaults.object(forKey: "client.gamepads") as? Bool ?? true) ? .on : .off
         rumbleOption.state = (defaults.object(forKey: "client.rumble") as? Bool ?? true) ? .on : .off
         clipboardOption.state = defaults.bool(forKey: "client.clipboard") ? .on : .off
@@ -704,6 +725,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(audioFecOption.state == .on, forKey: "client.audioFec")
         defaults.set(micOption.state == .on, forKey: "client.mic")
         defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
+        defaults.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
         defaults.set(gamepadsOption.state == .on, forKey: "client.gamepads")
         defaults.set(rumbleOption.state == .on, forKey: "client.rumble")
         defaults.set(clipboardOption.state == .on, forKey: "client.clipboard")
@@ -1025,6 +1047,10 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             hostPasswordField.stringValue = ""
         }
         rebuildClientHome()
+    }
+
+    @objc private func openClientAccessibility() {
+        hostPanel.openAccessibilitySettings()
     }
 
     @objc private func openBenchmark() {
@@ -1704,7 +1730,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         y += 202 + 14
 
         // CARD 3: Áudio, Mouse e Periféricos (1 único controle de webcam!)
-        let card3H: CGFloat = 202
+        let card3H: CGFloat = 272
         let card3 = ClientSurface(frame: NSMakeRect(x, y, w, card3H), fill: ClientTheme.card, border: ClientTheme.line, radius: 10)
         clientSettingsDoc.addSubview(card3)
 
@@ -1726,18 +1752,29 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         mouseModeHint.textColor = ClientTheme.dim
         clientSettingsDoc.addSubview(mouseModeHint)
 
-        gamepadsOption.frame = NSMakeRect(x + 18, y + 150, 190, 22)
-        rumbleOption.frame = NSMakeRect(x + 216, y + 150, 110, 22)
-        clipboardOption.frame = NSMakeRect(x + 332, y + 150, 230, 22)
+        addLbl("Atalhos:", frame: NSMakeRect(x + 18, y + 158, 80, 18))
+        shortcutCaptureControl.frame = NSMakeRect(x + 100, y + 152, w - 118, 28)
+        clientSettingsDoc.addSubview(shortcutCaptureControl)
+        shortcutCaptureHint.frame = NSMakeRect(x + 100, y + 182, w - 252, 22)
+        shortcutCaptureHint.font = .systemFont(ofSize: 10.5)
+        shortcutCaptureHint.textColor = ClientTheme.dim
+        clientSettingsDoc.addSubview(shortcutCaptureHint)
+        shortcutAccessButton.frame = NSMakeRect(x + w - 144, y + 180, 126, 22)
+        shortcutAccessButton.controlSize = .small
+        clientSettingsDoc.addSubview(shortcutAccessButton)
+
+        gamepadsOption.frame = NSMakeRect(x + 18, y + 210, 190, 22)
+        rumbleOption.frame = NSMakeRect(x + 216, y + 210, 110, 22)
+        clipboardOption.frame = NSMakeRect(x + 332, y + 210, 230, 22)
         clientSettingsDoc.addSubview(gamepadsOption)
         clientSettingsDoc.addSubview(rumbleOption)
         clientSettingsDoc.addSubview(clipboardOption)
 
-        addLbl("Webcam:", frame: NSMakeRect(x + 18, y + 178, 80, 18))
-        webcamPopup.frame = NSMakeRect(x + 100, y + 173, w - 118, 26)
-        card3.frame.size.height = 212
+        addLbl("Webcam:", frame: NSMakeRect(x + 18, y + 238, 80, 18))
+        webcamPopup.frame = NSMakeRect(x + 100, y + 233, w - 118, 26)
+        card3.frame.size.height = 272
         clientSettingsDoc.addSubview(webcamPopup)
-        y += 212 + 14
+        y += 272 + 14
 
         // CARD 4: Ferramentas (sem "Avançado (legado)"!)
         let toolsCard = ClientSurface(frame: NSMakeRect(x, y, w, 58), fill: ClientTheme.card, border: ClientTheme.line, radius: 10)
@@ -1784,6 +1821,24 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         bitrateResetButton.isHidden = autoBitrateOption.state == .on
 
         videoSummaryLabel.stringValue = clientVideoSummary()
+
+        let scKey = selectedShortcutCaptureKey()
+        let needAx = scKey != "never" && !accessibilityGranted()
+        shortcutAccessButton.isHidden = !needAx
+        if scKey == "never" {
+            shortcutCaptureHint.stringValue = "Atalhos do sistema ficam no Mac (Ctrl+Alt+Shift+K alterna)."
+            shortcutCaptureHint.textColor = ClientTheme.dim
+        } else if needAx {
+            shortcutCaptureHint.stringValue = "Requer Acessibilidade para capturar Cmd+Tab e atalhos globais."
+            shortcutCaptureHint.textColor = ClientTheme.warn
+        } else if scKey == "always" {
+            shortcutCaptureHint.stringValue = "Passa Cmd+Tab, Spotlight e atalhos ao host (K alterna; Z pausa)."
+            shortcutCaptureHint.textColor = ClientTheme.dim
+        } else {
+            shortcutCaptureHint.stringValue = "Atalhos passam ao host em tela cheia (Ctrl+Alt+Shift+K alterna)."
+            shortcutCaptureHint.textColor = ClientTheme.dim
+        }
+
         rebuildClientHome()
     }
 
@@ -1869,6 +1924,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         audioFecOption.target = self; audioFecOption.action = #selector(optionChanged)
         micOption.target = self; micOption.action = #selector(authorizeMic(_:))
         mouseModeControl.target = self; mouseModeControl.action = #selector(optionChanged)
+        shortcutCaptureControl.target = self; shortcutCaptureControl.action = #selector(optionChanged)
+        shortcutAccessButton.target = self; shortcutAccessButton.action = #selector(openClientAccessibility)
         gamepadsOption.target = self; gamepadsOption.action = #selector(optionChanged)
         rumbleOption.target = self; rumbleOption.action = #selector(optionChanged)
         clipboardOption.target = self; clipboardOption.action = #selector(optionChanged)
@@ -2079,6 +2136,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_VIRTUAL_PAD": gamepadsOption.state == .on ? "1" : "0",
             "STREAM_RUMBLE": rumbleOption.state == .on ? "1" : "0",
             "STREAM_MOUSE": mouseKey,
+            "STREAM_CAPTURE_SYS_KEYS": selectedShortcutCaptureKey(),
             "STREAM_LISTEN": audioOption.state == .on ? "1" : "0",
             "STREAM_MIC": micOption.state == .on ? "1" : "0",
             "STREAM_SURROUND": selectedAudioChannelsKey() == "5.1" ? "1" : "0",

@@ -226,7 +226,8 @@ Verified local test suites include **165** Rust tests on Windows / **151** on ma
 | Quit player | `Ctrl+Alt+Shift+Q` |
 | Minimize player | `Ctrl+Alt+Shift+D` |
 | Mute / unmute client microphone | `Ctrl+Alt+Shift+F8` (or `F8`) |
-| Pause / resume input capture (macOS) | `Ctrl+Alt+Shift+Z` |
+| Toggle system shortcut passthrough (Artemis-style: `Never` / `Fullscreen` / `Always`) | `Ctrl+Alt+Shift+K` |
+| Pause / resume input & shortcut capture (Windows and macOS) | `Ctrl+Alt+Shift+Z` |
 | Forward Windows system shortcuts | `Ctrl+Alt+Shift+1..6` (Windows) / **Send to Windows** menu (macOS) |
 | Close privacy curtain & stop session (Windows) | `Ctrl+Alt+Shift+F10` |
 

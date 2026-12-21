@@ -1,11 +1,54 @@
-// Window-local input only. Desktop sessions use an ordered 24-byte record stream.
+// Window-local input plus optional CGEventTap system shortcut capture.
+// Desktop sessions use an ordered 24-byte record stream.
 #include <chrono>
 #include <mutex>
 static std::mutex gStdoutMu;
+
+enum class SysShortcutMode : int {
+    Never = 0,
+    Fullscreen = 1,
+    Always = 2,
+};
+
+enum class DesktopKeyKind : int {
+    KeyDown = 0,
+    KeyUp = 1,
+    FlagsChanged = 2,
+};
+
 static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
+static SysShortcutMode sysShortcutMode = SysShortcutMode::Fullscreen;
+static bool sysShortcutOverrideActive = false;
+static bool sysShortcutOverrideValue = false;
 static void (*onOverlayToggle)() = nullptr;
 static void (*onFullscreenToggle)(NSWindow *) = nullptr;
 static void (*onCursorStateChanged)() = nullptr;
+static bool (*isWindowFullscreenFn)(NSWindow *) = nullptr;
+static void (*onSysShortcutStateChanged)(NSWindow *) = nullptr;
+static NSMenuItem *gSysShortcutMenuItem = nil;
+
+static SysShortcutMode parseSysShortcutMode(const char *v) {
+    if (!v) return SysShortcutMode::Fullscreen;
+    if (!strcmp(v, "never") || !strcmp(v, "0") || !strcmp(v, "off")) return SysShortcutMode::Never;
+    if (!strcmp(v, "always") || !strcmp(v, "1") || !strcmp(v, "on")) return SysShortcutMode::Always;
+    return SysShortcutMode::Fullscreen;
+}
+static bool isWindowInFullscreen(NSWindow *window) {
+    if (isWindowFullscreenFn) return isWindowFullscreenFn(window);
+    return window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+static bool shouldCaptureSysShortcuts(NSWindow *window) {
+    if (paused) return false;
+    if (sysShortcutOverrideActive) return sysShortcutOverrideValue;
+    if (sysShortcutMode == SysShortcutMode::Always) return true;
+    if (sysShortcutMode == SysShortcutMode::Fullscreen) return isWindowInFullscreen(window);
+    return false;
+}
+static void syncSysShortcutMenu(NSWindow *window) {
+    if (gSysShortcutMenuItem) {
+        gSysShortcutMenuItem.state = shouldCaptureSysShortcuts(window) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
 static void toggleOverlayState() {
     overlayVisible = !overlayVisible;
     if (onOverlayToggle) onOverlayToggle();
@@ -19,10 +62,16 @@ static void report(const uint8_t *p) {
     if(write(STDOUT_FILENO,p,24)!=24)emitInput=false;
 }
 static bool physicalKeys[128];
+static bool cmdChordKeys[128];
+static bool heldModifiers[9];
 static void padsInput(bool active);
 static void keyReport(uint8_t action, uint8_t scan=0) {
     uint8_t p[24]={};
-    if(action==2)memset(physicalKeys,0,sizeof physicalKeys);
+    if(action==2){
+        memset(physicalKeys,0,sizeof physicalKeys);
+        memset(cmdChordKeys,0,sizeof cmdChordKeys);
+        memset(heldModifiers,0,sizeof heldModifiers);
+    }
     p[4]=16;p[5]=action;p[6]=scan;
     report(p);
 }
@@ -37,74 +86,134 @@ static void grabMouse(bool grab){
 }
 // ANSI and ISO positions to PC Set 1. E0 is encoded in the high bit.
 // Windows applies its active layout, including dead keys and right Alt.
+// Indices 93, 94, 95 map JIS Yen (0x7d), ABNT2 '/' (0x73), and ABNT2 Numpad '.' (0x7e).
 static constexpr uint8_t pcScan[128]={
     0x1e,0x1f,0x20,0x21,0x23,0x22,0x2c,0x2d,0x2e,0x2f,0x56,0x30,0x10,0x11,0x12,0x13,
     0x15,0x14,0x02,0x03,0x04,0x05,0x07,0x06,0x0d,0x0a,0x08,0x0c,0x09,0x0b,0x1b,0x18,
     0x16,0x1a,0x17,0x19,0x1c,0x26,0x24,0x28,0x25,0x27,0x2b,0x33,0x35,0x31,0x32,0x34,
     0x0f,0x39,0x29,0x0e,0,0x01,0xdc,0xdb,0x2a,0x3a,0x38,0x1d,0x36,0xb8,0x9d,0,
     0x68,0x53,0,0x37,0,0x4e,0,0x45,0xb0,0xae,0xa0,0xb5,0x9c,0,0x4a,0x69,
-    0x6a,0x0d,0x52,0x4f,0x50,0x51,0x4b,0x4c,0x4d,0x47,0x6b,0x48,0x49,0,0,0,
+    0x6a,0x0d,0x52,0x4f,0x50,0x51,0x4b,0x4c,0x4d,0x47,0x6b,0x48,0x49,0x7d,0x73,0x7e,
     0x3f,0x40,0x41,0x3d,0x42,0x43,0,0x57,0,0x64,0x67,0x65,0,0x44,0xdd,0x58,
     0,0x66,0xd2,0xc7,0xc9,0xd3,0x3e,0xcf,0x3c,0xd1,0x3b,0xcb,0xcd,0xd0,0xc8,0
 };
+static bool modifierFlagIsDown(unsigned k, uint64_t flags) {
+    if (k < 54 || k > 62 || k == 57) return false;
+    static constexpr uint64_t devMasks[] = {0x10,0x08,0x02,0,0x20,0x01,0x04,0x40,0x2000};
+    static constexpr uint64_t pairMasks[] = {0x18,0x18,0x06,0,0x60,0x2001,0x06,0x60,0x2001};
+    static constexpr uint64_t genMasks[] = {
+        NSEventModifierFlagCommand,NSEventModifierFlagCommand,NSEventModifierFlagShift,0,
+        NSEventModifierFlagOption,NSEventModifierFlagControl,NSEventModifierFlagShift,
+        NSEventModifierFlagOption,NSEventModifierFlagControl
+    };
+    const unsigned idx = k - 54;
+    if ((flags & pairMasks[idx]) != 0) return (flags & devMasks[idx]) != 0;
+    return (flags & genMasks[idx]) != 0;
+}
 static void inputTitle(NSWindow *window){
+    const bool cap = shouldCaptureSysShortcuts(window);
     window.title=paused?@"Stream · Controle pausado · Ctrl+Alt+Shift+Z para retomar":
-        [NSString stringWithFormat:@"Stream · %@ · Ctrl+Alt+Shift+X tela cheia · Ctrl+Alt+Shift+M mouse · Ctrl+Alt+Shift+Q sai%@",
-            grabbed?@"Jogo":@"Desktop",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
+        [NSString stringWithFormat:@"Stream · %@ · Atalhos: %@ (Ctrl+Alt+Shift+K) · X tela cheia · M mouse · Q sai%@",
+            grabbed?@"Jogo":@"Desktop",cap?@"Host":@"Mac",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
+}
+static void toggleSysShortcutCapture(NSWindow *window) {
+    const bool next = !shouldCaptureSysShortcuts(window);
+    sysShortcutOverrideActive = true;
+    sysShortcutOverrideValue = next;
+    keyReport(2);
+    if (onSysShortcutStateChanged) onSysShortcutStateChanged(window);
+    inputTitle(window);
+    syncSysShortcutMenu(window);
 }
 static void resetDesktop(){
     keyReport(2);
     grabMouse(false);
     if(onCursorStateChanged)onCursorStateChanged();
 }
-static bool desktopKey(NSWindow *window,NSEvent *e){
-    const unsigned k=e.keyCode;
+static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uint64_t flags, bool isRepeat, bool fromTap){
     if(k>=128)return false;
     const uint8_t scan=pcScan[k];
-    const auto flags=e.modifierFlags;
-    const auto local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
-    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==7||k==3||k==2||k==31||k==100)){
-        if(e.isARepeat)return true;
+    const uint64_t local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
+    if(kind==DesktopKeyKind::KeyDown && (flags&local)==local && !(flags&NSEventModifierFlagCommand) &&
+       (k==12||k==6||k==46||k==7||k==3||k==2||k==31||k==40||k==100)){
+        if(isRepeat)return true;
         keyReport(2);
-        switch(k){
-            case 12: [window close];return true;
-            case 6:
-                paused=!paused;
-                if(paused)padsInput(false);
-                grabMouse(false);
-                if(onCursorStateChanged)onCursorStateChanged();
-                break;
-            case 46: if(!paused)grabMouse(!grabbed);break;
-            case 7:
-            case 3:
-                if(onFullscreenToggle)onFullscreenToggle(window);
-                else [window toggleFullScreen:nil];
-                break;
-            case 2: [window miniaturize:nil];break;
-            case 31: toggleOverlayState();break;
-            case 100: if(mic)muted=!muted;break;
-            default:return false;
-        }
-        inputTitle(window);
+        void (^runAction)(void) = ^{
+            switch(k){
+                case 12: [window close];return;
+                case 6:
+                    paused=!paused;
+                    if(paused){padsInput(false);grabMouse(false);}
+                    if(onCursorStateChanged)onCursorStateChanged();
+                    if(onSysShortcutStateChanged)onSysShortcutStateChanged(window);
+                    break;
+                case 46: if(!paused)grabMouse(!grabbed);break;
+                case 7:
+                case 3:
+                    if(onFullscreenToggle)onFullscreenToggle(window);
+                    else [window toggleFullScreen:nil];
+                    break;
+                case 2: [window miniaturize:nil];break;
+                case 31: toggleOverlayState();break;
+                case 40: toggleSysShortcutCapture(window);return;
+                case 100: if(mic)muted=!muted;break;
+                default:return;
+            }
+            inputTitle(window);
+            syncSysShortcutMenu(window);
+        };
+        if(fromTap) dispatch_async(dispatch_get_main_queue(), runAction);
+        else runAction();
         return true;
     }
     if(paused||!scan)return false;
-    if(e.type==NSEventTypeFlagsChanged){
+    if(kind==DesktopKeyKind::FlagsChanged){
         if(k==57){keyReport(1,scan);keyReport(0,scan);return true;}
-        // Device-specific masks distinguish left/right modifier transitions.
-        static constexpr unsigned masks[]={0x10,0x08,0x02,0,0x20,0x01,0x04,0x40,0x2000};
-        if(k>=54 && k<=62)keyReport((flags&masks[k-54])!=0,scan);
+        if(k>=54 && k<=62){
+            const unsigned idx=k-54;
+            const bool down=modifierFlagIsDown(k,flags);
+            const bool wasDown=heldModifiers[idx];
+            if(down==wasDown)return true;
+            heldModifiers[idx]=down;
+            // AppKit may omit KeyUp events for keys pressed while Command was held.
+            if(!fromTap && (k==54||k==55) && wasDown && !down){
+                for(unsigned i=0;i<128;i++){
+                    if(!cmdChordKeys[i])continue;
+                    cmdChordKeys[i]=false;
+                    if(!physicalKeys[i])continue;
+                    physicalKeys[i]=false;
+                    const uint8_t relScan=pcScan[i];
+                    if(!relScan)continue;
+                    bool shared=false;
+                    for(unsigned j=0;j<128;j++)
+                        if(j!=i&&physicalKeys[j]&&pcScan[j]==relScan){shared=true;break;}
+                    if(!shared)keyReport(0,relScan);
+                }
+            }
+            keyReport(down,scan);
+        }
     }else{
-        bool down=e.type==NSEventTypeKeyDown;
+        bool down=kind==DesktopKeyKind::KeyDown;
         // Do not revive keys held through a focus loss or pause.
-        if((!down||e.isARepeat)&&!physicalKeys[k])return true;
+        if((!down||isRepeat)&&!physicalKeys[k])return true;
         physicalKeys[k]=down;
+        if(!fromTap){
+            if(down && (flags&NSEventModifierFlagCommand))cmdChordKeys[k]=true;
+            else if(!down)cmdChordKeys[k]=false;
+        }
         // Main and keypad equals share a Set 1 code. Release only the last owner.
         for(unsigned i=0;i<128;i++)
             if(i!=k&&physicalKeys[i]&&pcScan[i]==scan)return true;
         keyReport(down,scan);
     }
     return true;
+}
+static bool desktopKey(NSWindow *window,NSEvent *e){
+    DesktopKeyKind kind=DesktopKeyKind::KeyDown;
+    if(e.type==NSEventTypeKeyUp)kind=DesktopKeyKind::KeyUp;
+    else if(e.type==NSEventTypeFlagsChanged)kind=DesktopKeyKind::FlagsChanged;
+    else if(e.type!=NSEventTypeKeyDown)return false;
+    return desktopKeyRaw(window,kind,e.keyCode,e.modifierFlags,e.isARepeat,false);
 }
 static double scrollCarry[2]={};
 static double scrollPending[2]={};
@@ -276,6 +385,7 @@ static void padsInput(bool active){
 -(void)sendShortcut:(NSMenuItem*)sender;
 -(void)toggleOverlay:(id)sender;
 -(void)toggleFullscreen:(id)sender;
+-(void)toggleSysShortcuts:(id)sender;
 @end
 @implementation RemoteCommands
 -(void)toggleOverlay:(id)sender{
@@ -287,6 +397,10 @@ static void padsInput(bool active){
     NSWindow *w = NSApp.keyWindow;
     if(onFullscreenToggle)onFullscreenToggle(w);
     else [w toggleFullScreen:nil];
+}
+-(void)toggleSysShortcuts:(id)sender{
+    (void)sender;
+    toggleSysShortcutCapture(NSApp.keyWindow);
 }
 -(void)sendShortcut:(NSMenuItem*)sender{
     if(!desktopInput||paused||!NSApp.keyWindow)return;
@@ -308,6 +422,10 @@ static void commandMenu(){
     ov.target=target;
     NSMenuItem *fs=[appMenu addItemWithTitle:@"Alternar tela cheia  ·  Ctrl+Alt+Shift+X" action:@selector(toggleFullscreen:) keyEquivalent:@""];
     fs.target=target;
+    NSMenuItem *sc=[appMenu addItemWithTitle:@"Passar atalhos do sistema ao host  ·  Ctrl+Alt+Shift+K" action:@selector(toggleSysShortcuts:) keyEquivalent:@""];
+    sc.target=target;
+    gSysShortcutMenuItem=sc;
+    syncSysShortcutMenu(NSApp.keyWindow);
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Encerrar transmissão" action:@selector(terminate:) keyEquivalent:@""];
     [bar addItemWithTitle:@"Stream" action:nil keyEquivalent:@""].submenu=appMenu;
