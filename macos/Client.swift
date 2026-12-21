@@ -299,6 +299,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     let yuv444Option = NSButton(checkboxWithTitle: "Texto nítido (YUV 4:4:4)", target: nil, action: nil)
     let vsyncOption = NSButton(checkboxWithTitle: "VSync (evita tearing)", target: nil, action: nil)
     let audioFecOption = NSButton(checkboxWithTitle: "Áudio FEC (sem cortes)", target: nil, action: nil)
+    let fullscreenOption = NSButton(checkboxWithTitle: "Iniciar em tela cheia (Ctrl+Alt+Shift+X)", target: nil, action: nil)
+    let fullscreenPrefOption = NSButton(checkboxWithTitle: "Tela cheia", target: nil, action: nil)
     let mouseModePopup = NSPopUpButton()
     private let videoSummaryLabel = NSTextField(labelWithString: "")
     private let adjustVideoButton = NSButton(title: "Ajustar ⚙", target: nil, action: nil)
@@ -324,10 +326,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let bitrate = bIdx == 0 ? "Auto" : Self.bitrateOptions[bIdx].title
         let codec = cIdx == 0 ? "Auto" : Self.codecOptions[cIdx].key.uppercased()
         let hdr = hdrOption.state == .on ? " · HDR" : ""
+        let fs = fullscreenOption.state == .on ? " · Tela cheia" : ""
         let mode = sessionModeControl.selectedSegment == 1 ? "Jogo" : "Normal"
         let chroma = yuv444Option.state == .on ? "4:4:4" : "4:2:0"
         let mouse = Self.mouseModeOptions[mIdx].key == "relative" ? "Mouse rel." : "Mouse 0 ms"
-        return "\(mode) · \(res) · \(Self.fpsOptions[fIdx].title) · \(bitrate) · \(codec) · \(chroma)\(hdr) · \(mouse)"
+        return "\(mode) · \(res) · \(Self.fpsOptions[fIdx].title) · \(bitrate) · \(codec) · \(chroma)\(hdr)\(fs) · \(mouse)"
     }
 
     private func ensureClientPopupsPopulated() {
@@ -367,6 +370,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         sessionModeControl.selectedSegment = modeKey == "game" ? 1 : 0
         yuv444Option.state = (defaults.object(forKey: "client.yuv444") as? Bool ?? (modeKey != "game")) ? .on : .off
         vsyncOption.state = defaults.bool(forKey: "client.vsync") ? .on : .off
+        let fsOn = defaults.bool(forKey: "client.fullscreen")
+        fullscreenOption.state = fsOn ? .on : .off
+        fullscreenPrefOption.state = fsOn ? .on : .off
         audioFecOption.state = (defaults.object(forKey: "client.audioFec") as? Bool ?? true) ? .on : .off
         let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
         if let idx = Self.mouseModeOptions.firstIndex(where: { $0.key == mKey }) {
@@ -399,6 +405,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         defaults.set(sessionModeControl.selectedSegment == 1 ? "game" : "desktop", forKey: "client.sessionMode")
         defaults.set(yuv444Option.state == .on, forKey: "client.yuv444")
         defaults.set(vsyncOption.state == .on, forKey: "client.vsync")
+        defaults.set(fullscreenOption.state == .on, forKey: "client.fullscreen")
         defaults.set(audioFecOption.state == .on, forKey: "client.audioFec")
         defaults.set(Self.mouseModeOptions[mIdx].key, forKey: "client.mouseMode")
         defaults.set(options[0].state == .on, forKey: "client.audio")
@@ -532,6 +539,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
 
     @objc private func optionChanged() {
+        savePersistedClientSettings()
+        refreshChrome()
+    }
+    @objc func toggleFullscreenOption(_ sender: NSButton) {
+        let on = sender.state == .on
+        fullscreenOption.state = on ? .on : .off
+        fullscreenPrefOption.state = on ? .on : .off
         savePersistedClientSettings()
         refreshChrome()
     }
@@ -881,6 +895,12 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         sessionModeHint.textColor = ClientTheme.dim
         computersView.addSubview(sessionModeHint)
 
+        fullscreenOption.frame = NSMakeRect(38, 208, 360, 20)
+        fullscreenOption.font = .systemFont(ofSize: 11.5)
+        fullscreenOption.target = self
+        fullscreenOption.action = #selector(toggleFullscreenOption(_:))
+        computersView.addSubview(fullscreenOption)
+
         videoSummaryLabel.frame = NSMakeRect(38, 182, 412, 18)
         videoSummaryLabel.font = .systemFont(ofSize: 11.5)
         videoSummaryLabel.textColor = ClientTheme.dim
@@ -980,10 +1000,16 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         preferencesView.addSubview(prefCardA)
 
         let prefTitleA = NSTextField(labelWithString: "Vídeo e Performance")
-        prefTitleA.frame = NSMakeRect(38, 502, 260, 18)
+        prefTitleA.frame = NSMakeRect(38, 502, 210, 18)
         prefTitleA.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleA.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleA)
+
+        fullscreenPrefOption.frame = NSMakeRect(272, 500, 128, 22)
+        fullscreenPrefOption.toolTip = "Inicia o vídeo em tela cheia (atalho: Ctrl+Alt+Shift+X)."
+        fullscreenPrefOption.target = self
+        fullscreenPrefOption.action = #selector(toggleFullscreenOption(_:))
+        preferencesView.addSubview(fullscreenPrefOption)
 
         overlayOption.frame = NSMakeRect(408, 500, 154, 22)
         overlayOption.target = self
@@ -1295,6 +1321,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             "STREAM_SELECTED_SCREEN": selected(4) ? "1" : "0",
             "STREAM_OVERLAY": overlayOption.state == .on ? "1" : "0",
             "STREAM_VSYNC": vsyncOption.state == .on ? "1" : "0",
+            "STREAM_FULLSCREEN": fullscreenOption.state == .on ? "1" : "0",
             "STREAM_SESSION_MODE": sessionModeControl.selectedSegment == 1 ? "game" : "desktop"
         ]
         if token.isHidden && guest.state == .off {

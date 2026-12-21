@@ -351,6 +351,11 @@ static void installInput(NSWindow *window) {
                 toggleOverlayState();
                 return nil;
             }
+            if (down && !e.isARepeat && (e.keyCode == 7 || e.keyCode == 3) && (e.modifierFlags & local) == local) {
+                if (onFullscreenToggle) onFullscreenToggle(window);
+                else [window toggleFullScreen:nil];
+                return nil;
+            }
             if (down && e.keyCode == 53) { [window close]; return nil; }
             if (mic && down && !e.isARepeat && e.keyCode == 100) {
                 muted = !muted;
@@ -1184,6 +1189,24 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
         }
     }
 }
+-(void)windowDidEnterFullScreen:(NSNotification *)notification {
+    (void)notification;
+    self.needsRedraw = YES;
+    StreamMetalView *v = gStreamView;
+    if (v) {
+        [v refreshCursor];
+        if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
+    }
+}
+-(void)windowDidExitFullScreen:(NSNotification *)notification {
+    (void)notification;
+    self.needsRedraw = YES;
+    StreamMetalView *v = gStreamView;
+    if (v) {
+        [v refreshCursor];
+        if (self.lastPixel) dispatch_async(dispatch_get_main_queue(), ^{ [v draw]; });
+    }
+}
 -(void)drawInMTKView:(MTKView *)view {
     [self drawVideo:view offscreen:nil];
 }
@@ -1451,7 +1474,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     }
     [lines addObject:[NSString stringWithFormat:@"Fila    Subst %u  ·  Indisp %u  ·  GPU %u",
         s.superseded, s.unavailable, s.gpuErrors]];
-    [lines addObject:@"Ctrl+Alt+Shift+O alterna overlay"];
+    [lines addObject:@"Ctrl+Alt+Shift+O overlay  ·  Ctrl+Alt+Shift+X tela cheia"];
     return [lines componentsJoinedByString:@"\n"];
 }
 
@@ -1557,8 +1580,9 @@ int main() {
         if (!gpu) return 1;
         NSRect rect = NSMakeRect(0, 0, 960, 540);
         NSWindow *window = [[NSWindow alloc] initWithContentRect:rect
-            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable
+            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
+        window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         StreamMetalView *view = [[StreamMetalView alloc] initWithFrame:rect device:gpu];
         gStreamView = view;
         view.framebufferOnly = YES;
@@ -1636,6 +1660,11 @@ int main() {
         [window center];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        if (enabledFlag("STREAM_FULLSCREEN")) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ((window.styleMask & NSWindowStyleMaskFullScreen) == 0) [window toggleFullScreen:nil];
+            });
+        }
         [view refreshCursor];
         if (const char *cursorEnv = getenv("STREAM_CURSOR_FD")) {
             int cursorFd = atoi(cursorEnv);

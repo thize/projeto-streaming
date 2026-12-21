@@ -2,6 +2,7 @@
 // Only events addressed to our own foreground player. No background hooks.
 // Escape always belongs to the local client.
 #include "extra_input.h"
+static void (*onFullscreenToggle)(HWND)=nullptr;
 struct PlayerInput {
     Contacts contacts;
     Sensors sensors;
@@ -17,7 +18,9 @@ struct PlayerInput {
     unsigned char pen[6]{};
     bool ink=getenv("STREAM_PEN")&&atoi(getenv("STREAM_PEN"))==1;
     unsigned char keys=0,buttons=0;
+    RECT videoArea{0,0,0,0};
     Clock::time_point last{};
+    void setVideoArea(RECT r){videoArea=r;}
     void key(unsigned char kind,unsigned char code=0){
         unsigned char packet[24]{};
         packet[4]=16;packet[5]=kind;packet[6]=code;
@@ -36,7 +39,7 @@ struct PlayerInput {
     }
     void title(HWND h){
         if(desktop){
-            SetWindowTextW(h,L"Stream  |  Ctrl+Alt+Shift+M: mouse  |  Ctrl+Alt+Shift+Q: sair");
+            SetWindowTextW(h,L"Stream  |  Ctrl+Alt+Shift+X: tela cheia  |  Ctrl+Alt+Shift+M: mouse  |  Ctrl+Alt+Shift+Q: sair");
             return;
         }
         if(microphone)SetWindowTextW(h,muted?L"Stream  |  Mic desligado  |  F8":L"Stream  |  MIC ATIVO  |  F8 silenciar");
@@ -76,13 +79,14 @@ struct PlayerInput {
                 for(int i=2;i>=0;i--)if(auto code=chords[w-'1'][i])key(0,code);
                 return;
             }
-            if(down&&local&&(w=='Q'||w=='M'||w=='D'||w=='O'||w==VK_F8)){
+            if(down&&local&&(w=='Q'||w=='M'||w=='D'||w=='O'||w=='X'||w=='F'||w==VK_F8)){
                 if(l&(1L<<30))return;
                 key(2);
                 if(w=='Q')PostQuitMessage(0);
                 if(w=='M')grab(h,!grabbed);
                 if(w=='D')ShowWindow(h,SW_MINIMIZE);
                 if(w=='O')metrics.toggle(h);
+                if((w=='X'||w=='F')&&onFullscreenToggle)onFullscreenToggle(h);
                 if(w==VK_F8&&microphone)muted=!muted;
                 return;
             }
@@ -110,12 +114,15 @@ struct PlayerInput {
         if(absolute&&ink&&(msg==WM_POINTERDOWN||msg==WM_POINTERUPDATE||msg==WM_POINTERUP)){
             POINTER_PEN_INFO info{};
             if(GetPointerPenInfo(GET_POINTERID_WPARAM(w),&info)){
-                RECT r{};GetClientRect(h,&r);
+                RECT client{};GetClientRect(h,&client);
+                RECT r=(videoArea.right>videoArea.left&&videoArea.bottom>videoArea.top)?videoArea:client;
                 POINT pt=info.pointerInfo.ptPixelLocation;
                 if(!ScreenToClient(h,&pt))return;
                 positioned=true;
-                x=unsigned(std::clamp(pt.x*65535LL/std::max(1L,r.right-1),0LL,65535LL));
-                y=unsigned(std::clamp(pt.y*65535LL/std::max(1L,r.bottom-1),0LL,65535LL));
+                long rw=std::max(1L,r.right-r.left-1);
+                long rh=std::max(1L,r.bottom-r.top-1);
+                x=unsigned(std::clamp((pt.x-r.left)*65535LL/rw,0LL,65535LL));
+                y=unsigned(std::clamp((pt.y-r.top)*65535LL/rh,0LL,65535LL));
                 pen[0]=msg!=WM_POINTERUP&&(info.pointerInfo.pointerFlags&POINTER_FLAG_INCONTACT);
                 pen[1]=info.pressure>>8;pen[2]=info.pressure;pen[3]=info.tiltX;pen[4]=info.tiltY;
                 last={};
@@ -139,9 +146,10 @@ struct PlayerInput {
         if(msg==WM_CAPTURECHANGED)buttons=0;
         if((msg==WM_MOUSEMOVE||click)&&absolute){
             positioned=true;
-            RECT r{};GetClientRect(h,&r);
-            auto norm=[](int p,int size){return unsigned(std::clamp(p*65535LL/std::max(1,size-1),0LL,65535LL));};
-            x=norm(short(LOWORD(l)),r.right);y=norm(short(HIWORD(l)),r.bottom);
+            RECT client{};GetClientRect(h,&client);
+            RECT r=(videoArea.right>videoArea.left&&videoArea.bottom>videoArea.top)?videoArea:client;
+            auto norm=[](long p,long lo,long hi){return unsigned(std::clamp((p-lo)*65535LL/std::max(1L,hi-lo-1),0LL,65535LL));};
+            x=norm(short(LOWORD(l)),r.left,r.right);y=norm(short(HIWORD(l)),r.top,r.bottom);
         }
         if(desktop&&click){last={};send(h);}
         if(msg==WM_MOUSEMOVE&&absolute){send(h);}

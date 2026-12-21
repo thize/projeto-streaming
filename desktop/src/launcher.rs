@@ -1197,6 +1197,10 @@ impl Lobby {
                 self.settings.client.vsync = !self.settings.client.vsync;
                 let _ = self.settings.save();
             }
+            "client-toggle-fullscreen" => {
+                self.settings.client.fullscreen = !self.settings.client.fullscreen;
+                let _ = self.settings.save();
+            }
             "client-toggle-audio-fec" => {
                 self.settings.client.audio_fec = !self.settings.client.audio_fec;
                 let _ = self.settings.save();
@@ -1949,8 +1953,13 @@ impl Lobby {
         } else {
             ""
         };
+        let fs = if self.settings.client.fullscreen {
+            " · Tela cheia"
+        } else {
+            ""
+        };
         format!(
-            "{mode} · {res} · {} fps · {bitrate} · {codec} · {chroma}{hdr} · {mouse}",
+            "{mode} · {res} · {} fps · {bitrate} · {codec} · {chroma}{hdr}{fs} · {mouse}",
             self.settings.client.fps
         )
     }
@@ -2067,6 +2076,14 @@ impl Lobby {
                         "VSync (evita tearing)",
                         "Sincroniza com o monitor (desligado reduz latência).",
                         self.settings.client.vsync,
+                        theme,
+                        cx,
+                    ))
+                    .child(Self::render_setting_row(
+                        "client-toggle-fullscreen",
+                        "Iniciar em tela cheia",
+                        "Abre o vídeo em tela cheia sem bordas (atalho: Ctrl+Alt+Shift+X).",
+                        self.settings.client.fullscreen,
                         theme,
                         cx,
                     ))
@@ -2703,6 +2720,47 @@ impl Lobby {
                                     "Textos nítidos 4:4:4 · Mouse 0 ms"
                                 },
                             )),
+                    )
+                    .child(
+                        div()
+                            .id("client-toggle-fullscreen")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgb(theme.dim))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .h(px(14.))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(if self.settings.client.fullscreen {
+                                        theme.blue
+                                    } else {
+                                        theme.line
+                                    }))
+                                    .bg(rgb(if self.settings.client.fullscreen {
+                                        theme.blue
+                                    } else {
+                                        theme.soft
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(theme.on_blue))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if self.settings.client.fullscreen {
+                                        "✓"
+                                    } else {
+                                        ""
+                                    }),
+                            )
+                            .child("Iniciar em tela cheia (Ctrl+Alt+Shift+X)")
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.act("client-toggle-fullscreen", cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -3957,6 +4015,10 @@ fn apply_client_env(cmd: &mut Command, prefs: &settings::ClientSettings, is_near
     cmd.env("STREAM_MIC", if prefs.microphone { "1" } else { "0" })
         .env("STREAM_VSYNC", if prefs.vsync { "1" } else { "0" })
         .env(
+            "STREAM_FULLSCREEN",
+            if prefs.fullscreen { "1" } else { "0" },
+        )
+        .env(
             "STREAM_SESSION_MODE",
             if prefs.session_mode == "game" {
                 "game"
@@ -4436,6 +4498,7 @@ mod tests {
             hdr: true,
             yuv444: false,
             vsync: true,
+            fullscreen: true,
             audio_fec: true,
             match_host_display: true,
             mouse_mode: "relative".into(),
@@ -4454,6 +4517,7 @@ mod tests {
         assert_eq!(envs.get("STREAM_OVERLAY").map(String::as_str), Some("1"));
         assert_eq!(envs.get("STREAM_MIC").map(String::as_str), Some("1"));
         assert_eq!(envs.get("STREAM_VSYNC").map(String::as_str), Some("1"));
+        assert_eq!(envs.get("STREAM_FULLSCREEN").map(String::as_str), Some("1"));
         assert_eq!(
             envs.get("STREAM_SESSION_MODE").map(String::as_str),
             Some("game")

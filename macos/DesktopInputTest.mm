@@ -58,6 +58,15 @@ int main(){
         assert(key(NSEventTypeKeyDown,31,shortcut));check(2,0);
         assert(!overlayVisible&&overlayToggles==2);
         onOverlayToggle=nullptr;
+        static int fullscreenToggles=0;
+        onFullscreenToggle=[](NSWindow *){++fullscreenToggles;};
+        assert(key(NSEventTypeKeyDown,7,shortcut));check(2,0); // Ctrl+Option+Shift+X
+        assert(fullscreenToggles==1);
+        assert(key(NSEventTypeKeyDown,7,shortcut,true)&&fullscreenToggles==1);
+        assert(key(NSEventTypeKeyDown,3,shortcut));check(2,0); // Ctrl+Option+Shift+F alias
+        assert(fullscreenToggles==2);
+        assert(key(NSEventTypeKeyDown,3,shortcut,true)&&fullscreenToggles==2);
+        onFullscreenToggle=nullptr;
         auto pad=[&](unsigned slot,unsigned sequence,bool present,unsigned buttons=0,unsigned left=0){
             uint8_t p[24];assert(read(channel[0],p,24)==24);
             uint32_t seq;memcpy(&seq,p,4);

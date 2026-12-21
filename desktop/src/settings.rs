@@ -49,6 +49,7 @@ pub struct ClientSettings {
     #[serde(default = "default_true")]
     pub yuv444: bool,
     pub vsync: bool,
+    pub fullscreen: bool,
     #[serde(default = "default_true")]
     pub audio_fec: bool,
     pub match_host_display: bool,
@@ -73,6 +74,7 @@ impl Default for ClientSettings {
             hdr: false,
             yuv444: true,
             vsync: false,
+            fullscreen: false,
             audio_fec: true,
             match_host_display: false,
             mouse_mode: default_mouse_mode(),
@@ -252,6 +254,7 @@ mod tests {
         assert_eq!(s.client.session_mode, "desktop");
         assert!(s.client.yuv444);
         assert!(!s.client.vsync);
+        assert!(!s.client.fullscreen);
         assert!(s.client.audio_fec);
         assert_eq!(s.client.resolution, "native");
         assert_eq!(s.client.fps, 60);
@@ -275,6 +278,7 @@ mod tests {
         s.client.bitrate_kbps = 35_000;
         s.client.codec = "hevc".into();
         s.client.hdr = true;
+        s.client.fullscreen = true;
         s.client.match_host_display = true;
         s.client.mouse_mode = "relative".into();
         s.client.overlay = true;

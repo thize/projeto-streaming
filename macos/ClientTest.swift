@@ -51,7 +51,21 @@ enum ClientTest {
         precondition(desktopEnv["STREAM_CLIENT_GAME_MODE"] == "0")
         precondition(desktopEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
         precondition(desktopEnv["STREAM_VSYNC"] == "0")
+        precondition(desktopEnv["STREAM_FULLSCREEN"] == "0")
         precondition(desktopEnv["STREAM_SESSION_MODE"] == "desktop")
+
+        client.fullscreenOption.state = .on
+        client.toggleFullscreenOption(client.fullscreenOption)
+        precondition(client.fullscreenPrefOption.state == .on)
+        precondition(testDefaults.bool(forKey: "client.fullscreen") == true)
+        precondition(client.clientVideoSummary().contains("Tela cheia"))
+        precondition(client.sessionEnvironment()["STREAM_FULLSCREEN"] == "1")
+        client.fullscreenPrefOption.state = .off
+        client.toggleFullscreenOption(client.fullscreenPrefOption)
+        precondition(client.fullscreenOption.state == .off)
+        precondition(testDefaults.bool(forKey: "client.fullscreen") == false)
+        client.fullscreenOption.state = .on
+        client.toggleFullscreenOption(client.fullscreenOption)
 
         client.sessionModeControl.selectedSegment = 1
         client.sessionModeChanged()
@@ -112,6 +126,7 @@ enum ClientTest {
         precondition(sessionEnv["STREAM_CLIPBOARD"] == "1")
         precondition(sessionEnv["STREAM_MIC"] == "1")
         precondition(sessionEnv["STREAM_OVERLAY"] == "1")
+        precondition(sessionEnv["STREAM_FULLSCREEN"] == "1")
         precondition(sessionEnv["STREAM_MOUSE"] == "relative")
         precondition(sessionEnv["STREAM_CLIENT_PROFILE"] == "1")
         precondition(sessionEnv["STREAM_CLIENT_WIDTH"] == "2560")

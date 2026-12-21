@@ -9,6 +9,7 @@
 #pragma comment(lib,"winmm.lib")
 #include <atomic>
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <mutex>
 #include <condition_variable>
@@ -193,10 +194,15 @@ static void decode(Input& input,Mailbox& box){
     }catch(const std::exception& ex){fprintf(stderr,"decode: %s\n",ex.what());box.failed=true;}
     box.done=true;box.wake.notify_one();
 }
+static void resizeActiveOutput();
 static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
 #ifdef STREAM_DXGI_LAB
     if(m2::lab.key(h,msg,w,l))return 0;
 #endif
+    if(msg==WM_SIZE&&w!=SIZE_MINIMIZED){
+        resizeActiveOutput();
+        return 0;
+    }
     if(msg==WM_SETCURSOR && LOWORD(l)==HTCLIENT && controls.enabled && controls.focused){
         SetCursor(nullptr);
         return TRUE;
@@ -204,16 +210,18 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
     if(msg==WM_CTLCOLORSTATIC){
         if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
     }
-    if(!controls.desktop&&msg==WM_KEYDOWN&&w=='O'&&!(l&(1L<<30))&&
+    if(!controls.desktop&&(msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&!(l&(1L<<30))&&
        (GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&(GetKeyState(VK_MENU)&0x8000)){
-        metrics.toggle(h);
-        return 0;
+        if(w=='O'){metrics.toggle(h);return 0;}
+        if(w=='X'||w=='F'){if(onFullscreenToggle)onFullscreenToggle(h);return 0;}
     }
     controls.event(h,msg,w,l);
     if(controls.desktop&&(msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP||msg==WM_SYSCHAR))return 0;
     if(msg==WM_CLOSE||(!controls.desktop&&msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
     return DefWindowProcW(h,msg,w,l);
 }
+struct Output;
+static Output *gOutput=nullptr;
 struct DeviceLock{
     AVD3D11VADeviceContext* d;
     explicit DeviceLock(AVD3D11VADeviceContext* p):d(p){d->lock(d->lock_ctx);}
@@ -221,9 +229,15 @@ struct DeviceLock{
 };
 struct Output{
     bool tearing=false;
+    bool fullscreen=false;
     HWND hwnd=nullptr;
     HANDLE wait=nullptr;
     unsigned width=0,height=0;
+    unsigned clientW=0,clientH=0;
+    UINT swapFlags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
+    DWORD savedStyle=WS_OVERLAPPEDWINDOW;
+    RECT dstRect{0,0,0,0};
     ComPtr<IDXGISwapChain2> swap;
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
@@ -231,45 +245,23 @@ struct Output{
     AVD3D11VADeviceContext *gpu=nullptr;
     int lastYuvMatrix=-1;
     int lastNominalRange=-1;
-    void init(AVBufferRef *device,AVFrame* frame,int codecId){
-        width=frame->width;height=frame->height;
-        gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
-        if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
-        WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
-        wc.lpszClassName=L"StreamD3D11";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
-        RegisterClassW(&wc);
-        DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
-        RECT rect{0,0,LONG(width),LONG(height)};
-        AdjustWindowRect(&rect,style,FALSE);
-        if(width==GetSystemMetrics(SM_CXSCREEN)&&height==GetSystemMetrics(SM_CYSCREEN)){
-            style=WS_POPUP;rect={0,0,LONG(width),LONG(height)};
-        }
-        hwnd=CreateWindowW(wc.lpszClassName,L"Stream  •  D3D11",style,0,0,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,wc.hInstance,nullptr);
-        if(!hwnd)throw std::runtime_error("window");
-        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory2> factory;
-        DX(gpu->device->QueryInterface(IID_PPV_ARGS(&dx)));
-        dx->SetGPUThreadPriority(7);
-        DX(dx->GetAdapter(&adapter));DX(adapter->GetParent(IID_PPV_ARGS(&factory)));
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width=width;desc.Height=height;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
-        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.BufferCount=2;desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        desc.Flags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-        if(getenv("STREAM_TEARING") && !strcmp(getenv("STREAM_TEARING"),"1")){
-            ComPtr<IDXGIFactory5> f5;
-            BOOL allow=FALSE;
-            if(SUCCEEDED(factory.As(&f5)) && SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&allow,sizeof allow)) && allow){
-                desc.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-                tearing=true;
-                fprintf(stderr,"tearing=1\n");
-            }
-        }
-        ComPtr<IDXGISwapChain1> first;
-        DX(factory->CreateSwapChainForHwnd(gpu->device,hwnd,&desc,nullptr,nullptr,&first));
-        DX(first.As(&swap));DX(swap->SetMaximumFrameLatency(1));wait=swap->GetFrameLatencyWaitableObject();
-        factory->MakeWindowAssociation(hwnd,DXGI_MWA_NO_ALT_ENTER);
+    static RECT computeVideoRect(unsigned viewW,unsigned viewH,unsigned vidW,unsigned vidH){
+        if(!viewW||!viewH||!vidW||!vidH)return RECT{0,0,LONG(viewW),LONG(viewH)};
+        double scale=std::min(double(viewW)/double(vidW),double(viewH)/double(vidH));
+        LONG rw=std::max<LONG>(1,LONG(std::llround(double(vidW)*scale)));
+        LONG rh=std::max<LONG>(1,LONG(std::llround(double(vidH)*scale)));
+        LONG ox=(LONG(viewW)-rw)/2;
+        LONG oy=(LONG(viewH)-rh)/2;
+        return RECT{ox,oy,ox+rw,oy+rh};
+    }
+    void rebuildProcessorAndView(unsigned outW,unsigned outH){
+        view.Reset();processor.Reset();enumerator.Reset();
+        dstRect=computeVideoRect(outW,outH,width,height);
+        clientW=outW;clientH=outH;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
         content.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-        content.InputWidth=content.OutputWidth=width;content.InputHeight=content.OutputHeight=height;
+        content.InputWidth=width;content.InputHeight=height;
+        content.OutputWidth=outW;content.OutputHeight=outH;
         content.InputFrameRate=content.OutputFrameRate={60,1};
         content.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         DX(gpu->video_device->CreateVideoProcessorEnumerator(&content,&enumerator));
@@ -278,12 +270,119 @@ struct Output{
         DX(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
         DX(gpu->video_device->CreateVideoProcessorOutputView(target.Get(),enumerator.Get(),&ov,&view));
+        RECT srcArea{0,0,LONG(width),LONG(height)};
+        RECT tgtArea{0,0,LONG(outW),LONG(outH)};
+        D3D11_VIDEO_COLOR bg{};bg.RGBA={0.f,0.f,0.f,1.f};
+        gpu->video_context->VideoProcessorSetOutputBackgroundColor(processor.Get(),FALSE,&bg);
+        gpu->video_context->VideoProcessorSetOutputTargetRect(processor.Get(),TRUE,&tgtArea);
+        gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&srcArea);
+        gpu->video_context->VideoProcessorSetStreamDestRect(processor.Get(),0,TRUE,&dstRect);
+        gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+        lastYuvMatrix=-1;lastNominalRange=-1;
+        controls.setVideoArea(dstRect);
+    }
+    void resizeToClient(){
+        if(!hwnd||!swap||!gpu)return;
+        RECT rc{};GetClientRect(hwnd,&rc);
+        unsigned nw=rc.right>0?unsigned(rc.right):0;
+        unsigned nh=rc.bottom>0?unsigned(rc.bottom):0;
+        if(nw<2||nh<2||(nw==clientW&&nh==clientH))return;
         {
             DeviceLock guard(gpu);
-            RECT area{0,0,LONG(width),LONG(height)};
-            gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&area);
-            gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+            view.Reset();
+            DX(swap->ResizeBuffers(2,nw,nh,DXGI_FORMAT_B8G8R8A8_UNORM,swapFlags));
+            rebuildProcessorAndView(nw,nh);
         }
+        if(controls.grabbed){
+            RECT clip{};GetClientRect(hwnd,&clip);
+            MapWindowPoints(hwnd,nullptr,reinterpret_cast<POINT*>(&clip),2);
+            ClipCursor(&clip);
+        }
+    }
+    void setFullscreen(bool on){
+        if(!hwnd||on==fullscreen)return;
+        if(on){
+            savedStyle=DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE));
+            GetWindowPlacement(hwnd,&savedPlacement);
+            MONITORINFO mi{sizeof(mi)};
+            GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);
+            SetWindowLongPtrW(hwnd,GWL_STYLE,(savedStyle&~WS_OVERLAPPEDWINDOW)|WS_POPUP|WS_VISIBLE);
+            SetWindowPos(hwnd,HWND_TOP,mi.rcMonitor.left,mi.rcMonitor.top,
+                mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,
+                SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+            fullscreen=true;
+        }else{
+            SetWindowLongPtrW(hwnd,GWL_STYLE,savedStyle|WS_VISIBLE);
+            SetWindowPlacement(hwnd,&savedPlacement);
+            SetWindowPos(hwnd,nullptr,0,0,0,0,
+                SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+            fullscreen=false;
+        }
+        resizeToClient();
+    }
+    void init(AVBufferRef *device,AVFrame* frame,int codecId){
+        width=frame->width;height=frame->height;
+        gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
+        if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
+        WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
+        wc.lpszClassName=L"StreamD3D11";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+        RegisterClassW(&wc);
+        MONITORINFO workInfo{sizeof(workInfo)};
+        GetMonitorInfoW(MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY),&workInfo);
+        LONG maxW=std::max<LONG>(640,(workInfo.rcWork.right-workInfo.rcWork.left)-40);
+        LONG maxH=std::max<LONG>(360,(workInfo.rcWork.bottom-workInfo.rcWork.top)-80);
+        double fit=std::min({1.0,double(maxW)/double(width),double(maxH)/double(height)});
+        LONG winClientW=std::max<LONG>(320,LONG(std::llround(double(width)*fit)));
+        LONG winClientH=std::max<LONG>(180,LONG(std::llround(double(height)*fit)));
+        DWORD style=WS_OVERLAPPEDWINDOW;
+        RECT rect{0,0,winClientW,winClientH};
+        AdjustWindowRect(&rect,style,FALSE);
+        hwnd=CreateWindowW(wc.lpszClassName,L"Stream  •  D3D11",style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,wc.hInstance,nullptr);
+        if(!hwnd)throw std::runtime_error("window");
+        savedStyle=style;
+        GetWindowPlacement(hwnd,&savedPlacement);
+        bool wantFs=(getenv("STREAM_FULLSCREEN")&&!strcmp(getenv("STREAM_FULLSCREEN"),"1"))||
+                    (width==unsigned(GetSystemMetrics(SM_CXSCREEN))&&height==unsigned(GetSystemMetrics(SM_CYSCREEN)));
+        if(wantFs){
+            MONITORINFO mi{sizeof(mi)};
+            GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);
+            SetWindowLongPtrW(hwnd,GWL_STYLE,WS_POPUP);
+            SetWindowPos(hwnd,HWND_TOP,mi.rcMonitor.left,mi.rcMonitor.top,
+                mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,
+                SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+            fullscreen=true;
+        }
+        RECT initClient{};GetClientRect(hwnd,&initClient);
+        unsigned initW=initClient.right>1?unsigned(initClient.right):width;
+        unsigned initH=initClient.bottom>1?unsigned(initClient.bottom):height;
+        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory2> factory;
+        DX(gpu->device->QueryInterface(IID_PPV_ARGS(&dx)));
+        dx->SetGPUThreadPriority(7);
+        DX(dx->GetAdapter(&adapter));DX(adapter->GetParent(IID_PPV_ARGS(&factory)));
+        swapFlags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if(getenv("STREAM_TEARING") && !strcmp(getenv("STREAM_TEARING"),"1")){
+            ComPtr<IDXGIFactory5> f5;
+            BOOL allow=FALSE;
+            if(SUCCEEDED(factory.As(&f5)) && SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&allow,sizeof allow)) && allow){
+                swapFlags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+                tearing=true;
+                fprintf(stderr,"tearing=1\n");
+            }
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width=initW;desc.Height=initH;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.BufferCount=2;desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Flags=swapFlags;
+        ComPtr<IDXGISwapChain1> first;
+        DX(factory->CreateSwapChainForHwnd(gpu->device,hwnd,&desc,nullptr,nullptr,&first));
+        DX(first.As(&swap));DX(swap->SetMaximumFrameLatency(1));wait=swap->GetFrameLatencyWaitableObject();
+        factory->MakeWindowAssociation(hwnd,DXGI_MWA_NO_ALT_ENTER);
+        {
+            DeviceLock guard(gpu);
+            rebuildProcessorAndView(initW,initH);
+        }
+        gOutput=this;
+        onFullscreenToggle=[](HWND){if(gOutput)gOutput->setFullscreen(!gOutput->fullscreen);};
         ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
         metrics.setVideo(codecId,width,height);
         metrics.init(hwnd,adapter.Get());
@@ -293,7 +392,7 @@ struct Output{
         DEVMODEW display{};display.dmSize=sizeof(display);
         if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&display))
             fprintf(stderr,"display=%lux%lu refresh_hz=%lu\n",display.dmPelsWidth,display.dmPelsHeight,display.dmDisplayFrequency);
-        fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld flip=discard queue=1\n",td.Format,width,height,client.right,client.bottom);
+        fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",td.Format,width,height,client.right,client.bottom,int(fullscreen));
     }
     void show(AVFrame* f,bool vsync){
         auto start=Clock::now();
@@ -330,8 +429,12 @@ struct Output{
         }
         check(status,"DXGI Present");
     }
-    ~Output(){if(wait)CloseHandle(wait);if(hwnd)DestroyWindow(hwnd);}
+    ~Output(){
+        if(gOutput==this){gOutput=nullptr;onFullscreenToggle=nullptr;}
+        if(wait)CloseHandle(wait);if(hwnd)DestroyWindow(hwnd);
+    }
 };
+static void resizeActiveOutput(){if(gOutput)gOutput->resizeToClient();}
 extern "C" __declspec(dllexport) int stream_play(){
     _setmode(_fileno(stdin),_O_BINARY);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

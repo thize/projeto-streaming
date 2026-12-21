@@ -873,6 +873,9 @@ pub fn sink(
             "-",
         ]);
     } else {
+        if env::var("STREAM_FULLSCREEN").as_deref() == Ok("1") {
+            c.arg("-fs");
+        }
         c.args([
             "-autoexit",
             "-framedrop",

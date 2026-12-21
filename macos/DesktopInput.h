@@ -1,6 +1,7 @@
 // Window-local input only. Desktop sessions use an ordered 24-byte record stream.
 static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
 static void (*onOverlayToggle)() = nullptr;
+static void (*onFullscreenToggle)(NSWindow *) = nullptr;
 static void (*onCursorStateChanged)() = nullptr;
 static void toggleOverlayState() {
     overlayVisible = !overlayVisible;
@@ -43,7 +44,7 @@ static constexpr uint8_t pcScan[128]={
 };
 static void inputTitle(NSWindow *window){
     window.title=paused?@"Stream · Controle pausado · Ctrl+Alt+Shift+Z para retomar":
-        [NSString stringWithFormat:@"Stream · %@ · Ctrl+Alt+Shift+M alterna mouse · Ctrl+Alt+Shift+Q sai%@",
+        [NSString stringWithFormat:@"Stream · %@ · Ctrl+Alt+Shift+X tela cheia · Ctrl+Alt+Shift+M mouse · Ctrl+Alt+Shift+Q sai%@",
             grabbed?@"Jogo":@"Desktop",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
 }
 static void resetDesktop(){
@@ -57,7 +58,7 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
     const uint8_t scan=pcScan[k];
     const auto flags=e.modifierFlags;
     const auto local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
-    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==3||k==2||k==31||k==100)){
+    if(e.type==NSEventTypeKeyDown && (flags&local)==local && (k==12||k==6||k==46||k==7||k==3||k==2||k==31||k==100)){
         if(e.isARepeat)return true;
         keyReport(2);
         switch(k){
@@ -69,7 +70,11 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
                 if(onCursorStateChanged)onCursorStateChanged();
                 break;
             case 46: if(!paused)grabMouse(!grabbed);break;
-            case 3: [window toggleFullScreen:nil];break;
+            case 7:
+            case 3:
+                if(onFullscreenToggle)onFullscreenToggle(window);
+                else [window toggleFullScreen:nil];
+                break;
             case 2: [window miniaturize:nil];break;
             case 31: toggleOverlayState();break;
             case 100: if(mic)muted=!muted;break;
@@ -236,11 +241,18 @@ static void padsInput(bool active){
 @interface RemoteCommands : NSObject
 -(void)sendShortcut:(NSMenuItem*)sender;
 -(void)toggleOverlay:(id)sender;
+-(void)toggleFullscreen:(id)sender;
 @end
 @implementation RemoteCommands
 -(void)toggleOverlay:(id)sender{
     (void)sender;
     toggleOverlayState();
+}
+-(void)toggleFullscreen:(id)sender{
+    (void)sender;
+    NSWindow *w = NSApp.keyWindow;
+    if(onFullscreenToggle)onFullscreenToggle(w);
+    else [w toggleFullScreen:nil];
 }
 -(void)sendShortcut:(NSMenuItem*)sender{
     if(!desktopInput||paused||!NSApp.keyWindow)return;
@@ -260,6 +272,8 @@ static void commandMenu(){
     NSMenu *appMenu=[NSMenu new];
     NSMenuItem *ov=[appMenu addItemWithTitle:@"Overlay de estatísticas  ·  Ctrl+Alt+Shift+O" action:@selector(toggleOverlay:) keyEquivalent:@""];
     ov.target=target;
+    NSMenuItem *fs=[appMenu addItemWithTitle:@"Alternar tela cheia  ·  Ctrl+Alt+Shift+X" action:@selector(toggleFullscreen:) keyEquivalent:@""];
+    fs.target=target;
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Encerrar transmissão" action:@selector(terminate:) keyEquivalent:@""];
     [bar addItemWithTitle:@"Stream" action:nil keyEquivalent:@""].submenu=appMenu;
