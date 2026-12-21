@@ -504,6 +504,8 @@ static std::atomic<uint64_t> streamBytes{0};
 static std::atomic<uint32_t> decodeUsEma{0};
 static std::atomic<int> activeCodecId{0};
 static std::atomic<bool> activeHdr{false};
+static std::atomic<bool> activeYuv444{false};
+static std::atomic<bool> loggedYuv444{false};
 static bool closed = false;
 static unsigned redraws = 0;
 static std::atomic_uint redrawn{0};
@@ -568,12 +570,12 @@ static void parseAnnexBNalus(const uint8_t *data, size_t len, std::vector<AnnexB
 
 static bool buildAvccFrame(uint8_t codecId, const uint8_t *data, size_t len,
                            std::vector<std::vector<uint8_t>> &paramSets,
-                           bool &psChanged, std::vector<uint8_t> &avccOut) {
+                           bool &psChanged, std::vector<uint8_t> &avccOut,
+                           std::vector<AnnexBNal> &nalusScratch) {
     avccOut.clear();
     psChanged = false;
-    std::vector<AnnexBNal> nalus;
-    parseAnnexBNalus(data, len, nalus);
-    if (nalus.empty()) return false;
+    parseAnnexBNalus(data, len, nalusScratch);
+    if (nalusScratch.empty()) return false;
     const size_t required = (codecId == 2) ? 3 : 2;
     if (paramSets.size() != required) paramSets.resize(required);
     auto updatePs = [&](size_t idx, const AnnexBNal &nal) {
@@ -582,7 +584,7 @@ static bool buildAvccFrame(uint8_t codecId, const uint8_t *data, size_t len,
             psChanged = true;
         }
     };
-    for (const auto &nal : nalus) {
+    for (const auto &nal : nalusScratch) {
         if (nal.len == 0) continue;
         if (codecId == 1) {
             uint8_t t = nal.ptr[0] & 0x1F;
@@ -603,6 +605,13 @@ static bool buildAvccFrame(uint8_t codecId, const uint8_t *data, size_t len,
         memcpy(avccOut.data() + off + 4, nal.ptr, nal.len);
     }
     return true;
+}
+
+static bool buildAvccFrame(uint8_t codecId, const uint8_t *data, size_t len,
+                           std::vector<std::vector<uint8_t>> &paramSets,
+                           bool &psChanged, std::vector<uint8_t> &avccOut) {
+    std::vector<AnnexBNal> nalus;
+    return buildAvccFrame(codecId, data, len, paramSets, psChanged, avccOut, nalus);
 }
 
 static bool readExactFd(int fd, void *buf, size_t count) {
@@ -757,6 +766,7 @@ static void decodeRaw(MTKView *view) {
     std::vector<std::vector<uint8_t>> paramSets;
     std::vector<uint8_t> frameBuf;
     std::vector<uint8_t> avccBuf;
+    std::vector<AnnexBNal> nalusBuf;
     __block bool loggedErr = false;
 
     auto tearDown = [&]() {
@@ -818,7 +828,7 @@ static void decodeRaw(MTKView *view) {
         streamBytes.fetch_add(frameLen, std::memory_order_relaxed);
 
         bool psChanged = false;
-        if (!buildAvccFrame(codecId, frameBuf.data(), frameLen, paramSets, psChanged, avccBuf)) continue;
+        if (!buildAvccFrame(codecId, frameBuf.data(), frameLen, paramSets, psChanged, avccBuf, nalusBuf)) continue;
         if (psChanged || !session) {
             if (!rebuildSession()) continue;
         }
@@ -844,7 +854,8 @@ static void decodeRaw(MTKView *view) {
         const CFTimeInterval decStart = CACurrentMediaTime();
         VTDecodeInfoFlags infoFlags = 0;
         __block bool stopLoop = false;
-        st = VTDecompressionSessionDecodeFrameWithOutputHandler(session, sampleBuf, 0, &infoFlags,
+        st = VTDecompressionSessionDecodeFrameWithOutputHandler(session, sampleBuf,
+            kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags,
             ^(OSStatus status, VTDecodeInfoFlags, CVImageBufferRef img, CMTime, CMTime) {
                 if (status != noErr || !img) {
                     if (!loggedErr) {
@@ -971,6 +982,7 @@ struct ShaderUniforms {
     uint32_t isBT2020;
     uint32_t isHDR;
     uint32_t isBT601;
+    uint32_t isEDR;
 };
 
 static const char *kMetalShaders = R"MSL(
@@ -990,6 +1002,7 @@ struct Uniforms {
     uint isBT2020;
     uint isHDR;
     uint isBT601;
+    uint isEDR;
 };
 
 vertex VertexOut vsQuad(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
@@ -1011,6 +1024,13 @@ static inline float3 pqToLinear(float3 pq) {
     float3 num = max(p - c1, 0.0);
     float3 den = max(c2 - c3 * p, 1e-6);
     return pow(num / den, 1.0 / m1) * 100.0;
+}
+
+static inline float3 srgbToLinear(float3 c) {
+    c = clamp(c, 0.0, 1.0);
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, 2.4);
+    return select(hi, lo, c <= 0.04045);
 }
 
 static inline float3 linearToSrgb(float3 c) {
@@ -1045,16 +1065,22 @@ static inline float3 yuvToRgb(float y, float u, float v, constant Uniforms &uni)
     }
     if (uni.isHDR != 0) {
         float3 lin = pqToLinear(clamp(rgb, 0.0, 1.0));
+        if (uni.isEDR != 0) {
+            return clamp(lin, 0.0, 16.0);
+        }
         lin = lin / (1.0 + lin);
         return linearToSrgb(lin);
     }
-    return clamp(rgb, 0.0, 1.0);
+    rgb = clamp(rgb, 0.0, 1.0);
+    return (uni.isEDR != 0) ? srgbToLinear(rgb) : rgb;
 }
 
 fragment float4 fragBGRA(VertexOut in [[stage_in]],
-                        texture2d<float> tex [[texture(0)]]) {
+                        texture2d<float> tex [[texture(0)]],
+                        constant Uniforms &uni [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    return float4(tex.sample(s, in.uv).rgb, 1.0);
+    float3 rgb = clamp(tex.sample(s, in.uv).rgb, 0.0, 1.0);
+    return float4((uni.isEDR != 0) ? srgbToLinear(rgb) : rgb, 1.0);
 }
 
 fragment float4 fragNV12(VertexOut in [[stage_in]],
@@ -1089,6 +1115,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 @property(assign) CVMetalTextureCacheRef texCache;
 @property(assign) CVPixelBufferRef lastPixel;
 @property(assign) MTLPixelFormat pipeFormat;
+@property(assign) uint32_t renderCount;
 -(void)clearLastFrame;
 -(void)ensurePipelines:(MTLPixelFormat)fmt;
 @end
@@ -1163,13 +1190,32 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 -(BOOL)renderDirect:(CVPixelBufferRef)pixel toTexture:(id<MTLTexture>)texture commands:(id<MTLCommandBuffer>)commands {
     [self ensurePipelines:texture.pixelFormat];
     if (!_texCache || !_pipeBGRA || !_pipeNV12 || !_pipeP010) return NO;
+    static constexpr OSType kPF_444v = '444v';
+    static constexpr OSType kPF_444f = '444f';
+    static constexpr OSType kPF_x444 = 'x444';
+    static constexpr OSType kPF_xf44 = 'xf44';
     OSType pf = CVPixelBufferGetPixelFormatType(pixel);
     bool isBGRA = (pf == kCVPixelFormatType_32BGRA);
     bool isNV12 = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
                    pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
     bool isP010 = (pf == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                    pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
-    if (!isBGRA && !isNV12 && !isP010) return NO;
+    bool isNV24 = (pf == kPF_444v || pf == kPF_444f);
+    bool isP410 = (pf == kPF_x444 || pf == kPF_xf44);
+    if (!isBGRA && !isNV12 && !isP010 && !isNV24 && !isP410) return NO;
+    if (isNV24 || isP410) {
+        activeYuv444.store(true, std::memory_order_relaxed);
+        if (!loggedYuv444.exchange(true, std::memory_order_relaxed)) {
+            fprintf(stderr, "yuv444=1\n");
+            fflush(stderr);
+        }
+    } else if (isNV12 || isP010) {
+        activeYuv444.store(false, std::memory_order_relaxed);
+    }
+
+    if ((++_renderCount % 120) == 0 && _texCache) {
+        CVMetalTextureCacheFlush(_texCache, 0);
+    }
 
     size_t w = CVPixelBufferGetWidth(pixel);
     size_t h = CVPixelBufferGetHeight(pixel);
@@ -1182,8 +1228,9 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     } else {
         size_t cw = CVPixelBufferGetWidthOfPlane(pixel, 1);
         size_t ch = CVPixelBufferGetHeightOfPlane(pixel, 1);
-        MTLPixelFormat yFmt = isP010 ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
-        MTLPixelFormat uvFmt = isP010 ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
+        bool is10 = isP010 || isP410;
+        MTLPixelFormat yFmt = is10 ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
+        MTLPixelFormat uvFmt = is10 ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
         if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
                 yFmt, w, h, 0, &mt0) != kCVReturnSuccess ||
             CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
@@ -1206,7 +1253,8 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     uni.texSize[0] = float(w);
     uni.texSize[1] = float(h);
     uni.fullRange = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
-                     pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0;
+                     pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+                     pf == kPF_444f || pf == kPF_xf44) ? 1 : 0;
     CFTypeRef mat = CVBufferCopyAttachment(pixel, kCVImageBufferYCbCrMatrixKey, nullptr);
     if (mat) {
         uni.isBT2020 = CFEqual(mat, kCVImageBufferYCbCrMatrix_ITU_R_2020) ? 1 : 0;
@@ -1219,6 +1267,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
                      CFEqual(trc, kCVImageBufferTransferFunction_ITU_R_2100_HLG)) ? 1 : 0;
         CFRelease(trc);
     }
+    uni.isEDR = (texture.pixelFormat == MTLPixelFormatRGBA16Float) ? 1 : 0;
 
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = texture;
@@ -1226,13 +1275,14 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:rpd];
-    [enc setRenderPipelineState:(isBGRA ? _pipeBGRA : (isP010 ? _pipeP010 : _pipeNV12))];
+    bool use10 = isP010 || isP410;
+    [enc setRenderPipelineState:(isBGRA ? _pipeBGRA : (use10 ? _pipeP010 : _pipeNV12))];
     [enc setVertexBytes:&uni length:sizeof(uni) atIndex:0];
     [enc setFragmentTexture:tex0 atIndex:0];
     if (!isBGRA) {
         [enc setFragmentTexture:tex1 atIndex:1];
-        [enc setFragmentBytes:&uni length:sizeof(uni) atIndex:0];
     }
+    [enc setFragmentBytes:&uni length:sizeof(uni) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
 
@@ -1263,6 +1313,18 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
             return;
         }
         if (!self.needsRedraw || !self.lastPixel) return;
+    }
+    if (!target && view && view.window && view.window.screen &&
+        activeHdr.load(std::memory_order_relaxed) &&
+        view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0 &&
+        view.colorPixelFormat != MTLPixelFormatRGBA16Float) {
+        view.colorPixelFormat = MTLPixelFormatRGBA16Float;
+        CAMetalLayer *ml = (CAMetalLayer *)view.layer;
+        if ([ml isKindOfClass:CAMetalLayer.class]) {
+            ml.wantsExtendedDynamicRangeContent = YES;
+            static CGColorSpaceRef edrSpace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+            if (edrSpace) ml.colorspace = edrSpace;
+        }
     }
     id<CAMetalDrawable> surface = target ? nil : view.currentDrawable;
     id<MTLTexture> texture = target ?: surface.texture;
@@ -1328,6 +1390,8 @@ struct OverlaySnapshot {
     int width = 0;
     int height = 0;
     bool hdr = false;
+    bool yuv444 = false;
+    const char *sessionMode = nullptr;
     double rxFps = 0;
     double renderFps = 0;
     double bitrateKbps = 0;
@@ -1374,8 +1438,11 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     NSString *rate = formatOverlayKbps(s.net.valid && s.net.kbps > 0 ? double(s.net.kbps) : s.bitrateKbps);
     NSString *dec = s.decodeMs > 0.005 ? [NSString stringWithFormat:@"%.1f ms", s.decodeMs] : @"—";
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    [lines addObject:[NSString stringWithFormat:@"STREAM  ·  %s  ·  %@  ·  %@  ·  Metal",
-        overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR"]];
+    NSString *chroma = s.yuv444 ? @"4:4:4" : @"4:2:0";
+    NSString *modeTag = (s.sessionMode && !strcmp(s.sessionMode, "game")) ? @"  ·  Jogo"
+        : ((s.sessionMode && !strcmp(s.sessionMode, "desktop")) ? @"  ·  Desktop" : @"");
+    [lines addObject:[NSString stringWithFormat:@"STREAM  ·  %s  ·  %@  ·  %@  ·  %@%@  ·  Metal",
+        overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR", chroma, modeTag]];
     [lines addObject:[NSString stringWithFormat:@"FPS     %.1f rx  ·  %.1f tela", s.rxFps, s.renderFps]];
     [lines addObject:[NSString stringWithFormat:@"Taxa    %@  ·  Dec %@", rate, dec]];
     if (s.net.valid) {
@@ -1547,6 +1614,8 @@ int main() {
             snap.width = int(videoSize.width);
             snap.height = int(videoSize.height);
             snap.hdr = activeHdr.load(std::memory_order_relaxed);
+            snap.yuv444 = activeYuv444.load(std::memory_order_relaxed);
+            snap.sessionMode = getenv("STREAM_SESSION_MODE");
             snap.rxFps = double(curDecoded - prevDecoded) / dt;
             snap.renderFps = double(curCompleted - prevCompleted) / dt;
             snap.bitrateKbps = double(curBytes - prevBytes) * 8.0 / (dt * 1000.0);

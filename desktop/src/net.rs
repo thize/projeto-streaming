@@ -433,6 +433,9 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     if std::env::var("STREAM_CLIENT_MATCH_DISPLAY").as_deref() == Ok("1") {
         flags |= FLAG_MATCH_DISPLAY;
     }
+    if std::env::var("STREAM_CLIENT_YUV444").as_deref() == Ok("1") {
+        flags |= FLAG_YUV444;
+    }
     if std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
         && (cfg!(windows) || cfg!(target_os = "macos"))
     {
@@ -447,6 +450,13 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
             }
         }
     }
+    let mut ext_flags = 0u8;
+    if std::env::var("STREAM_CLIENT_GAME_MODE").as_deref() == Ok("1") {
+        ext_flags |= EXT_GAME_MODE;
+    }
+    if std::env::var("STREAM_CLIENT_AUDIO_FEC").as_deref() != Ok("0") {
+        ext_flags |= EXT_AUDIO_FEC;
+    }
     let codec = std::env::var("STREAM_CLIENT_CODEC")
         .ok()
         .map_or(CODEC_AUTO, |v| parse_codec(&v));
@@ -457,6 +467,7 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
         kbps: parse_u32("STREAM_CLIENT_KBPS", 0)?,
         codec,
         flags,
+        ext_flags,
     };
     Ok(Some(p.validate()?))
 }
@@ -611,8 +622,15 @@ pub(crate) async fn send_session_with_hello(
     } else {
         &hello[..4] == b"MIC1"
     };
-    let (encoder, ten) =
+    let (encoder, mut ten) =
         media::selection_for_client(mode, if caps { hello[3] } else { 3 }, client_profile);
+    let yuv444 =
+        cfg!(windows) && !encoder.starts_with("av1_") && client_profile.is_some_and(|p| p.yuv444());
+    if yuv444 {
+        // Native D3D11 NVENC uses 8-bit AYUV for 4:4:4; keep 10-bit strictly on P010 4:2:0.
+        ten = false;
+    }
+    let game_mode = client_profile.is_some_and(|p| p.game_mode());
     let mkv = encoder.starts_with("av1_");
     let reliable = std::env::var("STREAM_RELIABLE").as_deref() == Ok("1");
     let force_reliable = std::env::var("STREAM_FORCE_RELIABLE").as_deref() == Ok("1");
@@ -764,6 +782,8 @@ pub(crate) async fn send_session_with_hello(
             match_display: p.match_display(),
             display_matched: false,
             cursor_sync,
+            yuv444,
+            game_mode,
         }
     } else {
         media::VideoRequest::default()
@@ -907,6 +927,7 @@ pub(crate) async fn send_session_with_hello(
     };
     let (requests, mut nacks) = tokio::sync::mpsc::channel::<bytes::Bytes>(64);
     let (idr_tx, mut idr_rx) = tokio::sync::mpsc::channel::<Instant>(16);
+    let (rfi_tx, mut rfi_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(16);
     let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
     let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
     let mut rfd_media_task = if rfd {
@@ -928,6 +949,7 @@ pub(crate) async fn send_session_with_hello(
             let mut sender = engine::fec::FrameSender::new(15);
             let mut cursor_stream: Option<quinn::SendStream> = None;
             let mut last_idr = Option::<Instant>::None;
+            let mut last_rfi = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
             loop {
                 tokio::select! {
@@ -938,6 +960,20 @@ pub(crate) async fn send_session_with_hello(
                             sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(b"I").await;
+                            }
+                            #[cfg(target_os = "macos")]
+                            if let Some(mc) = mac_ctrl_media.as_ref() {
+                                let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
+                            }
+                        }
+                    }
+                    Some((first, last)) = rfi_rx.recv() => {
+                        if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
+                            last_rfi = Some(Instant::now());
+                            last_fec_bump = Instant::now();
+                            sender.set_fec_percent(sender.fec_percent().saturating_add(3).min(30));
+                            if let Some(ch) = cmd_media.as_mut() {
+                                let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
                             }
                             #[cfg(target_os = "macos")]
                             if let Some(mc) = mac_ctrl_media.as_ref() {
@@ -1051,6 +1087,10 @@ pub(crate) async fn send_session_with_hello(
                     let d=data?;
                     if rfd && engine::fec::decode_idr_request(&d).is_some() {
                         let _ = idr_tx.try_send(Instant::now());
+                        continue;
+                    }
+                    if rfd && let Some((first, last)) = engine::fec::decode_rfi_request(&d) {
+                        let _ = rfi_tx.try_send((first, last));
                         continue;
                     }
                     if d.len()==4{let _=requests.try_send(d);continue}
@@ -1885,12 +1925,17 @@ pub(crate) async fn client_with_status(
         };
         if rfd {
             let rtt_ms = c.rtt().as_millis() as u64;
-            let (out_frames, want_idr) = rfd_rx.drain(now, rtt_ms);
-            if want_idr && end.is_none() {
+            let rec = rfd_rx.drain_with_rfi(now, rtt_ms, true);
+            if rec.request_idr && end.is_none() {
                 let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                 let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+            } else if let Some((first, last)) = rec.request_rfi
+                && end.is_none()
+            {
+                let rfi_pkt = engine::fec::encode_rfi_request(first, last);
+                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&rfi_pkt));
             }
-            for f in out_frames {
+            for f in rec.frames {
                 let extra = usize::from(!rfd_header_sent);
                 let mut block = Vec::with_capacity(extra + 4 + f.data.len());
                 if !rfd_header_sent {

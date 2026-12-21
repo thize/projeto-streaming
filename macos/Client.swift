@@ -285,15 +285,20 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         ("Automático", "auto"), ("H.264", "h264"), ("HEVC (H.265)", "hevc"), ("AV1", "av1")
     ]
     static let mouseModeOptions: [(title: String, key: String)] = [
-        ("Mouse: Absoluto (desktop)", "absolute"),
+        ("Mouse: Desktop remoto (0 ms)", "absolute"),
         ("Mouse: Relativo (jogos)", "relative")
     ]
+    let sessionModeControl = NSSegmentedControl(labels: ["🖥 Normal (Desktop)", "🎮 Jogo"], trackingMode: .selectOne, target: nil, action: nil)
+    private let sessionModeHint = NSTextField(labelWithString: "Textos nítidos 4:4:4 · Mouse 0 ms")
     let resolutionPopup = NSPopUpButton()
     let fpsPopup = NSPopUpButton()
     let bitratePopup = NSPopUpButton()
     let codecPopup = NSPopUpButton()
     let hdrOption = NSButton(checkboxWithTitle: "HDR / 10 bits", target: nil, action: nil)
     let matchDisplayOption = NSButton(checkboxWithTitle: "Ajustar tela do host", target: nil, action: nil)
+    let yuv444Option = NSButton(checkboxWithTitle: "Texto nítido (YUV 4:4:4)", target: nil, action: nil)
+    let vsyncOption = NSButton(checkboxWithTitle: "VSync (evita tearing)", target: nil, action: nil)
+    let audioFecOption = NSButton(checkboxWithTitle: "Áudio FEC (sem cortes)", target: nil, action: nil)
     let mouseModePopup = NSPopUpButton()
     private let videoSummaryLabel = NSTextField(labelWithString: "")
     private let adjustVideoButton = NSButton(title: "Ajustar ⚙", target: nil, action: nil)
@@ -319,8 +324,10 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let bitrate = bIdx == 0 ? "Auto" : Self.bitrateOptions[bIdx].title
         let codec = cIdx == 0 ? "Auto" : Self.codecOptions[cIdx].key.uppercased()
         let hdr = hdrOption.state == .on ? " · HDR" : ""
-        let mouse = Self.mouseModeOptions[mIdx].key == "relative" ? "Mouse rel." : "Mouse abs."
-        return "\(res) · \(Self.fpsOptions[fIdx].title) · \(bitrate) · \(codec)\(hdr) · \(mouse)"
+        let mode = sessionModeControl.selectedSegment == 1 ? "Jogo" : "Normal"
+        let chroma = yuv444Option.state == .on ? "4:4:4" : "4:2:0"
+        let mouse = Self.mouseModeOptions[mIdx].key == "relative" ? "Mouse rel." : "Mouse 0 ms"
+        return "\(mode) · \(res) · \(Self.fpsOptions[fIdx].title) · \(bitrate) · \(codec) · \(chroma)\(hdr) · \(mouse)"
     }
 
     private func ensureClientPopupsPopulated() {
@@ -356,6 +363,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
         hdrOption.state = defaults.bool(forKey: "client.hdr") ? .on : .off
         matchDisplayOption.state = defaults.bool(forKey: "client.matchDisplay") ? .on : .off
+        let modeKey = defaults.string(forKey: "client.sessionMode") ?? "desktop"
+        sessionModeControl.selectedSegment = modeKey == "game" ? 1 : 0
+        yuv444Option.state = (defaults.object(forKey: "client.yuv444") as? Bool ?? (modeKey != "game")) ? .on : .off
+        vsyncOption.state = defaults.bool(forKey: "client.vsync") ? .on : .off
+        audioFecOption.state = (defaults.object(forKey: "client.audioFec") as? Bool ?? true) ? .on : .off
         let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
         if let idx = Self.mouseModeOptions.firstIndex(where: { $0.key == mKey }) {
             mouseModePopup.selectItem(at: idx)
@@ -384,6 +396,10 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         defaults.set(Self.codecOptions[cIdx].key, forKey: "client.codec")
         defaults.set(hdrOption.state == .on, forKey: "client.hdr")
         defaults.set(matchDisplayOption.state == .on, forKey: "client.matchDisplay")
+        defaults.set(sessionModeControl.selectedSegment == 1 ? "game" : "desktop", forKey: "client.sessionMode")
+        defaults.set(yuv444Option.state == .on, forKey: "client.yuv444")
+        defaults.set(vsyncOption.state == .on, forKey: "client.vsync")
+        defaults.set(audioFecOption.state == .on, forKey: "client.audioFec")
         defaults.set(Self.mouseModeOptions[mIdx].key, forKey: "client.mouseMode")
         defaults.set(options[0].state == .on, forKey: "client.audio")
         defaults.set(options[1].state == .on, forKey: "client.mic")
@@ -516,6 +532,16 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
 
     @objc private func optionChanged() {
+        savePersistedClientSettings()
+        refreshChrome()
+    }
+    @objc func sessionModeChanged() {
+        ensureClientPopupsPopulated()
+        let isGame = sessionModeControl.selectedSegment == 1
+        yuv444Option.state = isGame ? .off : .on
+        mouseModePopup.selectItem(at: isGame ? 1 : 0)
+        vsyncOption.state = .off
+        audioFecOption.state = .on
         savePersistedClientSettings()
         refreshChrome()
     }
@@ -703,6 +729,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
     private func refreshChrome() {
         guard uiBuilt else { return }
+        sessionModeHint.stringValue = sessionModeControl.selectedSegment == 1
+            ? "Latência mín. · 4:2:0 · FPS"
+            : "Textos nítidos 4:4:4 · Mouse 0 ms"
         videoSummaryLabel.stringValue = clientVideoSummary()
         let hostLabel = hostPanel.hasPendingRequest ? "● PIN" : (hostPanel.hasMissingPermissions ? "⚠ Host" : (hostPanel.isSharing ? "● Host" : "Host"))
         tabs.setLabel(hostLabel, forSegment: 1)
@@ -782,15 +811,15 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         root.addSubview(settingsButton)
 
         // Banner quando Host recebe pedido de pareamento enquanto Cliente mostra seu próprio PIN
-        hostPinBanner.frame = NSMakeRect(20, 536, 560, 40)
+        hostPinBanner.frame = NSMakeRect(20, 544, 560, 38)
         hostPinBanner.isHidden = true
         computersView.addSubview(hostPinBanner)
-        hostPinBannerLabel.frame = NSMakeRect(34, 547, 396, 18)
+        hostPinBannerLabel.frame = NSMakeRect(34, 554, 396, 18)
         hostPinBannerLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
         hostPinBannerLabel.textColor = ClientTheme.blue
         hostPinBannerLabel.isHidden = true
         computersView.addSubview(hostPinBannerLabel)
-        hostPinBannerBtn.frame = NSMakeRect(444, 542, 122, 28)
+        hostPinBannerBtn.frame = NSMakeRect(444, 549, 122, 28)
         hostPinBannerBtn.bezelColor = ClientTheme.blue
         hostPinBannerBtn.target = self
         hostPinBannerBtn.action = #selector(jumpToHostPin)
@@ -798,77 +827,89 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         computersView.addSubview(hostPinBannerBtn)
 
         // Tab 0 · Cliente
-        let connectCard = ClientSurface(frame: NSMakeRect(20, 176, 560, 226), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let connectCard = ClientSurface(frame: NSMakeRect(20, 164, 560, 260), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(connectCard)
 
-        heading.frame = NSMakeRect(38, 368, 280, 22)
+        heading.frame = NSMakeRect(38, 394, 280, 22)
         heading.font = .systemFont(ofSize: 15, weight: .semibold)
         heading.textColor = ClientTheme.text
         computersView.addSubview(heading)
 
-        statusPill.frame = NSMakeRect(360, 369, 202, 18)
+        statusPill.frame = NSMakeRect(360, 395, 202, 18)
         statusPill.alignment = .right
         statusPill.font = .systemFont(ofSize: 12, weight: .semibold)
         statusPill.textColor = ClientTheme.dim
         computersView.addSubview(statusPill)
 
-        ip.frame = NSMakeRect(38, 330, 424, 28)
+        ip.frame = NSMakeRect(38, 358, 424, 28)
         ip.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         ip.delegate = self
         ip.placeholderString = "Ex.: 192.168.1.50 ou 100.x.y.z"
         ip.stringValue = defaults.string(forKey: "ip") ?? savedDevices.devices.first?.address ?? ""
         computersView.addSubview(ip)
 
-        scanButton.frame = NSMakeRect(470, 329, 92, 30)
+        scanButton.frame = NSMakeRect(470, 357, 92, 30)
         scanButton.target = self
         scanButton.action = #selector(scanNow)
         computersView.addSubview(scanButton)
 
-        hint.frame = NSMakeRect(38, 306, 524, 18)
+        hint.frame = NSMakeRect(38, 334, 524, 18)
         hint.textColor = ClientTheme.dim
         hint.font = .systemFont(ofSize: 12)
         computersView.addSubview(hint)
 
-        useHostPassword.frame = NSMakeRect(38, 274, 300, 22)
+        useHostPassword.frame = NSMakeRect(38, 304, 300, 22)
         useHostPassword.target = self
         useHostPassword.action = #selector(toggleUseHostPassword)
         computersView.addSubview(useHostPassword)
 
-        hostPasswordField.frame = NSMakeRect(38, 240, 524, 26)
+        hostPasswordField.frame = NSMakeRect(38, 274, 524, 26)
         hostPasswordField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         hostPasswordField.placeholderString = "Senha permanente cadastrada no Host"
         hostPasswordField.isHidden = true
         computersView.addSubview(hostPasswordField)
 
-        videoSummaryLabel.frame = NSMakeRect(38, 194, 412, 18)
+        sessionModeControl.frame = NSMakeRect(38, 234, 310, 28)
+        sessionModeControl.selectedSegment = 0
+        sessionModeControl.target = self
+        sessionModeControl.action = #selector(sessionModeChanged)
+        computersView.addSubview(sessionModeControl)
+
+        sessionModeHint.frame = NSMakeRect(356, 239, 206, 18)
+        sessionModeHint.alignment = .right
+        sessionModeHint.font = .systemFont(ofSize: 11)
+        sessionModeHint.textColor = ClientTheme.dim
+        computersView.addSubview(sessionModeHint)
+
+        videoSummaryLabel.frame = NSMakeRect(38, 182, 412, 18)
         videoSummaryLabel.font = .systemFont(ofSize: 11.5)
         videoSummaryLabel.textColor = ClientTheme.dim
         videoSummaryLabel.lineBreakMode = .byTruncatingTail
         computersView.addSubview(videoSummaryLabel)
 
-        adjustVideoButton.frame = NSMakeRect(458, 190, 104, 26)
+        adjustVideoButton.frame = NSMakeRect(458, 178, 104, 26)
         adjustVideoButton.controlSize = .small
         adjustVideoButton.target = self
         adjustVideoButton.action = #selector(openClientSettings)
         computersView.addSubview(adjustVideoButton)
 
         // Meus dispositivos salvos
-        let savedCard = ClientSurface(frame: NSMakeRect(20, 412, 560, 120), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let savedCard = ClientSurface(frame: NSMakeRect(20, 432, 560, 106), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         computersView.addSubview(savedCard)
 
         let savedHeading = NSTextField(labelWithString: "Meus Computadores")
-        savedHeading.frame = NSMakeRect(38, 504, 280, 20)
+        savedHeading.frame = NSMakeRect(38, 512, 280, 20)
         savedHeading.font = .systemFont(ofSize: 14, weight: .semibold)
         savedHeading.textColor = ClientTheme.text
         computersView.addSubview(savedHeading)
 
-        savedCountLabel.frame = NSMakeRect(400, 505, 162, 18)
+        savedCountLabel.frame = NSMakeRect(400, 513, 162, 18)
         savedCountLabel.alignment = .right
         savedCountLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
         savedCountLabel.textColor = ClientTheme.dim
         computersView.addSubview(savedCountLabel)
 
-        savedScroll.frame = NSMakeRect(36, 418, 528, 82)
+        savedScroll.frame = NSMakeRect(36, 438, 528, 68)
         savedScroll.drawsBackground = false
         savedScroll.hasVerticalScroller = true
         savedScroll.autohidesScrollers = true
@@ -877,7 +918,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         computersView.addSubview(savedScroll)
 
         // Status / PIN card
-        let sCard = ClientSurface(frame: NSMakeRect(20, 18, 560, 146), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
+        let sCard = ClientSurface(frame: NSMakeRect(20, 16, 560, 140), fill: ClientTheme.soft, border: ClientTheme.line, radius: 9)
         statusCard = sCard
         computersView.addSubview(sCard)
 
@@ -935,7 +976,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         prefSub.textColor = ClientTheme.dim
         preferencesView.addSubview(prefSub)
 
-        let prefCardA = ClientSurface(frame: NSMakeRect(20, 360, 560, 170), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let prefCardA = ClientSurface(frame: NSMakeRect(20, 336, 560, 194), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardA)
 
         let prefTitleA = NSTextField(labelWithString: "Vídeo e Performance")
@@ -977,56 +1018,69 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         codecPopup.target = self; codecPopup.action = #selector(optionChanged)
         preferencesView.addSubview(codecPopup)
 
-        hdrOption.frame = NSMakeRect(38, 378, 220, 22)
+        hdrOption.frame = NSMakeRect(38, 384, 220, 22)
         hdrOption.target = self; hdrOption.action = #selector(optionChanged)
         preferencesView.addSubview(hdrOption)
 
-        matchDisplayOption.frame = NSMakeRect(280, 378, 282, 22)
+        matchDisplayOption.frame = NSMakeRect(280, 384, 282, 22)
         matchDisplayOption.target = self; matchDisplayOption.action = #selector(optionChanged)
         preferencesView.addSubview(matchDisplayOption)
 
-        let prefCardB = ClientSurface(frame: NSMakeRect(20, 228, 560, 122), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        yuv444Option.frame = NSMakeRect(38, 350, 190, 22)
+        yuv444Option.toolTip = "Usa YUV 4:4:4 real via NVENC/Metal para máxima nitidez em texto (H.264/HEVC)."
+        yuv444Option.target = self; yuv444Option.action = #selector(optionChanged)
+        preferencesView.addSubview(yuv444Option)
+
+        vsyncOption.frame = NSMakeRect(234, 350, 165, 22)
+        vsyncOption.target = self; vsyncOption.action = #selector(optionChanged)
+        preferencesView.addSubview(vsyncOption)
+
+        audioFecOption.frame = NSMakeRect(404, 350, 164, 22)
+        audioFecOption.target = self; audioFecOption.action = #selector(optionChanged)
+        preferencesView.addSubview(audioFecOption)
+
+        let prefCardB = ClientSurface(frame: NSMakeRect(20, 214, 560, 114), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardB)
 
         let prefTitleB = NSTextField(labelWithString: "Áudio, entrada e controles")
-        prefTitleB.frame = NSMakeRect(38, 322, 260, 18)
+        prefTitleB.frame = NSMakeRect(38, 302, 260, 18)
         prefTitleB.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleB.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleB)
 
-        options[0].frame = NSMakeRect(38, 290, 240, 22)
+        options[0].frame = NSMakeRect(38, 272, 240, 22)
         options[0].target = self; options[0].action = #selector(optionChanged)
         preferencesView.addSubview(options[0])
 
-        mouseModePopup.frame = NSMakeRect(302, 286, 260, 26)
+        mouseModePopup.frame = NSMakeRect(302, 268, 260, 26)
         mouseModePopup.target = self; mouseModePopup.action = #selector(optionChanged)
         preferencesView.addSubview(mouseModePopup)
 
-        options[5].frame = NSMakeRect(38, 262, 210, 22)
+        options[5].frame = NSMakeRect(38, 244, 210, 22)
         options[5].target = self; options[5].action = #selector(optionChanged)
         preferencesView.addSubview(options[5])
 
-        options[6].frame = NSMakeRect(256, 262, 120, 22)
+        options[6].frame = NSMakeRect(256, 244, 120, 22)
         options[6].target = self; options[6].action = #selector(optionChanged)
         preferencesView.addSubview(options[6])
 
-        options[4].frame = NSMakeRect(38, 236, 524, 22)
+        options[4].frame = NSMakeRect(38, 220, 524, 22)
         options[4].toolTip = "Recusa a conexão se o Host estiver usando a tela principal padrão."
         options[4].target = self; options[4].action = #selector(optionChanged)
         preferencesView.addSubview(options[4])
 
-        let prefCardExtras = ClientSurface(frame: NSMakeRect(20, 124, 560, 94), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let prefCardExtras = ClientSurface(frame: NSMakeRect(20, 114, 560, 92), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardExtras)
 
         let prefTitleExtras = NSTextField(labelWithString: "Microfone, câmeras e texto")
-        prefTitleExtras.frame = NSMakeRect(38, 192, 340, 18)
+        prefTitleExtras.frame = NSMakeRect(38, 180, 340, 18)
         prefTitleExtras.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleExtras.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleExtras)
 
         let extraCoords: [(Int, CGFloat, CGFloat, CGFloat)] = [
-            (1, 38, 162, 240), (2, 294, 162, 268),
-            (3, 38, 134, 240), (7, 294, 134, 268)
+            (1, 38, 150, 240), (2, 294, 150, 268),
+            (3, 38, 122, 240), (7, 294, 122, 268)
         ]
         for (idx, x, y, w) in extraCoords {
             let opt = options[idx]
@@ -1035,26 +1089,26 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             preferencesView.addSubview(opt)
         }
 
-        let prefCardC = ClientSurface(frame: NSMakeRect(20, 14, 560, 100), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
+        let prefCardC = ClientSurface(frame: NSMakeRect(20, 10, 560, 96), fill: ClientTheme.card, border: ClientTheme.line, radius: 9)
         preferencesView.addSubview(prefCardC)
 
         let prefTitleC = NSTextField(labelWithString: "Avançado (legado)")
-        prefTitleC.frame = NSMakeRect(38, 88, 300, 18)
+        prefTitleC.frame = NSMakeRect(38, 80, 300, 18)
         prefTitleC.font = .systemFont(ofSize: 13, weight: .semibold)
         prefTitleC.textColor = ClientTheme.text
         preferencesView.addSubview(prefTitleC)
 
-        manual.frame = NSMakeRect(38, 60, 200, 22)
+        manual.frame = NSMakeRect(38, 52, 200, 22)
         manual.target = self
         manual.action = #selector(selectManual)
         preferencesView.addSubview(manual)
 
-        guest.frame = NSMakeRect(256, 60, 260, 22)
+        guest.frame = NSMakeRect(256, 52, 260, 22)
         guest.target = self
         guest.action = #selector(selectGuest)
         preferencesView.addSubview(guest)
 
-        token.frame = NSMakeRect(38, 26, 524, 26)
+        token.frame = NSMakeRect(38, 20, 524, 26)
         token.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
         token.isHidden = true
         token.delegate = self
@@ -1239,7 +1293,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             "STREAM_CAMERA_APPS": selected(7) ? "1" : "0",
             "STREAM_PREVIEW": selected(3) ? "1" : "0",
             "STREAM_SELECTED_SCREEN": selected(4) ? "1" : "0",
-            "STREAM_OVERLAY": overlayOption.state == .on ? "1" : "0"
+            "STREAM_OVERLAY": overlayOption.state == .on ? "1" : "0",
+            "STREAM_VSYNC": vsyncOption.state == .on ? "1" : "0",
+            "STREAM_SESSION_MODE": sessionModeControl.selectedSegment == 1 ? "game" : "desktop"
         ]
         if token.isHidden && guest.state == .off {
             env["STREAM_CLIENT_PROFILE"] = "1"
@@ -1251,6 +1307,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             env["STREAM_CLIENT_HDR"] = hdrOption.state == .on ? "1" : "0"
             env["STREAM_CLIENT_ADAPT"] = Self.bitrateOptions[bIdx].kbps == 0 ? "1" : "0"
             env["STREAM_CLIENT_MATCH_DISPLAY"] = matchDisplayOption.state == .on ? "1" : "0"
+            env["STREAM_CLIENT_YUV444"] = yuv444Option.state == .on ? "1" : "0"
+            env["STREAM_CLIENT_GAME_MODE"] = sessionModeControl.selectedSegment == 1 ? "1" : "0"
+            env["STREAM_CLIENT_AUDIO_FEC"] = audioFecOption.state == .on ? "1" : "0"
         }
         return env
     }

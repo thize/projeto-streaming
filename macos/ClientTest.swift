@@ -38,6 +38,27 @@ enum ClientTest {
 
         // Client settings persist and are NEVER wiped by IP changes, mode changes, or session finish.
         client.loadPersistedClientSettings()
+        // Mode selector switches Normal (Desktop 4:4:4 + mouse 0 ms) vs Jogo (4:2:0 + relative mouse).
+        client.sessionModeControl.selectedSegment = 0
+        client.sessionModeChanged()
+        precondition(client.yuv444Option.state == .on)
+        precondition(client.mouseModePopup.indexOfSelectedItem == 0)
+        precondition(client.audioFecOption.state == .on)
+        precondition(client.vsyncOption.state == .off)
+        precondition(client.clientVideoSummary().contains("Normal") && client.clientVideoSummary().contains("4:4:4"))
+        let desktopEnv = client.sessionEnvironment()
+        precondition(desktopEnv["STREAM_CLIENT_YUV444"] == "1")
+        precondition(desktopEnv["STREAM_CLIENT_GAME_MODE"] == "0")
+        precondition(desktopEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
+        precondition(desktopEnv["STREAM_VSYNC"] == "0")
+        precondition(desktopEnv["STREAM_SESSION_MODE"] == "desktop")
+
+        client.sessionModeControl.selectedSegment = 1
+        client.sessionModeChanged()
+        precondition(client.yuv444Option.state == .off)
+        precondition(client.mouseModePopup.indexOfSelectedItem == 1)
+        precondition(client.clientVideoSummary().contains("Jogo") && client.clientVideoSummary().contains("4:2:0"))
+
         client.resolutionPopup.selectItem(at: 3) // 1440p
         client.fpsPopup.selectItem(at: 3) // 120 fps
         client.bitratePopup.selectItem(at: 5) // 35 Mbps
@@ -60,6 +81,9 @@ enum ClientTest {
         precondition(testDefaults.string(forKey: "client.codec") == "hevc")
         precondition(testDefaults.bool(forKey: "client.hdr"))
         precondition(testDefaults.bool(forKey: "client.matchDisplay"))
+        precondition(testDefaults.string(forKey: "client.sessionMode") == "game")
+        precondition(testDefaults.bool(forKey: "client.yuv444") == false)
+        precondition(testDefaults.bool(forKey: "client.audioFec") == true)
         precondition(testDefaults.string(forKey: "client.mouseMode") == "relative")
         precondition(client.clientVideoSummary().contains("1440P") && client.clientVideoSummary().contains("120 fps"))
 
@@ -98,6 +122,10 @@ enum ClientTest {
         precondition(sessionEnv["STREAM_CLIENT_HDR"] == "1")
         precondition(sessionEnv["STREAM_CLIENT_ADAPT"] == "0")
         precondition(sessionEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "1")
+        precondition(sessionEnv["STREAM_CLIENT_YUV444"] == "0")
+        precondition(sessionEnv["STREAM_CLIENT_GAME_MODE"] == "1")
+        precondition(sessionEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
+        precondition(sessionEnv["STREAM_SESSION_MODE"] == "game")
 
         // PIN formatting and pairing events.
         precondition(Client.formatPIN("4829") == "4 8 2 9")

@@ -134,12 +134,40 @@ int main(){
         assert(parseNetTelemetry(packet,28,net)&&net.valid);
         assert(fabs(net.rttMs-12.4)<0.01&&net.kbps==6200&&net.delivered==998&&net.lost==2&&net.recovered==4&&net.nacks==1);
         OverlaySnapshot snap{};
-        snap.codecId=AV_CODEC_ID_HEVC;snap.width=1920;snap.height=1080;snap.hdr=true;
+        snap.codecId=AV_CODEC_ID_HEVC;snap.width=1920;snap.height=1080;snap.hdr=true;snap.yuv444=true;snap.sessionMode="desktop";
         snap.rxFps=60.0;snap.renderFps=59.9;snap.decodeMs=1.4;snap.net=net;
         assert(overlayHealth(snap)==OverlayHealth::Good);
         NSString *text=formatOverlayLines(snap);
         assert([text containsString:@"HEVC"]&&[text containsString:@"1920×1080"]&&[text containsString:@"HDR"]);
+        assert([text containsString:@"4:4:4"]&&[text containsString:@"Desktop"]);
         assert([text containsString:@"6.2 Mbps"]&&[text containsString:@"12.4 ms RTT"]&&[text containsString:@"FEC 4"]);
+
+        // Verify direct Metal shader supports biplanar YUV 4:4:4 ('444v').
+        CVPixelBufferRef p444=nullptr;
+        NSDictionary *attrs=@{(__bridge NSString *)kCVPixelBufferMetalCompatibilityKey:@YES,
+                              (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+        CVReturn cr444=CVPixelBufferCreate(kCFAllocatorDefault,64,32,'444v',(__bridge CFDictionaryRef)attrs,&p444);
+        if(cr444==kCVReturnSuccess&&p444){
+            CVPixelBufferLockBaseAddress(p444,0);
+            uint8_t *yPlane=(uint8_t *)CVPixelBufferGetBaseAddressOfPlane(p444,0);
+            size_t yStride=CVPixelBufferGetBytesPerRowOfPlane(p444,0);
+            uint8_t *uvPlane=(uint8_t *)CVPixelBufferGetBaseAddressOfPlane(p444,1);
+            size_t uvStride=CVPixelBufferGetBytesPerRowOfPlane(p444,1);
+            for(size_t y=0;y<32;++y){memset(yPlane+y*yStride,235,64);memset(uvPlane+y*uvStride,128,128);}
+            CVPixelBufferUnlockBaseAddress(p444,0);
+            auto desc444=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
+            desc444.storageMode=MTLStorageModeShared;
+            desc444.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+            id<MTLTexture> tgt444=[gpu newTextureWithDescriptor:desc444];
+            id<MTLCommandBuffer> cmd444=[renderer.queue commandBuffer];
+            assert([renderer renderDirect:p444 toTexture:tgt444 commands:cmd444]);
+            [cmd444 commit];[cmd444 waitUntilCompleted];
+            unsigned char px[4]={};
+            [tgt444 getBytes:px bytesPerRow:4 fromRegion:MTLRegionMake2D(32,16,1,1) mipmapLevel:0];
+            assert(px[0]>230&&px[1]>230&&px[2]>230&&px[3]==255);
+            CVPixelBufferRelease(p444);
+            assert(activeYuv444.load());
+        }
         snap.net.rttMs=42.0;assert(overlayHealth(snap)==OverlayHealth::Warn);
         snap.gpuErrors=1;assert(overlayHealth(snap)==OverlayHealth::Bad);
         OverlayHUDView *hud=[[OverlayHUDView alloc] initWithFrame:NSMakeRect(0,0,260,100)];

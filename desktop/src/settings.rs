@@ -21,6 +21,10 @@ fn default_mouse_mode() -> String {
     "absolute".to_owned()
 }
 
+fn default_session_mode() -> String {
+    "desktop".to_owned()
+}
+
 fn default_grant() -> String {
     "desktop".to_owned()
 }
@@ -32,6 +36,8 @@ fn default_encoder_backend() -> String {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClientSettings {
+    #[serde(default = "default_session_mode")]
+    pub session_mode: String,
     #[serde(default = "default_resolution")]
     pub resolution: String,
     #[serde(default = "default_fps")]
@@ -40,6 +46,11 @@ pub struct ClientSettings {
     #[serde(default = "default_codec")]
     pub codec: String,
     pub hdr: bool,
+    #[serde(default = "default_true")]
+    pub yuv444: bool,
+    pub vsync: bool,
+    #[serde(default = "default_true")]
+    pub audio_fec: bool,
     pub match_host_display: bool,
     #[serde(default = "default_mouse_mode")]
     pub mouse_mode: String,
@@ -54,11 +65,15 @@ pub struct ClientSettings {
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
+            session_mode: default_session_mode(),
             resolution: default_resolution(),
             fps: default_fps(),
             bitrate_kbps: 0,
             codec: default_codec(),
             hdr: false,
+            yuv444: true,
+            vsync: false,
+            audio_fec: true,
             match_host_display: false,
             mouse_mode: default_mouse_mode(),
             audio: true,
@@ -187,6 +202,9 @@ impl AppSettings {
         if !matches!(parsed.client.mouse_mode.as_str(), "absolute" | "relative") {
             parsed.client.mouse_mode = default_mouse_mode();
         }
+        if !matches!(parsed.client.session_mode.as_str(), "desktop" | "game") {
+            parsed.client.session_mode = default_session_mode();
+        }
         if !matches!(parsed.host.default_grant.as_str(), "desktop" | "view") {
             parsed.host.default_grant = default_grant();
         }
@@ -231,6 +249,10 @@ mod tests {
         let path = dir.join("settings.json");
 
         let mut s = AppSettings::load_from(path.clone());
+        assert_eq!(s.client.session_mode, "desktop");
+        assert!(s.client.yuv444);
+        assert!(!s.client.vsync);
+        assert!(s.client.audio_fec);
         assert_eq!(s.client.resolution, "native");
         assert_eq!(s.client.fps, 60);
         assert_eq!(s.client.bitrate_kbps, 0);

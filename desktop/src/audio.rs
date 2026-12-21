@@ -186,6 +186,10 @@ fn record(
         "entrada requer Float32 de 16 a 192 kHz e 1, 2, 6 ou 8 canais"
     );
     let mut enc = Encoder::new(48000, channels(mic), Application::LowDelay)?;
+    if env::var("STREAM_AUDIO_FEC").as_deref() != Ok("0") {
+        let _ = enc.set_inband_fec(true);
+        let _ = enc.set_packet_loss_perc(10);
+    }
     let mut samples = [0.; mix::MAX];
     let mut ms = if !mic && mix.0 && n > 2 {
         Some(mix::encoder(n)?)
@@ -392,13 +396,19 @@ impl Audio {
             return;
         }
         let mut data = [0.; 480];
-        // Conceal at most 10 ms of a short gap. Never synthesize microphone input.
+        // Conceal at most 10 ms of a short gap using Opus in-band FEC when available. Never synthesize microphone input.
         if !self.mono
             && let Some(last) = self.last
         {
             let missing = id.wrapping_sub(last) - 1;
             if missing > 2 {
                 let _ = self.dec.reset_state();
+            } else if missing == 1 {
+                if matches!(self.dec.decode_float(&p[5..], &mut data, true), Ok(SAMPLES))
+                    || matches!(self.dec.decode_float(&[], &mut data, false), Ok(SAMPLES))
+                {
+                    play.push(data);
+                }
             } else {
                 for _ in 0..missing {
                     if matches!(self.dec.decode_float(&[], &mut data, false), Ok(SAMPLES)) {
@@ -443,4 +453,30 @@ fn opus_roundtrip() {
             240
         )
     }
+}
+
+#[test]
+fn opus_inband_fec_recovers_single_loss() {
+    let mut encoder = Encoder::new(48000, Channels::Stereo, Application::LowDelay).unwrap();
+    encoder.set_inband_fec(true).unwrap();
+    encoder.set_packet_loss_perc(10).unwrap();
+    let mut decoder = Decoder::new(48000, Channels::Stereo).unwrap();
+    let frame1: Vec<f32> = (0..480).map(|i| ((i as f32) * 0.05).sin() * 0.25).collect();
+    let frame2: Vec<f32> = (0..480)
+        .map(|i| (((i + 240) as f32) * 0.05).sin() * 0.25)
+        .collect();
+    let mut p1 = [0u8; 1100];
+    let mut p2 = [0u8; 1100];
+    let _s1 = encoder.encode_float(&frame1, &mut p1).unwrap();
+    let s2 = encoder.encode_float(&frame2, &mut p2).unwrap();
+    // Simulate p1 dropped: recover missing frame from p2 with fec=true, then decode p2 normally.
+    let mut out = [0.0f32; 480];
+    assert_eq!(
+        decoder.decode_float(&p2[..s2], &mut out, true).unwrap(),
+        240
+    );
+    assert_eq!(
+        decoder.decode_float(&p2[..s2], &mut out, false).unwrap(),
+        240
+    );
 }

@@ -13,6 +13,10 @@ pub const FLAG_LOW_LATENCY: u8 = 8;
 pub const FLAG_FRAME_DATAGRAM: u8 = 16;
 pub const FLAG_RAW_VIDEO: u8 = 32;
 pub const FLAG_CURSOR_SYNC: u8 = 64;
+pub const FLAG_YUV444: u8 = 128;
+
+pub const EXT_GAME_MODE: u8 = 1;
+pub const EXT_AUDIO_FEC: u8 = 2;
 
 const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
     | FLAG_ADAPTIVE
@@ -20,7 +24,10 @@ const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
     | FLAG_LOW_LATENCY
     | FLAG_FRAME_DATAGRAM
     | FLAG_RAW_VIDEO
-    | FLAG_CURSOR_SYNC;
+    | FLAG_CURSOR_SYNC
+    | FLAG_YUV444;
+
+const KNOWN_EXT_FLAGS: u8 = EXT_GAME_MODE | EXT_AUDIO_FEC;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProfile {
@@ -30,6 +37,7 @@ pub struct StreamProfile {
     pub kbps: u32,
     pub codec: u8,
     pub flags: u8,
+    pub ext_flags: u8,
 }
 
 impl Default for StreamProfile {
@@ -41,6 +49,7 @@ impl Default for StreamProfile {
             kbps: 0,
             codec: CODEC_AUTO,
             flags: FLAG_ADAPTIVE | FLAG_LOW_LATENCY,
+            ext_flags: 0,
         }
     }
 }
@@ -74,6 +83,18 @@ impl StreamProfile {
         self.flags & FLAG_CURSOR_SYNC != 0
     }
 
+    pub fn yuv444(self) -> bool {
+        self.flags & FLAG_YUV444 != 0
+    }
+
+    pub fn game_mode(self) -> bool {
+        self.ext_flags & EXT_GAME_MODE != 0
+    }
+
+    pub fn audio_fec(self) -> bool {
+        self.ext_flags & EXT_AUDIO_FEC != 0
+    }
+
     pub fn validate(self) -> Result<Self> {
         ensure!(
             self.width == 0 || (640..=7680).contains(&self.width),
@@ -92,7 +113,11 @@ impl StreamProfile {
             "bitrate inválido"
         );
         ensure!(self.codec <= CODEC_AV1, "codec inválido");
-        ensure!(self.flags & !KNOWN_FLAGS == 0, "flags inválidas");
+        const { assert!(KNOWN_FLAGS == u8::MAX) };
+        ensure!(
+            self.ext_flags & !KNOWN_EXT_FLAGS == 0,
+            "ext_flags inválidas"
+        );
         Ok(self)
     }
 
@@ -104,12 +129,13 @@ impl StreamProfile {
         out[6..10].copy_from_slice(&self.kbps.to_be_bytes());
         out[10] = self.codec;
         out[11] = self.flags;
-        // Bytes 12..16 reserved (0) for future extensions.
+        out[12] = self.ext_flags;
+        // Bytes 13..16 reserved (0) for future extensions.
         out
     }
 
     pub fn decode(raw: &[u8; 16]) -> Result<Self> {
-        ensure!(raw[12..16] == [0, 0, 0, 0], "bytes reservados inválidos");
+        ensure!(raw[13..16] == [0, 0, 0], "bytes reservados inválidos");
         let profile = Self {
             width: u16::from_be_bytes([raw[0], raw[1]]),
             height: u16::from_be_bytes([raw[2], raw[3]]),
@@ -117,6 +143,7 @@ impl StreamProfile {
             kbps: u32::from_be_bytes([raw[6], raw[7], raw[8], raw[9]]),
             codec: raw[10],
             flags: raw[11],
+            ext_flags: raw[12],
         };
         profile.validate()
     }
@@ -125,7 +152,12 @@ impl StreamProfile {
         if self.kbps > 0 {
             self.kbps
         } else {
-            auto_kbps(self.width, self.height, self.fps)
+            let base = auto_kbps(self.width, self.height, self.fps);
+            if self.yuv444() {
+                ((u64::from(base) * 135) / 100).min(100_000) as u32
+            } else {
+                base
+            }
         }
     }
 }
@@ -186,6 +218,7 @@ mod tests {
             kbps: 35_000,
             codec: CODEC_HEVC,
             flags: FLAG_HDR_10BIT | FLAG_ADAPTIVE | FLAG_MATCH_DISPLAY,
+            ext_flags: 0,
         };
         let encoded = p.encode();
         let decoded = StreamProfile::decode(&encoded).unwrap();
@@ -196,9 +229,18 @@ mod tests {
         assert!(!decoded.low_latency());
         assert!(!decoded.frame_datagram());
         assert!(!decoded.raw_video());
+        assert!(!decoded.yuv444());
+        assert!(!decoded.game_mode());
+        assert!(!decoded.audio_fec());
 
         let rfd = StreamProfile {
-            flags: FLAG_LOW_LATENCY | FLAG_FRAME_DATAGRAM | FLAG_RAW_VIDEO | FLAG_CURSOR_SYNC,
+            flags: FLAG_LOW_LATENCY
+                | FLAG_FRAME_DATAGRAM
+                | FLAG_RAW_VIDEO
+                | FLAG_CURSOR_SYNC
+                | FLAG_YUV444,
+            ext_flags: EXT_GAME_MODE | EXT_AUDIO_FEC,
+            kbps: 0,
             ..p
         };
         let rfd_dec = StreamProfile::decode(&rfd.encode()).unwrap();
@@ -207,7 +249,22 @@ mod tests {
                 && rfd_dec.raw_video()
                 && rfd_dec.low_latency()
                 && rfd_dec.cursor_sync()
+                && rfd_dec.yuv444()
+                && rfd_dec.game_mode()
+                && rfd_dec.audio_fec()
         );
+        // Auto bitrate gets +35% headroom when YUV 4:4:4 is enabled.
+        let base_auto = auto_kbps(1920, 1080, 120);
+        assert_eq!(
+            rfd_dec.effective_kbps(),
+            ((u64::from(base_auto) * 135) / 100).min(100_000) as u32
+        );
+        let non_444 = StreamProfile {
+            flags: FLAG_LOW_LATENCY,
+            kbps: 0,
+            ..p
+        };
+        assert_eq!(non_444.effective_kbps(), base_auto);
 
         // Native defaults decode cleanly.
         assert_eq!(
@@ -222,7 +279,10 @@ mod tests {
             StreamProfile { fps: 10, ..p },
             StreamProfile { kbps: 100, ..p },
             StreamProfile { codec: 4, ..p },
-            StreamProfile { flags: 128, ..p },
+            StreamProfile {
+                ext_flags: 128,
+                ..p
+            },
         ] {
             let bytes = bad.encode();
             assert!(StreamProfile::decode(&bytes).is_err(), "{bad:?}");

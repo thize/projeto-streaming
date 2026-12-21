@@ -1173,6 +1173,34 @@ impl Lobby {
                 self.settings.client.codec = choices[idx].to_owned();
                 let _ = self.settings.save();
             }
+            "client-mode-desktop" => {
+                self.settings.client.session_mode = "desktop".into();
+                self.settings.client.yuv444 = true;
+                self.settings.client.mouse_mode = "absolute".into();
+                self.settings.client.vsync = false;
+                self.settings.client.audio_fec = true;
+                let _ = self.settings.save();
+            }
+            "client-mode-game" => {
+                self.settings.client.session_mode = "game".into();
+                self.settings.client.yuv444 = false;
+                self.settings.client.mouse_mode = "relative".into();
+                self.settings.client.vsync = false;
+                self.settings.client.audio_fec = true;
+                let _ = self.settings.save();
+            }
+            "client-toggle-yuv444" => {
+                self.settings.client.yuv444 = !self.settings.client.yuv444;
+                let _ = self.settings.save();
+            }
+            "client-toggle-vsync" => {
+                self.settings.client.vsync = !self.settings.client.vsync;
+                let _ = self.settings.save();
+            }
+            "client-toggle-audio-fec" => {
+                self.settings.client.audio_fec = !self.settings.client.audio_fec;
+                let _ = self.settings.save();
+            }
             "client-toggle-hdr" => {
                 self.settings.client.hdr = !self.settings.client.hdr;
                 let _ = self.settings.save();
@@ -1901,10 +1929,20 @@ impl Lobby {
             "av1" => "AV1",
             _ => "Auto",
         };
+        let mode = if self.settings.client.session_mode == "game" {
+            "Jogo"
+        } else {
+            "Normal"
+        };
+        let chroma = if self.settings.client.yuv444 {
+            "4:4:4"
+        } else {
+            "4:2:0"
+        };
         let mouse = if self.settings.client.mouse_mode == "relative" {
             "Mouse rel."
         } else {
-            "Mouse abs."
+            "Mouse 0 ms"
         };
         let hdr = if self.settings.client.hdr {
             " · HDR"
@@ -1912,7 +1950,7 @@ impl Lobby {
             ""
         };
         format!(
-            "{res} · {} fps · {bitrate} · {codec}{hdr} · {mouse}",
+            "{mode} · {res} · {} fps · {bitrate} · {codec} · {chroma}{hdr} · {mouse}",
             self.settings.client.fps
         )
     }
@@ -1948,7 +1986,7 @@ impl Lobby {
         let mouse_label = if self.settings.client.mouse_mode == "relative" {
             "Relativo (jogos)"
         } else {
-            "Absoluto (desktop)"
+            "Desktop remoto (0 ms)"
         }
         .to_owned();
 
@@ -2013,6 +2051,30 @@ impl Lobby {
                         "Codec de vídeo",
                         "Automático prioriza HEVC por hardware quando disponível.",
                         codec_label,
+                        theme,
+                        cx,
+                    ))
+                    .child(Self::render_setting_row(
+                        "client-toggle-yuv444",
+                        "Texto nítido (YUV 4:4:4)",
+                        "Usa YUV 4:4:4 real na GPU para textos perfeitos (H.264/HEVC).",
+                        self.settings.client.yuv444,
+                        theme,
+                        cx,
+                    ))
+                    .child(Self::render_setting_row(
+                        "client-toggle-vsync",
+                        "VSync (evita tearing)",
+                        "Sincroniza com o monitor (desligado reduz latência).",
+                        self.settings.client.vsync,
+                        theme,
+                        cx,
+                    ))
+                    .child(Self::render_setting_row(
+                        "client-toggle-audio-fec",
+                        "Áudio FEC (sem cortes)",
+                        "Recupera pacotes Opus perdidos automaticamente.",
+                        self.settings.client.audio_fec,
                         theme,
                         cx,
                     ))
@@ -2550,6 +2612,98 @@ impl Lobby {
                                 ),
                         )
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("client-mode-desktop")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .border_1()
+                                            .border_color(rgb(
+                                                if self.settings.client.session_mode != "game" {
+                                                    theme.blue
+                                                } else {
+                                                    theme.line
+                                                },
+                                            ))
+                                            .bg(rgb(
+                                                if self.settings.client.session_mode != "game" {
+                                                    theme.accent_soft
+                                                } else {
+                                                    theme.soft
+                                                },
+                                            ))
+                                            .text_color(rgb(
+                                                if self.settings.client.session_mode != "game" {
+                                                    theme.link
+                                                } else {
+                                                    theme.dim
+                                                },
+                                            ))
+                                            .child("🖥 Normal (Desktop)")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.act("client-mode-desktop", cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("client-mode-game")
+                                            .cursor_pointer()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .border_1()
+                                            .border_color(rgb(
+                                                if self.settings.client.session_mode == "game" {
+                                                    theme.blue
+                                                } else {
+                                                    theme.line
+                                                },
+                                            ))
+                                            .bg(rgb(
+                                                if self.settings.client.session_mode == "game" {
+                                                    theme.accent_soft
+                                                } else {
+                                                    theme.soft
+                                                },
+                                            ))
+                                            .text_color(rgb(
+                                                if self.settings.client.session_mode == "game" {
+                                                    theme.link
+                                                } else {
+                                                    theme.dim
+                                                },
+                                            ))
+                                            .child("🎮 Jogo")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.act("client-mode-game", cx)
+                                            })),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(rgb(theme.dim)).child(
+                                if self.settings.client.session_mode == "game" {
+                                    "Latência mín. · 4:2:0 · FPS"
+                                } else {
+                                    "Textos nítidos 4:4:4 · Mouse 0 ms"
+                                },
+                            )),
+                    )
                     .child(
                         div()
                             .border_t_1()
@@ -3800,7 +3954,16 @@ fn apply_client_env(cmd: &mut Command, prefs: &settings::ClientSettings, is_near
     if prefs.audio {
         cmd.env("STREAM_LISTEN", "1");
     }
-    cmd.env("STREAM_MIC", if prefs.microphone { "1" } else { "0" });
+    cmd.env("STREAM_MIC", if prefs.microphone { "1" } else { "0" })
+        .env("STREAM_VSYNC", if prefs.vsync { "1" } else { "0" })
+        .env(
+            "STREAM_SESSION_MODE",
+            if prefs.session_mode == "game" {
+                "game"
+            } else {
+                "desktop"
+            },
+        );
     cmd.env(
         "STREAM_MOUSE",
         if prefs.mouse_mode == "relative" {
@@ -3826,6 +3989,19 @@ fn apply_client_env(cmd: &mut Command, prefs: &settings::ClientSettings, is_near
             .env("STREAM_CLIENT_KBPS", prefs.bitrate_kbps.to_string())
             .env("STREAM_CLIENT_CODEC", &prefs.codec)
             .env("STREAM_CLIENT_HDR", if prefs.hdr { "1" } else { "0" })
+            .env("STREAM_CLIENT_YUV444", if prefs.yuv444 { "1" } else { "0" })
+            .env(
+                "STREAM_CLIENT_GAME_MODE",
+                if prefs.session_mode == "game" {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .env(
+                "STREAM_CLIENT_AUDIO_FEC",
+                if prefs.audio_fec { "1" } else { "0" },
+            )
             .env(
                 "STREAM_CLIENT_ADAPT",
                 if prefs.bitrate_kbps == 0 { "1" } else { "0" },
@@ -4252,11 +4428,15 @@ mod tests {
     fn apply_client_env_reflects_persistent_settings() {
         let mut cmd = Command::new("true");
         let prefs = settings::ClientSettings {
+            session_mode: "game".into(),
             resolution: "1440p".into(),
             fps: 120,
             bitrate_kbps: 35_000,
             codec: "hevc".into(),
             hdr: true,
+            yuv444: false,
+            vsync: true,
+            audio_fec: true,
             match_host_display: true,
             mouse_mode: "relative".into(),
             audio: true,
@@ -4273,6 +4453,23 @@ mod tests {
         assert_eq!(envs.get("STREAM_LISTEN").map(String::as_str), Some("1"));
         assert_eq!(envs.get("STREAM_OVERLAY").map(String::as_str), Some("1"));
         assert_eq!(envs.get("STREAM_MIC").map(String::as_str), Some("1"));
+        assert_eq!(envs.get("STREAM_VSYNC").map(String::as_str), Some("1"));
+        assert_eq!(
+            envs.get("STREAM_SESSION_MODE").map(String::as_str),
+            Some("game")
+        );
+        assert_eq!(
+            envs.get("STREAM_CLIENT_YUV444").map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            envs.get("STREAM_CLIENT_GAME_MODE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            envs.get("STREAM_CLIENT_AUDIO_FEC").map(String::as_str),
+            Some("1")
+        );
         assert_eq!(
             envs.get("STREAM_MOUSE").map(String::as_str),
             Some("relative")

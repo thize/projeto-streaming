@@ -2,9 +2,11 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>
 #include <dxgi1_5.h>
 #include <d3d11.h>
 #include <wrl/client.h>
+#pragma comment(lib,"winmm.lib")
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -227,6 +229,8 @@ struct Output{
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11VideoProcessorOutputView> view;
     AVD3D11VADeviceContext *gpu=nullptr;
+    int lastYuvMatrix=-1;
+    int lastNominalRange=-1;
     void init(AVBufferRef *device,AVFrame* frame,int codecId){
         width=frame->width;height=frame->height;
         gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
@@ -244,6 +248,7 @@ struct Output{
         if(!hwnd)throw std::runtime_error("window");
         ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory2> factory;
         DX(gpu->device->QueryInterface(IID_PPV_ARGS(&dx)));
+        dx->SetGPUThreadPriority(7);
         DX(dx->GetAdapter(&adapter));DX(adapter->GetParent(IID_PPV_ARGS(&factory)));
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width=width;desc.Height=height;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
@@ -273,6 +278,12 @@ struct Output{
         DX(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
         DX(gpu->video_device->CreateVideoProcessorOutputView(target.Get(),enumerator.Get(),&ov,&view));
+        {
+            DeviceLock guard(gpu);
+            RECT area{0,0,LONG(width),LONG(height)};
+            gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&area);
+            gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+        }
         ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
         metrics.setVideo(codecId,width,height);
         metrics.init(hwnd,adapter.Get());
@@ -294,13 +305,16 @@ struct Output{
             iv.Texture2D.ArraySlice=(UINT)(uintptr_t)f->data[1];
             ComPtr<ID3D11VideoProcessorInputView> input;
             DX(gpu->video_device->CreateVideoProcessorInputView((ID3D11Texture2D*)f->data[0],enumerator.Get(),&iv,&input));
-            D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
-            color.YCbCr_Matrix=f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&height>=720);
-            color.Nominal_Range=f->color_range==AVCOL_RANGE_JPEG?2:1;
-            RECT area{0,0,LONG(width),LONG(height)};
-            gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&area);
-            gpu->video_context->VideoProcessorSetStreamColorSpace(processor.Get(),0,&color);
-            gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
+            int yuvMatrix=(f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&height>=720))?1:0;
+            int nominalRange=(f->color_range==AVCOL_RANGE_JPEG)?2:1;
+            if(yuvMatrix!=lastYuvMatrix||nominalRange!=lastNominalRange){
+                D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
+                color.YCbCr_Matrix=yuvMatrix;
+                color.Nominal_Range=nominalRange;
+                gpu->video_context->VideoProcessorSetStreamColorSpace(processor.Get(),0,&color);
+                lastYuvMatrix=yuvMatrix;
+                lastNominalRange=nominalRange;
+            }
             D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
             DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
 #ifdef STREAM_DXGI_LAB
@@ -321,6 +335,12 @@ struct Output{
 extern "C" __declspec(dllexport) int stream_play(){
     _setmode(_fileno(stdin),_O_BINARY);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    SetPriorityClass(GetCurrentProcess(),HIGH_PRIORITY_CLASS);
+    struct TimerPeriod {
+        bool ok;
+        TimerPeriod(){ ok = timeBeginPeriod(1) == TIMERR_NOERROR; }
+        ~TimerPeriod(){ if(ok) timeEndPeriod(1); }
+    } timer_period;
     const bool vsync=getenv("STREAM_VSYNC")&&atoi(getenv("STREAM_VSYNC"))==1;
     int delay=getenv("STREAM_DELAY_MS")?std::clamp(atoi(getenv("STREAM_DELAY_MS")),0,200):0;
     Input input;Mailbox box;Output output;

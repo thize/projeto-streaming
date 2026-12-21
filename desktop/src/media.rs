@@ -62,6 +62,8 @@ pub struct VideoRequest {
     pub match_display: bool,
     pub display_matched: bool,
     pub cursor_sync: bool,
+    pub yuv444: bool,
+    pub game_mode: bool,
 }
 
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
@@ -342,9 +344,17 @@ pub fn source(
             .env_remove("STREAM_MAX_WIDTH")
             .env_remove("STREAM_MAX_HEIGHT")
             .env_remove("STREAM_TEN")
-            .env_remove("STREAM_CURSOR_SYNC");
+            .env_remove("STREAM_CURSOR_SYNC")
+            .env_remove("STREAM_YUV444")
+            .env_remove("STREAM_GAME_MODE");
         if video_req.cursor_sync && mode == "desktop" {
             capture.env("STREAM_CURSOR_SYNC", "1");
+        }
+        if video_req.yuv444 && !enc.starts_with("av1_") {
+            capture.env("STREAM_YUV444", "1");
+        }
+        if video_req.game_mode {
+            capture.env("STREAM_GAME_MODE", "1");
         }
         if let Some((_, name, identity)) = &target {
             capture

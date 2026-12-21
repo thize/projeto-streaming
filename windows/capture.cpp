@@ -28,6 +28,7 @@ static void check(int r,const char* op){
 }
 #include "capture_route.h"
 #include "nv12.h"
+#include "nvenc_native.h"
 #include "curtain.h"
 #include <mmsystem.h>
 #pragma comment(lib,"gdi32.lib")
@@ -142,16 +143,45 @@ static AVCodecContext* openNvencEncoder(const AVCodec* encoder,const char* encNa
     return c;
 }
 
+struct RfiParser {
+    int state=0; // 0 idle, 1 reading first, 2 reading last
+    uint32_t first=0,last=0;
+    bool hasRfi=false;
+    uint32_t outFirst=0,outLast=0;
+    bool feed(char ch){
+        if(state==0){
+            if(ch=='V'){state=1;first=0;last=0;return true;}
+            return false;
+        }
+        if(state==1){
+            if(ch>='0'&&ch<='9'){first=first*10+uint32_t(ch-'0');return true;}
+            if(ch==':'){state=2;last=0;return true;}
+            state=0;return false;
+        }
+        if(state==2){
+            if(ch>='0'&&ch<='9'){last=last*10+uint32_t(ch-'0');return true;}
+            if(ch=='\n'){
+                if(last>=first){hasRfi=true;outFirst=first;outLast=last;}
+                state=0;return true;
+            }
+            state=0;return false;
+        }
+        return false;
+    }
+};
+
 static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover,
-                              bool cursorSyncEnabled,bool& pendingCursor,bool& localCursorActive,bool& cursorModeChanged){
+                              bool cursorSyncEnabled,bool& pendingCursor,bool& localCursorActive,bool& cursorModeChanged,
+                              RfiParser* rfi=nullptr){
     DWORD queued=0;
     bool change=false;
     if(commands&&PeekNamedPipe(control,nullptr,0,nullptr,&queued,nullptr)&&queued){
-        char cmd[32];DWORD size=0;
+        char cmd[64];DWORD size=0;
         if(ReadFile(control,cmd,std::min<DWORD>(queued,sizeof(cmd)),&size,nullptr)){
             int requested=rate;
             for(DWORD j=0;j<size;++j){
                 const char ch=cmd[j];
+                if(rfi&&rfi->feed(ch))continue;
                 if(cursorSyncEnabled&&pendingCursor){
                     pendingCursor=false;
                     if(ch=='0'){if(!localCursorActive){localCursorActive=true;cursorModeChanged=true;}continue;}
@@ -609,11 +639,16 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     const bool dynamicOptionOff=getenv("STREAM_DYNAMIC_NVENC")&&atoi(getenv("STREAM_DYNAMIC_NVENC"))==0;
     bool dynamic=!dynamicOptionOff;
     bool trace=getenv("STREAM_TRACE")!=nullptr;
+    const unsigned char encId=!strcmp(encName,"h264_nvenc")?1:!strcmp(encName,"hevc_nvenc")?2:3;
+    const bool yuv444Req=(encId!=3)&&getenv("STREAM_YUV444")&&!strcmp(getenv("STREAM_YUV444"),"1");
+    const bool gameMode=getenv("STREAM_GAME_MODE")&&!strcmp(getenv("STREAM_GAME_MODE"),"1");
+    const bool wantNativeNvenc=!getenv("STREAM_NATIVE_NVENC")||strcmp(getenv("STREAM_NATIVE_NVENC"),"0")!=0;
     const bool cursorSyncEnabled=getenv("STREAM_CURSOR_SYNC")&&!strcmp(getenv("STREAM_CURSOR_SYNC"),"1");
     bool localCursorActive=cursorSyncEnabled;
     bool pendingCursor=false;
     bool cursorModeChanged=false;
     bool codecHeaderWritten=false;
+    RfiParser rfiParser;
     CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
@@ -684,7 +719,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             return 100;
         }
         Nv12 converter;
-        converter.openDevice(hwDev,srcW,srcH,outW,outH,fps,tenBit);
+        NativeNvenc nativeNvenc;
+        bool nativeActive=false;
+        bool nativeFailed=false;
+        bool ffConverterOpened=false;
+        std::vector<uint8_t> nativeOut;
         AVCodecContext* c=nullptr;
         bool hasDesktop=false;
         bool pendingDirty=false;
@@ -703,8 +742,17 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         while(!count||!limit||now()-start<limit){
             bool force=false;
             bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
-                cursorSyncEnabled,pendingCursor,localCursorActive,cursorModeChanged);
+                cursorSyncEnabled,pendingCursor,localCursorActive,cursorModeChanged,&rfiParser);
             if(recover)break;
+            if(rfiParser.hasRfi){
+                rfiParser.hasRfi=false;
+                if(nativeActive&&nativeNvenc.rfiSupported){
+                    if(!nativeNvenc.invalidateRefFrames(rfiParser.outFirst,rfiParser.outLast))force=true;
+                    else fprintf(stderr,"rfi=%u:%u\n",rfiParser.outFirst,rfiParser.outLast);
+                }else{
+                    force=true;
+                }
+            }
 
             double tPre=now();
             double activeMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
@@ -806,6 +854,90 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 ?compositor.desktopTex.Get()
                 :compositor.composite(d3dCtx->device,d3dCtx->device_context);
             d3dCtx->unlock(d3dCtx->lock_ctx);
+
+            if(!nativeActive&&!nativeFailed&&wantNativeNvenc){
+                d3dCtx->lock(d3dCtx->lock_ctx);
+                nativeActive=nativeNvenc.open(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                    encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
+                d3dCtx->unlock(d3dCtx->lock_ctx);
+                if(nativeActive){
+                    fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d\n",
+                        encName,outW,outH,int(nativeNvenc.yuv444),int(nativeNvenc.tenBit),int(gameMode),
+                        int(nativeNvenc.rfiSupported),int(nativeNvenc.intraRefreshActive));
+                }else{
+                    nativeFailed=true;
+                    fprintf(stderr,"native_nvenc=fallback\n");
+                }
+            }
+
+            if(nativeActive){
+                const bool firstPacket=(count==0)||change;
+                if(change){
+                    bool dynOk=nativeNvenc.reconfigureBitrate(rate);
+                    fprintf(stderr,"rate_update=%s\n",dynOk?"native_dynamic":"reopen");
+                    if(!dynOk){
+                        d3dCtx->lock(d3dCtx->lock_ctx);
+                        nativeActive=nativeNvenc.open(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                            encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
+                        d3dCtx->unlock(d3dCtx->lock_ctx);
+                        if(!nativeActive){nativeFailed=true;}
+                    }
+                }
+                if(nativeActive){
+                    bool nativeKey=false;
+                    d3dCtx->lock(d3dCtx->lock_ctx);
+                    bool encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                        srcForNv12,uint64_t(count),force||count==0,nativeOut,nativeKey);
+                    d3dCtx->unlock(d3dCtx->lock_ctx);
+                    if(encOk){
+                        double encDone=now();
+                        ++count;
+                        uint32_t outSize=uint32_t(nativeOut.size());
+                        if(outSize==0||outSize>8388608)exit(6);
+                        double ms=(encDone-capStart)*1000;
+                        if(firstPacket){
+                            fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=0 generation=%d next_frame=%d\n",
+                                nativeNvenc.yuv444?0:1,rate,epoch++,count);
+                            fprintf(stderr,"capture_ready=%d frame=%d gap_ms=%.3f input=%dx%d output=%dx%d\n",
+                                epoch-1,count,lastPacket?(encDone-lastPacket)*1000:0,srcW,srcH,outW,outH);
+                        }
+                        lastPacket=encDone;
+                        sumMs+=ms;maxMs=std::max(maxMs,ms);
+                        if(nativeKey){++keys;lastKey=count;}
+                        if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(nativeKey));
+                        if(trace)fprintf(stderr,"CAP %d %.7f %.7f bytes=%u\n",count,capStart,encDone,outSize);
+                        if(count==1){
+                            if(fwrite(&encId,1,1,stdout)!=1)exit(7);
+                            start=now();
+                        }
+                        if(fwrite(&outSize,4,1,stdout)!=1||fwrite(nativeOut.data(),outSize,1,stdout)!=1||fflush(stdout))exit(7);
+                        if(!codecHeaderWritten){
+                            codecHeaderWritten=true;
+                            if(cursorSyncEnabled){
+                                cursorEmitter.emitActive();
+                                if(seenMouseUpdate){
+                                    cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
+                                }
+                            }
+                        }
+                        recovery.submitted(fps);
+                        continue;
+                    }
+                    if(count==0){
+                        nativeNvenc.close();
+                        nativeActive=false;
+                        nativeFailed=true;
+                        fprintf(stderr,"native_nvenc=fallback reason=first_encode\n");
+                    }else{
+                        exit(6);
+                    }
+                }
+            }
+
+            if(!ffConverterOpened){
+                converter.openDevice(hwDev,srcW,srcH,outW,outH,fps,tenBit);
+                ffConverterOpened=true;
+            }
             AVFrame* encFrame=converter.convertTexture(srcForNv12,0);
             const double converted=trace?now():0;
             const bool firstPacket=!c||change;

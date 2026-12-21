@@ -8,6 +8,7 @@ pub const HEADER_LEN: usize = 16;
 pub const KIND_DATA: u8 = 20;
 pub const KIND_PARITY: u8 = 21;
 pub const KIND_IDR_REQ: u8 = 22;
+pub const KIND_RFI_REQ: u8 = 23;
 pub const FLAG_KEYFRAME: u8 = 1;
 pub const MAX_DATA_SHARDS: usize = 192;
 pub const MAX_PARITY_SHARDS: usize = 63;
@@ -23,6 +24,8 @@ struct GfTables {
     exp: [u8; 512],
     log: [u8; 256],
     mul: Box<[[u8; 256]; 256]>,
+    lo_tbl: Box<[[u8; 16]; 256]>,
+    hi_tbl: Box<[[u8; 16]; 256]>,
 }
 
 fn gf() -> &'static GfTables {
@@ -49,7 +52,21 @@ fn gf() -> &'static GfTables {
                 mul[a][b] = exp[la + log[b] as usize];
             }
         }
-        GfTables { exp, log, mul }
+        let mut lo_tbl = Box::new([[0u8; 16]; 256]);
+        let mut hi_tbl = Box::new([[0u8; 16]; 256]);
+        for a in 0..256usize {
+            for n in 0..16usize {
+                lo_tbl[a][n] = mul[a][n];
+                hi_tbl[a][n] = mul[a][n << 4];
+            }
+        }
+        GfTables {
+            exp,
+            log,
+            mul,
+            lo_tbl,
+            hi_tbl,
+        }
     })
 }
 
@@ -61,20 +78,119 @@ fn gf_inv(a: u8) -> u8 {
 }
 
 #[inline]
-fn mul_add_slice(dst: &mut [u8], src: &[u8], coeff: u8, tables: &GfTables) {
-    if coeff == 0 {
-        return;
-    }
-    if coeff == 1 {
-        for (d, &s) in dst.iter_mut().zip(src.iter()) {
-            *d ^= s;
-        }
-        return;
-    }
+fn mul_add_slice_scalar(dst: &mut [u8], src: &[u8], coeff: u8, tables: &GfTables) {
     let row = &tables.mul[coeff as usize];
     for (d, &s) in dst.iter_mut().zip(src.iter()) {
         *d ^= row[s as usize];
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn mul_add_slice_neon(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+    use std::arch::aarch64::{
+        vandq_u8, vdupq_n_u8, veorq_u8, vld1q_u8, vqtbl1q_u8, vshrq_n_u8, vst1q_u8,
+    };
+    let len = dst.len().min(src.len());
+    let mut i = 0;
+    // SAFETY: Caller ensures `dst` and `src` are valid for `len` bytes and NEON is baseline on aarch64.
+    unsafe {
+        let lo_v = vld1q_u8(lo.as_ptr());
+        let hi_v = vld1q_u8(hi.as_ptr());
+        let mask = vdupq_n_u8(0x0f);
+        while i + 16 <= len {
+            let s = vld1q_u8(src.as_ptr().add(i));
+            let d = vld1q_u8(dst.as_ptr().add(i));
+            let s_lo = vandq_u8(s, mask);
+            let s_hi = vshrq_n_u8(s, 4);
+            let prod = veorq_u8(vqtbl1q_u8(lo_v, s_lo), vqtbl1q_u8(hi_v, s_hi));
+            vst1q_u8(dst.as_mut_ptr().add(i), veorq_u8(d, prod));
+            i += 16;
+        }
+    }
+    if i < len {
+        for (d, &s) in dst[i..len].iter_mut().zip(src[i..len].iter()) {
+            *d ^= lo[(s & 0x0f) as usize] ^ hi[(s >> 4) as usize];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn mul_add_slice_ssse3(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+    use std::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_loadu_si128, _mm_set1_epi8, _mm_shuffle_epi8, _mm_srli_epi16,
+        _mm_storeu_si128, _mm_xor_si128,
+    };
+    let len = dst.len().min(src.len());
+    let mut i = 0;
+    // SAFETY: Caller verified SSSE3 support and valid slice bounds.
+    unsafe {
+        let lo_v = _mm_loadu_si128(lo.as_ptr() as *const __m128i);
+        let hi_v = _mm_loadu_si128(hi.as_ptr() as *const __m128i);
+        let mask = _mm_set1_epi8(0x0f);
+        while i + 16 <= len {
+            let s = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+            let d = _mm_loadu_si128(dst.as_ptr().add(i) as *const __m128i);
+            let s_lo = _mm_and_si128(s, mask);
+            let s_hi = _mm_and_si128(_mm_srli_epi16(s, 4), mask);
+            let prod = _mm_xor_si128(_mm_shuffle_epi8(lo_v, s_lo), _mm_shuffle_epi8(hi_v, s_hi));
+            _mm_storeu_si128(
+                dst.as_mut_ptr().add(i) as *mut __m128i,
+                _mm_xor_si128(d, prod),
+            );
+            i += 16;
+        }
+    }
+    if i < len {
+        for (d, &s) in dst[i..len].iter_mut().zip(src[i..len].iter()) {
+            *d ^= lo[(s & 0x0f) as usize] ^ hi[(s >> 4) as usize];
+        }
+    }
+}
+
+#[inline]
+fn mul_add_slice(dst: &mut [u8], src: &[u8], coeff: u8, tables: &GfTables) {
+    if coeff == 0 {
+        return;
+    }
+    let len = dst.len().min(src.len());
+    if len == 0 {
+        return;
+    }
+    if coeff == 1 {
+        for (d, &s) in dst[..len].iter_mut().zip(src[..len].iter()) {
+            *d ^= s;
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if len >= 16 {
+        // SAFETY: NEON is always present on aarch64 and bounds are checked above.
+        unsafe {
+            mul_add_slice_neon(
+                &mut dst[..len],
+                &src[..len],
+                &tables.lo_tbl[coeff as usize],
+                &tables.hi_tbl[coeff as usize],
+            );
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len >= 16 && std::is_x86_feature_detected!("ssse3") {
+        // SAFETY: Runtime check confirmed SSSE3 is available.
+        unsafe {
+            mul_add_slice_ssse3(
+                &mut dst[..len],
+                &src[..len],
+                &tables.lo_tbl[coeff as usize],
+                &tables.hi_tbl[coeff as usize],
+            );
+        }
+        return;
+    }
+    mul_add_slice_scalar(&mut dst[..len], &src[..len], coeff, tables);
 }
 
 #[inline]
@@ -114,6 +230,31 @@ pub fn decode_idr_request(p: &[u8]) -> Option<u32> {
     }
 }
 
+pub fn encode_rfi_request(first_bad_frame_id: u32, last_bad_frame_id: u32) -> [u8; 9] {
+    let mut p = [0u8; 9];
+    p[..4].copy_from_slice(&first_bad_frame_id.to_be_bytes());
+    p[4..8].copy_from_slice(&last_bad_frame_id.to_be_bytes());
+    p[8] = KIND_RFI_REQ;
+    p
+}
+
+pub fn decode_rfi_request(p: &[u8]) -> Option<(u32, u32)> {
+    if p.len() == 9 && p[8] == KIND_RFI_REQ {
+        let first = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+        let last = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+        Some((first, last))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DrainRecovery {
+    pub frames: Vec<DecodedFrame>,
+    pub request_idr: bool,
+    pub request_rfi: Option<(u32, u32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct DecodedFrame {
     pub frame_id: u32,
@@ -125,6 +266,8 @@ pub struct DecodedFrame {
 pub struct FrameSender {
     next_frame_id: u32,
     fec_percent: u8,
+    parity_bufs: Vec<Vec<u8>>,
+    padded: Vec<u8>,
 }
 
 impl Default for FrameSender {
@@ -138,6 +281,8 @@ impl FrameSender {
         Self {
             next_frame_id: 0,
             fec_percent: fec_percent.clamp(10, 35),
+            parity_bufs: Vec::new(),
+            padded: Vec::new(),
         }
     }
 
@@ -176,8 +321,13 @@ impl FrameSender {
             let last_shard_len = block_data.len() - (k - 1) * shard_len;
             let p = parity_count(k, self.fec_percent, keyframe);
             let blocks_byte = ((block_idx as u8) << 4) | ((block_count - 1) as u8 & 0x0f);
-            let mut parity_bufs = vec![vec![0u8; shard_len]; p];
-            let mut padded = Vec::new();
+            if self.parity_bufs.len() < p {
+                self.parity_bufs.resize_with(p, Vec::new);
+            }
+            for pbuf in &mut self.parity_bufs[..p] {
+                pbuf.clear();
+                pbuf.resize(shard_len, 0);
+            }
 
             out.reserve(k + p);
             for s in 0..k {
@@ -206,16 +356,16 @@ impl FrameSender {
                 let src = if len == shard_len {
                     slice
                 } else {
-                    padded.clear();
-                    padded.resize(shard_len, 0);
-                    padded[..len].copy_from_slice(slice);
-                    &padded
+                    self.padded.clear();
+                    self.padded.resize(shard_len, 0);
+                    self.padded[..len].copy_from_slice(slice);
+                    &self.padded
                 };
-                for (r, pbuf) in parity_bufs.iter_mut().enumerate() {
+                for (r, pbuf) in self.parity_bufs[..p].iter_mut().enumerate() {
                     mul_add_slice(pbuf, src, cauchy_entry(k, r, s), tables);
                 }
             }
-            for (r, pbuf) in parity_bufs.into_iter().enumerate() {
+            for (r, pbuf) in self.parity_bufs[..p].iter().enumerate() {
                 let mut pkt = Vec::with_capacity(HEADER_LEN + shard_len);
                 pkt.extend_from_slice(&frame_id.to_be_bytes());
                 pkt.push(KIND_PARITY);
@@ -228,7 +378,7 @@ impl FrameSender {
                 pkt.push(0);
                 pkt.extend_from_slice(&(shard_len as u16).to_be_bytes());
                 pkt.extend_from_slice(&(last_shard_len as u16).to_be_bytes());
-                pkt.extend_from_slice(&pbuf);
+                pkt.extend_from_slice(pbuf);
                 out.push(pkt);
             }
         }
@@ -448,6 +598,7 @@ pub struct FrameReceiver {
     last_delivered: Option<u32>,
     need_idr: bool,
     last_idr_req_ms: Option<u64>,
+    last_rfi_req_ms: Option<u64>,
 }
 
 impl FrameReceiver {
@@ -617,9 +768,29 @@ impl FrameReceiver {
         }
     }
 
+    fn maybe_request_rfi(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
+        let cooldown = rtt_ms.max(80);
+        if self
+            .last_rfi_req_ms
+            .is_none_or(|prev| now_ms.saturating_sub(prev) >= cooldown)
+        {
+            self.last_rfi_req_ms = Some(now_ms);
+            self.stats.nacks += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn drain(&mut self, now_ms: u64, rtt_ms: u64) -> (Vec<DecodedFrame>, bool) {
+        let r = self.drain_with_rfi(now_ms, rtt_ms, false);
+        (r.frames, r.request_idr)
+    }
+
+    pub fn drain_with_rfi(&mut self, now_ms: u64, rtt_ms: u64, rfi_enabled: bool) -> DrainRecovery {
         let mut out = Vec::new();
         let mut request_idr = false;
+        let mut request_rfi = None;
         let gap_deadline = (rtt_ms / 4).clamp(8, 25);
 
         if self.last_delivered.is_none() || self.need_idr {
@@ -657,7 +828,11 @@ impl FrameReceiver {
                 }
             }
             if self.need_idr || self.last_delivered.is_none() {
-                return (out, request_idr);
+                return DrainRecovery {
+                    frames: out,
+                    request_idr,
+                    request_rfi,
+                };
             }
         }
 
@@ -715,6 +890,38 @@ impl FrameReceiver {
             if (has_newer_complete && wait_age >= gap_deadline)
                 || (idle_age >= (gap_deadline * 3).max(60))
             {
+                let newest_id = *ids.last().unwrap();
+                let gap = newest_id.wrapping_sub(expected) as i32;
+                if rfi_enabled && (0..=8).contains(&gap) && self.maybe_request_rfi(now_ms, rtt_ms) {
+                    request_rfi = Some((expected, newest_id));
+                    let mut id = expected;
+                    loop {
+                        if let Some(mut st) = self.frames.remove(&id) {
+                            if st.complete() {
+                                let data = st.take_frame();
+                                self.stats.delivered += 1;
+                                self.stats.bytes += data.len() as u64;
+                                out.push(DecodedFrame {
+                                    frame_id: id,
+                                    codec_id: st.codec_id,
+                                    keyframe: st.keyframe,
+                                    data,
+                                });
+                            } else {
+                                self.stats.lost += st.missing_shards().max(1);
+                            }
+                        } else {
+                            self.stats.lost += 1;
+                        }
+                        if id == newest_id {
+                            break;
+                        }
+                        id = id.wrapping_add(1);
+                    }
+                    self.last_delivered = Some(newest_id);
+                    break;
+                }
+
                 let missing = self
                     .frames
                     .values()
@@ -729,7 +936,11 @@ impl FrameReceiver {
             }
             break;
         }
-        (out, request_idr)
+        DrainRecovery {
+            frames: out,
+            request_idr,
+            request_rfi,
+        }
     }
 }
 
@@ -923,5 +1134,84 @@ mod tests {
         assert_eq!(rx.stats.late, 0);
         assert!(!rx.push(data_pkts[0], 3));
         assert_eq!(rx.stats.late, 1);
+    }
+
+    #[test]
+    fn simd_mul_add_matches_scalar_for_all_coeffs_and_lengths() {
+        let tables = gf();
+        for len in [1usize, 7, 15, 16, 17, 31, 32, 63, 1080] {
+            let src = make_payload(len, 23);
+            let base_dst = make_payload(len, 91);
+            for coeff in 0u8..=255 {
+                let mut simd_dst = base_dst.clone();
+                let mut scalar_dst = base_dst.clone();
+                mul_add_slice(&mut simd_dst, &src, coeff, tables);
+                if coeff != 0 {
+                    mul_add_slice_scalar(&mut scalar_dst, &src, coeff, tables);
+                }
+                assert_eq!(simd_dst, scalar_dst, "len={len} coeff={coeff}");
+            }
+        }
+    }
+
+    #[test]
+    fn rfi_codec_and_drain_recovery_behavior() {
+        let wire = encode_rfi_request(11, 14);
+        assert_eq!(decode_rfi_request(&wire), Some((11, 14)));
+        assert_eq!(decode_rfi_request(&wire[..8]), None);
+        assert_eq!(decode_idr_request(&wire), None);
+
+        // Short loss (1-2 frames): drain_with_rfi emits RFI and delivers subsequent frames without need_idr.
+        let mut tx = FrameSender::new(15);
+        let mut rx = FrameReceiver::default();
+        let f0 = make_payload(1200, 1);
+        let f1 = make_payload(5400, 2);
+        let f2 = make_payload(1200, 3);
+        let f3 = make_payload(1200, 4);
+        for p in tx.encode_frame(CODEC_HEVC, true, &f0) {
+            rx.push(&p, 0);
+        }
+        assert_eq!(rx.drain_with_rfi(0, 40, true).frames.len(), 1);
+        let p1 = tx.encode_frame(CODEC_HEVC, false, &f1);
+        let p2 = tx.encode_frame(CODEC_HEVC, false, &f2);
+        let p3 = tx.encode_frame(CODEC_HEVC, false, &f3);
+        let p_cnt = p1[0][10] as usize;
+        // Lose > P shards of frame 1; deliver frames 2 and 3 intact.
+        for p in &p1[p_cnt + 1..] {
+            rx.push(p, 5);
+        }
+        for p in &p2 {
+            rx.push(p, 6);
+        }
+        for p in &p3 {
+            rx.push(p, 7);
+        }
+        let rec = rx.drain_with_rfi(20, 40, true);
+        assert!(!rec.request_idr);
+        assert!(!rx.need_idr());
+        assert_eq!(rec.request_rfi, Some((1, 3)));
+        assert_eq!(rec.frames.len(), 2);
+        assert_eq!(rec.frames[0].data, f2);
+        assert_eq!(rec.frames[1].data, f3);
+        assert!(rx.stats.lost > 0);
+
+        // Large gap (> 8 frames): falls back to IDR.
+        let mut tx_big = FrameSender::new(15);
+        let mut rx_big = FrameReceiver::default();
+        for p in tx_big.encode_frame(CODEC_HEVC, true, &f0) {
+            rx_big.push(&p, 0);
+        }
+        rx_big.drain_with_rfi(0, 40, true);
+        for _ in 1..=10 {
+            let _ = tx_big.encode_frame(CODEC_HEVC, false, &f1);
+        }
+        let p11 = tx_big.encode_frame(CODEC_HEVC, false, &f2);
+        for p in &p11 {
+            rx_big.push(p, 5);
+        }
+        let rec_big = rx_big.drain_with_rfi(30, 40, true);
+        assert!(rec_big.request_rfi.is_none());
+        assert!(rec_big.request_idr);
+        assert!(rx_big.need_idr());
     }
 }
