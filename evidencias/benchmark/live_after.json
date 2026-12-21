@@ -1,0 +1,222 @@
+{
+  "captured_at": "2026-12-21T14:40:22-03:00",
+  "commit": "cec6f84",
+  "hardware": {
+    "host": "DESKTOP-UBL9KTP (AMD Ryzen 7 5700X3D, RTX 4070 SUPER, Driver 621.47, GPU P0 2505/10501/2025 MHz, SudoVDA)",
+    "client": "Apple M5, 24 GB RAM, macOS 27.2.1",
+    "network": "Tailscale WireGuard direct (~57-59 ms RTT)",
+    "workload": "windows/scene.cpp (D3D11 1920x1080 60 Hz animated bars + moving square)"
+  },
+  "nvenc_optimizations_kept": [
+    "NVENC 12.2 SDK (n12.2.72.0)",
+    "CBR low-delay rate control + single-frame VBV + lowDelayKeyFrameScale=1",
+    "HlslNv12Converter (2-pass R8_UNORM/R8G8_UNORM pixel shader replacing VideoProcessorBlt)",
+    "Async encode completion event (enableEncodeAsync=1 + nvEncRegisterAsyncEvent)",
+    "Split-frame auto-forced (splitEncodeMode=1, slices=1)",
+    "Zero-copy DXGI AcquireNextFrame input (skipping 20.7 MB CopyResource)",
+    "refs=5 DPB (H.264/HEVC) for RFI + Periodic Intra-Refresh in Game mode",
+    "AVX2/SSSE3/NEON SIMD RS-FEC + MTU 1360 adaptive shards + BBR 512 KiB + 6% base FEC + burst pacing",
+    "MetalPlayer AvccBufferPool, memchr Annex-B parser, MTLLoadActionDontCare, MaximizePowerEfficiency=NO, pre-warmed pipelines"
+  ],
+  "technologies_evaluated_not_defaulted": {
+    "nvenc_two_pass_quarter_res": {
+      "result": "rejected_slower",
+      "hevc_2880x1800_60_mean_ms": 3.56,
+      "hevc_2880x1800_60_p50_ms": 3.50,
+      "vs_winner_mean_ms": 2.72
+    },
+    "nvenc_direct_argb_input": {
+      "result": "kept_opt_in_STREAM_NVENC_DIRECT_ARGB",
+      "ffprobe_420": "codec_name=hevc profile=Main width=2880 height=1800 pix_fmt=yuv420p color_range=tv color_space=bt709",
+      "ffprobe_444": "codec_name=hevc profile=Rext width=2880 height=1800 pix_fmt=yuv444p color_range=tv color_space=bt709",
+      "ab_420_hlsl_p50_ms": [2.6754, 2.6615],
+      "ab_420_hlsl_mean_ms": [2.9340, 2.9171],
+      "ab_420_hlsl_max_ms": [5.8737, 5.8508],
+      "ab_420_argb_p50_ms": [2.7876, 2.8171],
+      "ab_420_argb_mean_ms": [2.8661, 3.1322],
+      "ab_420_argb_max_ms": [9.8981, 9.2789],
+      "ab_444_ayuv_mean_ms": [4.5700, 4.5567],
+      "ab_444_ayuv_p50_ms": [4.3010, 4.2930],
+      "ab_444_argb_mean_ms": [4.4385, 4.3405],
+      "ab_444_argb_p50_ms": [4.2897, 4.2772]
+    },
+    "macos_off_main_render_thread": {
+      "result": "kept_opt_in_STREAM_RENDER_THREAD",
+      "reason": "Intermittent nextDrawable stall under AppKit MTKView (39.11 fps, 10.84 ms render avg vs 60.90 fps, 1.56-2.11 ms on main thread)"
+    },
+    "macos_max_drawable_count_2": {
+      "result": "rejected_slower",
+      "reason": "WindowServer double-buffer stall (20 fps, 22-37 ms render avg vs 60 fps, 1-2 ms with 3 drawables)"
+    }
+  },
+  "host_capture_standalone": {
+    "ab2_best_2s": {
+      "hevc_2880x1800_60_420_game": {
+        "frames": 121,
+        "fps": 60.37,
+        "encode_mean_ms": 2.7061,
+        "steady_mean_ms": 2.6763,
+        "encode_p50_ms": 2.6612,
+        "encode_p95_ms": 2.8177,
+        "encode_max_ms": 6.2731,
+        "desktop_hits": 121,
+        "idle_hits": 0
+      },
+      "hevc_2880x1800_60_444_desktop": {
+        "frames": 121,
+        "fps": 60.41,
+        "encode_mean_ms": 4.3993,
+        "steady_mean_ms": 4.3504,
+        "encode_p50_ms": 4.3147,
+        "encode_p95_ms": 4.4047,
+        "encode_max_ms": 10.2661,
+        "desktop_hits": 121,
+        "idle_hits": 0
+      },
+      "hevc_1728x1080_120_420_game": {
+        "frames": 121,
+        "fps": 60.40,
+        "encode_mean_ms": 1.2848,
+        "steady_mean_ms": 1.2678,
+        "encode_p50_ms": 1.2671,
+        "encode_p95_ms": 1.3165,
+        "encode_max_ms": 3.3339,
+        "desktop_hits": 121,
+        "idle_hits": 0
+      }
+    },
+    "defaults_4s_zero_overrides": {
+      "hevc_2880x1800_60_420_game": {
+        "frames": 241,
+        "fps": 60.21,
+        "encode_mean_ms": 3.3657,
+        "steady_mean_ms": 3.3547,
+        "encode_p50_ms": 2.6998,
+        "encode_p95_ms": 5.0939,
+        "encode_max_ms": 6.0064
+      },
+      "hevc_2880x1800_60_444_desktop": {
+        "frames": 241,
+        "fps": 60.19,
+        "encode_mean_ms": 5.0764,
+        "steady_mean_ms": 5.0526,
+        "encode_p50_ms": 4.6096,
+        "encode_p95_ms": 6.5603,
+        "encode_max_ms": 10.8000
+      },
+      "hevc_1728x1080_120_420_game": {
+        "frames": 242,
+        "fps": 60.41,
+        "encode_mean_ms": 1.7160,
+        "steady_mean_ms": 1.7084,
+        "encode_p50_ms": 1.2763,
+        "encode_p95_ms": 2.9020,
+        "encode_max_ms": 4.1177
+      }
+    }
+  },
+  "live_mac_win_tailscale": {
+    "hevc_2880x1800_60_420_game": {
+      "codec": "HEVC Main (4:2:0)",
+      "decoded": 582,
+      "submitted": 578,
+      "completed": 578,
+      "superseded": 4,
+      "rx_fps": 60.59,
+      "render_fps": 60.22,
+      "decode_avg_ms": 1.87,
+      "decode_p95_ms": 2.19,
+      "queue_avg_ms": 0.10,
+      "render_avg_ms": 1.81,
+      "render_p95_ms": 6.76,
+      "client_total_ms": 3.78,
+      "lost": 0,
+      "late": 0,
+      "recovered": 0,
+      "nacks": 0,
+      "gpu_errors": 0,
+      "rtt_ms_steady": 58.6,
+      "bytes": 11096238,
+      "high_bitrate_run": {
+        "rx_fps": 59.88,
+        "render_fps": 59.27,
+        "decode_avg_ms": 2.35,
+        "decode_p95_ms": 2.71,
+        "queue_avg_ms": 0.11,
+        "render_avg_ms": 2.18,
+        "render_p95_ms": 6.36,
+        "client_total_ms": 4.64,
+        "delivered": 726,
+        "recovered": 7,
+        "lost": 46,
+        "late": 38,
+        "nacks": 2,
+        "gpu_errors": 0,
+        "bytes": 40186607,
+        "note": "Zero loss through 10.5s (FEC recovered 1 pkt at 10s); 1 transient RTT spike (80ms) burst at 10.5-11s recovered via IDR"
+      }
+    },
+    "hevc_2880x1800_60_444_desktop": {
+      "codec": "HEVC RExt (4:4:4)",
+      "yuv444": true,
+      "decoded": 615,
+      "submitted": 609,
+      "completed": 609,
+      "superseded": 6,
+      "rx_fps": 63.43,
+      "render_fps": 62.88,
+      "decode_avg_ms": 2.95,
+      "decode_p95_ms": 3.44,
+      "queue_avg_ms": 0.14,
+      "render_avg_ms": 2.06,
+      "render_p95_ms": 5.51,
+      "client_total_ms": 5.15,
+      "lost": 0,
+      "late": 0,
+      "recovered": 0,
+      "nacks": 1,
+      "gpu_errors": 0,
+      "rtt_ms_steady": 58.9,
+      "bytes": 25270320
+    },
+    "hevc_1920x1080_120_420_game": {
+      "codec": "HEVC Main (4:2:0)",
+      "decoded": 682,
+      "submitted": 681,
+      "completed": 681,
+      "superseded": 1,
+      "rx_fps": 60.44,
+      "render_fps": 60.39,
+      "decode_avg_ms": 1.16,
+      "decode_p95_ms": 1.45,
+      "queue_avg_ms": 0.06,
+      "render_avg_ms": 0.46,
+      "render_p95_ms": 0.57,
+      "client_total_ms": 1.67,
+      "lost": 0,
+      "late": 0,
+      "recovered": 4,
+      "nacks": 0,
+      "gpu_errors": 0,
+      "rtt_ms_steady": 58.0,
+      "bytes": 6448666
+    },
+    "virtual_display_smoke": {
+      "driver": "SudoVDA",
+      "codec": "HEVC Main (4:2:0)",
+      "decoded": 97,
+      "submitted": 96,
+      "completed": 96,
+      "superseded": 1,
+      "decode_avg_ms": 1.82,
+      "queue_avg_ms": 0.23,
+      "render_avg_ms": 0.98,
+      "client_total_ms": 3.04,
+      "lost": 0,
+      "late": 0,
+      "nacks": 0,
+      "gpu_errors": 0,
+      "rtt_ms_steady": 61.9
+    }
+  }
+}

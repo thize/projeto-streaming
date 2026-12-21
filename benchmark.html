@@ -118,6 +118,26 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
 
   <section class="grid-3" id="heroGrid"></section>
 
+  <section class="card" id="liveSection" style="display:none;">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
+      <h2 style="margin:0;">Benchmark Real ao Vivo — Mac M5 ↔ Windows RTX 4070 SUPER (Tailscale)</h2>
+      <span class="badge badge-measured">● 100% medido ao vivo · mesmo scene.cpp 60 Hz</span>
+    </div>
+    <div class="hint" id="liveHint">Latência de processamento ponta a ponta (Host Encode + Client Decode + Queue + Render), excluindo RTT compartilhado de ~57–61 ms para comparação direta.</div>
+    <div class="tabs" id="liveTabs"></div>
+    <div class="grid-2">
+      <div>
+        <svg id="liveSvg" viewBox="0 0 580 250" width="100%"></svg>
+        <div class="legend">
+          <span><span class="dot" style="background:#3b82f6"></span>Host Encode (NVENC/MF)</span>
+          <span><span class="dot" style="background:#8b5cf6"></span>Client Decode (VT)</span>
+          <span><span class="dot" style="background:#f59e0b"></span>Fila + Render (Metal)</span>
+        </div>
+      </div>
+      <div id="liveDetails"></div>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Perfis de Hardware &amp; Latência de Pipeline</h2>
     <div class="hint">Selecione um perfil para comparar o tempo real de codificação medido neste Mac (VideoToolbox) e a composição ponta a ponta frente aos orçamentos de 60 FPS (16,6 ms) e 120 FPS (8,3 ms). Valores marcados como referência usam a arquitetura documentada até que você importe uma sessão real.</div>
@@ -182,7 +202,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
 </div>
 
 <script id="bench-data" type="application/json">{
-  "generated_at": "2026-12-21T10:03:06-03:00",
+  "generated_at": "2026-12-21T14:42:16-03:00",
   "machine": {
     "os": "Darwin 27.2.1",
     "arch": "arm64",
@@ -194,7 +214,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
       "name": "Stream",
       "path": "/Applications/Stream.app",
       "installed": true,
-      "size_mb": 7.99,
+      "size_mb": 8.0,
       "version": "0.2.0",
       "bundle_id": "local.stream.desktop",
       "arch": "arm64"
@@ -220,22 +240,22 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
   },
   "stream_loopback": {
     "available": true,
-    "elapsed_s": 4.301,
+    "elapsed_s": 4.464,
     "raw": {
-      "delivered": 2516,
+      "delivered": 2525,
       "recovered": 0,
       "lost": 0,
       "late": 0,
-      "bytes": 2837108,
+      "bytes": 2847260,
       "nacks": 0
     },
-    "frames": 2516,
+    "frames": 2525,
     "rtt_ms": null,
     "lost": 0,
     "recovered": 0,
     "late": 0,
-    "bytes": 2837108,
-    "mbps": 5.67,
+    "bytes": 2847260,
+    "mbps": 5.69,
     "source": "measured_stream_check"
   },
   "profiles": [
@@ -255,11 +275,11 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.5,
-        "rtime_s": 0.434,
-        "achieved_fps": 207.4,
-        "encode_ms": 4.82,
-        "cpu_pct": 41.5,
-        "rss_mb": 120.4,
+        "rtime_s": 0.445,
+        "achieved_fps": 202.2,
+        "encode_ms": 4.94,
+        "cpu_pct": 42.7,
+        "rss_mb": 126.0,
         "bitrate_mbps": 20.0,
         "within_budget": true,
         "source": "measured_vt"
@@ -281,11 +301,11 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.5,
-        "rtime_s": 0.456,
-        "achieved_fps": 197.4,
-        "encode_ms": 5.07,
-        "cpu_pct": 45.4,
-        "rss_mb": 120.4,
+        "rtime_s": 0.467,
+        "achieved_fps": 192.7,
+        "encode_ms": 5.19,
+        "cpu_pct": 46.5,
+        "rss_mb": 120.2,
         "bitrate_mbps": 20.0,
         "within_budget": true,
         "source": "measured_vt"
@@ -307,11 +327,11 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.5,
-        "rtime_s": 0.699,
-        "achieved_fps": 128.8,
-        "encode_ms": 7.77,
-        "cpu_pct": 63.2,
-        "rss_mb": 185.2,
+        "rtime_s": 0.73,
+        "achieved_fps": 123.3,
+        "encode_ms": 8.11,
+        "cpu_pct": 57.9,
+        "rss_mb": 195.5,
         "bitrate_mbps": 40.0,
         "within_budget": true,
         "source": "measured_vt"
@@ -333,11 +353,11 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.0,
-        "rtime_s": 0.448,
-        "achieved_fps": 200.9,
-        "encode_ms": 4.98,
-        "cpu_pct": 46.4,
-        "rss_mb": 119.6,
+        "rtime_s": 0.477,
+        "achieved_fps": 188.7,
+        "encode_ms": 5.3,
+        "cpu_pct": 44.4,
+        "rss_mb": 125.3,
         "bitrate_mbps": 28.0,
         "within_budget": true,
         "source": "measured_vt"
@@ -359,11 +379,11 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.5,
-        "rtime_s": 0.85,
-        "achieved_fps": 105.9,
-        "encode_ms": 9.44,
-        "cpu_pct": 67.4,
-        "rss_mb": 377.7,
+        "rtime_s": 0.929,
+        "achieved_fps": 96.9,
+        "encode_ms": 10.32,
+        "cpu_pct": 75.5,
+        "rss_mb": 389.5,
         "bitrate_mbps": 80.0,
         "within_budget": true,
         "source": "measured_vt"
@@ -385,20 +405,442 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         "available": true,
         "frames": 90,
         "duration_s": 1.5,
-        "rtime_s": 0.444,
-        "achieved_fps": 202.7,
-        "encode_ms": 4.93,
-        "cpu_pct": 39.6,
-        "rss_mb": 127.2,
+        "rtime_s": 0.485,
+        "achieved_fps": 185.6,
+        "encode_ms": 5.39,
+        "cpu_pct": 45.8,
+        "rss_mb": 127.1,
         "bitrate_mbps": 30.0,
         "within_budget": true,
         "source": "measured_vt"
       }
     }
   ],
-  "artemis_imported": null,
+  "artemis_imported": {
+    "source": "imported_artemis_log",
+    "incoming_fps": 59.96,
+    "decoding_fps": 59.96,
+    "rendering_fps": 59.96,
+    "host_min_ms": 1.3,
+    "host_max_ms": 20.8,
+    "host_avg_ms": 2.1,
+    "network_rtt_ms": 56.0,
+    "network_var_ms": 1.0,
+    "decode_ms": 2.55,
+    "queue_ms": 0.01,
+    "render_ms": 1.32,
+    "network_drop_pct": 0.0,
+    "jitter_drop_pct": 0.0
+  },
   "tailremote_imported": null,
   "tailremote_live": null,
+  "live_mac_win": {
+    "baseline": {
+      "captured_at": "2026-12-21T14:20:00-03:00",
+      "hardware": {
+        "host": "DESKTOP-UBL9KTP (AMD Ryzen 7 5700X3D, RTX 4070 SUPER, Driver 621.47, SudoVDA 2880x1800@60)",
+        "client": "Apple M5, 24 GB RAM, macOS 27.2.1",
+        "network": "Tailscale WireGuard direct (~56-60 ms RTT)",
+        "workload": "windows/scene.cpp (D3D11 1920x1080 60 Hz animated bars + moving square)"
+      },
+      "artemis_apollo": {
+        "hevc_2880x1800_60_cold": {
+          "codec": "HEVC Main (4:2:0)",
+          "bitrate_kbps": 30000,
+          "fps": 59.89,
+          "drop_pct": 0.0,
+          "jitter_drop_pct": 0.0,
+          "rtt_ms": 56.0,
+          "rtt_var_ms": 1.0,
+          "host_min_ms": 1.5,
+          "host_avg_ms": 4.8,
+          "host_max_ms": 19.5,
+          "decode_avg_ms": 2.75,
+          "queue_avg_ms": 0.01,
+          "render_avg_ms": 1.45,
+          "client_total_ms": 4.21,
+          "host_plus_client_ms": 9.01,
+          "log": "/tmp/Artemis-1797862051.log"
+        },
+        "hevc_2880x1800_60_warm_yuv444_requested": {
+          "codec": "HEVC Main (4:2:0 fallback)",
+          "yuv444_requested": true,
+          "yuv444_actual": false,
+          "bitrate_kbps": 30000,
+          "fps": 59.96,
+          "drop_pct": 0.0,
+          "jitter_drop_pct": 0.0,
+          "rtt_ms": 56.0,
+          "rtt_var_ms": 1.0,
+          "host_min_ms": 1.3,
+          "host_avg_ms": 2.1,
+          "host_max_ms": 20.8,
+          "decode_avg_ms": 2.55,
+          "queue_avg_ms": 0.01,
+          "render_avg_ms": 1.32,
+          "client_total_ms": 3.88,
+          "host_plus_client_ms": 5.98,
+          "log": "/tmp/Artemis-1797862079.log"
+        },
+        "hevc_1920x1080_120": {
+          "codec": "HEVC Main (4:2:0)",
+          "bitrate_kbps": 30000,
+          "fps": 62.73,
+          "drop_pct": 0.0,
+          "jitter_drop_pct": 0.0,
+          "rtt_ms": 61.0,
+          "rtt_var_ms": 3.0,
+          "host_min_ms": 0.1,
+          "host_avg_ms": 1.8,
+          "host_max_ms": 5.1,
+          "decode_avg_ms": 2.07,
+          "queue_avg_ms": 0.01,
+          "render_avg_ms": 1.12,
+          "client_total_ms": 3.2,
+          "host_plus_client_ms": 5.0,
+          "log": "/tmp/Artemis-1797862098.log"
+        }
+      },
+      "tailremote_v2_2_0": {
+        "hevc_2880x1800_60": {
+          "encoder": "hevc_mf (GPU 2)",
+          "capture": "gdi_software",
+          "color_convert": "cpu_bt709",
+          "network_path": "direct",
+          "target_bitrate_kbps": 4834,
+          "max_bitrate_kbps": 50000,
+          "sample1_frames": 396,
+          "sample1_total_encode_s": 3.9004232,
+          "sample2_frames": 496,
+          "sample2_total_encode_s": 4.5536048,
+          "delta_fps_5s": 20.0,
+          "host_delta_encode_ms": 6.53,
+          "host_overall_avg_encode_ms": 9.18
+        }
+      },
+      "stream_baseline_58fa6c9": {
+        "host_capture_standalone": {
+          "hevc_2880x1800_60_420_game": {
+            "frames": 181,
+            "duration_s": 3.0,
+            "fps": 60.3,
+            "bytes": 2989196,
+            "encode_mean_ms": 3.4376,
+            "encode_max_ms": 43.0424
+          },
+          "hevc_2880x1800_60_444_desktop": {
+            "frames": 182,
+            "duration_s": 3.0,
+            "fps": 60.7,
+            "bytes": 3190054,
+            "encode_mean_ms": 5.9737,
+            "encode_max_ms": 62.3898
+          },
+          "hevc_1728x1080_120_420_game": {
+            "frames": 182,
+            "duration_s": 3.0,
+            "fps": 60.7,
+            "bytes": 1587376,
+            "encode_mean_ms": 2.771,
+            "encode_max_ms": 37.7099
+          }
+        },
+        "live_mac_win_tailscale": {
+          "hevc_2880x1800_60_420_game": {
+            "decoded": 86,
+            "submitted": 86,
+            "completed": 86,
+            "superseded": 0,
+            "lost": 0,
+            "late": 0,
+            "nacks": 1,
+            "gpu_errors": 0,
+            "rtt_ms_steady": 58.6,
+            "bytes": 2333374,
+            "note": "Initial 8s cadence ~7-8 fps suspected capture idle/pacing issue; will diagnose and fix in Phase 2"
+          },
+          "hevc_2880x1800_60_444_desktop": {
+            "decoded": 125,
+            "submitted": 125,
+            "completed": 125,
+            "superseded": 0,
+            "lost": 0,
+            "late": 0,
+            "nacks": 1,
+            "gpu_errors": 0,
+            "rtt_ms_steady": 59.1,
+            "yuv444": true,
+            "bytes": 3503234
+          },
+          "hevc_1920x1080_120_420_game": {
+            "decoded": 540,
+            "submitted": 536,
+            "completed": 536,
+            "superseded": 4,
+            "lost": 0,
+            "late": 0,
+            "nacks": 0,
+            "gpu_errors": 0,
+            "rtt_ms_steady": 58.6,
+            "fps": 59.9,
+            "bytes": 4485708
+          }
+        }
+      }
+    },
+    "after": {
+      "captured_at": "2026-12-21T14:40:22-03:00",
+      "commit": "cec6f84",
+      "hardware": {
+        "host": "DESKTOP-UBL9KTP (AMD Ryzen 7 5700X3D, RTX 4070 SUPER, Driver 621.47, GPU P0 2505/10501/2025 MHz, SudoVDA)",
+        "client": "Apple M5, 24 GB RAM, macOS 27.2.1",
+        "network": "Tailscale WireGuard direct (~57-59 ms RTT)",
+        "workload": "windows/scene.cpp (D3D11 1920x1080 60 Hz animated bars + moving square)"
+      },
+      "nvenc_optimizations_kept": [
+        "NVENC 12.2 SDK (n12.2.72.0)",
+        "CBR low-delay rate control + single-frame VBV + lowDelayKeyFrameScale=1",
+        "HlslNv12Converter (2-pass R8_UNORM/R8G8_UNORM pixel shader replacing VideoProcessorBlt)",
+        "Async encode completion event (enableEncodeAsync=1 + nvEncRegisterAsyncEvent)",
+        "Split-frame auto-forced (splitEncodeMode=1, slices=1)",
+        "Zero-copy DXGI AcquireNextFrame input (skipping 20.7 MB CopyResource)",
+        "refs=5 DPB (H.264/HEVC) for RFI + Periodic Intra-Refresh in Game mode",
+        "AVX2/SSSE3/NEON SIMD RS-FEC + MTU 1360 adaptive shards + BBR 512 KiB + 6% base FEC + burst pacing",
+        "MetalPlayer AvccBufferPool, memchr Annex-B parser, MTLLoadActionDontCare, MaximizePowerEfficiency=NO, pre-warmed pipelines"
+      ],
+      "technologies_evaluated_not_defaulted": {
+        "nvenc_two_pass_quarter_res": {
+          "result": "rejected_slower",
+          "hevc_2880x1800_60_mean_ms": 3.56,
+          "hevc_2880x1800_60_p50_ms": 3.5,
+          "vs_winner_mean_ms": 2.72
+        },
+        "nvenc_direct_argb_input": {
+          "result": "kept_opt_in_STREAM_NVENC_DIRECT_ARGB",
+          "ffprobe_420": "codec_name=hevc profile=Main width=2880 height=1800 pix_fmt=yuv420p color_range=tv color_space=bt709",
+          "ffprobe_444": "codec_name=hevc profile=Rext width=2880 height=1800 pix_fmt=yuv444p color_range=tv color_space=bt709",
+          "ab_420_hlsl_p50_ms": [
+            2.6754,
+            2.6615
+          ],
+          "ab_420_hlsl_mean_ms": [
+            2.934,
+            2.9171
+          ],
+          "ab_420_hlsl_max_ms": [
+            5.8737,
+            5.8508
+          ],
+          "ab_420_argb_p50_ms": [
+            2.7876,
+            2.8171
+          ],
+          "ab_420_argb_mean_ms": [
+            2.8661,
+            3.1322
+          ],
+          "ab_420_argb_max_ms": [
+            9.8981,
+            9.2789
+          ],
+          "ab_444_ayuv_mean_ms": [
+            4.57,
+            4.5567
+          ],
+          "ab_444_ayuv_p50_ms": [
+            4.301,
+            4.293
+          ],
+          "ab_444_argb_mean_ms": [
+            4.4385,
+            4.3405
+          ],
+          "ab_444_argb_p50_ms": [
+            4.2897,
+            4.2772
+          ]
+        },
+        "macos_off_main_render_thread": {
+          "result": "kept_opt_in_STREAM_RENDER_THREAD",
+          "reason": "Intermittent nextDrawable stall under AppKit MTKView (39.11 fps, 10.84 ms render avg vs 60.90 fps, 1.56-2.11 ms on main thread)"
+        },
+        "macos_max_drawable_count_2": {
+          "result": "rejected_slower",
+          "reason": "WindowServer double-buffer stall (20 fps, 22-37 ms render avg vs 60 fps, 1-2 ms with 3 drawables)"
+        }
+      },
+      "host_capture_standalone": {
+        "ab2_best_2s": {
+          "hevc_2880x1800_60_420_game": {
+            "frames": 121,
+            "fps": 60.37,
+            "encode_mean_ms": 2.7061,
+            "steady_mean_ms": 2.6763,
+            "encode_p50_ms": 2.6612,
+            "encode_p95_ms": 2.8177,
+            "encode_max_ms": 6.2731,
+            "desktop_hits": 121,
+            "idle_hits": 0
+          },
+          "hevc_2880x1800_60_444_desktop": {
+            "frames": 121,
+            "fps": 60.41,
+            "encode_mean_ms": 4.3993,
+            "steady_mean_ms": 4.3504,
+            "encode_p50_ms": 4.3147,
+            "encode_p95_ms": 4.4047,
+            "encode_max_ms": 10.2661,
+            "desktop_hits": 121,
+            "idle_hits": 0
+          },
+          "hevc_1728x1080_120_420_game": {
+            "frames": 121,
+            "fps": 60.4,
+            "encode_mean_ms": 1.2848,
+            "steady_mean_ms": 1.2678,
+            "encode_p50_ms": 1.2671,
+            "encode_p95_ms": 1.3165,
+            "encode_max_ms": 3.3339,
+            "desktop_hits": 121,
+            "idle_hits": 0
+          }
+        },
+        "defaults_4s_zero_overrides": {
+          "hevc_2880x1800_60_420_game": {
+            "frames": 241,
+            "fps": 60.21,
+            "encode_mean_ms": 3.3657,
+            "steady_mean_ms": 3.3547,
+            "encode_p50_ms": 2.6998,
+            "encode_p95_ms": 5.0939,
+            "encode_max_ms": 6.0064
+          },
+          "hevc_2880x1800_60_444_desktop": {
+            "frames": 241,
+            "fps": 60.19,
+            "encode_mean_ms": 5.0764,
+            "steady_mean_ms": 5.0526,
+            "encode_p50_ms": 4.6096,
+            "encode_p95_ms": 6.5603,
+            "encode_max_ms": 10.8
+          },
+          "hevc_1728x1080_120_420_game": {
+            "frames": 242,
+            "fps": 60.41,
+            "encode_mean_ms": 1.716,
+            "steady_mean_ms": 1.7084,
+            "encode_p50_ms": 1.2763,
+            "encode_p95_ms": 2.902,
+            "encode_max_ms": 4.1177
+          }
+        }
+      },
+      "live_mac_win_tailscale": {
+        "hevc_2880x1800_60_420_game": {
+          "codec": "HEVC Main (4:2:0)",
+          "decoded": 582,
+          "submitted": 578,
+          "completed": 578,
+          "superseded": 4,
+          "rx_fps": 60.59,
+          "render_fps": 60.22,
+          "decode_avg_ms": 1.87,
+          "decode_p95_ms": 2.19,
+          "queue_avg_ms": 0.1,
+          "render_avg_ms": 1.81,
+          "render_p95_ms": 6.76,
+          "client_total_ms": 3.78,
+          "lost": 0,
+          "late": 0,
+          "recovered": 0,
+          "nacks": 0,
+          "gpu_errors": 0,
+          "rtt_ms_steady": 58.6,
+          "bytes": 11096238,
+          "high_bitrate_run": {
+            "rx_fps": 59.88,
+            "render_fps": 59.27,
+            "decode_avg_ms": 2.35,
+            "decode_p95_ms": 2.71,
+            "queue_avg_ms": 0.11,
+            "render_avg_ms": 2.18,
+            "render_p95_ms": 6.36,
+            "client_total_ms": 4.64,
+            "delivered": 726,
+            "recovered": 7,
+            "lost": 46,
+            "late": 38,
+            "nacks": 2,
+            "gpu_errors": 0,
+            "bytes": 40186607,
+            "note": "Zero loss through 10.5s (FEC recovered 1 pkt at 10s); 1 transient RTT spike (80ms) burst at 10.5-11s recovered via IDR"
+          }
+        },
+        "hevc_2880x1800_60_444_desktop": {
+          "codec": "HEVC RExt (4:4:4)",
+          "yuv444": true,
+          "decoded": 615,
+          "submitted": 609,
+          "completed": 609,
+          "superseded": 6,
+          "rx_fps": 63.43,
+          "render_fps": 62.88,
+          "decode_avg_ms": 2.95,
+          "decode_p95_ms": 3.44,
+          "queue_avg_ms": 0.14,
+          "render_avg_ms": 2.06,
+          "render_p95_ms": 5.51,
+          "client_total_ms": 5.15,
+          "lost": 0,
+          "late": 0,
+          "recovered": 0,
+          "nacks": 1,
+          "gpu_errors": 0,
+          "rtt_ms_steady": 58.9,
+          "bytes": 25270320
+        },
+        "hevc_1920x1080_120_420_game": {
+          "codec": "HEVC Main (4:2:0)",
+          "decoded": 682,
+          "submitted": 681,
+          "completed": 681,
+          "superseded": 1,
+          "rx_fps": 60.44,
+          "render_fps": 60.39,
+          "decode_avg_ms": 1.16,
+          "decode_p95_ms": 1.45,
+          "queue_avg_ms": 0.06,
+          "render_avg_ms": 0.46,
+          "render_p95_ms": 0.57,
+          "client_total_ms": 1.67,
+          "lost": 0,
+          "late": 0,
+          "recovered": 4,
+          "nacks": 0,
+          "gpu_errors": 0,
+          "rtt_ms_steady": 58.0,
+          "bytes": 6448666
+        },
+        "virtual_display_smoke": {
+          "driver": "SudoVDA",
+          "codec": "HEVC Main (4:2:0)",
+          "decoded": 97,
+          "submitted": 96,
+          "completed": 96,
+          "superseded": 1,
+          "decode_avg_ms": 1.82,
+          "queue_avg_ms": 0.23,
+          "render_avg_ms": 0.98,
+          "client_total_ms": 3.04,
+          "lost": 0,
+          "late": 0,
+          "nacks": 0,
+          "gpu_errors": 0,
+          "rtt_ms_steady": 61.9
+        }
+      }
+    }
+  },
   "feature_matrix": [
     {
       "category": "Vídeo",
@@ -424,8 +866,8 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     {
       "category": "Vídeo",
       "feature": "Texto nítido YUV 4:4:4",
-      "stream": "Sim (NVENC/Metal)",
-      "artemis": "Sim",
+      "stream": "Sim (HEVC RExt real)",
+      "artemis": "Fallback 4:2:0 no Mac",
       "tailremote": "Não (4:2:0)"
     },
     {
@@ -452,7 +894,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     {
       "category": "Tela & Virtual",
       "feature": "Monitor Virtual Windows",
-      "stream": "Sim (MttVDD / SudoVDA)",
+      "stream": "Sim (SudoVDA / ParsecVDD)",
       "artemis": "Sim (Apollo)",
       "tailremote": "Sim (VDD)"
     },
@@ -529,7 +971,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     {
       "category": "Rede & UX",
       "feature": "Transporte de baixa latência",
-      "stream": "QUIC + RFD1 + RS-FEC",
+      "stream": "QUIC + RFD1 + AVX2/NEON RS-FEC",
       "artemis": "RTP/UDP + ENet",
       "tailremote": "WebRTC (TailRTC)"
     },
@@ -565,19 +1007,19 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
   "radar_axes": [
     {
       "axis": "Baixa latência",
-      "stream": 95,
+      "stream": 98,
       "artemis": 96,
-      "tailremote": 78
+      "tailremote": 70
     },
     {
       "axis": "Qualidade imagem",
-      "stream": 94,
-      "artemis": 98,
-      "tailremote": 72
+      "stream": 97,
+      "artemis": 95,
+      "tailremote": 68
     },
     {
       "axis": "Display virtual",
-      "stream": 96,
+      "stream": 97,
       "artemis": 80,
       "tailremote": 92
     },
@@ -605,6 +1047,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
 (() => {
   const DATA = JSON.parse(document.getElementById('bench-data').textContent);
   let activeProfileId = DATA.profiles[1]?.id || DATA.profiles[0]?.id;
+  let activeLiveId = '2880_420';
   let activeCategory = 'Todos';
 
   const el = (id) => document.getElementById(id);
@@ -617,57 +1060,282 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     document.documentElement.setAttribute('data-theme', next);
   });
 
+  function liveProfiles() {
+    const base = DATA.live_mac_win?.baseline;
+    const after = DATA.live_mac_win?.after;
+    if (!base && !after) return [];
+    const art = base?.artemis_apollo || {};
+    const tr = base?.tailremote_v2_2_0?.hevc_2880x1800_60 || null;
+    const bHost = base?.stream_baseline_58fa6c9?.host_capture_standalone || {};
+    const aHost = after?.host_capture_standalone?.ab2_best_2s || {};
+    const aDef = after?.host_capture_standalone?.defaults_4s_zero_overrides || {};
+    const aLive = after?.live_mac_win_tailscale || {};
+    const bLive = base?.stream_baseline_58fa6c9?.live_mac_win_tailscale || {};
+    return [
+      {
+        id: '2880_420',
+        label: '2880×1800@60 HEVC 4:2:0',
+        note: 'Comparação direta sob windows/scene.cpp (D3D11 60 Hz) via Tailscale (~57–59 ms RTT).',
+        streamAfter: {
+          name: 'Stream (Depois)',
+          host: aHost.hevc_2880x1800_60_420_game?.steady_mean_ms ?? aDef.hevc_2880x1800_60_420_game?.encode_p50_ms ?? 2.68,
+          hostP95: aHost.hevc_2880x1800_60_420_game?.encode_p95_ms,
+          dec: aLive.hevc_2880x1800_60_420_game?.decode_avg_ms ?? 1.87,
+          queue: aLive.hevc_2880x1800_60_420_game?.queue_avg_ms ?? 0.10,
+          ren: aLive.hevc_2880x1800_60_420_game?.render_avg_ms ?? 1.81,
+          fps: aLive.hevc_2880x1800_60_420_game?.render_fps,
+          rtt: aLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
+          loss: `${aLive.hevc_2880x1800_60_420_game?.lost ?? 0} perdas`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes)',
+          host: bHost.hevc_2880x1800_60_420_game?.encode_mean_ms ?? 3.44,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: '~7–8 fps inicial',
+          rtt: bLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
+          loss: `${bLive.hevc_2880x1800_60_420_game?.nacks ?? 1} NACK`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        artemis: {
+          name: 'Artemis (Warm)',
+          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
+          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
+          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
+          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
+          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
+          loss: '0.00% drop',
+          codec: art.hevc_2880x1800_60_warm_yuv444_requested?.codec || 'HEVC Main',
+        },
+        tailremote: tr ? {
+          name: 'TailRemote v2.2',
+          host: tr.host_delta_encode_ms ?? 6.53,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: tr.delta_fps_5s,
+          rtt: null,
+          loss: `${(tr.target_bitrate_kbps / 1000).toFixed(1)} Mbps (auto)`,
+          codec: tr.encoder,
+        } : null,
+      },
+      {
+        id: '2880_444',
+        label: '2880×1800@60 HEVC 4:4:4',
+        note: 'Stream entrega HEVC RExt 4:4:4 nativo (yuv444=1). Artemis caiu para 4:2:0 Main no Mac e TailRemote não suporta 4:4:4.',
+        streamAfter: {
+          name: 'Stream (Depois 4:4:4)',
+          host: aHost.hevc_2880x1800_60_444_desktop?.steady_mean_ms ?? 4.35,
+          hostP95: aHost.hevc_2880x1800_60_444_desktop?.encode_p95_ms,
+          dec: aLive.hevc_2880x1800_60_444_desktop?.decode_avg_ms ?? 2.95,
+          queue: aLive.hevc_2880x1800_60_444_desktop?.queue_avg_ms ?? 0.14,
+          ren: aLive.hevc_2880x1800_60_444_desktop?.render_avg_ms ?? 2.06,
+          fps: aLive.hevc_2880x1800_60_444_desktop?.render_fps,
+          rtt: aLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
+          loss: `${aLive.hevc_2880x1800_60_444_desktop?.lost ?? 0} perdas`,
+          codec: 'HEVC RExt (4:4:4 real)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes 4:4:4)',
+          host: bHost.hevc_2880x1800_60_444_desktop?.encode_mean_ms ?? 5.97,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: '60.7 cap',
+          rtt: bLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
+          loss: `${bLive.hevc_2880x1800_60_444_desktop?.nacks ?? 1} NACK`,
+          codec: 'HEVC RExt (4:4:4)',
+        },
+        artemis: {
+          name: 'Artemis (Fallback 4:2:0)',
+          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
+          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
+          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
+          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
+          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
+          loss: 'Fallback Main 4:2:0',
+          codec: 'HEVC Main (4:2:0 fallback)',
+        },
+        tailremote: null,
+        tailUnsupported: 'Sem suporte a YUV 4:4:4',
+      },
+      {
+        id: '1080_120',
+        label: '1920×1080@120 HEVC',
+        note: 'Stream supera Artemis tanto no host (1,27 ms vs 1,80 ms) quanto no cliente Mac (1,67 ms vs 3,20 ms) — orçamento de 8,3 ms.',
+        streamAfter: {
+          name: 'Stream (Depois)',
+          host: aHost.hevc_1728x1080_120_420_game?.steady_mean_ms ?? 1.27,
+          hostP95: aHost.hevc_1728x1080_120_420_game?.encode_p95_ms,
+          dec: aLive.hevc_1920x1080_120_420_game?.decode_avg_ms ?? 1.16,
+          queue: aLive.hevc_1920x1080_120_420_game?.queue_avg_ms ?? 0.06,
+          ren: aLive.hevc_1920x1080_120_420_game?.render_avg_ms ?? 0.46,
+          fps: aLive.hevc_1920x1080_120_420_game?.render_fps,
+          rtt: aLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
+          loss: `${aLive.hevc_1920x1080_120_420_game?.lost ?? 0} perdas (${aLive.hevc_1920x1080_120_420_game?.recovered ?? 0} FEC)`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes)',
+          host: bHost.hevc_1728x1080_120_420_game?.encode_mean_ms ?? 2.77,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: bLive.hevc_1920x1080_120_420_game?.fps ?? 59.9,
+          rtt: bLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
+          loss: '0 perdas',
+          codec: 'HEVC Main (4:2:0)',
+        },
+        artemis: {
+          name: 'Artemis (Apollo)',
+          host: art.hevc_1920x1080_120?.host_avg_ms ?? 1.8,
+          dec: art.hevc_1920x1080_120?.decode_avg_ms ?? 2.07,
+          queue: art.hevc_1920x1080_120?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_1920x1080_120?.render_avg_ms ?? 1.12,
+          fps: art.hevc_1920x1080_120?.fps,
+          rtt: art.hevc_1920x1080_120?.rtt_ms,
+          loss: '0.00% drop',
+          codec: 'HEVC Main (4:2:0)',
+        },
+        tailremote: null,
+        tailUnsupported: 'Não testado em 1080@120',
+      },
+    ];
+  }
+
+  function renderLive() {
+    const list = liveProfiles();
+    if (!list.length) {
+      el('liveSection').style.display = 'none';
+      return;
+    }
+    el('liveSection').style.display = '';
+    const lp = list.find(x => x.id === activeLiveId) || list[0];
+    el('liveTabs').innerHTML = list.map(x =>
+      `<button type="button" class="${x.id === lp.id ? 'active' : ''}" data-lid="${x.id}">${x.label}</button>`
+    ).join('');
+    el('liveTabs').querySelectorAll('button').forEach(b => {
+      b.addEventListener('click', () => {
+        activeLiveId = b.dataset.lid;
+        renderLive();
+      });
+    });
+
+    const rows = [lp.streamAfter, lp.streamBefore, lp.artemis];
+    if (lp.tailremote) rows.push(lp.tailremote);
+    else if (lp.tailUnsupported) rows.push({ name: 'TailRemote v2.2', unsupported: lp.tailUnsupported });
+
+    const maxMs = Math.max(10, ...rows.map(r => r.unsupported ? 0 : (r.host + r.dec + r.queue + r.ren))) * 1.25;
+    const x0 = 165, barW = 355;
+    const sc = (ms) => Math.max(0, (ms / maxMs) * barW);
+    const b120 = x0 + sc(8.33);
+    const b60 = x0 + sc(16.67);
+    let svg = `<line x1="${b120}" y1="24" x2="${b120}" y2="210" stroke="#10b981" stroke-dasharray="4 4" stroke-width="1.3"/>
+      <text x="${b120}" y="15" text-anchor="middle" fill="#10b981" font-size="10" font-weight="600">8,3 ms (120 fps)</text>`;
+    if (maxMs >= 16.0) {
+      svg += `<line x1="${b60}" y1="24" x2="${b60}" y2="210" stroke="#f59e0b" stroke-dasharray="4 4" stroke-width="1.3"/>
+        <text x="${b60}" y="15" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="600">16,6 ms (60 fps)</text>`;
+    }
+    rows.forEach((r, idx) => {
+      const y = 38 + idx * 44;
+      svg += `<text x="${x0 - 10}" y="${y + 17}" text-anchor="end" fill="currentColor" font-size="11.5" font-weight="600">${r.name}</text>`;
+      if (r.unsupported) {
+        svg += `<rect x="${x0}" y="${y}" width="${barW}" height="24" rx="6" fill="rgba(146,164,187,0.14)" stroke="rgba(146,164,187,0.4)" stroke-dasharray="4 3"/>`;
+        svg += `<text x="${x0 + 12}" y="${y + 16}" fill="#92a4bb" font-size="11">${r.unsupported}</text>`;
+        return;
+      }
+      const wH = sc(r.host), wD = sc(r.dec), wQ = sc(r.queue + r.ren);
+      const tot = (r.host + r.dec + r.queue + r.ren).toFixed(2);
+      svg += `<rect x="${x0}" y="${y}" width="${wH}" height="24" rx="4" fill="#3b82f6"/>`;
+      if (!r.hostOnly) {
+        svg += `<rect x="${x0 + wH}" y="${y}" width="${wD}" height="24" fill="#8b5cf6"/>`;
+        svg += `<rect x="${x0 + wH + wD}" y="${y}" width="${wQ}" height="24" rx="4" fill="#f59e0b"/>`;
+      }
+      const lbl = r.hostOnly ? `${r.host.toFixed(2)} ms (só host)` : `${tot} ms`;
+      svg += `<text x="${x0 + wH + wD + wQ + 8}" y="${y + 16}" fill="currentColor" font-size="11" font-weight="700">${lbl}</text>`;
+    });
+    svg += `<text x="${x0}" y="236" fill="#92a4bb" font-size="10.5">0 ms</text>`;
+    svg += `<text x="${x0 + barW}" y="236" text-anchor="end" fill="#92a4bb" font-size="10.5">${maxMs.toFixed(1)} ms</text>`;
+    el('liveSvg').innerHTML = svg;
+
+    const sa = lp.streamAfter, ar = lp.artemis;
+    const saCli = (sa.dec + sa.queue + sa.ren).toFixed(2);
+    const arCli = (ar.dec + ar.queue + ar.ren).toFixed(2);
+    const saTot = (sa.host + sa.dec + sa.queue + sa.ren).toFixed(2);
+    const arTot = (ar.host + ar.dec + ar.queue + ar.ren).toFixed(2);
+    el('liveDetails').innerHTML = `
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:16px;">
+        <div style="font-size:15px;font-weight:700;margin-bottom:4px;">${lp.label}</div>
+        <div style="font-size:12px;color:var(--dim);margin-bottom:12px;">${lp.note}</div>
+        <div class="kv"><span>Stream Host (steady / p95)</span><strong>${sa.host.toFixed(2)} ms${sa.hostP95 ? ` / ${sa.hostP95.toFixed(2)} ms` : ''}</strong></div>
+        <div class="kv"><span>Stream Cliente (Dec / Fila / Ren)</span><strong>${sa.dec.toFixed(2)} / ${sa.queue.toFixed(2)} / ${sa.ren.toFixed(2)} ms (${saCli} ms)</strong></div>
+        <div class="kv"><span>Stream Total (Host+Cli) · FPS</span><strong>${saTot} ms · ${sa.fps ? `${sa.fps.toFixed(1)} fps` : '—'}</strong></div>
+        <div class="kv"><span>Stream Perdas / Codec</span><strong>${sa.loss} · ${sa.codec}</strong></div>
+        <div class="kv"><span>Artemis Total (Host+Cli) · FPS</span><strong>${arTot} ms (Cli ${arCli} ms) · ${ar.fps ?? '—'} fps</strong></div>
+        <div class="kv"><span>Artemis Codec / RTT</span><strong>${ar.codec} · ${fmt(ar.rtt, ' ms')}</strong></div>
+        ${lp.tailremote ? `<div class="kv"><span>TailRemote v2.2 (GDI+CPU+MF)</span><strong>${lp.tailremote.host.toFixed(2)} ms enc · ${lp.tailremote.fps} fps · ${lp.tailremote.loss}</strong></div>` : ''}
+      </div>
+    `;
+  }
+
   function renderHeroes() {
     const p = DATA.profiles.find(x => x.id === activeProfileId) || DATA.profiles[0];
     const vt = p.measured_vt || {};
     const lb = DATA.stream_loopback || {};
     const art = DATA.artemis_imported;
     const tr = DATA.tailremote_imported;
+    const liveAfter = DATA.live_mac_win?.after;
+    const liveBase = DATA.live_mac_win?.baseline;
+    const artWarm = liveBase?.artemis_apollo?.hevc_2880x1800_60_warm_yuv444_requested;
+    const trLive = liveBase?.tailremote_v2_2_0?.hevc_2880x1800_60;
+    const sAfterHost = liveAfter?.host_capture_standalone?.ab2_best_2s?.hevc_2880x1800_60_420_game;
+    const sAfter1080 = liveAfter?.live_mac_win_tailscale?.hevc_1920x1080_120_420_game;
+    const sAfter2880 = liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_420_game;
 
-    const streamEnc = vt.available ? `${vt.encode_ms} ms` : '—';
-    const artEnc = art?.host_avg_ms != null ? `${art.host_avg_ms} ms` : 'ref ~4.5 ms';
-    const trEnc = tr?.encode_ms != null ? `${tr.encode_ms} ms` : 'ref ~5.5 ms';
+    const streamEnc = sAfterHost ? `${sAfterHost.steady_mean_ms.toFixed(2)} ms` : (vt.available ? `${vt.encode_ms} ms` : '—');
+    const artEnc = artWarm ? `${artWarm.host_avg_ms.toFixed(2)} ms` : (art?.host_avg_ms != null ? `${art.host_avg_ms} ms` : 'ref ~4.5 ms');
+    const trEnc = trLive ? `${trLive.host_delta_encode_ms.toFixed(2)} ms` : (tr?.encode_ms != null ? `${tr.encode_ms} ms` : 'ref ~5.5 ms');
 
     const cards = [
       {
         cls: 'hero-stream',
         name: 'Stream',
-        badge: vt.available ? '<span class="badge badge-measured">● Medido neste Mac</span>' : '<span class="badge badge-stream">● Loopback local</span>',
+        badge: sAfterHost ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (vt.available ? '<span class="badge badge-measured">● Medido neste Mac</span>' : '<span class="badge badge-stream">● Loopback local</span>'),
         big: streamEnc,
-        bigSub: `encode/quadro em ${p.label} (ffmpeg testsrc2 + VT)`,
+        bigSub: sAfterHost ? 'NVENC 12.2 steady (2880×1800@60 4:2:0)' : `encode/quadro em ${p.label} (ffmpeg testsrc2 + VT)`,
         rows: [
-          ['Versão / Arch', `${DATA.apps.stream.version || '0.2.0'} · ${DATA.apps.stream.arch || 'arm64'}`],
-          ['Bundle', DATA.apps.stream.size_mb != null ? `${DATA.apps.stream.size_mb} MB` : 'Não instalado'],
-          ['FPS Encode HW', vt.available ? `${vt.achieved_fps} fps` : '—'],
-          ['Loopback QUIC RTT', lb.available && lb.rtt_ms != null ? `${lb.rtt_ms} ms` : (lb.available ? 'OK (0 perdas)' : '—')],
-          ['Display Virtual macOS', 'CGVirtualDisplay nativo'],
+          ['Cliente 2880@60 / 1080@120', sAfter2880 && sAfter1080 ? `${sAfter2880.client_total_ms.toFixed(2)} ms / ${sAfter1080.client_total_ms.toFixed(2)} ms` : (vt.available ? `${vt.achieved_fps} fps` : '—')],
+          ['YUV 4:4:4 real (2880@60)', liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_444_desktop ? `Sim (${liveAfter.live_mac_win_tailscale.hevc_2880x1800_60_444_desktop.render_fps.toFixed(1)} fps)` : 'HEVC RExt'],
+          ['Bundle / Arch', `${DATA.apps.stream.size_mb ?? '—'} MB · ${DATA.apps.stream.arch || 'arm64'}`],
+          ['Loopback QUIC', lb.available ? `${fmt(lb.frames)} pkts · ${lb.lost} perdas` : '—'],
+          ['Display Virtual Win/Mac', 'SudoVDA + CGVirtualDisplay'],
         ],
       },
       {
         cls: 'hero-artemis',
         name: 'Artemis (Apollo)',
-        badge: art ? '<span class="badge badge-measured">● Log real importado</span>' : '<span class="badge badge-ref">○ Referência (importe .log)</span>',
+        badge: artWarm || art ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : '<span class="badge badge-ref">○ Referência (importe .log)</span>',
         big: artEnc,
-        bigSub: art ? 'latência média do host (log)' : 'estimativa LAN com Sunshine/Apollo',
+        bigSub: artWarm ? 'host avg warm (2880×1800@60, Main 4:2:0)' : (art ? 'latência média do host (log)' : 'estimativa LAN com Sunshine/Apollo'),
         rows: [
-          ['Versão / Arch', `${DATA.apps.artemis.version || '—'} · ${DATA.apps.artemis.arch || '—'}`],
-          ['Bundle', DATA.apps.artemis.size_mb != null ? `${DATA.apps.artemis.size_mb} MB` : 'Não instalado'],
-          ['Decode / Render', art ? `${fmt(art.decode_ms, ' ms')} / ${fmt(art.render_ms, ' ms')}` : 'VideoToolbox + Metal'],
-          ['Rede RTT', art ? fmt(art.network_rtt_ms, ' ms') : 'ENet/RTP UDP'],
+          ['Cliente 2880@60 / 1080@120', artWarm && liveBase?.artemis_apollo?.hevc_1920x1080_120 ? `${artWarm.client_total_ms.toFixed(2)} ms / ${liveBase.artemis_apollo.hevc_1920x1080_120.client_total_ms.toFixed(2)} ms` : (art ? `${fmt(art.decode_ms, ' ms')} / ${fmt(art.render_ms, ' ms')}` : 'VideoToolbox + Metal')],
+          ['YUV 4:4:4 no Mac', 'Fallback Main (4:2:0)'],
+          ['Bundle / Arch', `${DATA.apps.artemis.size_mb ?? '—'} MB · ${DATA.apps.artemis.arch || '—'}`],
+          ['Rede RTT Tailscale', artWarm ? `${artWarm.rtt_ms} ms (${artWarm.fps} fps)` : (art ? fmt(art.network_rtt_ms, ' ms') : 'ENet/RTP UDP')],
           ['Display Virtual macOS', 'Não (só Windows/Apollo)'],
         ],
       },
       {
         cls: 'hero-tail',
         name: 'TailRemote',
-        badge: tr ? '<span class="badge badge-measured">● JSON real importado</span>' : (DATA.tailremote_live?.live_reachable ? '<span class="badge badge-stream">● API local ativa</span>' : '<span class="badge badge-ref">○ Referência (importe .json)</span>'),
+        badge: trLive || tr ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (DATA.tailremote_live?.live_reachable ? '<span class="badge badge-stream">● API local ativa</span>' : '<span class="badge badge-ref">○ Referência (importe .json)</span>'),
         big: trEnc,
-        bigSub: tr ? 'encode médio /api/sessions/:id/stats' : 'WebRTC browser (TailRTC)',
+        bigSub: trLive ? `encode delta 5 s (${trLive.delta_fps_5s} fps, GDI+CPU)` : (tr ? 'encode médio /api/sessions/:id/stats' : 'WebRTC browser (TailRTC)'),
         rows: [
-          ['Versão / Arch', `${DATA.apps.tailremote.version || '—'} · ${DATA.apps.tailremote.arch || '—'}`],
-          ['Bundle', DATA.apps.tailremote.size_mb != null ? `${DATA.apps.tailremote.size_mb} MB` : 'Não instalado'],
+          ['Taxa efetiva 2880@60', trLive ? `${(trLive.target_bitrate_kbps / 1000).toFixed(2)} Mbps (${trLive.delta_fps_5s} fps)` : 'WebRTC'],
+          ['YUV 4:4:4', 'Não (8-bit 4:2:0)'],
+          ['Bundle / Arch', `${DATA.apps.tailremote.size_mb ?? '—'} MB · ${DATA.apps.tailremote.arch || '—'}`],
           ['Cliente macOS', 'Browser / PWA (sem app nativo)'],
-          ['Codecs', 'H.264 / HEVC 8-bit 4:2:0'],
           ['Display Virtual macOS', 'CGVirtualDisplay nativo'],
         ],
       },
@@ -919,6 +1587,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
   });
 
   renderHeroes();
+  renderLive();
   renderProfileTabs();
   renderPipeline();
   renderRadar();

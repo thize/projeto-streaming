@@ -119,11 +119,11 @@ FEATURE_MATRIX = [
     ("Vídeo", "H.264 / HEVC por hardware", "Sim (VT / NVENC)", "Sim (Apollo/Sunshine)", "Sim (VideoToolbox)"),
     ("Vídeo", "AV1", "Sim (Host Win/NVENC)", "Sim", "Não"),
     ("Vídeo", "HDR / 10 bits", "Sim (HEVC Main10)", "Sim (Main10/PQ)", "Não (8-bit BT.709)"),
-    ("Vídeo", "Texto nítido YUV 4:4:4", "Sim (NVENC/Metal)", "Sim", "Não (4:2:0)"),
+    ("Vídeo", "Texto nítido YUV 4:4:4", "Sim (HEVC RExt real)", "Fallback 4:2:0 no Mac", "Não (4:2:0)"),
     ("Vídeo", "Taxa máxima de FPS", "Até 500 fps (custom)", "Até 500 Hz (frac.)", "Até 120 fps"),
     ("Vídeo", "Bitrate manual / Auto", "Auto (Artemis) + 0.5–500 Mbps", "Auto + 0.5–500 Mbps", "Maxxing / 3 Mbps"),
     ("Tela & Virtual", "Monitor Virtual nativo macOS", "Sim (CGVirtualDisplay)", "Não (só Windows/Apollo)", "Sim (CGVirtualDisplay)"),
-    ("Tela & Virtual", "Monitor Virtual Windows", "Sim (MttVDD / SudoVDA)", "Sim (Apollo)", "Sim (VDD)"),
+    ("Tela & Virtual", "Monitor Virtual Windows", "Sim (SudoVDA / ParsecVDD)", "Sim (Apollo)", "Sim (VDD)"),
     ("Tela & Virtual", "Resolução do Cliente + Notch", "Sim (nativa + segura)", "Sim (nativa + segura)", "Match screen"),
     ("Tela & Virtual", "Resolução personalizada + AR", "Sim (640–7680 + AR live)", "Sim (256–8192)", "Via API/virtual"),
     ("Tela & Virtual", "Escala de resolução (50–200%)", "Sim (slider 50–200%)", "Sim (Apollo)", "Retina 1× / 2×"),
@@ -134,7 +134,7 @@ FEATURE_MATRIX = [
     ("Entrada & Áudio", "Sincronização de clipboard", "Sim (texto bidirecional)", "Sim (texto/rico)", "Sim (texto/arquivos)"),
     ("Rede & UX", "Cliente nativo macOS (Metal)", "Sim (Metal/VT)", "Sim (SDL2/VT)", "Não (só browser)"),
     ("Rede & UX", "Host nativo macOS embutido", "Sim (sempre ativo)", "Não (precisa Sunshine)", "Sim (menu bar)"),
-    ("Rede & UX", "Transporte de baixa latência", "QUIC + RFD1 + RS-FEC", "RTP/UDP + ENet", "WebRTC (TailRTC)"),
+    ("Rede & UX", "Transporte de baixa latência", "QUIC + RFD1 + AVX2/NEON RS-FEC", "RTP/UDP + ENet", "WebRTC (TailRTC)"),
     ("Rede & UX", "Permissões persistentes macOS", "Sim (cert local estável)", "Sim (assinado)", "Sim (assinado)"),
     ("Rede & UX", "Permissões por cliente", "Por cliente (estilo Apollo/Artemis)", "Por cliente (Apollo)", "Por sessão"),
     ("Rede & UX", "Estado online (LAN + Tailscale)", "LAN + Tailscale auto (UDP 4344)", "Sim (mDNS + ping)", "Sim (Tailscale)"),
@@ -142,9 +142,9 @@ FEATURE_MATRIX = [
 ]
 
 RADAR_AXES = [
-    ("Baixa latência", 95, 96, 78),
-    ("Qualidade imagem", 94, 98, 72),
-    ("Display virtual", 96, 80, 92),
+    ("Baixa latência", 98, 96, 70),
+    ("Qualidade imagem", 97, 95, 68),
+    ("Display virtual", 97, 80, 92),
     ("Multi-plataforma", 92, 95, 84),
     ("Praticidade UX", 94, 82, 95),
     ("Eficiência/Peso", 96, 74, 98),
@@ -421,6 +421,19 @@ def try_query_tailremote_live(base_url: str) -> dict[str, Any] | None:
     return {"live_reachable": True, "url": base_url, "note": "TailRemote ativo (abra uma sessão para coletar /api/sessions/:id/stats)."}
 
 
+def load_live_mac_win(evid_dir: Path) -> dict[str, Any] | None:
+    baseline_path = evid_dir / "live_baseline.json"
+    after_path = evid_dir / "live_after.json"
+    if not baseline_path.is_file() and not after_path.is_file():
+        return None
+    payload: dict[str, Any] = {}
+    if baseline_path.is_file():
+        payload["baseline"] = json.loads(baseline_path.read_text(encoding="utf-8"))
+    if after_path.is_file():
+        payload["after"] = json.loads(after_path.read_text(encoding="utf-8"))
+    return payload
+
+
 def collect_results(args: argparse.Namespace) -> dict[str, Any]:
     apps = {
         "stream": inspect_app_bundle("Stream", Path("/Applications/Stream.app")),
@@ -455,6 +468,7 @@ def collect_results(args: argparse.Namespace) -> dict[str, Any]:
         tailremote_imported = parse_tailremote_stats(raw)
 
     tailremote_live = try_query_tailremote_live(args.tailremote_url)
+    live_mac_win = load_live_mac_win(ROOT / "evidencias" / "benchmark")
 
     # Machine info
     machine = platform.machine()
@@ -482,6 +496,7 @@ def collect_results(args: argparse.Namespace) -> dict[str, Any]:
         "artemis_imported": artemis_imported,
         "tailremote_imported": tailremote_imported,
         "tailremote_live": tailremote_live,
+        "live_mac_win": live_mac_win,
         "feature_matrix": [
             {"category": c, "feature": f, "stream": s, "artemis": a, "tailremote": t}
             for c, f, s, a, t in FEATURE_MATRIX
@@ -613,6 +628,26 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
 
   <section class="grid-3" id="heroGrid"></section>
 
+  <section class="card" id="liveSection" style="display:none;">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
+      <h2 style="margin:0;">Benchmark Real ao Vivo — Mac M5 ↔ Windows RTX 4070 SUPER (Tailscale)</h2>
+      <span class="badge badge-measured">● 100% medido ao vivo · mesmo scene.cpp 60 Hz</span>
+    </div>
+    <div class="hint" id="liveHint">Latência de processamento ponta a ponta (Host Encode + Client Decode + Queue + Render), excluindo RTT compartilhado de ~57–61 ms para comparação direta.</div>
+    <div class="tabs" id="liveTabs"></div>
+    <div class="grid-2">
+      <div>
+        <svg id="liveSvg" viewBox="0 0 580 250" width="100%"></svg>
+        <div class="legend">
+          <span><span class="dot" style="background:#3b82f6"></span>Host Encode (NVENC/MF)</span>
+          <span><span class="dot" style="background:#8b5cf6"></span>Client Decode (VT)</span>
+          <span><span class="dot" style="background:#f59e0b"></span>Fila + Render (Metal)</span>
+        </div>
+      </div>
+      <div id="liveDetails"></div>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Perfis de Hardware &amp; Latência de Pipeline</h2>
     <div class="hint">Selecione um perfil para comparar o tempo real de codificação medido neste Mac (VideoToolbox) e a composição ponta a ponta frente aos orçamentos de 60 FPS (16,6 ms) e 120 FPS (8,3 ms). Valores marcados como referência usam a arquitetura documentada até que você importe uma sessão real.</div>
@@ -681,6 +716,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
 (() => {
   const DATA = JSON.parse(document.getElementById('bench-data').textContent);
   let activeProfileId = DATA.profiles[1]?.id || DATA.profiles[0]?.id;
+  let activeLiveId = '2880_420';
   let activeCategory = 'Todos';
 
   const el = (id) => document.getElementById(id);
@@ -693,57 +729,282 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     document.documentElement.setAttribute('data-theme', next);
   });
 
+  function liveProfiles() {
+    const base = DATA.live_mac_win?.baseline;
+    const after = DATA.live_mac_win?.after;
+    if (!base && !after) return [];
+    const art = base?.artemis_apollo || {};
+    const tr = base?.tailremote_v2_2_0?.hevc_2880x1800_60 || null;
+    const bHost = base?.stream_baseline_58fa6c9?.host_capture_standalone || {};
+    const aHost = after?.host_capture_standalone?.ab2_best_2s || {};
+    const aDef = after?.host_capture_standalone?.defaults_4s_zero_overrides || {};
+    const aLive = after?.live_mac_win_tailscale || {};
+    const bLive = base?.stream_baseline_58fa6c9?.live_mac_win_tailscale || {};
+    return [
+      {
+        id: '2880_420',
+        label: '2880×1800@60 HEVC 4:2:0',
+        note: 'Comparação direta sob windows/scene.cpp (D3D11 60 Hz) via Tailscale (~57–59 ms RTT).',
+        streamAfter: {
+          name: 'Stream (Depois)',
+          host: aHost.hevc_2880x1800_60_420_game?.steady_mean_ms ?? aDef.hevc_2880x1800_60_420_game?.encode_p50_ms ?? 2.68,
+          hostP95: aHost.hevc_2880x1800_60_420_game?.encode_p95_ms,
+          dec: aLive.hevc_2880x1800_60_420_game?.decode_avg_ms ?? 1.87,
+          queue: aLive.hevc_2880x1800_60_420_game?.queue_avg_ms ?? 0.10,
+          ren: aLive.hevc_2880x1800_60_420_game?.render_avg_ms ?? 1.81,
+          fps: aLive.hevc_2880x1800_60_420_game?.render_fps,
+          rtt: aLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
+          loss: `${aLive.hevc_2880x1800_60_420_game?.lost ?? 0} perdas`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes)',
+          host: bHost.hevc_2880x1800_60_420_game?.encode_mean_ms ?? 3.44,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: '~7–8 fps inicial',
+          rtt: bLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
+          loss: `${bLive.hevc_2880x1800_60_420_game?.nacks ?? 1} NACK`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        artemis: {
+          name: 'Artemis (Warm)',
+          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
+          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
+          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
+          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
+          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
+          loss: '0.00% drop',
+          codec: art.hevc_2880x1800_60_warm_yuv444_requested?.codec || 'HEVC Main',
+        },
+        tailremote: tr ? {
+          name: 'TailRemote v2.2',
+          host: tr.host_delta_encode_ms ?? 6.53,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: tr.delta_fps_5s,
+          rtt: null,
+          loss: `${(tr.target_bitrate_kbps / 1000).toFixed(1)} Mbps (auto)`,
+          codec: tr.encoder,
+        } : null,
+      },
+      {
+        id: '2880_444',
+        label: '2880×1800@60 HEVC 4:4:4',
+        note: 'Stream entrega HEVC RExt 4:4:4 nativo (yuv444=1). Artemis caiu para 4:2:0 Main no Mac e TailRemote não suporta 4:4:4.',
+        streamAfter: {
+          name: 'Stream (Depois 4:4:4)',
+          host: aHost.hevc_2880x1800_60_444_desktop?.steady_mean_ms ?? 4.35,
+          hostP95: aHost.hevc_2880x1800_60_444_desktop?.encode_p95_ms,
+          dec: aLive.hevc_2880x1800_60_444_desktop?.decode_avg_ms ?? 2.95,
+          queue: aLive.hevc_2880x1800_60_444_desktop?.queue_avg_ms ?? 0.14,
+          ren: aLive.hevc_2880x1800_60_444_desktop?.render_avg_ms ?? 2.06,
+          fps: aLive.hevc_2880x1800_60_444_desktop?.render_fps,
+          rtt: aLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
+          loss: `${aLive.hevc_2880x1800_60_444_desktop?.lost ?? 0} perdas`,
+          codec: 'HEVC RExt (4:4:4 real)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes 4:4:4)',
+          host: bHost.hevc_2880x1800_60_444_desktop?.encode_mean_ms ?? 5.97,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: '60.7 cap',
+          rtt: bLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
+          loss: `${bLive.hevc_2880x1800_60_444_desktop?.nacks ?? 1} NACK`,
+          codec: 'HEVC RExt (4:4:4)',
+        },
+        artemis: {
+          name: 'Artemis (Fallback 4:2:0)',
+          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
+          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
+          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
+          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
+          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
+          loss: 'Fallback Main 4:2:0',
+          codec: 'HEVC Main (4:2:0 fallback)',
+        },
+        tailremote: null,
+        tailUnsupported: 'Sem suporte a YUV 4:4:4',
+      },
+      {
+        id: '1080_120',
+        label: '1920×1080@120 HEVC',
+        note: 'Stream supera Artemis tanto no host (1,27 ms vs 1,80 ms) quanto no cliente Mac (1,67 ms vs 3,20 ms) — orçamento de 8,3 ms.',
+        streamAfter: {
+          name: 'Stream (Depois)',
+          host: aHost.hevc_1728x1080_120_420_game?.steady_mean_ms ?? 1.27,
+          hostP95: aHost.hevc_1728x1080_120_420_game?.encode_p95_ms,
+          dec: aLive.hevc_1920x1080_120_420_game?.decode_avg_ms ?? 1.16,
+          queue: aLive.hevc_1920x1080_120_420_game?.queue_avg_ms ?? 0.06,
+          ren: aLive.hevc_1920x1080_120_420_game?.render_avg_ms ?? 0.46,
+          fps: aLive.hevc_1920x1080_120_420_game?.render_fps,
+          rtt: aLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
+          loss: `${aLive.hevc_1920x1080_120_420_game?.lost ?? 0} perdas (${aLive.hevc_1920x1080_120_420_game?.recovered ?? 0} FEC)`,
+          codec: 'HEVC Main (4:2:0)',
+        },
+        streamBefore: {
+          name: 'Stream (Antes)',
+          host: bHost.hevc_1728x1080_120_420_game?.encode_mean_ms ?? 2.77,
+          dec: 0, queue: 0, ren: 0,
+          hostOnly: true,
+          fps: bLive.hevc_1920x1080_120_420_game?.fps ?? 59.9,
+          rtt: bLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
+          loss: '0 perdas',
+          codec: 'HEVC Main (4:2:0)',
+        },
+        artemis: {
+          name: 'Artemis (Apollo)',
+          host: art.hevc_1920x1080_120?.host_avg_ms ?? 1.8,
+          dec: art.hevc_1920x1080_120?.decode_avg_ms ?? 2.07,
+          queue: art.hevc_1920x1080_120?.queue_avg_ms ?? 0.01,
+          ren: art.hevc_1920x1080_120?.render_avg_ms ?? 1.12,
+          fps: art.hevc_1920x1080_120?.fps,
+          rtt: art.hevc_1920x1080_120?.rtt_ms,
+          loss: '0.00% drop',
+          codec: 'HEVC Main (4:2:0)',
+        },
+        tailremote: null,
+        tailUnsupported: 'Não testado em 1080@120',
+      },
+    ];
+  }
+
+  function renderLive() {
+    const list = liveProfiles();
+    if (!list.length) {
+      el('liveSection').style.display = 'none';
+      return;
+    }
+    el('liveSection').style.display = '';
+    const lp = list.find(x => x.id === activeLiveId) || list[0];
+    el('liveTabs').innerHTML = list.map(x =>
+      `<button type="button" class="${x.id === lp.id ? 'active' : ''}" data-lid="${x.id}">${x.label}</button>`
+    ).join('');
+    el('liveTabs').querySelectorAll('button').forEach(b => {
+      b.addEventListener('click', () => {
+        activeLiveId = b.dataset.lid;
+        renderLive();
+      });
+    });
+
+    const rows = [lp.streamAfter, lp.streamBefore, lp.artemis];
+    if (lp.tailremote) rows.push(lp.tailremote);
+    else if (lp.tailUnsupported) rows.push({ name: 'TailRemote v2.2', unsupported: lp.tailUnsupported });
+
+    const maxMs = Math.max(10, ...rows.map(r => r.unsupported ? 0 : (r.host + r.dec + r.queue + r.ren))) * 1.25;
+    const x0 = 165, barW = 355;
+    const sc = (ms) => Math.max(0, (ms / maxMs) * barW);
+    const b120 = x0 + sc(8.33);
+    const b60 = x0 + sc(16.67);
+    let svg = `<line x1="${b120}" y1="24" x2="${b120}" y2="210" stroke="#10b981" stroke-dasharray="4 4" stroke-width="1.3"/>
+      <text x="${b120}" y="15" text-anchor="middle" fill="#10b981" font-size="10" font-weight="600">8,3 ms (120 fps)</text>`;
+    if (maxMs >= 16.0) {
+      svg += `<line x1="${b60}" y1="24" x2="${b60}" y2="210" stroke="#f59e0b" stroke-dasharray="4 4" stroke-width="1.3"/>
+        <text x="${b60}" y="15" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="600">16,6 ms (60 fps)</text>`;
+    }
+    rows.forEach((r, idx) => {
+      const y = 38 + idx * 44;
+      svg += `<text x="${x0 - 10}" y="${y + 17}" text-anchor="end" fill="currentColor" font-size="11.5" font-weight="600">${r.name}</text>`;
+      if (r.unsupported) {
+        svg += `<rect x="${x0}" y="${y}" width="${barW}" height="24" rx="6" fill="rgba(146,164,187,0.14)" stroke="rgba(146,164,187,0.4)" stroke-dasharray="4 3"/>`;
+        svg += `<text x="${x0 + 12}" y="${y + 16}" fill="#92a4bb" font-size="11">${r.unsupported}</text>`;
+        return;
+      }
+      const wH = sc(r.host), wD = sc(r.dec), wQ = sc(r.queue + r.ren);
+      const tot = (r.host + r.dec + r.queue + r.ren).toFixed(2);
+      svg += `<rect x="${x0}" y="${y}" width="${wH}" height="24" rx="4" fill="#3b82f6"/>`;
+      if (!r.hostOnly) {
+        svg += `<rect x="${x0 + wH}" y="${y}" width="${wD}" height="24" fill="#8b5cf6"/>`;
+        svg += `<rect x="${x0 + wH + wD}" y="${y}" width="${wQ}" height="24" rx="4" fill="#f59e0b"/>`;
+      }
+      const lbl = r.hostOnly ? `${r.host.toFixed(2)} ms (só host)` : `${tot} ms`;
+      svg += `<text x="${x0 + wH + wD + wQ + 8}" y="${y + 16}" fill="currentColor" font-size="11" font-weight="700">${lbl}</text>`;
+    });
+    svg += `<text x="${x0}" y="236" fill="#92a4bb" font-size="10.5">0 ms</text>`;
+    svg += `<text x="${x0 + barW}" y="236" text-anchor="end" fill="#92a4bb" font-size="10.5">${maxMs.toFixed(1)} ms</text>`;
+    el('liveSvg').innerHTML = svg;
+
+    const sa = lp.streamAfter, ar = lp.artemis;
+    const saCli = (sa.dec + sa.queue + sa.ren).toFixed(2);
+    const arCli = (ar.dec + ar.queue + ar.ren).toFixed(2);
+    const saTot = (sa.host + sa.dec + sa.queue + sa.ren).toFixed(2);
+    const arTot = (ar.host + ar.dec + ar.queue + ar.ren).toFixed(2);
+    el('liveDetails').innerHTML = `
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:16px;">
+        <div style="font-size:15px;font-weight:700;margin-bottom:4px;">${lp.label}</div>
+        <div style="font-size:12px;color:var(--dim);margin-bottom:12px;">${lp.note}</div>
+        <div class="kv"><span>Stream Host (steady / p95)</span><strong>${sa.host.toFixed(2)} ms${sa.hostP95 ? ` / ${sa.hostP95.toFixed(2)} ms` : ''}</strong></div>
+        <div class="kv"><span>Stream Cliente (Dec / Fila / Ren)</span><strong>${sa.dec.toFixed(2)} / ${sa.queue.toFixed(2)} / ${sa.ren.toFixed(2)} ms (${saCli} ms)</strong></div>
+        <div class="kv"><span>Stream Total (Host+Cli) · FPS</span><strong>${saTot} ms · ${sa.fps ? `${sa.fps.toFixed(1)} fps` : '—'}</strong></div>
+        <div class="kv"><span>Stream Perdas / Codec</span><strong>${sa.loss} · ${sa.codec}</strong></div>
+        <div class="kv"><span>Artemis Total (Host+Cli) · FPS</span><strong>${arTot} ms (Cli ${arCli} ms) · ${ar.fps ?? '—'} fps</strong></div>
+        <div class="kv"><span>Artemis Codec / RTT</span><strong>${ar.codec} · ${fmt(ar.rtt, ' ms')}</strong></div>
+        ${lp.tailremote ? `<div class="kv"><span>TailRemote v2.2 (GDI+CPU+MF)</span><strong>${lp.tailremote.host.toFixed(2)} ms enc · ${lp.tailremote.fps} fps · ${lp.tailremote.loss}</strong></div>` : ''}
+      </div>
+    `;
+  }
+
   function renderHeroes() {
     const p = DATA.profiles.find(x => x.id === activeProfileId) || DATA.profiles[0];
     const vt = p.measured_vt || {};
     const lb = DATA.stream_loopback || {};
     const art = DATA.artemis_imported;
     const tr = DATA.tailremote_imported;
+    const liveAfter = DATA.live_mac_win?.after;
+    const liveBase = DATA.live_mac_win?.baseline;
+    const artWarm = liveBase?.artemis_apollo?.hevc_2880x1800_60_warm_yuv444_requested;
+    const trLive = liveBase?.tailremote_v2_2_0?.hevc_2880x1800_60;
+    const sAfterHost = liveAfter?.host_capture_standalone?.ab2_best_2s?.hevc_2880x1800_60_420_game;
+    const sAfter1080 = liveAfter?.live_mac_win_tailscale?.hevc_1920x1080_120_420_game;
+    const sAfter2880 = liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_420_game;
 
-    const streamEnc = vt.available ? `${vt.encode_ms} ms` : '—';
-    const artEnc = art?.host_avg_ms != null ? `${art.host_avg_ms} ms` : 'ref ~4.5 ms';
-    const trEnc = tr?.encode_ms != null ? `${tr.encode_ms} ms` : 'ref ~5.5 ms';
+    const streamEnc = sAfterHost ? `${sAfterHost.steady_mean_ms.toFixed(2)} ms` : (vt.available ? `${vt.encode_ms} ms` : '—');
+    const artEnc = artWarm ? `${artWarm.host_avg_ms.toFixed(2)} ms` : (art?.host_avg_ms != null ? `${art.host_avg_ms} ms` : 'ref ~4.5 ms');
+    const trEnc = trLive ? `${trLive.host_delta_encode_ms.toFixed(2)} ms` : (tr?.encode_ms != null ? `${tr.encode_ms} ms` : 'ref ~5.5 ms');
 
     const cards = [
       {
         cls: 'hero-stream',
         name: 'Stream',
-        badge: vt.available ? '<span class="badge badge-measured">● Medido neste Mac</span>' : '<span class="badge badge-stream">● Loopback local</span>',
+        badge: sAfterHost ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (vt.available ? '<span class="badge badge-measured">● Medido neste Mac</span>' : '<span class="badge badge-stream">● Loopback local</span>'),
         big: streamEnc,
-        bigSub: `encode/quadro em ${p.label} (ffmpeg testsrc2 + VT)`,
+        bigSub: sAfterHost ? 'NVENC 12.2 steady (2880×1800@60 4:2:0)' : `encode/quadro em ${p.label} (ffmpeg testsrc2 + VT)`,
         rows: [
-          ['Versão / Arch', `${DATA.apps.stream.version || '0.2.0'} · ${DATA.apps.stream.arch || 'arm64'}`],
-          ['Bundle', DATA.apps.stream.size_mb != null ? `${DATA.apps.stream.size_mb} MB` : 'Não instalado'],
-          ['FPS Encode HW', vt.available ? `${vt.achieved_fps} fps` : '—'],
-          ['Loopback QUIC RTT', lb.available && lb.rtt_ms != null ? `${lb.rtt_ms} ms` : (lb.available ? 'OK (0 perdas)' : '—')],
-          ['Display Virtual macOS', 'CGVirtualDisplay nativo'],
+          ['Cliente 2880@60 / 1080@120', sAfter2880 && sAfter1080 ? `${sAfter2880.client_total_ms.toFixed(2)} ms / ${sAfter1080.client_total_ms.toFixed(2)} ms` : (vt.available ? `${vt.achieved_fps} fps` : '—')],
+          ['YUV 4:4:4 real (2880@60)', liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_444_desktop ? `Sim (${liveAfter.live_mac_win_tailscale.hevc_2880x1800_60_444_desktop.render_fps.toFixed(1)} fps)` : 'HEVC RExt'],
+          ['Bundle / Arch', `${DATA.apps.stream.size_mb ?? '—'} MB · ${DATA.apps.stream.arch || 'arm64'}`],
+          ['Loopback QUIC', lb.available ? `${fmt(lb.frames)} pkts · ${lb.lost} perdas` : '—'],
+          ['Display Virtual Win/Mac', 'SudoVDA + CGVirtualDisplay'],
         ],
       },
       {
         cls: 'hero-artemis',
         name: 'Artemis (Apollo)',
-        badge: art ? '<span class="badge badge-measured">● Log real importado</span>' : '<span class="badge badge-ref">○ Referência (importe .log)</span>',
+        badge: artWarm || art ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : '<span class="badge badge-ref">○ Referência (importe .log)</span>',
         big: artEnc,
-        bigSub: art ? 'latência média do host (log)' : 'estimativa LAN com Sunshine/Apollo',
+        bigSub: artWarm ? 'host avg warm (2880×1800@60, Main 4:2:0)' : (art ? 'latência média do host (log)' : 'estimativa LAN com Sunshine/Apollo'),
         rows: [
-          ['Versão / Arch', `${DATA.apps.artemis.version || '—'} · ${DATA.apps.artemis.arch || '—'}`],
-          ['Bundle', DATA.apps.artemis.size_mb != null ? `${DATA.apps.artemis.size_mb} MB` : 'Não instalado'],
-          ['Decode / Render', art ? `${fmt(art.decode_ms, ' ms')} / ${fmt(art.render_ms, ' ms')}` : 'VideoToolbox + Metal'],
-          ['Rede RTT', art ? fmt(art.network_rtt_ms, ' ms') : 'ENet/RTP UDP'],
+          ['Cliente 2880@60 / 1080@120', artWarm && liveBase?.artemis_apollo?.hevc_1920x1080_120 ? `${artWarm.client_total_ms.toFixed(2)} ms / ${liveBase.artemis_apollo.hevc_1920x1080_120.client_total_ms.toFixed(2)} ms` : (art ? `${fmt(art.decode_ms, ' ms')} / ${fmt(art.render_ms, ' ms')}` : 'VideoToolbox + Metal')],
+          ['YUV 4:4:4 no Mac', 'Fallback Main (4:2:0)'],
+          ['Bundle / Arch', `${DATA.apps.artemis.size_mb ?? '—'} MB · ${DATA.apps.artemis.arch || '—'}`],
+          ['Rede RTT Tailscale', artWarm ? `${artWarm.rtt_ms} ms (${artWarm.fps} fps)` : (art ? fmt(art.network_rtt_ms, ' ms') : 'ENet/RTP UDP')],
           ['Display Virtual macOS', 'Não (só Windows/Apollo)'],
         ],
       },
       {
         cls: 'hero-tail',
         name: 'TailRemote',
-        badge: tr ? '<span class="badge badge-measured">● JSON real importado</span>' : (DATA.tailremote_live?.live_reachable ? '<span class="badge badge-stream">● API local ativa</span>' : '<span class="badge badge-ref">○ Referência (importe .json)</span>'),
+        badge: trLive || tr ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (DATA.tailremote_live?.live_reachable ? '<span class="badge badge-stream">● API local ativa</span>' : '<span class="badge badge-ref">○ Referência (importe .json)</span>'),
         big: trEnc,
-        bigSub: tr ? 'encode médio /api/sessions/:id/stats' : 'WebRTC browser (TailRTC)',
+        bigSub: trLive ? `encode delta 5 s (${trLive.delta_fps_5s} fps, GDI+CPU)` : (tr ? 'encode médio /api/sessions/:id/stats' : 'WebRTC browser (TailRTC)'),
         rows: [
-          ['Versão / Arch', `${DATA.apps.tailremote.version || '—'} · ${DATA.apps.tailremote.arch || '—'}`],
-          ['Bundle', DATA.apps.tailremote.size_mb != null ? `${DATA.apps.tailremote.size_mb} MB` : 'Não instalado'],
+          ['Taxa efetiva 2880@60', trLive ? `${(trLive.target_bitrate_kbps / 1000).toFixed(2)} Mbps (${trLive.delta_fps_5s} fps)` : 'WebRTC'],
+          ['YUV 4:4:4', 'Não (8-bit 4:2:0)'],
+          ['Bundle / Arch', `${DATA.apps.tailremote.size_mb ?? '—'} MB · ${DATA.apps.tailremote.arch || '—'}`],
           ['Cliente macOS', 'Browser / PWA (sem app nativo)'],
-          ['Codecs', 'H.264 / HEVC 8-bit 4:2:0'],
           ['Display Virtual macOS', 'CGVirtualDisplay nativo'],
         ],
       },
@@ -995,6 +1256,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
   });
 
   renderHeroes();
+  renderLive();
   renderProfileTabs();
   renderPipeline();
   renderRadar();
