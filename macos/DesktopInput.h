@@ -116,11 +116,11 @@ static void inputTitle(NSWindow *window){
         [NSString stringWithFormat:@"Stream · %@ · Atalhos: %@ (Ctrl+Alt+Shift+K) · X tela cheia · M mouse · Q sai%@",
             grabbed?@"Jogo":@"Desktop",cap?@"Host":@"Mac",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
 }
-static void toggleSysShortcutCapture(NSWindow *window) {
+static void toggleSysShortcutCapture(NSWindow *window, bool emitReset = true) {
     const bool next = !shouldCaptureSysShortcuts(window);
     sysShortcutOverrideActive = true;
     sysShortcutOverrideValue = next;
-    keyReport(2);
+    if (emitReset) keyReport(2);
     if (onSysShortcutStateChanged) onSysShortcutStateChanged(window);
     inputTitle(window);
     syncSysShortcutMenu(window);
@@ -155,7 +155,7 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
                     break;
                 case 2: [window miniaturize:nil];break;
                 case 31: toggleOverlayState();break;
-                case 40: toggleSysShortcutCapture(window);return;
+                case 40: toggleSysShortcutCapture(window, false);return;
                 case 100: if(mic)muted=!muted;break;
                 default:return;
             }
