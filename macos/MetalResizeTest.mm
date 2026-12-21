@@ -191,7 +191,7 @@ int main(){
                 (__bridge NSString *)kCVImageBufferCleanApertureWidthKey:@64,
                 (__bridge NSString *)kCVImageBufferCleanApertureHeightKey:@32,
                 (__bridge NSString *)kCVImageBufferCleanApertureHorizontalOffsetKey:@0,
-                (__bridge NSString *)kCVImageBufferCleanApertureVerticalOffsetKey:@(-8),
+                (__bridge NSString *)kCVImageBufferCleanApertureVerticalOffsetKey:@8,
             };
             CVBufferSetAttachment(pCrop,kCVImageBufferCleanApertureKey,(__bridge CFDictionaryRef)cleanDict,kCVAttachmentMode_ShouldPropagate);
             auto descCrop=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
