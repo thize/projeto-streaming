@@ -219,6 +219,30 @@ int main(){
         OverlayHUDView *hud=[[OverlayHUDView alloc] initWithFrame:NSMakeRect(0,0,260,100)];
         [hud applySnapshot:snap];
         assert([hud hitTest:NSMakePoint(10,10)]==nil);
+
+        // Verify AppKit presentation options for borderless/Spaces fullscreen and system shortcut capture.
+        assert(resolvePresentationOptions(false,true,false,false)==NSApplicationPresentationDefault);
+        assert(resolvePresentationOptions(false,true,true,false)==NSApplicationPresentationDefault);
+        assert(resolvePresentationOptions(true,false,true,false)==NSApplicationPresentationDefault);
+        const NSApplicationPresentationOptions expectedFs=
+            NSApplicationPresentationHideDock|NSApplicationPresentationHideMenuBar;
+        const NSApplicationPresentationOptions fsNoCap=
+            resolvePresentationOptions(true,true,false,false);
+        assert(fsNoCap==expectedFs);
+        assert((fsNoCap&NSApplicationPresentationAutoHideMenuBar)==0);
+        assert((fsNoCap&NSApplicationPresentationFullScreen)==0);
+        const NSApplicationPresentationOptions expectedCap=
+            expectedFs|NSApplicationPresentationDisableProcessSwitching|
+            NSApplicationPresentationDisableHideApplication|
+            NSApplicationPresentationDisableAppleMenu;
+        const NSApplicationPresentationOptions fsCap=
+            resolvePresentationOptions(true,true,true,false);
+        assert(fsCap==expectedCap);
+        assert((fsCap&NSApplicationPresentationAutoHideMenuBar)==0);
+        assert((fsCap&NSApplicationPresentationFullScreen)==0);
+        const NSApplicationPresentationOptions spacesCap=
+            resolvePresentationOptions(true,true,true,true);
+        assert(spacesCap==(expectedCap|NSApplicationPresentationFullScreen));
     }
     assert(released==104);
     puts("OK Metal 3 idle resizes, direct shader, cursor gating, Annex-B parser, 104/104 buffers released, Artemis HUD");

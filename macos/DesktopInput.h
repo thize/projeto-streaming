@@ -22,6 +22,7 @@ static bool sysShortcutOverrideActive = false;
 static bool sysShortcutOverrideValue = false;
 static void (*onOverlayToggle)() = nullptr;
 static void (*onFullscreenToggle)(NSWindow *) = nullptr;
+static void (*onMinimizeWindow)(NSWindow *) = nullptr;
 static void (*onCursorStateChanged)() = nullptr;
 static bool (*isWindowFullscreenFn)(NSWindow *) = nullptr;
 static void (*onSysShortcutStateChanged)(NSWindow *) = nullptr;
@@ -153,7 +154,10 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
                     if(onFullscreenToggle)onFullscreenToggle(window);
                     else [window toggleFullScreen:nil];
                     break;
-                case 2: [window miniaturize:nil];break;
+                case 2:
+                    if (onMinimizeWindow) onMinimizeWindow(window);
+                    else [window miniaturize:nil];
+                    break;
                 case 31: toggleOverlayState();break;
                 case 40: toggleSysShortcutCapture(window, false);return;
                 case 100: if(mic)muted=!muted;break;

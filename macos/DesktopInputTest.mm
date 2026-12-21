@@ -67,6 +67,12 @@ int main(){
         assert(fullscreenToggles==2);
         assert(key(NSEventTypeKeyDown,3,shortcut,true)&&fullscreenToggles==2);
         onFullscreenToggle=nullptr;
+        static int minimizeCalls=0;
+        onMinimizeWindow=[](NSWindow *){++minimizeCalls;};
+        assert(key(NSEventTypeKeyDown,2,shortcut));check(2,0); // Ctrl+Option+Shift+D
+        assert(minimizeCalls==1);
+        assert(key(NSEventTypeKeyDown,2,shortcut,true)&&minimizeCalls==1);
+        onMinimizeWindow=nullptr;
 
         // System shortcut capture mode parsing and matrix.
         assert(parseSysShortcutMode(nullptr)==SysShortcutMode::Fullscreen);
