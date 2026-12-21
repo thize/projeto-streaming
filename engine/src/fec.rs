@@ -384,7 +384,8 @@ impl FrameSender {
         let max_block_bytes = MAX_DATA_SHARDS * self.shard_payload;
         let block_count = frame.len().div_ceil(max_block_bytes);
         let tables = gf();
-        let mut out = Vec::new();
+        let mut per_block: Vec<Vec<Vec<u8>>> = Vec::with_capacity(block_count);
+        let mut total_pkts = 0usize;
         for (block_idx, block_data) in frame.chunks(max_block_bytes).enumerate() {
             let k = block_data.len().div_ceil(self.shard_payload);
             let shard_len = block_data.len().div_ceil(k);
@@ -399,7 +400,7 @@ impl FrameSender {
                 pbuf.resize(shard_len, 0);
             }
 
-            out.reserve(k + p);
+            let mut block_pkts = Vec::with_capacity(k + p);
             for s in 0..k {
                 let start = s * shard_len;
                 let len = if s + 1 == k {
@@ -421,7 +422,7 @@ impl FrameSender {
                 pkt.extend_from_slice(&(shard_len as u16).to_be_bytes());
                 pkt.extend_from_slice(&(last_shard_len as u16).to_be_bytes());
                 pkt.extend_from_slice(slice);
-                out.push(pkt);
+                block_pkts.push(pkt);
 
                 let src = if len == shard_len {
                     slice
@@ -449,7 +450,28 @@ impl FrameSender {
                 pkt.extend_from_slice(&(shard_len as u16).to_be_bytes());
                 pkt.extend_from_slice(&(last_shard_len as u16).to_be_bytes());
                 pkt.extend_from_slice(pbuf);
-                out.push(pkt);
+                block_pkts.push(pkt);
+            }
+            total_pkts += block_pkts.len();
+            per_block.push(block_pkts);
+        }
+        if per_block.len() == 1 {
+            return per_block.pop().unwrap();
+        }
+        // Round-robin interleave multi-block frames so contiguous UDP burst loss
+        // spreads across independent RS-FEC blocks instead of overwhelming one block.
+        let mut iters: Vec<_> = per_block.into_iter().map(Vec::into_iter).collect();
+        let mut out = Vec::with_capacity(total_pkts);
+        loop {
+            let mut progressed = false;
+            for it in &mut iters {
+                if let Some(pkt) = it.next() {
+                    out.push(pkt);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
             }
         }
         out
@@ -484,13 +506,6 @@ impl BlockState {
             && self.p == p
             && self.shard_len == shard_len
             && self.last_shard_len == last_shard_len
-    }
-
-    fn missing_data(&self) -> u32 {
-        if self.assembled.is_some() {
-            return 0;
-        }
-        (0..self.k).filter(|&i| self.shards[i].is_none()).count() as u32
     }
 
     fn insert(&mut self, idx: usize, payload: &[u8]) -> (bool, u32) {
@@ -632,17 +647,6 @@ impl FrameState {
         self.blocks_done == self.block_count
     }
 
-    fn missing_shards(&self) -> u32 {
-        let mut missing = 0u32;
-        for b in &self.blocks {
-            match b {
-                Some(bs) => missing += bs.missing_data(),
-                None => missing += 1,
-            }
-        }
-        missing
-    }
-
     fn take_frame(&mut self) -> Vec<u8> {
         let total: usize = self
             .blocks
@@ -760,7 +764,7 @@ impl FrameReceiver {
                 && let Some(old) = self.frames.remove(&old_id)
                 && !old.complete()
             {
-                self.stats.lost += old.missing_shards().max(1);
+                self.stats.lost += 1;
                 if !keyframe {
                     self.need_idr = true;
                 }
@@ -819,7 +823,7 @@ impl FrameReceiver {
                 && count_lost
                 && !st.complete()
             {
-                self.stats.lost += st.missing_shards().max(1);
+                self.stats.lost += 1;
             }
         }
     }
@@ -978,7 +982,7 @@ impl FrameReceiver {
                                     data,
                                 });
                             } else {
-                                self.stats.lost += st.missing_shards().max(1);
+                                self.stats.lost += 1;
                             }
                         } else {
                             self.stats.lost += 1;
@@ -996,9 +1000,8 @@ impl FrameReceiver {
                     .frames
                     .values()
                     .filter(|f| !f.complete())
-                    .map(|f| f.missing_shards().max(1))
-                    .sum::<u32>()
-                    .max(1);
+                    .count()
+                    .max(1) as u32;
                 self.stats.lost += missing;
                 self.frames.clear();
                 self.need_idr = true;
@@ -1143,7 +1146,8 @@ mod tests {
         }
         let (out2, idr2) = rx2.drain(20, 40);
         assert!(out2.is_empty() && idr2 && rx2.need_idr());
-        assert!(rx2.stats.lost > 0 && rx2.stats.nacks == 1);
+        assert_eq!(rx2.stats.lost, 1);
+        assert_eq!(rx2.stats.nacks, 1);
 
         // Non-keyframe dropped while waiting for IDR.
         let p3_non_kf = tx2.encode_frame(CODEC_H264, false, &f3);
@@ -1299,5 +1303,36 @@ mod tests {
         assert!(rec_big.request_rfi.is_none());
         assert!(rec_big.request_idr);
         assert!(rx_big.need_idr());
+    }
+
+    #[test]
+    fn interleaved_multiblock_recovers_consecutive_burst_drop() {
+        let mut tx = FrameSender::with_shard_payload(12, MAX_SHARD_PAYLOAD);
+        let payload = make_payload(
+            MAX_DATA_SHARDS * MAX_SHARD_PAYLOAD + 40 * MAX_SHARD_PAYLOAD,
+            77,
+        );
+        let pkts = tx.encode_frame(CODEC_HEVC, true, &payload);
+        let block_count = usize::from(pkts[0][7] & 0x0f) + 1;
+        assert_eq!(block_count, 2);
+        // Verify round-robin interleaving places blocks 0 and 1 back-to-back.
+        assert_eq!(pkts[0][7] >> 4, 0);
+        assert_eq!(pkts[1][7] >> 4, 1);
+        let p0 = usize::from(pkts[0][10]);
+        let p1 = usize::from(pkts[1][10]);
+        let burst = block_count * p0.min(p1);
+        assert!(burst >= 4);
+        let start = pkts.len() / 3;
+        let mut rx = FrameReceiver::default();
+        for (idx, pkt) in pkts.iter().enumerate() {
+            if idx >= start && idx < start + burst {
+                continue;
+            }
+            assert!(rx.push(pkt, 10));
+        }
+        let (frames, idr) = rx.drain(10, 40);
+        assert!(!idr && frames.len() == 1 && frames[0].data == payload);
+        assert_eq!(rx.stats.lost, 0);
+        assert!(rx.stats.recovered >= p0.min(p1) as u32);
     }
 }

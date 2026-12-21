@@ -169,6 +169,14 @@ int main(){
             assert(activeYuv444.load());
         }
         snap.net.rttMs=42.0;assert(overlayHealth(snap)==OverlayHealth::Warn);
+        snap.net.lost=200;snap.net.delivered=1000;snap.net.rttMs=12.0;
+        snap.recentLossPct=0.0;
+        assert(overlayHealth(snap)==OverlayHealth::Good);
+        assert([formatOverlayLines(snap) containsString:@"Perda 0.0%"]);
+        snap.recentLossPct=2.5;
+        assert(overlayHealth(snap)==OverlayHealth::Bad);
+        snap.recentLossPct=-1.0;
+        snap.net.lost=2;
         snap.gpuErrors=1;assert(overlayHealth(snap)==OverlayHealth::Bad);
         OverlayHUDView *hud=[[OverlayHUDView alloc] initWithFrame:NSMakeRect(0,0,260,100)];
         [hud applySnapshot:snap];

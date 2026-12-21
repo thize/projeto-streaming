@@ -2,6 +2,7 @@ mod adaptive;
 mod agent;
 #[cfg(target_os = "macos")]
 mod apple;
+mod clipboard;
 mod diagnostic;
 mod discovery;
 #[cfg(windows)]

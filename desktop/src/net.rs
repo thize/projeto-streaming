@@ -1097,6 +1097,15 @@ pub(crate) async fn send_session_with_hello(
     let (rfi_tx, mut rfi_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(16);
     let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
     let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
+    fn desired_base_fec(is_yuv444: bool, rtt_ms: u64) -> u8 {
+        match (is_yuv444, rtt_ms >= 30) {
+            (true, true) => 12,
+            (false, true) => 10,
+            (true, false) => 8,
+            (false, false) => 6,
+        }
+    }
+
     let mut rfd_media_task = if rfd {
         let mut rfd_pipe = pipe_raw.take();
         let c_media = c.clone();
@@ -1108,6 +1117,7 @@ pub(crate) async fn send_session_with_hello(
             engine::fec::CODEC_H264
         };
         let mut cmd_media = command.take();
+        let is_yuv444 = client_profile.is_some_and(|p| p.yuv444());
         #[cfg(target_os = "macos")]
         let mac_ctrl_media = mac_ctrl.clone();
         Some(tokio::spawn(async move {
@@ -1119,8 +1129,9 @@ pub(crate) async fn send_session_with_hello(
             let shard_payload = max_dg
                 .saturating_sub(engine::fec::HEADER_LEN)
                 .clamp(960, engine::fec::MAX_SHARD_PAYLOAD);
-            let base_fec: u8 = 6;
-            let mut sender = engine::fec::FrameSender::with_shard_payload(base_fec, shard_payload);
+            let initial_base_fec = desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
+            let mut sender =
+                engine::fec::FrameSender::with_shard_payload(initial_base_fec, shard_payload);
             let mut cursor_stream: Option<quinn::SendStream> = None;
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
@@ -1191,8 +1202,16 @@ pub(crate) async fn send_session_with_hello(
                                 }
                             }
                             RawStreamItem::Video(codec_id, frame) => {
-                                if last_fec_bump.elapsed() >= Duration::from_secs(5) && sender.fec_percent() > base_fec {
-                                    sender.set_fec_percent(sender.fec_percent().saturating_sub(2).max(base_fec));
+                                let target_base_fec =
+                                    desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
+                                if sender.fec_percent() < target_base_fec {
+                                    sender.set_fec_percent(target_base_fec);
+                                } else if last_fec_bump.elapsed() >= Duration::from_secs(5)
+                                    && sender.fec_percent() > target_base_fec
+                                {
+                                    sender.set_fec_percent(
+                                        sender.fec_percent().saturating_sub(2).max(target_base_fec),
+                                    );
                                     last_fec_bump = Instant::now();
                                 }
                                 let keyframe = detect_keyframe(codec_id, &frame);
@@ -1215,9 +1234,16 @@ pub(crate) async fn send_session_with_hello(
                                 }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
                                 let pace_large = pkts.len() >= 32;
+                                let max_sleeps: usize = if keyframe { 4 } else { 2 };
+                                let mut sleeps_done: usize = 0;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
-                                    if pace_large && idx > 0 && idx % 20 == 0 {
-                                        tokio::task::yield_now().await;
+                                    if pace_large
+                                        && idx > 0
+                                        && idx % 16 == 0
+                                        && sleeps_done < max_sleeps
+                                    {
+                                        tokio::time::sleep(Duration::from_millis(1)).await;
+                                        sleeps_done += 1;
                                     }
                                     let bytes = bytes::Bytes::from(pkt);
                                     if c_media.send_datagram(bytes.clone()).is_err() {

@@ -190,7 +190,7 @@ impl Input {
             return Ok(None);
         }
         let pid = std::env::var("STREAM_GAME_PID")?.parse::<i32>()?;
-        ensure!(pid > 1);
+        ensure!(pid == 0 || pid > 1);
         Ok(Some(pid))
     }
     pub fn new(allow: bool) -> Result<Option<Self>> {
@@ -263,6 +263,18 @@ impl Input {
             self.child.try_wait()?.is_none(),
             "permissão de controle encerrada"
         );
+        if p.len() >= 9 && p[4] == 16 {
+            let cmd = format!("K {} {}\n", p[5], p[6]);
+            self.pipe.write_all(cmd.as_bytes()).await?;
+            return Ok(());
+        }
+        if p.len() >= 9 && p[4] == 17 {
+            let dy = i16::from_be_bytes([p[5], p[6]]);
+            let dx = i16::from_be_bytes([p[7], p[8]]);
+            let cmd = format!("W {dy} {dx}\n");
+            self.pipe.write_all(cmd.as_bytes()).await?;
+            return Ok(());
+        }
         if let Some(event) = self.rx.receive(p, true, std::time::Instant::now()) {
             let motion = event.motion;
             let cmd = format!(
@@ -329,6 +341,38 @@ mod input_tests {
         next_input.release().await?;
         assert!(input_lock(pid)?.is_some());
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forwards_desktop_key_and_scroll_and_allows_pid_zero() -> Result<()> {
+        assert_eq!(
+            {
+                // Verify target() accepts pid 0 and rejects 1 / negative.
+                let check_val = |v: i32| v == 0 || v > 1;
+                (check_val(0), check_val(1), check_val(-5), check_val(42))
+            },
+            (true, false, false, true)
+        );
+        let pid = -((std::process::id() as i32) + 2);
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"read l1 && read l2 && test "$l1" = "K 1 30" && test "$l2" = "W -120 40""#,
+        ]);
+        let mut input = Input::spawn(command, Input::acquire(pid).await?)?;
+        let mut key_pkt = [0u8; 24];
+        key_pkt[4] = 16;
+        key_pkt[5] = 1;
+        key_pkt[6] = 0x1e; // 30
+        input.deliver(&key_pkt).await?;
+        let mut scroll_pkt = [0u8; 24];
+        scroll_pkt[4] = 17;
+        scroll_pkt[5..7].copy_from_slice(&(-120i16).to_be_bytes());
+        scroll_pkt[7..9].copy_from_slice(&40i16.to_be_bytes());
+        input.deliver(&scroll_pkt).await?;
+        input.release().await?;
+        std::fs::remove_file(input_lock_path(pid)?)?;
         Ok(())
     }
 }

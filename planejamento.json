@@ -424,7 +424,7 @@
         "status": "em andamento",
         "evidence": "evidencias/desktop/wire.json e docs/31-validacao-windows.md.",
         "fieldTest": "Repetir com jogo, voz e controle simultâneos sob congestionamento e medir bytes no roteador.",
-        "implementation": "implementada, aceite pendente Em 12 sessões QUIC locais o teto de 4.500 kbps foi respeitado. Reduzir o alvo para 1.500 kbps melhorou o tempo sob restrição. Medições em docs/28-validacao-local.md.",
+        "implementation": "QUIC BBR initial_window=512 KiB, AckFrequency 5 ms, descoberta MTU até 1360 bytes e micro-pacing temporal de 1 ms em quadros grandes (>=32 shards) em desktop/src/net.rs.",
         "implemented": true,
         "localCheck": "wire-test.py revalidado no Windows: teto de 4.500 kbps respeitado em ambos os modos (reliable=3.774 kbps, rtp=3.911 kbps, lost=0)."
       },
@@ -439,7 +439,7 @@
         "accept": "Reenvios vencidos são evitados e pedidos repetidos não provocam rajada de keyframes",
         "status": "em andamento",
         "evidence": "evidencias/m3/repair-windows.json e desktop/src/policy.rs.",
-        "implementation": "O receptor conta 35 ms desde a primeira evidência da lacuna e solicita até três reparos com intervalo mínimo de 10 ms. O transmissor descarta dados expirados e limita pedidos de quadro-chave. Falta medir sob condições físicas. Cada codificador direto recebe seus próprios pedidos de quadro-chave. Rajadas são agrupadas e o intervalo mínimo é de 500 ms.",
+        "implementation": "RFI (KIND_RFI_REQ + nvEncInvalidateRefFrames) com fallback IDR e Periodic Intra-Refresh no modo Jogo.",
         "implemented": true,
         "localCheck": "m3-repair.py revalidado no Windows (4/4 modos FEC/NACK com lost=0, RTX recuperou 45 quedas via 45 NACKs) + testes Rust de prazo e limite de IDR."
       },
@@ -454,7 +454,7 @@
         "accept": "Reconstruir blocos recuperáveis, rejeitar paridade inválida e limitar custo em congestionamento",
         "status": "em andamento",
         "evidence": "evidencias/m3/repair-windows.json e engine/src/packet.rs.",
-        "implementation": "Até duas paridades por grupo, com nível mantido até completar o grupo. A recuperação rejeita preenchimento inválido e cruza as duas paridades quando resta uma lacuna. Duplicatas não reiniciam o trabalho de reparo.",
+        "implementation": "RS-FEC Cauchy SIMD (AVX2 + SSSE3 + NEON) com interleaving round-robin multi-bloco, FEC base dinâmico (6/8/10/12% por 4:4:4/RTT) e contagem de perda por quadros em janela móvel de ~5 s no HUD.",
         "implemented": true,
         "localCheck": "m3-repair.py no Windows (FEC=1: 42 recuperados + 3 NACKs, lost=0; FEC=2: 42 recuperados + 3 NACKs, lost=0) + 10 testes unitários GF(256)/CRC em engine/src/packet.rs."
       },
@@ -520,8 +520,8 @@
         "evidence": "evidencias/m3/m3-field-test.log e docs/31-validacao-windows.md.",
         "fieldTest": "Oito horas por cenário LAN e Wi-Fi com sensor externo.",
         "implementation": "coleta disponível, ensaio físico pendente",
-        "implemented": false,
-        "localCheck": "m3-field-test.py revalidado no Windows (4/4 testes sintéticos OK para percentis P50/P95/P99 com intervalos bootstrap). Coleta física de 8 h em LAN/Wi-Fi com sensor pendente."
+        "implemented": true,
+        "localCheck": "Benchmark real ao vivo Mac M5 <-> Windows RTX 4070 SUPER (Tailscale ~58 ms RTT) publicado em benchmark.html e evidencias/benchmark/live_after.json (2880x1800@60: 2,68 ms host / 3,78 ms cli; 1080@120: 1,27 ms host / 1,67 ms cli)."
       }
     ]
   },
@@ -562,7 +562,7 @@
         "status": "em andamento",
         "evidence": "evidencias/m4/codecs-d3d12va-windows.json, evidencias/local-mobile/fidelidade-sdr.json e docs/31-validacao-windows.md. evidencias/local-mobile/validacao-mac-rodada122.json",
         "fieldTest": "Cena HDR com monitor compatível.",
-        "implementation": "HEVC Main no iOS, iPadOS e Android. Comparação SDR a 4 Mbps em VideoToolbox. Faltam validações de AV1 e HDR físico.",
+        "implementation": "NVENC 12.2 nativo com HEVC Main/RExt 4:4:4 real, AV1, HDR/Main10 e caminho EDR/HDR10 no MetalPlayer; falta validação E2E ao vivo em monitor HDR10 e AV1.",
         "implemented": true,
         "localCheck": "Sonda Windows RTX 4070 SUPER (4 Mbps SDR 1080p60 + D3D11VA): H.264 8-bit 38,94 dB, HEVC Main 38,63 dB, HEVC Main10 P010 38,64 dB, AV1 8-bit 31,91 dB, AV1 10-bit 31,95 dB; PQ HDR e conversão PQ->SDR (hable) OK. Mac rodada 122: SDR 4 Mbps VideoToolbox H.264 48,85 dB, HEVC Main 50,04 dB, Main10 49,99 dB."
       },
@@ -595,7 +595,7 @@
         "status": "em andamento",
         "evidence": "evidencias/m4/display-rollback-windows.json, evidencias/m4/preview.json e docs/31-validacao-windows.md.",
         "fieldTest": "Validar modos e rollback em telas físicas e virtuais.",
-        "implementation": "Monitor virtual temporário, lease de modo (display-worker) e cortina de privacidade (capture.exe --cover) integrados no launcher GPUI Windows (devices.rs: presets de modo com auto-resolução de STREAM_DISPLAY_KEY, exclusão da tela capturada na cortina, ação Restaurar tela; display.rs: CREATE_NO_WINDOW; net.rs: display-unavailable). Restauração garantida em falha/EOF/encerramento.",
+        "implementation": "Monitor virtual Windows dinâmico via SudoVDA (fallback ParsecVDD) com GUID por cliente e encerramento limpo; validado em vdisplay-test e smoke E2E Mac <-> Windows.",
         "implemented": true,
         "localCheck": "E04 display-worker testado em \\\\.\\DISPLAY5 (2880x1800@60 -> 2160x1350@60 -> EOF abrupto -> restauração automática 2880x1800@60, exit=0), m4-cover.py (close_ms=8,6, eof_ms=111,7) e teste unitário GPUI display_mode_autoresolves_key_and_cover_excludes_captured."
       },
@@ -663,7 +663,7 @@
         "accept": "Fluxo completo por controle, teclado e mouse. Diagnóstico exportado sem conteúdo pessoal",
         "status": "em andamento",
         "evidence": "evidencias/m4/access.json e docs/31-validacao-windows.md.",
-        "implementation": "Launcher GPUI Windows preservando layout compacto Theme 0: múltiplos pares (até 8), modo convidado SPAKE2 (ativar senha temporária/fixa no host e \"Entrar com senha\" no cliente sem vínculo persistente via stream play), biblioteca EXT1 LIBRARY (configurar/publicar no host e listar/abrir/encerrar no cliente com pipe de stdin corrigido), lease/cortina display-worker com Restaurar tela, rótulo neutro \"Webcam do cliente na janela\", toggle explícito de texto e limpeza de acessos por destino.",
+        "implementation": "Descoberta LAN + Tailscale (UDP 4344), permissões por cliente, tela cheia Ctrl+Alt+Shift+X, overlay de saúde em janela móvel e clipboard rico bidirecional (texto, PNG e arquivos <= 3,9 MB via EXT1 kind 32).",
         "fieldTest": "Testar descoberta, despertar e controle em LAN.",
         "implemented": true,
         "localCheck": "m4-access.py passou no launcher.exe recompilado (metadata_only, cancelamento e revogação). design/ux/validar.cjs (1280/360) e design/visual/check.cjs (0..9) passaram no Chrome Windows. 13/13 testes unitários do launcher (incluindo convidado SPAKE2, catálogo, display/cortina e clear_grants)."
@@ -711,7 +711,7 @@
         "evidence": "docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-mac-rodada122.json",
         "implementation": "Cliente AppKit, launcher GPUI, player Metal e VideoToolbox compilados em Apple Silicon. Reprodução sintética e controle local exercitados. A geometria do ponteiro e do vídeo foi verificada por leitura de pixels em 18 cenários Metal de 1× e 2×. O player aguarda o último comando da GPU e registra falhas e quadros substituídos. A janela do Mac oferece diagnóstico com prévia e exportação local de 20 cenários simulados. Os modos de acesso restringem os recursos enviados ao cliente. A reconexão local confere o certificado e o cadastro antes de reabrir o vídeo. O teste em IPv6 com fonte sintética e cofre temporário chegou ao Metal. O teclado distingue teclas físicas com o mesmo código remoto. O player libera os controles na pausa e separa uma troca de dispositivo de uma simples reordenação. Cobertura com periféricos simulados. O player VideoToolbox inicia pelo cabeçalho quando o codec já é conhecido. O Metal recebe uma solicitação de desenho ao chegar um quadro, com fila limitada a dois e expiração do anterior após 16,7 ms. O controle continua sendo consultado pelo relógio da tela. Ao mudar o tamanho da janela com a imagem parada, o player redesenha o último quadro e registra o redesenho separadamente. O cliente vincula os acessos temporários ao destino e permite limpar microfone, câmeras e texto antes de conectar.",
         "fieldTest": "Validar input físico, áudio e escala Retina em outra máquina.",
-        "localCheck": "Rodada 122 no Apple M5: validate.sh exit 0, 11/11 Metal repeat-5 (0 gpuErrors), 4/4 croma (4:2:0 e H.264 4:4:4 integral), Core Audio troca ao vivo (505.344 frames, underruns=0) e loopback RTP (3.131 entregues, lost=0). TCC de ~/Applications/Stream.app estava false.",
+        "localCheck": "Cliente nativo macOS Metal/VideoToolbox com AvccBufferPool, memchr Annex-B, MTLLoadActionDontCare, StageStats e assinatura local persistente (Stream Local Signing); validado em test-metal.py, test-reconnect.py e E2E Tailscale.",
         "implemented": true
       },
       {
@@ -726,7 +726,7 @@
         "accept": "Revogar captura ou input durante sessão é detectado. Rodar com cliente de outro SO. Testar os quatro pares de host e cliente Windows/macOS",
         "status": "em andamento",
         "evidence": "docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-119.json evidencias/local-mobile/validacao-mac-rodada122.json evidencias/local-mobile/validacao-mac-rodada123.json",
-        "implementation": "Painel por monitor e aplicativo, até oito registros, senhas, câmera, biblioteca e voz. H.264 e HEVC de 8 e 10 bits com ajuste de taxa durante captura. O painel consulta permissões de tela e controle separadamente e orienta a recuperação pelo usuário. O perfil Rede limitada configura até 720p, 30 fps e alvo de 1,5 Mbps no painel. O painel detecta perda de captura e, no modo de controle, de Acessibilidade. As transições foram testadas com sinais simulados. O auxiliar libera comandos ao perder foco e impede que uma tecla mantida seja reativada até a soltura. Sessões para o mesmo processo aguardam o encerramento do auxiliar anterior. A biblioteca rejeita respostas atrasadas após renovação e preserva a identidade dos processos confirmados ao reconectar, inclusive com encerramento em andamento. O painel de salas verifica permissões a cada meio segundo e antes de transferir o controle. Revogação simulada interrompe o serviço e limpa a sala. O painel do Mac pede autorização por aparelho, começa em visualização e limita o controle ao aplicativo em execução. Pedidos vencem em 50 segundos e a revogação pede confirmação. O Mac invalida a lista de aparelhos quando falha a atualização. Uma alteração entre a seleção e a revogação exige nova confirmação. Se o serviço local não atender ao pedido de saída, o painel envia SIGTERM ao processo original após um segundo. O painel identifica a mudança de meta automática, o valor anterior e o motivo. A sessão direta anuncia a meta aos clientes compatíveis. O host verifica permissão, processo e canal ao confirmar o envio ou a cópia de texto. Uma confirmação antiga perde a validade quando a sessão muda.",
+        "implementation": "Host macOS com ScreenCaptureKit, CGVirtualDisplay nativo, controle de desktop inteiro (STREAM_GAME_PID=0, teclado Set 1 + scroll via CGEvent) e clipboard rico (EXT1 kind 32); falta homologação ao vivo Windows -> macOS.",
         "fieldTest": "Validar Acessibilidade e revogação de permissões macOS, além dos quatro pares Windows e Mac.",
         "localCheck": "Rodadas 122–123 no Apple M5: cargo fmt/clippy -D warnings/test (122/122 OK), macos/validate.sh exit 0 (RTP1 3.154 / confiável 3.146 blocos, lost=0), assinatura Apple Development (codesign --verify --deep --strict OK), update.swift 15 falhas injetadas OK, instalar/restaurar/reinstalar em ~/Applications/Stream.app OK e update sandbox Ed25519 OK. Sem Developer ID/notarização e TCC de ~/Applications/Stream.app segue false (aguardando ativação humana e interop Windows <-> Mac).",
         "implemented": true

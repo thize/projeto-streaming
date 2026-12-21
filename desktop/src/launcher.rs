@@ -6,6 +6,7 @@ use gpui::{
 };
 use std::{net::SocketAddr, process::Command};
 mod access_panel;
+mod clipboard;
 mod devices;
 mod lobby_profiles;
 mod quick;
@@ -2758,7 +2759,7 @@ impl Lobby {
                     ))
                     .child(Self::render_setting_row(
                         "client-toggle-clip",
-                        "Sincronizar texto (clipboard)",
+                        "Sincronizar clipboard (texto, imagens, arquivos)",
                         "Trocar texto copiado em ambos os sentidos.",
                         self.settings.client.clipboard,
                         theme,

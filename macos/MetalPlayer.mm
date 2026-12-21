@@ -1587,6 +1587,7 @@ struct OverlaySnapshot {
     unsigned supersededDelta = 0;
     unsigned unavailable = 0;
     unsigned gpuErrors = 0;
+    double recentLossPct = -1.0;
     NetTelemetry net{};
 };
 
@@ -1603,8 +1604,12 @@ static double overlayLossPercent(const NetTelemetry &net) {
     return total > 0.0 ? (double(net.lost) * 100.0 / total) : 0.0;
 }
 
+static double overlayEffectiveLoss(const OverlaySnapshot &s) {
+    return s.recentLossPct >= 0.0 ? s.recentLossPct : overlayLossPercent(s.net);
+}
+
 static OverlayHealth overlayHealth(const OverlaySnapshot &s) {
-    const double loss = overlayLossPercent(s.net);
+    const double loss = overlayEffectiveLoss(s);
     if (s.gpuErrors > 0 || (s.net.valid && (loss >= 2.0 || s.net.rttMs >= 80.0)) || s.decodeMs >= 16.0)
         return OverlayHealth::Bad;
     if ((s.net.valid && (loss >= 0.5 || s.net.rttMs >= 35.0)) || s.decodeMs >= 8.0 || s.supersededDelta >= 5)
@@ -1634,7 +1639,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     [lines addObject:[NSString stringWithFormat:@"Taxa    %@  ·  Dec %@", rate, dec]];
     if (s.net.valid) {
         [lines addObject:[NSString stringWithFormat:@"Rede    %.1f ms RTT  ·  Perda %.1f%%  ·  FEC %u  ·  IDR %u",
-            s.net.rttMs, overlayLossPercent(s.net), s.net.recovered, s.net.nacks]];
+            s.net.rttMs, overlayEffectiveLoss(s), s.net.recovered, s.net.nacks]];
     }
     [lines addObject:[NSString stringWithFormat:@"Fila    Subst %u  ·  Indisp %u  ·  GPU %u",
         s.superseded, s.unavailable, s.gpuErrors]];
@@ -1808,6 +1813,7 @@ int main() {
         __block CFTimeInterval prevTick = CACurrentMediaTime();
         __block unsigned prevDecoded = 0, prevCompleted = 0, prevSuperseded = 0;
         __block uint64_t prevBytes = 0;
+        __block std::vector<std::pair<uint32_t, uint32_t>> netWindow;
         [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer * _Nonnull) {
             drainStatsSocket();
             const CFTimeInterval now = CACurrentMediaTime();
@@ -1820,6 +1826,18 @@ int main() {
             }
             const unsigned curCompleted = completed.load(std::memory_order_relaxed);
             const uint64_t curBytes = streamBytes.load(std::memory_order_relaxed);
+            double recentLoss = -1.0;
+            if (latestNet.valid) {
+                netWindow.push_back({latestNet.delivered, latestNet.lost});
+                if (netWindow.size() > 11) netWindow.erase(netWindow.begin());
+                if (netWindow.size() >= 2) {
+                    const auto &old = netWindow.front();
+                    const uint32_t dDel = latestNet.delivered >= old.first ? latestNet.delivered - old.first : latestNet.delivered;
+                    const uint32_t dLost = latestNet.lost >= old.second ? latestNet.lost - old.second : latestNet.lost;
+                    const double tot = double(dDel) + double(dLost);
+                    recentLoss = tot > 0.0 ? (double(dLost) * 100.0 / tot) : 0.0;
+                }
+            }
             OverlaySnapshot snap{};
             snap.codecId = activeCodecId.load(std::memory_order_relaxed);
             snap.width = gVideoW.load(std::memory_order_relaxed);
@@ -1835,6 +1853,7 @@ int main() {
             snap.supersededDelta = curSuperseded - prevSuperseded;
             snap.unavailable = unavailable.load(std::memory_order_relaxed);
             snap.gpuErrors = gpuErrors.load(std::memory_order_relaxed);
+            snap.recentLossPct = recentLoss;
             snap.net = latestNet;
             prevTick = now;
             prevDecoded = curDecoded;

@@ -9,6 +9,7 @@ pub const CAMERA: u8 = 2;
 pub const SCREEN: u8 = 4;
 pub const VIRTUAL: u8 = 8;
 pub const LIBRARY: u8 = 16;
+pub const CLIP_BIN: u8 = 32;
 const FRAME: usize = 160 * 90 * 4;
 pub fn flags() -> u8 {
     let on = |name| std::env::var(name).as_deref() == Ok("1");
@@ -27,11 +28,13 @@ pub fn negotiate(request: u8, allowed: u8) -> Result<u8> {
     Ok(request & allowed)
 }
 fn valid(kind: u8, size: usize, mask: u8, receiving_host: bool) -> bool {
-    mask & kind != 0
+    let required = if kind == CLIP_BIN { TEXT } else { kind };
+    mask & required != 0
         && match kind {
             LIBRARY if receiving_host => size == 1,
             LIBRARY => (2..=4096).contains(&size),
             TEXT => (1..=16384).contains(&size),
+            CLIP_BIN => (2..=crate::clipboard::MAX_CLIP_BIN).contains(&size),
             VIRTUAL => receiving_host && (4..=65535).contains(&size),
             CAMERA => receiving_host && size == FRAME,
             _ => false,
@@ -41,6 +44,9 @@ fn library_command(data: &[u8]) -> bool {
     matches!(data, [0..=23 | 32..=55])
 }
 fn content(kind: u8, data: &[u8]) -> bool {
+    if kind == CLIP_BIN {
+        return crate::clipboard::is_valid_wire(data);
+    }
     kind != TEXT || (!data.contains(&0) && std::str::from_utf8(data).is_ok())
 }
 fn input() -> Receiver<String> {
@@ -334,18 +340,30 @@ async fn exchange(
                 continue;
             }
             tx.write_all(&[kind]).await?;
-            tx.write_all(&(data.len() as u16).to_be_bytes()).await?;
+            if kind == CLIP_BIN {
+                tx.write_all(&(data.len() as u32).to_be_bytes()).await?;
+            } else {
+                tx.write_all(&(data.len() as u16).to_be_bytes()).await?;
+            }
             tx.write_all(&data).await?;
         }
         anyhow::bail!("interface encerrada")
     };
     let receive = async {
-        let mut last = [None; 17];
+        let mut last = [None; 33];
         loop {
-            let mut header = [0; 3];
-            rx.read_exact(&mut header).await?;
-            let kind = header[0];
-            let size = u16::from_be_bytes([header[1], header[2]]) as usize;
+            let mut kind_buf = [0u8; 1];
+            rx.read_exact(&mut kind_buf).await?;
+            let kind = kind_buf[0];
+            let size = if kind == CLIP_BIN {
+                let mut len4 = [0u8; 4];
+                rx.read_exact(&mut len4).await?;
+                u32::from_be_bytes(len4) as usize
+            } else {
+                let mut len2 = [0u8; 2];
+                rx.read_exact(&mut len2).await?;
+                u16::from_be_bytes(len2) as usize
+            };
             ensure!(valid(kind, size, mask, host));
             let mut data = vec![0; size];
             rx.read_exact(&mut data).await?;
@@ -360,10 +378,10 @@ async fn exchange(
                 if let Some(wait) =
                     spacing.checked_sub(std::time::Instant::now().duration_since(previous))
                 {
-                    if !matches!(kind, LIBRARY | TEXT) {
+                    if !matches!(kind, LIBRARY | TEXT | CLIP_BIN) {
                         continue;
                     }
-                    // Preserve ordered text and catalog messages, even in a burst.
+                    // Preserve ordered text, rich clipboard and catalog messages, even in a burst.
                     tokio::time::sleep(wait).await;
                 }
             }
@@ -1192,6 +1210,83 @@ mod tests {
             max_rgb_error <= 16,
             "max_rgb_error {max_rgb_error} exceeded tolerance 16"
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod clip_bin_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clip_bin_roundtrip_over_quic_with_4byte_length() -> Result<()> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(std::iter::repeat_n(0x42u8, 80_000));
+        let wire = crate::clipboard::encode_png(&png).unwrap();
+        assert!(wire.len() > u16::MAX as usize);
+        assert!(valid(CLIP_BIN, wire.len(), TEXT, false));
+        assert!(!valid(CLIP_BIN, wire.len(), CAMERA, false));
+        assert!(content(CLIP_BIN, &wire));
+
+        use crate::pair::{Grants, Identity};
+        use quinn::{ClientConfig, Endpoint};
+
+        let identity = Identity::generate(Grants::Desktop)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(identity.cert.clone().into())?;
+        let (server, _, _) = crate::net::server_with("127.0.0.1:0".parse()?, identity)?;
+        let addr = server.local_addr()?;
+        let mut client_ep = Endpoint::client("127.0.0.1:0".parse()?)?;
+        client_ep.set_default_client_config(ClientConfig::with_root_certificates(roots.into())?);
+
+        let (host_tx, mut host_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let (cli_tx, mut cli_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        let seen_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(seen_tx)));
+        let host_task = tokio::spawn({
+            let seen_slot = seen_slot.clone();
+            async move {
+                let conn = server.accept().await.unwrap().await?;
+                let (tx, mut rx) = conn.accept_bi().await?;
+                let mut magic = [0u8; 4];
+                rx.read_exact(&mut magic).await?;
+                assert_eq!(&magic, b"EXT1");
+                exchange(tx, rx, true, TEXT, Some(&mut host_rx), |line| {
+                    if let Some(b64) = line.strip_prefix("extra 32 ")
+                        && let Ok(bytes) = B64.decode(b64)
+                        && let Some(ch) = seen_slot.lock().unwrap().take()
+                    {
+                        let _ = ch.send(bytes);
+                    }
+                })
+                .await
+            }
+        });
+        let _ = host_tx;
+        let cli_conn = client_ep.connect(addr, "stream.local")?.await?;
+        let (mut tx, rx) = cli_conn.open_bi().await?;
+        tx.write_all(b"EXT1").await?;
+        let (nonce_tx, nonce_rx) = tokio::sync::oneshot::channel::<String>();
+        let nonce_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(nonce_tx)));
+        let cli_task = tokio::spawn(async move {
+            exchange(tx, rx, false, TEXT, Some(&mut cli_rx), |line| {
+                if let Some(rest) = line.strip_prefix("extras ")
+                    && let Some((_, nonce)) = rest.split_once(' ')
+                    && let Some(ch) = nonce_slot.lock().unwrap().take()
+                {
+                    let _ = ch.send(nonce.to_owned());
+                }
+            })
+            .await
+        });
+        let nonce = nonce_rx.await?;
+        cli_tx
+            .send(format!("{nonce} 32 {}", B64.encode(&wire)))
+            .await?;
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), seen_rx).await??;
+        assert_eq!(got, wire);
+        cli_task.abort();
+        host_task.abort();
         Ok(())
     }
 }

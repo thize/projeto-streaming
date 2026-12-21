@@ -1729,7 +1729,9 @@ impl Devices {
             && sequence() != self.sequence
         {
             self.sequence = sequence();
-            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
+            if let Some(bin) = crate::clipboard::read_rich_bin() {
+                let _ = host.reply(&format!("{token} 32 {}", B64.encode(bin)));
+            } else if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
                 && (1..=16384).contains(&text.len())
             {
                 let _ = host.reply(&format!("{token} 1 {}", B64.encode(text)));
@@ -1751,6 +1753,13 @@ impl Devices {
                     && let Ok(text) = String::from_utf8(bytes)
                 {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.sequence = sequence();
+                }
+            }
+            ["extra", "32", data] if self.active & 1 != 0 => {
+                if let Ok(bytes) = B64.decode(data)
+                    && crate::clipboard::apply_rich_bin(&bytes)
+                {
                     self.sequence = sequence();
                 }
             }

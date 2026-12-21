@@ -288,7 +288,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     private let mouseModeHint = NSTextField(labelWithString: "Alterne durante a sessão com Ctrl+Alt+Shift+M.")
     let gamepadsOption = NSButton(checkboxWithTitle: "Controles Xbox (até 4)", target: nil, action: nil)
     let rumbleOption = NSButton(checkboxWithTitle: "Vibração", target: nil, action: nil)
-    let clipboardOption = NSButton(checkboxWithTitle: "Sincronizar texto (clipboard)", target: nil, action: nil)
+    let clipboardOption = NSButton(checkboxWithTitle: "Clipboard (texto, imagens, arquivos)", target: nil, action: nil)
     let webcamPopup = NSPopUpButton()
     private let benchmarkButton = NSButton(title: "Abrir Benchmark visual", target: nil, action: nil)
 
@@ -729,10 +729,73 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         pipe = nil
     }
 
+    private static let pngSig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    private static func validClipBasename(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\\")
+            && !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+    private static func saveUniqueClipboardFile(name: String, data: Data) -> URL? {
+        guard validClipBasename(name), data.count <= 3_900_000,
+              let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
+        let dir = dl.appendingPathComponent("Stream Clipboard", isDirectory: true)
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        catch { return nil }
+        let fm = FileManager.default
+        var candidate = dir.appendingPathComponent(name)
+        if fm.fileExists(atPath: candidate.path) {
+            let ns = name as NSString
+            let stem = ns.deletingPathExtension
+            let ext = ns.pathExtension
+            var found: URL?
+            for i in 1..<1000 {
+                let alt = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
+                let u = dir.appendingPathComponent(alt)
+                if !fm.fileExists(atPath: u.path) { found = u; break }
+            }
+            guard let ok = found else { return nil }
+            candidate = ok
+        }
+        do { try data.write(to: candidate, options: .atomic); return candidate }
+        catch { return nil }
+    }
     func pollText() {
         guard syncText, let link = preview, previous != NSPasteboard.general.changeCount else { return }
         let board = NSPasteboard.general
         previous = board.changeCount
+        // 1. Single regular file URL (<= 3.9 MB) -> kind 32 subtype 2.
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           urls.count == 1, let url = urls.first, url.isFileURL,
+           let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+           vals.isRegularFile == true, let sz = vals.fileSize, sz <= 3_900_000,
+           Self.validClipBasename(url.lastPathComponent),
+           let fileData = try? Data(contentsOf: url), fileData.count <= 3_900_000 {
+            let nameBytes = Data(url.lastPathComponent.utf8)
+            var payload = Data([2, UInt8((nameBytes.count >> 8) & 0xff), UInt8(nameBytes.count & 0xff)])
+            payload.append(nameBytes)
+            payload.append(fileData)
+            if payload.count <= 4 * 1024 * 1024 {
+                link.queue.async { link.send(32, payload) }
+                return
+            }
+        }
+        // 2. PNG or TIFF image -> kind 32 subtype 1 (PNG).
+        if let png = board.data(forType: .png), png.count >= 8, png.count <= 3_900_000, png.starts(with: Self.pngSig) {
+            var payload = Data([1])
+            payload.append(png)
+            link.queue.async { link.send(32, payload) }
+            return
+        }
+        if let tiff = board.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           png.count >= 8, png.count <= 3_900_000 {
+            var payload = Data([1])
+            payload.append(png)
+            link.queue.async { link.send(32, payload) }
+            return
+        }
+        // 3. Fallback UTF-8 text (<= 16 KiB) -> kind 1.
         guard let text = board.string(forType: .string), (1...16384).contains(text.utf8.count) else { return }
         link.queue.async { link.send(1, Data(text.utf8)) }
     }
@@ -776,6 +839,31 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             board.clearContents()
             board.setString(text, forType: .string)
             previous = board.changeCount
+            return true
+        }
+        if parts.count == 3, parts[0] == "extra", parts[1] == "32", syncText,
+           let raw = Data(base64Encoded: String(parts[2])), raw.count >= 2, raw.count <= 4 * 1024 * 1024 {
+            let board = NSPasteboard.general
+            if raw[0] == 1 {
+                let png = raw.dropFirst()
+                if png.count >= 8 && png.starts(with: Self.pngSig) {
+                    board.clearContents()
+                    board.setData(Data(png), forType: .png)
+                    previous = board.changeCount
+                }
+            } else if raw[0] == 2 && raw.count >= 3 {
+                let nlen = (Int(raw[1]) << 8) | Int(raw[2])
+                if nlen > 0 && nlen <= 255 && raw.count >= 3 + nlen,
+                   let name = String(data: raw.subdata(in: 3..<(3 + nlen)), encoding: .utf8) {
+                    let fileData = raw.subdata(in: (3 + nlen)..<raw.count)
+                    if let saved = Self.saveUniqueClipboardFile(name: name, data: fileData) {
+                        board.clearContents()
+                        board.writeObjects([saved as NSURL])
+                        previous = board.changeCount
+                        note("Arquivo recebido: \(saved.lastPathComponent)")
+                    }
+                }
+            }
             return true
         }
         return false

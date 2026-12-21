@@ -325,7 +325,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private let ipListField = NSTextField(wrappingLabelWithString: "127.0.0.1")
     private let copyIPButton = NSButton(title: "Copiar IP", target: nil, action: nil)
     private let target = NSPopUpButton()
-    private let text = NSButton(checkboxWithTitle: "Trocar texto (clipboard)", target: nil, action: nil)
+    private let text = NSButton(checkboxWithTitle: "Clipboard (texto, imagens, arquivos)", target: nil, action: nil)
     private let send = NSButton(title: "Enviar texto", target: nil, action: nil)
     private let receive = NSButton(title: "Ver texto", target: nil, action: nil)
     private var nonce: String?
@@ -346,6 +346,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private var process: Process?
     private var pipe: FileHandle?
     private var application: NSRunningApplication?
+    private var fullDesktopControl = false
     private let writeQueue = DispatchQueue(label: "stream.host.commands")
     private let library = NSButton(title: "Escolher apps…", target: nil, action: nil)
     private let camera = NSButton(checkboxWithTitle: "Prévia da câmera", target: nil, action: nil)
@@ -691,7 +692,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         } else {
             statusCard?.isHidden = false
             let hasLegacy = !code.stringValue.isEmpty
-            let canControl = application?.isTerminated == false
+            let canControl = fullDesktopControl || application?.isTerminated == false
             caption.isHidden = hasLegacy && canControl
             allowControl.isHidden = !(hasLegacy && canControl)
             state.isHidden = false
@@ -1505,6 +1506,8 @@ final class HostPanel: NSObject, NSWindowDelegate {
                 }
             }
             target.removeAllItems()
+            target.addItem(withTitle: "Desktop inteiro (controle completo)")
+            target.lastItem?.representedObject = "desktop"
             target.addItem(withTitle: "Tela inteira (somente visualizar)")
             for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app != NSRunningApplication.current {
                 target.addItem(withTitle: "Controlar " + (app.localizedName ?? "aplicativo") + " (\(app.processIdentifier))")
@@ -1710,7 +1713,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         guard let deadline = requestDeadline, !code.stringValue.isEmpty, let pipe else { return }
         let expired = DispatchTime.now() >= deadline
         let wantsControl = !allowControl.isHidden && allowControl.state == .on
-        let unavailable = wantsControl && application?.isTerminated != false
+        let unavailable = wantsControl && !fullDesktopControl && application?.isTerminated != false
         let decision = sender !== approve || expired || unavailable ? "deny" : (wantsControl ? "desktop" : "view")
         let line = Data("\(decision) \(code.stringValue)\n".utf8)
         clear()
@@ -1744,11 +1747,18 @@ final class HostPanel: NSObject, NSWindowDelegate {
         text.state = .on
         e["STREAM_LOOPBACK"] = sound.state == .on ? "1" : "0"
         e["STREAM_RELIABLE"] = "1"; e["STREAM_UI_VIEW"] = "1"
-        application = target.selectedItem?.representedObject as? NSRunningApplication
-        if let app = application {
-            guard !app.isTerminated else { state.stringValue = "Aplicativo encerrado. Reabra este painel."; return }
-            if isolate.state == .on { e["STREAM_MAC_APP"] = String(app.processIdentifier) }
-            e["STREAM_GAME_PID"] = String(app.processIdentifier); e["STREAM_INPUT"] = "1"
+        if let scope = target.selectedItem?.representedObject as? String, scope == "desktop" {
+            fullDesktopControl = true
+            application = nil
+            e["STREAM_GAME_PID"] = "0"; e["STREAM_INPUT"] = "1"
+        } else {
+            fullDesktopControl = false
+            application = target.selectedItem?.representedObject as? NSRunningApplication
+            if let app = application {
+                guard !app.isTerminated else { state.stringValue = "Aplicativo encerrado. Reabra este painel."; return }
+                if isolate.state == .on { e["STREAM_MAC_APP"] = String(app.processIdentifier) }
+                e["STREAM_GAME_PID"] = String(app.processIdentifier); e["STREAM_INPUT"] = "1"
+            }
         }
         if let endpoint = returnAudio.selectedItem?.representedObject as? String {
             e["STREAM_MIC_RETURN"] = endpoint
@@ -1760,7 +1770,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         p.executableURL = executable; p.standardInput = input; p.standardOutput = output
         do { try p.run() } catch { state.stringValue = error.localizedDescription; return }
         pipe = input.fileHandleForWriting; process = p
-        permissionWatch = PermissionWatch(control: application != nil)
+        permissionWatch = PermissionWatch(control: fullDesktopControl || application != nil)
         checkPermissions()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak p] _ in
             guard let self, let p, self.process === p else { return }
@@ -1796,6 +1806,53 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
     }
 
+    private static let pngSig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    private static func applyRichClipboard(_ raw: Data) -> String? {
+        guard raw.count >= 2, raw.count <= 4 * 1024 * 1024 else { return nil }
+        let board = NSPasteboard.general
+        if raw[0] == 1 {
+            let png = raw.dropFirst()
+            guard png.count >= 8, png.starts(with: pngSig) else { return nil }
+            board.clearContents()
+            board.setData(Data(png), forType: .png)
+            return "Imagem recebida na área de transferência."
+        }
+        if raw[0] == 2, raw.count >= 3 {
+            let nlen = (Int(raw[1]) << 8) | Int(raw[2])
+            guard nlen > 0, nlen <= 255, raw.count >= 3 + nlen,
+                  let name = String(data: raw.subdata(in: 3..<(3 + nlen)), encoding: .utf8),
+                  !name.isEmpty, name.utf8.count <= 255, name != ".", name != "..",
+                  !name.contains("/"), !name.contains("\\"),
+                  !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
+            let fileData = raw.subdata(in: (3 + nlen)..<raw.count)
+            guard fileData.count <= 3_900_000 else { return nil }
+            let dir = dl.appendingPathComponent("Stream Clipboard", isDirectory: true)
+            do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+            catch { return nil }
+            let fm = FileManager.default
+            var candidate = dir.appendingPathComponent(name)
+            if fm.fileExists(atPath: candidate.path) {
+                let ns = name as NSString
+                let stem = ns.deletingPathExtension
+                let ext = ns.pathExtension
+                var found: URL?
+                for i in 1..<1000 {
+                    let alt = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
+                    let u = dir.appendingPathComponent(alt)
+                    if !fm.fileExists(atPath: u.path) { found = u; break }
+                }
+                guard let ok = found else { return nil }
+                candidate = ok
+            }
+            do { try fileData.write(to: candidate, options: .atomic) }
+            catch { return nil }
+            board.clearContents()
+            board.writeObjects([candidate as NSURL])
+            return "Arquivo recebido: \(candidate.lastPathComponent)"
+        }
+        return nil
+    }
     private func event(_ line: String) {
         if service == nil, ["available", "view", "desktop", "guest"].contains(line) {
             var txt: [String: Data] = [:]
@@ -1911,6 +1968,9 @@ final class HostPanel: NSObject, NSWindowDelegate {
             guard let data = Data(base64Encoded: String(parts[2])) else { return }
             if parts[1] == "2", camera.state == .on { showFrame(data) }
             if parts[1] == "16", data.count == 1 { requestApp(Int(data[0])) }
+            if parts[1] == "32", destination != nil, let msg = Self.applyRichClipboard(data) {
+                state.stringValue = msg
+            }
             return
         }
         if parts.count >= 2, parts[0] == "extra", parts[1] == "1" {
@@ -1924,7 +1984,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         if parts.count == 3, parts[0] == "request" {
             guard parts[2].utf8.count == 6, parts[2].utf8.allSatisfy({ (48...57).contains($0) }) else { return }
             code.stringValue = String(parts[2])
-            let canControl = application?.isTerminated == false
+            let canControl = fullDesktopControl || application?.isTerminated == false
             caption.isHidden = canControl
             allowControl.isHidden = !canControl
             state.stringValue = "Pedido de \(parts[1]). Confira o código no outro aparelho. " +
