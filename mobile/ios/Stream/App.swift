@@ -83,7 +83,7 @@ private struct ManualConnection: View {
                         if useInvitation {
                             Text(AccessForm.code(invitation,guest:false) == nil
                                  ? "Confira o convite. Para usar uma senha, selecione Entrar com senha."
-                                 : "O convite vale para esta sessão e não registra o aparelho.")
+                                 : "Após autenticar, este computador fica salvo no aparelho até você escolher Esquecer.")
                         }
                     }
                 }
@@ -199,6 +199,61 @@ struct Home: View {
         }
     }
 
+    private var savedHosts: [String] {
+        let savedSet = Set(model.saved)
+        return orderedHosts.filter { savedSet.contains($0) }
+    }
+    private var discoveredHosts: [String] {
+        let savedSet = Set(model.saved)
+        return orderedHosts.filter { !savedSet.contains($0) }
+    }
+    @ViewBuilder
+    private func hostRow(_ ip: String) -> some View {
+        let profile = model.profiles[ip]
+        let nearby = model.found.contains(ip) || model.bonjour.contains(ip)
+        ComputerRow(profile: profile, nearby: nearby, registered: model.saved.contains(ip),
+                    favorite: favorite(ip), quick: ip == quickIP, resume: ip == model.resumeIP,
+                    connect: {
+                        if ip == model.resumeIP { model.reconnect() }
+                        else { requestConnection(ip) }
+                    }, edit: { personalizing = profile })
+        .contextMenu {
+            if !profile.mac.isEmpty {
+                Button("Acordar (Wake-on-LAN)", systemImage: "power") {
+                    let mac = profile.mac
+                    DispatchQueue.global().async { _ = stream_wake(mac) }
+                }
+            }
+            Button("Entrar com senha", systemImage: "key") {
+                address = ip
+                invitation = ""
+                guest = true
+                adding = true
+            }
+            if model.saved.contains(ip) {
+                Button("Esquecer", systemImage:"trash", role:.destructive) { removing = ip }
+            }
+        }
+        .swipeActions(edge: .leading) {
+            Button(favorite(ip) ? "Desafixar" : "Favorito") {
+                var list = Set(favorites.split(separator: ",").map(String.init))
+                if !list.insert(ip).inserted { list.remove(ip) }
+                favorites = list.sorted().joined(separator: ",")
+            }.tint(.orange)
+        }
+        .swipeActions {
+            if model.saved.contains(ip) {
+                Button("Esquecer", role: .destructive) { removing = ip }
+            }
+        }
+        if ip == model.resumeIP {
+            VStack(alignment: .leading) {
+                Text("Ao reconectar, câmera, microfone, biblioteca e troca de texto ficam desligados.").font(.footnote).foregroundStyle(.secondary)
+                Button("Dispensar retomada") { model.resumeIP = nil; model.error = "" }.frame(minHeight:44)
+            }
+        }
+    }
+
     private var computerList: some View {
         List {
             if !model.error.isEmpty {
@@ -222,56 +277,27 @@ struct Home: View {
                     }
                 }
             }
+            if !savedHosts.isEmpty {
+                Section {
+                    ForEach(savedHosts, id: \.self) { ip in hostRow(ip) }
+                } header: {
+                    Text("Meus computadores")
+                } footer: {
+                    Text("Dispositivos conectados ficam salvos permanentemente até você escolher Esquecer.")
+                }
+            }
             Section {
                 Button { adding = true } label: {
                     Label("Adicionar por IP", systemImage: "plus.circle").frame(minHeight: 44)
                 }
-                if hosts.isEmpty {
+                if discoveredHosts.isEmpty && savedHosts.isEmpty {
                     Label(model.scanning ? "Buscando na rede local…" : "Nenhum computador encontrado", systemImage: "network")
                         .foregroundStyle(.secondary).padding(.vertical, 6)
                 }
-                ForEach(orderedHosts, id: \.self) { ip in
-                    let profile = model.profiles[ip]
-                    let nearby = model.found.contains(ip) || model.bonjour.contains(ip)
-                    ComputerRow(profile: profile, nearby: nearby, registered: model.saved.contains(ip),
-                                favorite: favorite(ip), quick: ip == quickIP, resume: ip == model.resumeIP,
-                                connect: {
-                                    if ip == model.resumeIP { model.reconnect() }
-                                    else { requestConnection(ip) }
-                                }, edit: { personalizing = profile })
-                    .contextMenu {
-                        Button("Entrar com senha", systemImage: "key") {
-                            address = ip
-                            invitation = ""
-                            guest = true
-                            adding = true
-                        }
-                        if model.saved.contains(ip) {
-                            Button("Esquecer", systemImage:"trash", role:.destructive) { removing = ip }
-                        }
-                    }
-                    .swipeActions(edge: .leading) {
-                        Button(favorite(ip) ? "Desafixar" : "Favorito") {
-                            var list = Set(favorites.split(separator: ",").map(String.init))
-                            if !list.insert(ip).inserted { list.remove(ip) }
-                            favorites = list.sorted().joined(separator: ",")
-                        }.tint(.orange)
-                    }
-                    .swipeActions {
-                        if model.saved.contains(ip) {
-                            Button("Esquecer", role: .destructive) { removing = ip }
-                        }
-                    }
-                    if ip == model.resumeIP {
-                        VStack(alignment: .leading) {
-                            Text("Ao reconectar, câmera, microfone, biblioteca e troca de texto ficam desligados.").font(.footnote).foregroundStyle(.secondary)
-                            Button("Dispensar retomada") { model.resumeIP = nil; model.error = "" }.frame(minHeight:44)
-                        }
-                    }
-                }
+                ForEach(discoveredHosts, id: \.self) { ip in hostRow(ip) }
             } header: {
                 HStack {
-                    Text("Rede local")
+                    Text(savedHosts.isEmpty ? "Rede local" : "Encontrados na rede")
                     Spacer()
                     if model.scanning { ProgressView().controlSize(.small) }
                 }

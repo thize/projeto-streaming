@@ -5,8 +5,28 @@ struct ComputerProfile: Codable, Equatable, Identifiable {
     var name = ""
     var audio: Bool?
     var absolute: Bool?
+    var mac = ""
     var id: String { ip }
     var title: String { name.isEmpty ? ip : name }
+
+    enum CodingKeys: String, CodingKey { case ip, name, audio, absolute, mac }
+
+    init(ip: String, name: String = "", audio: Bool? = nil, absolute: Bool? = nil, mac: String = "") {
+        self.ip = ip
+        self.name = name
+        self.audio = audio
+        self.absolute = absolute
+        self.mac = mac
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ip = try c.decode(String.self, forKey: .ip)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        audio = try c.decodeIfPresent(Bool.self, forKey: .audio)
+        absolute = try c.decodeIfPresent(Bool.self, forKey: .absolute)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac) ?? ""
+    }
 
     var normalized: Self {
         var copy = self
@@ -15,6 +35,10 @@ struct ComputerProfile: Codable, Equatable, Identifiable {
             !CharacterSet.newlines.contains($0) && $0.properties.generalCategory != .format
         }
         copy.name = String(String(safe).trimmingCharacters(in: .whitespaces).prefix(48))
+        let safeMac = mac.unicodeScalars.filter {
+            CharacterSet(charactersIn: "0123456789abcdefABCDEF:-").contains($0)
+        }
+        copy.mac = String(String(safeMac).prefix(17))
         return copy
     }
 }

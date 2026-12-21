@@ -11,7 +11,13 @@ mod lobby_profiles;
 mod quick;
 mod session_state;
 mod virtual_camera;
-use lobby_profiles::{Host, Library};
+use lobby_profiles::{Host, Library, SavedDevices};
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GuestMode {
@@ -248,6 +254,10 @@ struct Lobby {
     devices: devices::Devices,
     active: Vec<SocketAddr>,
     library: Library,
+    saved_devices: SavedDevices,
+    connecting_addr: Option<SocketAddr>,
+    connecting_cert: Option<String>,
+    confirm_forget: Option<SocketAddr>,
     focus: gpui::FocusHandle,
     tab: ViewTab,
     selected: usize,
@@ -371,6 +381,9 @@ impl Lobby {
         }
         let mut password = std::mem::take(&mut form.password);
         self.guest_join = None;
+        self.connecting_addr = None;
+        self.connecting_cert = None;
+        self.confirm_forget = None;
         self.clear_grants();
         let mut target = self.library.hosts[0].clone();
         target.address = addr;
@@ -468,20 +481,57 @@ impl Lobby {
         let mut target = self.library.hosts[0].clone();
         target.address = addr;
         target.paired = None;
-        target.listen = true;
+        if let Some(saved) = self.saved_devices.find(addr) {
+            target.overlay = saved.overlay;
+            target.listen = saved.listen;
+        } else {
+            target.listen = true;
+        }
         let mic = self.mic;
         let clip = self.client_clip;
         let library = self.client_library;
+        self.confirm_forget = None;
         self.clear_grants();
         let (tx, rx) = std::sync::mpsc::channel();
         match launch(&target, mic, clip, library, LaunchMode::Connect, Some(tx)) {
             Ok((result, cmd_tx)) => {
+                self.connecting_addr = Some(addr);
+                self.connecting_cert = None;
                 self.status = format!("Conectando a {}…", addr.ip());
                 self.progress = Some(rx);
                 self.result = Some(result);
                 self.client_cmd = cmd_tx;
             }
             Err(_) => self.status = "Falha ao iniciar o cliente.".into(),
+        }
+        cx.notify();
+    }
+    fn forget_saved(&mut self, addr: SocketAddr, cx: &mut Context<Self>) {
+        if self.result.is_some() {
+            return;
+        }
+        if self.confirm_forget != Some(addr) {
+            self.confirm_forget = Some(addr);
+            self.status = format!("Clique novamente em Confirmar para esquecer {}.", addr.ip());
+            cx.notify();
+            return;
+        }
+        self.confirm_forget = None;
+        match self.saved_devices.forget(addr) {
+            Ok(Some(removed)) => {
+                if let Some(vault_id) = removed.vault_id()
+                    && let Ok(exe) = std::env::current_exe()
+                {
+                    let mut cmd = Command::new(
+                        exe.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)),
+                    );
+                    quick::quiet(&mut cmd);
+                    let _ = cmd.args(["pair-delete", &vault_id]).status();
+                }
+                self.status = format!("Dispositivo {} removido.", removed.address.ip());
+            }
+            Ok(None) => {}
+            Err(_) => self.status = "Não foi possível atualizar os dispositivos salvos.".into(),
         }
         cx.notify();
     }
@@ -637,9 +687,19 @@ impl Lobby {
                     && self.panel.is_none()
                     && self.guest_join.is_none()
                     && self.request.is_none()
-                    && !self.nearby.is_empty() =>
+                    && (!self.nearby.is_empty() || !self.saved_devices.devices.is_empty()) =>
             {
-                return self.join(self.nearby[0], cx);
+                let target = self
+                    .saved_devices
+                    .devices
+                    .iter()
+                    .find(|d| self.nearby.contains(&d.address))
+                    .map(|d| d.address)
+                    .or_else(|| self.nearby.first().copied())
+                    .or_else(|| self.saved_devices.devices.first().map(|d| d.address));
+                if let Some(addr) = target {
+                    return self.join(addr, cx);
+                }
             }
             "enter" if self.request.is_some() && self.panel.is_none() => return,
             "clip" if self.result.is_none() && std::env::args_os().len() == 1 => {
@@ -818,6 +878,12 @@ impl Lobby {
             for line in rx.try_iter() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 match parts.as_slice() {
+                    ["peer-cert", fp]
+                        if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        self.connecting_cert = Some((*fp).to_owned());
+                        continue;
+                    }
                     ["extras", mask, nonce] => {
                         if let Ok(m) = mask.parse::<u8>() {
                             self.client_catalog.set_extras(m, nonce);
@@ -844,6 +910,13 @@ impl Lobby {
                         continue;
                     }
                     _ => {}
+                }
+                if line == "connected"
+                    && let Some(addr) = self.connecting_addr
+                {
+                    let _ =
+                        self.saved_devices
+                            .remember(addr, self.connecting_cert.clone(), unix_now());
                 }
                 self.status = match line.strip_prefix("compare ") {
                     Some(code) => format!("Confira {code} no Windows e autorize o acesso."),
@@ -911,6 +984,8 @@ impl Lobby {
             self.progress = None;
             self.result = None;
             self.client_cmd = None;
+            self.connecting_addr = None;
+            self.connecting_cert = None;
             self.clear_grants();
             cx.notify();
         }
@@ -1409,12 +1484,216 @@ impl Render for Lobby {
         };
         let host_badge_ok = self.listener.is_some() || self.sharing.is_some();
 
+        let unseen_nearby: Vec<SocketAddr> = self
+            .nearby
+            .iter()
+            .copied()
+            .filter(|a| !self.saved_devices.contains_address(*a))
+            .collect();
+        let saved_count_label = if self.saved_devices.devices.len() == 1 {
+            "1 salvo".to_owned()
+        } else {
+            format!("{} salvos", self.saved_devices.devices.len())
+        };
         let body = if simple {
             match active_tab {
                 ViewTab::Client => div()
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .when(!self.saved_devices.devices.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .bg(rgb(theme.card))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .rounded_lg()
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_lg()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Meus dispositivos salvos"),
+                                        )
+                                        .child(
+                                            div()
+                                                .rounded_md()
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .bg(rgb(theme.soft))
+                                                .text_color(rgb(theme.dim))
+                                                .child(saved_count_label.clone()),
+                                        ),
+                                )
+                                .children(self.saved_devices.devices.iter().take(6).enumerate().map(
+                                    |(i, dev)| {
+                                        let addr = dev.address;
+                                        let online = self.nearby.contains(&addr);
+                                        let confirming = self.confirm_forget == Some(addr);
+                                        let fav = dev.favorite;
+                                        let hud = dev.overlay;
+                                        div()
+                                            .id(("saved-pc", i))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_2()
+                                            .bg(rgb(if online {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.soft
+                                            }))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id(("saved-fav", i))
+                                                            .cursor_pointer()
+                                                            .text_sm()
+                                                            .text_color(rgb(if fav {
+                                                                theme.warn
+                                                            } else {
+                                                                theme.dim
+                                                            }))
+                                                            .child(if fav { "★" } else { "☆" })
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    let _ = s
+                                                                        .saved_devices
+                                                                        .toggle_favorite(addr);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .child(
+                                                                div()
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_sm()
+                                                                    .child(dev.display_name()),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(rgb(if online {
+                                                                        theme.ok
+                                                                    } else {
+                                                                        theme.dim
+                                                                    }))
+                                                                    .child(format!(
+                                                                        "{}  ·  {}",
+                                                                        if online {
+                                                                            "● Online"
+                                                                        } else {
+                                                                            "● Salvo"
+                                                                        },
+                                                                        addr.ip()
+                                                                    )),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .id(("saved-hud", i))
+                                                            .cursor_pointer()
+                                                            .rounded_md()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .text_xs()
+                                                            .bg(rgb(if hud {
+                                                                theme.ok_soft
+                                                            } else {
+                                                                theme.card
+                                                            }))
+                                                            .text_color(rgb(if hud {
+                                                                theme.ok
+                                                            } else {
+                                                                theme.dim
+                                                            }))
+                                                            .border_1()
+                                                            .border_color(rgb(theme.line))
+                                                            .child("HUD")
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    let _ = s
+                                                                        .saved_devices
+                                                                        .toggle_overlay(addr);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(("saved-forget", i))
+                                                            .cursor_pointer()
+                                                            .rounded_md()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .text_xs()
+                                                            .bg(rgb(theme.danger_soft))
+                                                            .text_color(rgb(theme.danger))
+                                                            .child(if confirming {
+                                                                "Confirmar?"
+                                                            } else {
+                                                                "Esquecer"
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    s.forget_saved(addr, cx);
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(("saved-connect", i))
+                                                            .cursor_pointer()
+                                                            .rounded_md()
+                                                            .px_3()
+                                                            .py_1()
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .bg(rgb(theme.blue))
+                                                            .text_color(rgb(theme.on_blue))
+                                                            .child("Conectar →")
+                                                            .on_click(cx.listener(
+                                                                move |s, _, _, cx| {
+                                                                    s.join(addr, cx);
+                                                                },
+                                                            )),
+                                                    ),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .bg(rgb(theme.card))
@@ -1456,7 +1735,7 @@ impl Render for Lobby {
                                             .child(client_badge.0),
                                     ),
                             )
-                            .when(self.nearby.is_empty(), |d| {
+                            .when(unseen_nearby.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .rounded_md()
@@ -1466,10 +1745,14 @@ impl Render for Lobby {
                                         .p_3()
                                         .text_sm()
                                         .text_color(rgb(theme.dim))
-                                        .child("Buscando na rede… Abra o Stream no Windows para aparecer aqui, ou conecte por IP."),
+                                        .child(if self.saved_devices.devices.is_empty() {
+                                            "Buscando na rede… Abra o Stream no PC para aparecer aqui, ou conecte por IP."
+                                        } else {
+                                            "Nenhum computador novo na rede local. Use um dispositivo salvo acima ou conecte por IP."
+                                        }),
                                 )
                             })
-                            .children(self.nearby.iter().take(3).enumerate().map(|(i, &addr)| {
+                            .children(unseen_nearby.iter().take(3).enumerate().map(|(i, &addr)| {
                                 div()
                                     .id(("pc", i))
                                     .flex()
@@ -2905,6 +3188,10 @@ fn main() -> anyhow::Result<()> {
                         progress: None,
                         active,
                         library,
+                        saved_devices: SavedDevices::load_default(),
+                        connecting_addr: None,
+                        connecting_cert: None,
+                        confirm_forget: None,
                         focus,
                         tab: ViewTab::Client,
                         selected: 0,

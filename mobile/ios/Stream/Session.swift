@@ -41,12 +41,35 @@ enum Vault {
         #endif
         return result == errSecSuccess
     }
+    static func upsert(_ data: Data, _ ip: String) -> Bool {
+        if save(data, ip) { return true }
+        let status = SecItemUpdate(query(ip) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        return status == errSecSuccess
+    }
+    static func allSavedHosts() -> [String] {
+        var q = query("")
+        q.removeValue(forKey: kSecAttrAccount as String)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &value)
+        guard status == errSecSuccess, let rows = value as? [[String: Any]] else { return [] }
+        var hosts = [String]()
+        for row in rows {
+            if let ip = row[kSecAttrAccount as String] as? String, !ip.isEmpty,
+               case .stored = lookup(ip) {
+                hosts.append(ip)
+            }
+        }
+        return hosts
+    }
 }
 
 final class Worker {
     let ptr = stream_new()!
     let ip: String
     let registeredAccess: Bool
+    let invitationToSave: String?
     let registration = Registration()
     let resuming: Bool
     fileprivate func saveRegistration(_ data: Data) -> Bool {
@@ -118,9 +141,10 @@ final class Worker {
     var mic: Microphone?
     let player: Player?
     weak var model: Model?
-    init(_ ip: String, _ model: Model, registeredAccess: Bool, resuming: Bool) {
+    init(_ ip: String, _ model: Model, registeredAccess: Bool, resuming: Bool, invitationToSave: String? = nil) {
         self.resuming = resuming
         self.registeredAccess = registeredAccess
+        self.invitationToSave = invitationToSave
         self.ip = ip
         self.model = model
         preview = model.preview && !ip.isEmpty
@@ -332,6 +356,23 @@ final class Model: ObservableObject {
     @Published var saved = UserDefaults.standard.stringArray(forKey: "hosts") ?? [] {
         didSet { UserDefaults.standard.set(saved, forKey: "hosts") }
     }
+    init() {
+        var unique = [String]()
+        for ip in saved where !ip.isEmpty && !unique.contains(ip) { unique.append(ip) }
+        var skipKeychainSync = false
+        #if DEBUG && targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        if env["STREAM_UI_OFFLINE"] == "1" || env["STREAM_TEST_PAIR"] != nil || env["STREAM_TEST_CLEAN"] != nil {
+            skipKeychainSync = true
+        }
+        #endif
+        if !skipKeychainSync {
+            for ip in Vault.allSavedHosts() where !unique.contains(ip) {
+                unique.append(ip)
+            }
+        }
+        if unique != saved { saved = unique }
+    }
     @Published var worker: Worker?
     @Published var code = ""
     @Published var error = ""
@@ -392,7 +433,19 @@ final class Model: ObservableObject {
                 return
             }
         }
-        let current = Worker(ip, self, registeredAccess: registered && !ip.isEmpty, resuming: resuming)
+        var invitationToSave: String?
+        if !ip.isEmpty && !registered && !access.isEmpty && !access.hasPrefix("pw:") &&
+            Registration.readable(Data(access.utf8)) != nil {
+            var isFixture = false
+            #if DEBUG && targetEnvironment(simulator)
+            let env = ProcessInfo.processInfo.environment
+            if env["STREAM_TEST_TOKEN"] != nil || env["STREAM_TEST_PAIR"] != nil || env["STREAM_UI_OFFLINE"] == "1" {
+                isFixture = true
+            }
+            #endif
+            if !isFixture { invitationToSave = access }
+        }
+        let current = Worker(ip, self, registeredAccess: registered && !ip.isEmpty, resuming: resuming, invitationToSave: invitationToSave)
         worker = current
         if !ip.isEmpty { resumeIP = nil }
         current.player?.dimensions = { [weak self, weak current] size, codec in
@@ -407,6 +460,11 @@ final class Model: ObservableObject {
         if ProcessInfo.processInfo.environment["STREAM_TEST_PAIR"] != nil { return }
         #endif
         if source.registeredAccess && !saved.contains(source.ip) { saved.append(source.ip) }
+        if let invite = source.invitationToSave, !source.ip.isEmpty {
+            if Vault.upsert(Data(invite.utf8), source.ip), !saved.contains(source.ip) {
+                saved.append(source.ip)
+            }
+        }
     }
     func stop() {
         if let worker, worker.registration.close() { remember(worker) }

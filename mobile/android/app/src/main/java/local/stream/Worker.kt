@@ -316,6 +316,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private var frame = 0L
     private var lastSubmitNs = 0L
     private val pairing = PairingWrite()
+    @Volatile private var invitationToSave: String? = null
     @Volatile private var stopped = false
     fun cancel() {
         pairing.cancel()
@@ -333,6 +334,9 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private fun notify(kind: Int, text: String) = ui.runOnUiThread { ui.event(this, kind, text) }
     fun start(token: String, requireSaved: Boolean = false) = Thread {
         try {
+            if (!fixtureAudio && ip.isNotEmpty() && token.isNotEmpty() && !token.startsWith("pw:") && token.contains('.')) {
+                invitationToSave = token
+            }
             val credential = sessionCredential(token, requireSaved) { ui.vault.read(ip) }
             if (!stopped) runSession(handle,ip,credential)
         } catch (_: Exception) {
@@ -392,6 +396,12 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                 11 -> if (data.decodeToString()=="on") startMic() else notify(11,"off")
                 3 -> return ui.vault.save(ip,data,pairing)
                 4 -> {
+                    invitationToSave?.let { invite ->
+                        invitationToSave = null
+                        if (ip.isNotEmpty() && ip !in ui.vault.hosts) {
+                            runCatching { ui.vault.save(ip, invite.toByteArray(), pairing) }
+                        }
+                    }
                     textExchange.connect()
                     catalogAccess.connected()
                     if (listen && audio == null) audio=Playback(preferOboe = !LOCAL_FIXTURES || !fixtureAudio || !ui.fixtureAudioTrack)

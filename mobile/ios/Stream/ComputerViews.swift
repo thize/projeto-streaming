@@ -9,7 +9,7 @@ struct ComputerRow: View {
     private var status: String {
         if resume { return "Sessão interrompida" }
         if !registered { return "Na rede · Pedir acesso" }
-        return nearby ? "Na rede · Registrado" : "Registrado · Não detectado"
+        return nearby ? "Online · Salvo" : "Salvo · Toque para conectar"
     }
     private var title: String { resume ? "Reconectar" : "Conectar" }
     private var details: some View {
@@ -86,6 +86,11 @@ struct ComputerEditor: View {
                             if name.count > 48 { profile.name = String(name.prefix(48)) }
                         }
                     LabeledContent("Endereço",value:profile.ip)
+                    TextField("MAC para Wake-on-LAN (opcional)",text:$profile.mac)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .onChange(of:profile.mac) { _,val in
+                            if val.count > 17 { profile.mac = String(val.prefix(17)) }
+                        }
                 } header: { Text("Computador") }
                 Section {
                     Picker("Som",selection:$profile.audio) {

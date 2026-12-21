@@ -603,17 +603,25 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         val favorite = profiles.favorite
         val registered = saved.map { profiles[it] }.sortedWith(
             compareByDescending<ComputerProfile> { it.ip == favorite }.thenBy { it.title.lowercase() })
+        if (registered.isNotEmpty()) {
+            list.addView(heading("Meus computadores", 17f))
+        }
         for (p in registered) {
             val row = LinearLayout(this)
+            val state = if (p.ip in found) "● Online" else "Salvo"
             val title = (if (p.ip == favorite) "★ " else "") + p.title +
-                (if (p.name.isEmpty()) " · Registrado" else "\n" + p.ip)
+                (if (p.name.isEmpty()) " · $state" else "\n${p.ip} · $state")
             row.addView(homeAction(title) { connect(p.ip,"", requireSaved = true) },LinearLayout.LayoutParams(0,-2,1f))
             row.addView(homeAction("Perfil") { editProfile(p.ip) }.apply {
                 contentDescription = "Perfil de ${p.title}"
             },LinearLayout.LayoutParams(-2,-2).apply { marginStart = dp(8) })
             list.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
         }
-        for (ip in found - saved) list.addView(homeAction("$ip · Pedir acesso") { connect(ip,"") })
+        val unseen = found - saved
+        if (unseen.isNotEmpty() && registered.isNotEmpty()) {
+            list.addView(heading("Encontrados na rede", 17f))
+        }
+        for (ip in unseen) list.addView(homeAction("$ip · Pedir acesso") { connect(ip,"") })
     }
     private fun add() {
         if (stopped || accessPrompt != null) return

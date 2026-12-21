@@ -431,7 +431,6 @@ pub async fn connect(addr: SocketAddr, expected: Option<&str>) -> Result<()> {
         c.close(0u32.into(), b"paired");
         invite
     };
-    #[cfg(target_os = "macos")]
     println!("peer-cert {fingerprint}");
     net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
     Ok(())

@@ -155,6 +155,57 @@ enum ClientTest {
         client.overlayOption.state = .on
         precondition(client.sessionEnvironment()["STREAM_OVERLAY"] == "1")
         client.overlayOption.state = .off
+
+        // Permanent saved devices (Moonlight/Artemis model): paired devices persist forever, guests never save.
+        let suiteName = "local.stream.test.saved.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        client.savedDevices = SavedDeviceStore(defaults: testDefaults)
+        client.guest.state = .off
+        client.manual.state = .off
+        client.changeMode()
+        client.ip.stringValue = "100.64.10.42"
+        client.unsaved = false
+        client.update("peer-cert " + certificate)
+        client.update("connected")
+        precondition(client.savedDevices.devices.count == 1)
+        precondition(client.savedDevices.devices[0].endpoint == "100.64.10.42:4343")
+        precondition(client.savedDevices.devices[0].fingerprint == certificate)
+        precondition(client.savedDevices.devices[0].vaultIds == ["lan-" + String(certificate.prefix(40))])
+
+        // Rename, pin favorite, reload from UserDefaults (simulated app restart), and verify DHCP IP update by cert fingerprint.
+        client.savedDevices.rename(endpoint: "100.64.10.42:4343", name: "  PC Gamer\n ")
+        client.savedDevices.toggleFavorite(endpoint: "100.64.10.42:4343")
+        let reloaded = SavedDeviceStore(defaults: testDefaults)
+        precondition(reloaded.devices.count == 1 && reloaded.devices[0].name == "PC Gamer" && reloaded.devices[0].favorite)
+        reloaded.remember(address: "192.168.1.50", fingerprint: certificate)
+        precondition(reloaded.devices.count == 1 && reloaded.devices[0].endpoint == "192.168.1.50:4343" && reloaded.devices[0].name == "PC Gamer" && reloaded.devices[0].favorite)
+        let merged = reloaded.mergedAddresses(nearby: ["192.168.1.99", "192.168.1.50"])
+        precondition(merged == ["192.168.1.50", "192.168.1.99"])
+
+        // Guest password sessions must NEVER auto-save a device.
+        client.savedDevices = reloaded
+        client.guest.state = .on
+        client.selectGuest()
+        client.ip.stringValue = "192.168.1.88"
+        client.update("connected")
+        precondition(client.savedDevices.devices.count == 1)
+
+        // Manual invite saves only when not marked unsaved, and forgetDevice removes permanently.
+        client.guest.state = .off
+        client.manual.state = .on
+        client.selectManual()
+        client.ip.stringValue = "fd12::10"
+        client.unsaved = true
+        client.update("connected")
+        precondition(client.savedDevices.devices.count == 1)
+        client.unsaved = false
+        client.update("connected")
+        precondition(client.savedDevices.devices.count == 2)
+        client.forgetDevice(endpoint: "[fd12::10]:4343", purgeKeychain: false)
+        precondition(client.savedDevices.devices.count == 1)
+
+        print("OK permanent saved devices persist across restart, merge with LAN scan, preserve name on IP change, and never save guests")
         print("OK nearby reconnect eligibility, address binding and temporary permissions")
         print("OK local, manual and guest access, password boundaries and credential clearing")
     }
