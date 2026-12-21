@@ -60,8 +60,17 @@ pub struct Identity {
     pub grants: Grants,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perms: Option<u32>,
+}
+pub fn valid_device_id(raw: &str) -> bool {
+    raw.len() == 32 && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+pub fn normalize_device_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    valid_device_id(trimmed).then(|| trimmed.to_ascii_lowercase())
 }
 impl Identity {
     pub fn default_perms_for(grants: Grants) -> u32 {
@@ -84,6 +93,7 @@ impl Identity {
             key: rand::random(),
             grants,
             name: String::new(),
+            device_id: String::new(),
             perms: None,
         })
     }
@@ -296,6 +306,75 @@ impl Vault {
         let _lock = self.writer()?;
         self.store(id, true, &serde_json::to_vec(identity)?)
     }
+    pub fn replace_host(&self, id: &str, identity: &Identity) -> Result<()> {
+        let _lock = self.writer()?;
+        let path = self.path(id, true)?;
+        let account = path.file_name().unwrap().to_str().unwrap();
+        self.replace_account(account, &serde_json::to_vec(identity)?)
+    }
+    pub fn client_device_id(&self) -> Result<String> {
+        use std::io::Write;
+        if let Ok(val) = std::env::var("STREAM_DEVICE_ID")
+            && !val.trim().is_empty()
+        {
+            return normalize_device_id(&val).context("STREAM_DEVICE_ID inválido");
+        }
+        let path = self.0.join("client-device-id");
+        if let Ok(existing) = std::fs::read_to_string(&path)
+            && let Some(id) = normalize_device_id(&existing)
+        {
+            return Ok(id);
+        }
+        let id = format!("{:032x}", u128::from_be_bytes(rand::random()));
+        std::fs::create_dir_all(&self.0)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(id.as_bytes()).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err.into());
+                }
+                Ok(id)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(existing) = std::fs::read_to_string(&path)
+                    && let Some(valid) = normalize_device_id(&existing)
+                {
+                    return Ok(valid);
+                }
+                let tmp = self
+                    .0
+                    .join(format!("client-device-id.{}.tmp", rand::random::<u64>()));
+                let mut tmp_opts = std::fs::OpenOptions::new();
+                tmp_opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    tmp_opts.mode(0o600);
+                }
+                let mut file = tmp_opts.open(&tmp)?;
+                if let Err(err) = file.write_all(id.as_bytes()).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err.into());
+                }
+                drop(file);
+                if let Err(err) = std::fs::rename(&tmp, &path) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err.into());
+                }
+                Ok(id)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
     #[cfg(target_os = "macos")]
     fn replace_account(&self, account: &str, data: &[u8]) -> Result<()> {
         let _ = crate::apple::vault("delete", account, &[]);
@@ -501,23 +580,36 @@ fn identity_name_serde_compat_and_password_account_excluded_from_host_prefix() {
     assert_eq!(id.effective_perms(), PERM_ALL);
     let json = serde_json::to_value(&id).unwrap();
     assert!(json.get("name").is_none());
+    assert!(json.get("device_id").is_none());
     assert!(json.get("perms").is_none());
     let decoded: Identity = serde_json::from_value(json).unwrap();
     assert!(decoded.name.is_empty());
+    assert!(decoded.device_id.is_empty());
     assert_eq!(decoded.effective_perms(), PERM_ALL);
 
     let mut named = id;
     named.name = "iPhone de Giovani".into();
+    named.device_id = "0123456789abcdef0123456789abcdef".into();
     named.perms = Some(PERM_CONTROL | PERM_CLIPBOARD);
     let named_json = serde_json::to_value(&named).unwrap();
     assert_eq!(named_json["name"], "iPhone de Giovani");
+    assert_eq!(named_json["device_id"], "0123456789abcdef0123456789abcdef");
     assert_eq!(named_json["perms"], PERM_CONTROL | PERM_CLIPBOARD);
     let decoded_named: Identity = serde_json::from_value(named_json).unwrap();
     assert_eq!(decoded_named.name, "iPhone de Giovani");
+    assert_eq!(decoded_named.device_id, "0123456789abcdef0123456789abcdef");
     assert_eq!(
         decoded_named.effective_perms(),
         PERM_CONTROL | PERM_CLIPBOARD
     );
+    assert!(valid_device_id("0123456789abcdef0123456789ABCDEF"));
+    assert_eq!(
+        normalize_device_id(" 0123456789ABCDEF0123456789abcdef \n"),
+        Some("0123456789abcdef0123456789abcdef".into())
+    );
+    assert!(!valid_device_id("short"));
+    assert!(!valid_device_id("0123456789abcdef0123456789abcdeg"));
+    assert_eq!(normalize_device_id("invalid"), None);
 
     let view = Identity::generate(Grants::View).unwrap();
     assert_eq!(view.effective_perms(), 0);
@@ -573,4 +665,42 @@ fn protected_pair_roundtrip() {
     vault.forget("local", false).unwrap();
     std::fs::remove_file(vault.0.join("host.lock")).unwrap();
     std::fs::remove_dir(vault.0).unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replace_host_and_client_device_id_persist_and_recover() {
+    let vault = Vault(std::env::temp_dir().join(format!("pair-dev-{}", rand::random::<u64>())));
+    let mut first = Identity::generate(Grants::Desktop).unwrap();
+    first.name = "MacBook Old".into();
+    first.device_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+    let original_key = first.key;
+    vault.replace_host("desktop-mouse", &first).unwrap();
+
+    let mut updated = first.clone();
+    updated.name = "MacBook New".into();
+    updated.key = [0x42; 32];
+    updated.perms = Some(PERM_CONTROL | PERM_CLIPBOARD);
+    vault.replace_host("desktop-mouse", &updated).unwrap();
+
+    let loaded = vault.host("desktop-mouse").unwrap();
+    assert_ne!(loaded.key, original_key);
+    assert_eq!(loaded.key, [0x42; 32]);
+    assert_eq!(loaded.name, "MacBook New");
+    assert_eq!(loaded.device_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(loaded.effective_perms(), PERM_CONTROL | PERM_CLIPBOARD);
+
+    let dev_id = vault.client_device_id().unwrap();
+    assert!(valid_device_id(&dev_id));
+    assert_eq!(vault.client_device_id().unwrap(), dev_id);
+    assert_eq!(vault.permissions().unwrap().len(), 1);
+
+    std::fs::write(vault.0.join("client-device-id"), "corrupt-value").unwrap();
+    let recovered = vault.client_device_id().unwrap();
+    assert!(valid_device_id(&recovered));
+    assert_ne!(recovered, "corrupt-value");
+    assert_eq!(vault.client_device_id().unwrap(), recovered);
+
+    vault.forget("desktop-mouse", true).unwrap();
+    let _ = std::fs::remove_dir_all(&vault.0);
 }
