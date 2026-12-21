@@ -524,7 +524,8 @@ struct NativeNvenc {
             auto& h=encCfg.encodeCodecConfig.hevcConfig;
             h.level=NV_ENC_LEVEL_AUTOSELECT;
             h.chromaFormatIDC=yuv444?3u:1u;
-            h.pixelBitDepthMinus8=tenBit?2u:0u;
+            h.inputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
+            h.outputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             h.repeatSPSPPS=1;
             h.idrPeriod=encCfg.gopLength;
             h.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;
@@ -549,8 +550,8 @@ struct NativeNvenc {
             auto& a=encCfg.encodeCodecConfig.av1Config;
             a.level=NV_ENC_LEVEL_AUTOSELECT;
             a.chromaFormatIDC=1u;
-            a.inputPixelBitDepthMinus8=tenBit?2u:0u;
-            a.pixelBitDepthMinus8=tenBit?2u:0u;
+            a.inputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
+            a.outputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             a.repeatSeqHdr=1;
             a.idrPeriod=encCfg.gopLength;
             a.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;

@@ -360,7 +360,7 @@ struct Output{
         dx->SetGPUThreadPriority(7);
         DX(dx->GetAdapter(&adapter));DX(adapter->GetParent(IID_PPV_ARGS(&factory)));
         swapFlags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-        if(getenv("STREAM_TEARING") && !strcmp(getenv("STREAM_TEARING"),"1")){
+        if(!getenv("STREAM_TEARING") || strcmp(getenv("STREAM_TEARING"),"0")!=0){
             ComPtr<IDXGIFactory5> f5;
             BOOL allow=FALSE;
             if(SUCCEEDED(factory.As(&f5)) && SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&allow,sizeof allow)) && allow){
