@@ -43,10 +43,61 @@ enum ClientTest {
         let artemisArgs = client.launchArguments(endpoint: "192.168.1.50:4343", record: "pc-192-168-1-50")
         precondition(artemisArgs.prefix(2) == ["connect-artemis", "192.168.1.50:4343"])
 
+        let discoveredPwArgs = client.launchArguments(endpoint: "100.110.60.42:4343", record: "pc-100-110-60-42", usePassword: true)
+        precondition(discoveredPwArgs.prefix(2) == ["connect-password", "100.110.60.42:4343"])
+        precondition(client.useHostPassword.state == .off)
+
         client.useHostPassword.state = .on
         let pwArgs = client.launchArguments(endpoint: "192.168.1.50:4343", record: "pc-192-168-1-50")
         precondition(pwArgs.prefix(2) == ["connect-password", "192.168.1.50:4343"])
         client.useHostPassword.state = .off
+
+        // Host password sanitization.
+        precondition(Client.sanitizedHostPassword("") == nil)
+        precondition(Client.sanitizedHostPassword("   ") == nil)
+        precondition(Client.sanitizedHostPassword("abc") == nil)
+        precondition(Client.sanitizedHostPassword("ab\ncd") == nil)
+        precondition(Client.sanitizedHostPassword(String(repeating: "a", count: 129)) == nil)
+        precondition(Client.sanitizedHostPassword("  senha123  ") == "senha123")
+        precondition(Client.sanitizedHostPassword("minha senha 2026") == "minha senha 2026")
+
+        // Nearby info parsing and discovered-host password button layout.
+        client.applyNearbyInfoLines([
+            "100.110.60.42\tDESKTOP-UBL9KTP\t1\t0\t1\ttailscale",
+            "192.168.1.55\tPC-SEM-SENHA\t0\t0\t0\tlan",
+            "100.110.60.99\t\t1\t0\t0\ttailscale"
+        ])
+        precondition(client.discoveredHostHasPassword("100.110.60.42"))
+        precondition(client.discoveredViaTailscale["100.110.60.42"] == true)
+        precondition(client.discoveredNames["100.110.60.42"] == "DESKTOP-UBL9KTP")
+        precondition(!client.discoveredHostHasPassword("192.168.1.55"))
+        precondition(client.discoveredViaTailscale["192.168.1.55"] == false)
+        precondition(client.discoveredNames["192.168.1.55"] == "PC-SEM-SENHA")
+        precondition(client.discoveredHostHasPassword("100.110.60.99"))
+        precondition(client.discoveredViaTailscale["100.110.60.99"] == true)
+
+        let pwRow = client.makeDiscoveredHostRowViews(host: "100.110.60.42", index: 0, x: 18, y: 16, width: 592)
+        let pwButtons = pwRow.views.compactMap { $0 as? NSButton }
+        let pwLabels = pwRow.views.compactMap { $0 as? NSTextField }
+        guard let pwBtn = pwButtons.first(where: { $0.title == "Entrar com senha" && $0.identifier?.rawValue == "discovered.password.100.110.60.42" }),
+              let pairBtn = pwButtons.first(where: { $0.title == "Parear" && $0.identifier?.rawValue == "discovered.pair.100.110.60.42" }) else {
+            preconditionFailure("Expected both password and pair buttons for host with password")
+        }
+        precondition(pwBtn.frame.maxX < pairBtn.frame.minX)
+        precondition(pwLabels.allSatisfy { $0.frame.maxX < pwBtn.frame.minX })
+        precondition(pwLabels.contains { $0.stringValue.contains("Tailscale") && $0.stringValue.contains("Senha disponível") })
+
+        let noPwRow = client.makeDiscoveredHostRowViews(host: "192.168.1.55", index: 1, x: 18, y: 78, width: 592)
+        let noPwButtons = noPwRow.views.compactMap { $0 as? NSButton }
+        let noPwLabels = noPwRow.views.compactMap { $0 as? NSTextField }
+        precondition(!noPwButtons.contains { $0.title == "Entrar com senha" })
+        precondition(noPwButtons.contains { $0.title == "Parear" && $0.identifier?.rawValue == "discovered.pair.192.168.1.55" })
+        precondition(!noPwLabels.contains { $0.stringValue.contains("Senha disponível") })
+
+        client.applyNearbyInfoLines([
+            "100.110.60.42\tDESKTOP-UBL9KTP\t0\t0\t1\ttailscale"
+        ])
+        precondition(!client.discoveredHostHasPassword("100.110.60.42"))
 
         // Persistent settings, display targets, scaling, unified webcam & mode switching.
         client.loadPersistedClientSettings()

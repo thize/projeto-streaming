@@ -173,9 +173,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var retryEndpoint: String? { retry?.endpoint }
     var defaults = UserDefaults.standard
     private var localAddresses: Set<String> = []
-    private var discoveredNames: [String: String] = [:]
-    private var discoveredHasPassword: [String: Bool] = [:]
-    private var discoveredViaTailscale: [String: Bool] = [:]
+    var discoveredNames: [String: String] = [:]
+    var discoveredHasPassword: [String: Bool] = [:]
+    var discoveredViaTailscale: [String: Bool] = [:]
     var deviceStatuses: [String: HostProbeState] = [:]
     private var probing = false
     private var initialProbeDone = false
@@ -339,8 +339,41 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         return result
     }
 
-    func launchArguments(endpoint: String, record: String) -> [String] {
-        if useHostPassword.state == .on {
+    static func sanitizedHostPassword(_ raw: String) -> String? {
+        let pw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...128).contains(pw.utf8.count),
+              !pw.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+            return nil
+        }
+        return pw
+    }
+
+    func discoveredHostHasPassword(_ host: String) -> Bool {
+        discoveredHasPassword[host] == true
+    }
+
+    func applyNearbyInfoLines(_ lines: [String]) {
+        var hosts = [String]()
+        for line in lines {
+            let cols = line.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
+            guard let ipRaw = cols.first else { continue }
+            let hostIP = String(ipRaw).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !hostIP.isEmpty, !localAddresses.contains(hostIP) else { continue }
+            hosts.append(hostIP)
+            if cols.count > 1 {
+                let name = String(cols[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty {
+                    discoveredNames[hostIP] = name
+                }
+            }
+            discoveredHasPassword[hostIP] = cols.count > 2 && cols[2] == "1"
+            discoveredViaTailscale[hostIP] = cols.count > 5 && cols[5] == "tailscale"
+        }
+        discoveredHosts = hosts
+    }
+
+    func launchArguments(endpoint: String, record: String, usePassword: Bool? = nil) -> [String] {
+        if usePassword ?? (useHostPassword.state == .on) {
             return ["connect-password", endpoint, localComputerName()]
         }
         return ["connect-artemis", endpoint, localComputerName()]
@@ -1045,13 +1078,50 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     }
 
     @objc private func pairDiscoveredHost(_ sender: NSButton) {
-        guard process == nil else { return }
+        guard process == nil, !awaitingPermission else { return }
         let unseen = unseenDiscoveredHosts()
         guard sender.tag >= 0, sender.tag < unseen.count else { return }
         ip.stringValue = unseen[sender.tag]
         useHostPassword.state = .off
         hostPasswordField.isHidden = true
         connect()
+    }
+
+    @objc private func connectDiscoveredHostWithPassword(_ sender: NSButton) {
+        guard process == nil, !awaitingPermission else { return }
+        let unseen = unseenDiscoveredHosts()
+        guard sender.tag >= 0, sender.tag < unseen.count else { return }
+        let host = unseen[sender.tag]
+        let name = discoveredNames[host] ?? host
+
+        let alert = NSAlert()
+        alert.messageText = "Entrar com senha em \(name)"
+        alert.informativeText = "Digite a senha permanente cadastrada em \(host) para parear e conectar sem precisar do PIN."
+        let field = NSSecureTextField(frame: NSMakeRect(0, 0, 320, 26))
+        field.placeholderString = "Senha permanente do host"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Conectar")
+        let cancelBtn = alert.addButton(withTitle: "Cancelar")
+        cancelBtn.keyEquivalent = "\u{1b}"
+        alert.layout()
+        alert.window.initialFirstResponder = field
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        connectWithHostPassword(host: host, password: field.stringValue)
+    }
+
+    func connectWithHostPassword(host: String, password: String) {
+        guard process == nil, !awaitingPermission else { return }
+        guard let destination = StreamAddress(host), destination.isLocal else {
+            show("Use IPv4 ou IPv6 local sem a porta, como 192.168.1.10 ou 100.x.y.z.", error: true)
+            return
+        }
+        guard let pw = Self.sanitizedHostPassword(password) else {
+            show("Digite a senha permanente do host (4 a 128 caracteres).", error: true)
+            return
+        }
+        ip.stringValue = host
+        _ = startConnection(host: host, destination: destination, password: pw)
     }
 
     @objc private func toggleSavedFavorite(_ sender: NSButton) {
@@ -1129,12 +1199,64 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         }
     }
 
-    private func unseenDiscoveredHosts() -> [String] {
+    func unseenDiscoveredHosts() -> [String] {
         let savedEndpoints = Set(savedDevices.devices.map(\.endpoint))
         return discoveredHosts.filter { host in
             guard let ep = StreamAddress(host)?.endpoint else { return false }
             return !savedEndpoints.contains(ep)
         }
+    }
+
+    func makeDiscoveredHostRowViews(host: String, index: Int, x: CGFloat, y: CGFloat, width: CGFloat) -> (views: [NSView], height: CGFloat) {
+        let hasPassword = discoveredHostHasPassword(host)
+        let rowH: CGFloat = 54
+        let row = ClientSurface(frame: NSMakeRect(x, y, width, rowH), fill: ClientTheme.accentSoft, border: ClientTheme.line, radius: 9)
+
+        let rightPad: CGFloat = 12
+        let pairW: CGFloat = 84
+        let pwW: CGFloat = 142
+        let btnGap: CGFloat = 8
+        let pairX = x + width - rightPad - pairW
+        let textX = x + 14
+        let textW = hasPassword ? (pairX - btnGap - pwW - textX - 10) : (pairX - textX - 10)
+
+        let name = discoveredNames[host] ?? host
+        let titleLbl = NSTextField(labelWithString: "● \(name)")
+        titleLbl.frame = NSMakeRect(textX, y + 9, textW, 18)
+        titleLbl.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLbl.textColor = ClientTheme.text
+        titleLbl.lineBreakMode = .byTruncatingTail
+
+        var subParts = [host]
+        if discoveredViaTailscale[host] == true { subParts.append("Tailscale") }
+        if hasPassword { subParts.append("Senha disponível") }
+        let subLbl = NSTextField(labelWithString: subParts.joined(separator: " · "))
+        subLbl.frame = NSMakeRect(textX, y + 29, textW, 15)
+        subLbl.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        subLbl.textColor = ClientTheme.dim
+        subLbl.lineBreakMode = .byTruncatingTail
+
+        var views: [NSView] = [row, titleLbl, subLbl]
+        if hasPassword {
+            let pwBtn = NSButton(title: "Entrar com senha", target: self, action: #selector(connectDiscoveredHostWithPassword(_:)))
+            pwBtn.tag = index
+            pwBtn.bezelStyle = .rounded
+            pwBtn.frame = NSMakeRect(pairX - btnGap - pwW, y + 13, pwW, 28)
+            pwBtn.isEnabled = process == nil && !awaitingPermission
+            pwBtn.identifier = NSUserInterfaceItemIdentifier("discovered.password.\(host)")
+            views.append(pwBtn)
+        }
+
+        let pairBtn = NSButton(title: "Parear", target: self, action: #selector(pairDiscoveredHost(_:)))
+        pairBtn.tag = index
+        pairBtn.bezelStyle = .rounded
+        pairBtn.frame = NSMakeRect(pairX, y + 13, pairW, 28)
+        pairBtn.bezelColor = ClientTheme.blue
+        pairBtn.isEnabled = process == nil && !awaitingPermission
+        pairBtn.identifier = NSUserInterfaceItemIdentifier("discovered.pair.\(host)")
+        views.append(pairBtn)
+
+        return (views, rowH)
     }
 
     private func statusInfo(for dev: SavedDevice) -> (label: String, color: NSColor, bg: NSColor, border: NSColor) {
@@ -1390,26 +1512,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             clientDoc.addSubview(lanHeader)
             y += 24
             for (idx, host) in unseen.enumerated() {
-                let row = ClientSurface(frame: NSMakeRect(x, y, w, 46), fill: ClientTheme.accentSoft, border: ClientTheme.line, radius: 9)
-                clientDoc.addSubview(row)
-                let name = discoveredNames[host] ?? host
-                let tsTag = discoveredViaTailscale[host] == true ? " · Tailscale" : ""
-                let pwTag = discoveredHasPassword[host] == true ? " · Senha disponível" : ""
-                let lbl = NSTextField(labelWithString: "● \(name)  (\(host))\(tsTag)\(pwTag)")
-                lbl.frame = NSMakeRect(x + 14, y + 14, w - 128, 18)
-                lbl.font = .systemFont(ofSize: 12.5, weight: .medium)
-                lbl.textColor = ClientTheme.text
-                lbl.lineBreakMode = .byTruncatingTail
-                clientDoc.addSubview(lbl)
-
-                let pairBtn = NSButton(title: "Parear", target: self, action: #selector(pairDiscoveredHost(_:)))
-                pairBtn.tag = idx
-                pairBtn.bezelStyle = .rounded
-                pairBtn.frame = NSMakeRect(x + w - 102, y + 9, 90, 28)
-                pairBtn.bezelColor = ClientTheme.blue
-                pairBtn.isEnabled = process == nil
-                clientDoc.addSubview(pairBtn)
-                y += 54
+                let row = makeDiscoveredHostRowViews(host: host, index: idx, x: x, y: y, width: w)
+                for view in row.views {
+                    clientDoc.addSubview(view)
+                }
+                y += row.height + 8
             }
             y += 8
         }
@@ -1913,18 +2020,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             self.initialProbeDone = true
             guard self.process == nil else { return }
 
-            var hosts = [String]()
-            for line in foundLines {
-                let cols = line.split(separator: "\t", maxSplits: 5)
-                guard let ipRaw = cols.first else { continue }
-                let hostIP = String(ipRaw).trimmingCharacters(in: .whitespacesAndNewlines)
-                if self.localAddresses.contains(hostIP) { continue }
-                hosts.append(hostIP)
-                if cols.count > 1 { self.discoveredNames[hostIP] = String(cols[1]) }
-                if cols.count > 2 { self.discoveredHasPassword[hostIP] = cols[2] == "1" }
-                self.discoveredViaTailscale[hostIP] = cols.count > 5 && cols[5] == "tailscale"
-            }
-            self.discoveredHosts = hosts
+            self.applyNearbyInfoLines(foundLines)
 
             for item in probedStates {
                 self.deviceStatuses[item.endpoint] = item
@@ -2027,27 +2123,32 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             ip.selectText(nil)
             return
         }
-        var firstLine = ""
+        var password: String?
         if useHostPassword.state == .on {
-            let pw = hostPasswordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (4...128).contains(pw.utf8.count), !pw.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+            guard let pw = Self.sanitizedHostPassword(hostPasswordField.stringValue) else {
                 show("Digite a senha permanente do host (4 a 128 caracteres).", error: true)
                 hostPasswordField.selectText(nil)
                 return
             }
-            firstLine = pw
+            password = pw
         }
 
+        if startConnection(host: host, destination: destination, password: password), password != nil {
+            hostPasswordField.stringValue = ""
+        }
+    }
+
+    private func startConnection(host: String, destination: StreamAddress, password: String?) -> Bool {
         let p = Process(), input = Pipe(), output = Pipe(), errPipe = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
-        p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record)
+        p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record, usePassword: password != nil)
         p.environment = ProcessInfo.processInfo.environment.merging(sessionEnvironment()) { _, new in new }
         p.standardInput = input
         p.standardOutput = output
         p.standardError = errPipe
         do { try p.run() } catch {
             show("Falha ao iniciar o cliente. " + error.localizedDescription, error: true)
-            return
+            return false
         }
         savePersistedClientSettings()
         clearRetry()
@@ -2062,9 +2163,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         stage = ""
         unsaved = false
         show("Conectando a \(host)…")
-        let initialData = Data((firstLine + "\n").utf8)
-        let shouldSendInitial = useHostPassword.state == .on
-        if useHostPassword.state == .on { hostPasswordField.stringValue = "" }
+        let initialData = password.map { Data(($0 + "\n").utf8) }
 
         let errGroup = DispatchGroup()
         errGroup.enter()
@@ -2099,7 +2198,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             }
         }
         DispatchQueue.global().async {
-            if shouldSendInitial {
+            if let initialData {
                 try? input.fileHandleForWriting.write(contentsOf: initialData)
             }
             var buffer = Data()
@@ -2117,6 +2216,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             errGroup.wait()
             DispatchQueue.main.async { self.finish(p.terminationStatus == 0) }
         }
+        return true
     }
 
     func update(_ event: String) {
@@ -2207,7 +2307,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         case "pin-wrong": message = "PIN incorreto. Clique em Conectar para tentar novamente."
         case "pin-denied": message = "Pedido recusado no Host."
         case "password-wrong": message = "Senha permanente incorreta."
-        case "password-disabled": message = "Este host não tem senha permanente cadastrada. Desmarque a opção para parear com PIN."
+        case "password-disabled": message = "Este host não tem senha permanente cadastrada. Conecte usando PIN."
         case "host-display-unavailable": message = "O Host não encontrou um monitor ativo para transmitir."
         case "looking": message = "Não encontrei o Host. Verifique se o aplicativo está aberto no outro computador e o IP está correto."
         case "connecting": message = "Sem resposta de \(ip.stringValue). Confira o IP e a rede."
