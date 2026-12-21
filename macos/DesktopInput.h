@@ -213,7 +213,8 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
     if(e.type==NSEventTypeKeyUp)kind=DesktopKeyKind::KeyUp;
     else if(e.type==NSEventTypeFlagsChanged)kind=DesktopKeyKind::FlagsChanged;
     else if(e.type!=NSEventTypeKeyDown)return false;
-    return desktopKeyRaw(window,kind,e.keyCode,e.modifierFlags,e.isARepeat,false);
+    const bool isRepeat=(kind!=DesktopKeyKind::FlagsChanged)&&e.isARepeat;
+    return desktopKeyRaw(window,kind,e.keyCode,e.modifierFlags,isRepeat,false);
 }
 static double scrollCarry[2]={};
 static double scrollPending[2]={};
