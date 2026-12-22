@@ -1032,8 +1032,10 @@ impl FrameReceiver {
                 if let Some(kf) = newest_kf {
                     let kf_age = now_ms.saturating_sub(kf.first_seen_ms);
                     let kf_idle = now_ms.saturating_sub(kf.last_shard_ms);
-                    let startup_idle = gap_deadline.max(25);
-                    let startup_cap = rtt_ms.max(60);
+                    let startup_idle = gap_deadline.max(30);
+                    // Large startup keyframes (~750-850 KB at 2880x1808) legitimately stream over
+                    // 70-120 ms on WAN links; only cap total age generously while shards keep arriving.
+                    let startup_cap = rtt_ms.saturating_mul(4).clamp(200, 450);
                     if kf_idle >= startup_idle || kf_age >= startup_cap {
                         request_idr = self.maybe_request_idr(now_ms, rtt_ms);
                     }
@@ -1620,10 +1622,10 @@ mod tests {
         let pkts = tx.encode_frame(CODEC_H264, true, &kf);
         let mut rx = FrameReceiver::default();
 
-        // Feed k data shards steadily over 28 ms at 57 ms RTT (simulating a large initial keyframe).
+        // Feed k data shards steadily over 95 ms at 57 ms RTT (simulating a paced ~800 KB initial keyframe over WAN).
         let k = usize::from(pkts[0][9]);
         for (i, pkt) in pkts.iter().take(k).enumerate() {
-            let t_ms = ((i * 28) / k) as u64;
+            let t_ms = ((i * 95) / k) as u64;
             assert!(rx.push(pkt, t_ms));
             if i + 1 < k {
                 assert!(!rx.has_deliverable_frame());
@@ -1635,17 +1637,17 @@ mod tests {
             }
         }
         assert!(rx.has_deliverable_frame());
-        let rec = rx.drain_with_rfi(28, 57, false);
+        let rec = rx.drain_with_rfi(95, 57, false);
         assert!(!rec.request_idr);
         assert_eq!(rec.frames.len(), 1);
         assert_eq!(rec.frames[0].data, kf);
         assert_eq!(rx.stats.nacks, 0);
 
-        // Conversely, if startup keyframe genuinely stalls (no shards for >= 25 ms), request IDR.
+        // Conversely, if startup keyframe genuinely stalls (no shards for >= 30 ms), request IDR.
         let mut rx_stall = FrameReceiver::default();
         assert!(rx_stall.push(&pkts[0], 0));
         assert!(!rx_stall.drain_with_rfi(15, 57, false).request_idr);
-        assert!(rx_stall.drain_with_rfi(30, 57, false).request_idr);
+        assert!(rx_stall.drain_with_rfi(35, 57, false).request_idr);
         assert_eq!(rx_stall.stats.nacks, 1);
     }
 

@@ -620,7 +620,7 @@ fn classify_route_ip(ip: std::net::IpAddr) -> &'static str {
             } else if v4.is_loopback() {
                 "Local"
             } else {
-                "Rede"
+                "IP público"
             }
         }
     }
@@ -1230,7 +1230,7 @@ impl Lobby {
         let Some(addr) = self.resolve_client_addr() else {
             self.ui.ip_error = true;
             self.status =
-                "Digite ou escolha um IP local/Tailscale válido (ex.: 192.168.1.50 ou 100.x.y.z)."
+                "Digite ou escolha um endereço IPv4 ou IPv6 válido (ex.: 192.168.1.50, 100.x.y.z ou IP público)."
                     .into();
             cx.notify();
             return;
@@ -3718,12 +3718,16 @@ mod tests {
     }
 
     #[test]
-    fn ip_filter_and_destination_accept_lan_tailscale_and_ula() {
+    fn ip_filter_and_destination_accept_lan_tailscale_ula_and_public() {
         assert_eq!(filter_ip_chars(" 100.64.10.2!x "), "100.64.10.2");
         assert!(stream_access::lan::destination("192.168.1.50").is_some());
         assert!(stream_access::lan::destination("100.64.10.2").is_some());
         assert!(stream_access::lan::destination("fd7a:115c:a1e0::1").is_some());
-        assert!(stream_access::lan::destination("8.8.8.8").is_none());
+        assert!(stream_access::lan::destination("8.8.8.8").is_some());
+        assert!(stream_access::lan::destination("2001:4860:4860::8888").is_some());
+        assert!(stream_access::lan::destination("0.0.0.0").is_none());
+        assert!(stream_access::lan::destination("224.0.0.1").is_none());
+        assert!(stream_access::lan::destination("fe80::1").is_none());
     }
 
     #[test]

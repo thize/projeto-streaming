@@ -689,6 +689,9 @@ extension Client {
         if discoveredViaTailscale[address] == true || (parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])) {
             return "Tailscale"
         }
+        if let parsed = StreamAddress(address), !parsed.isLocal {
+            return "IP público"
+        }
         return "LAN"
     }
 

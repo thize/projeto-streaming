@@ -79,8 +79,8 @@ impl Reservations {
             });
         }
         ensure!(
-            crate::nearby::local(addr) && addr.port() == 4343,
-            "use um endereço local na porta 4343"
+            (crate::nearby::routable(addr) || addr.ip().is_unspecified()) && addr.port() == 4343,
+            "use um endereço IPv4 ou IPv6 válido na porta 4343"
         );
         let key = id.key;
         ensure!(
@@ -137,7 +137,7 @@ async fn dispatch(ep: Endpoint, mut pending: Vec<([u8; 32], oneshot::Sender<Hell
         tokio::select! {
             request=ep.accept(), if attempts.len()<8=>{
                 let Some(request)=request else{break};
-                if crate::nearby::local(request.remote_address()) {
+                if crate::nearby::routable(request.remote_address()) {
                     attempts.spawn(read(request));
                 }else{request.refuse();}
             }

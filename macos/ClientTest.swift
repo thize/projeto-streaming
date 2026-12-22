@@ -40,6 +40,19 @@ enum ClientTest {
 
         // Launch arguments (no legacy manual/guest mode).
         client.useHostPassword.state = .off
+        // StreamAddress accepts LAN, Tailscale, ULA, and public P2P IPv4/IPv6 while rejecting invalid scopes.
+        let pubV4 = StreamAddress("203.0.113.42")
+        precondition(pubV4?.endpoint == "203.0.113.42:4343" && pubV4?.isLocal == false && pubV4?.isV6 == false)
+        let pubV6 = StreamAddress("2804:14d:5c60::10")
+        precondition(pubV6?.endpoint == "[2804:14d:5c60::10]:4343" && pubV6?.isLocal == false && pubV6?.isV6 == true)
+        let bracketV6 = StreamAddress("[2001:4860:4860::8888]")
+        precondition(bracketV6?.endpoint == "[2001:4860:4860::8888]:4343" && bracketV6?.isLocal == false)
+        precondition(StreamAddress("192.168.1.50")?.isLocal == true)
+        precondition(StreamAddress("100.110.60.42")?.isLocal == true)
+        precondition(StreamAddress("fd7a:115c:a1e0::1")?.isLocal == true)
+        for invalid in ["", "0.0.0.0", "255.255.255.255", "224.0.0.1", "169.254.1.1", "::", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "example.org"] {
+            precondition(StreamAddress(invalid) == nil, "Expected nil for \(invalid)")
+        }
         let artemisArgs = client.launchArguments(endpoint: "192.168.1.50:4343", record: "pc-192-168-1-50")
         precondition(artemisArgs.prefix(2) == ["connect-artemis", "192.168.1.50:4343"])
 

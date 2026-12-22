@@ -616,7 +616,9 @@ struct NativeNvenc {
         encCfg.frameIntervalP=1;
         encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*5);
 
-        useCbr=envInt("STREAM_NVENC_CBR",1)!=0;
+        // AV1 CBR with ULTRA_LOW_LATENCY pads static 6 fps desktop frames up to kbps/fps (~167 KB/frame).
+        // Use constrained VBR (maxBitRate == averageBitRate + tight VBV) by default on AV1 unless overridden.
+        useCbr=(cid==3)?(envInt("STREAM_NVENC_AV1_CBR",0)!=0):(envInt("STREAM_NVENC_CBR",1)!=0);
         useAsync=envInt("STREAM_NVENC_ASYNC",1)!=0;
         useHlslNv12=envInt("STREAM_HLSL_NV12",1)!=0;
         useDirectArgb=(envInt("STREAM_NVENC_DIRECT_ARGB",0)!=0)&&!tenBit&&srcW==dstW&&srcH==dstH&&cid!=3;
@@ -648,6 +650,7 @@ struct NativeNvenc {
             h.chromaFormatIDC=yuv444?3u:1u;
             h.separateColourPlaneFlag=0;
             h.repeatSPSPPS=1;
+            h.enableFillerDataInsertion=0;
             h.idrPeriod=encCfg.gopLength;
             h.maxNumRefFrames=rfiSupported?uint32_t(refCount):0u;
             if(rfiSupported)h.numRefL0=NV_ENC_NUM_REF_FRAMES_AUTOSELECT;
@@ -676,6 +679,7 @@ struct NativeNvenc {
             h.inputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             h.outputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             h.repeatSPSPPS=1;
+            h.enableFillerDataInsertion=0;
             h.idrPeriod=encCfg.gopLength;
             h.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;
             if(slicesPerFrame>1){h.sliceMode=3;h.sliceModeData=uint32_t(slicesPerFrame);}
@@ -703,6 +707,7 @@ struct NativeNvenc {
             a.inputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             a.outputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             a.repeatSeqHdr=1;
+            a.enableBitstreamPadding=0;
             a.idrPeriod=encCfg.gopLength;
             a.maxNumRefFramesInDPB=rfiSupported?uint32_t(refCount):0u;
             a.outputAnnexBFormat=0;

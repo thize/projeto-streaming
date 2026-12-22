@@ -206,7 +206,7 @@ fn next_peer_name(peers: &[(String, Identity)]) -> String {
 }
 
 use stream_access::lan::bind_for;
-pub(crate) use stream_access::lan::local;
+pub(crate) use stream_access::lan::{local, routable};
 
 async fn discovery_socket(addr: SocketAddr) -> Result<UdpSocket> {
     // IPv4 needs the wildcard socket to receive LAN broadcasts. IPv6 is unicast.
@@ -531,7 +531,12 @@ pub(crate) async fn advertise(
     let has_vdisplay = virtual_display_available();
     loop {
         let (n, peer) = socket.recv_from(&mut buf).await?;
-        if !local(peer) || (&buf[..n] != SEARCH && &buf[..n] != HELLO && &buf[..n] != INFO) {
+        let is_search = &buf[..n] == SEARCH;
+        let is_unicast = &buf[..n] == HELLO || &buf[..n] == INFO;
+        if (!is_search && !is_unicast)
+            || (is_search && !local(peer))
+            || (is_unicast && !routable(peer))
+        {
             continue;
         }
         if !addr.ip().is_unspecified() {
@@ -922,7 +927,7 @@ async fn approve_password(
 
 pub async fn host(addr: SocketAddr) -> Result<()> {
     use std::io::BufRead;
-    ensure!((local(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
+    ensure!((routable(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
     let (tx, mut commands) = mpsc::channel(4);
     let closed = tokio::sync::Notify::new();
     let closed = Arc::new(closed);
@@ -980,7 +985,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
                 conn=accept_any(&ep, ep_extra.as_ref())=>conn.context("encerrado")?,
             };
             let auth = async {
-                ensure!(local(incoming.remote_address()));
+                ensure!(routable(incoming.remote_address()));
                 let c = timeout(Duration::from_secs(4), incoming).await??;
                 let key = stream_access::guest(&c, &pass, true).await?;
                 ensure!(!timed || tokio::time::Instant::now() < deadline);
@@ -1095,7 +1100,7 @@ async fn reject_while_busy(ep: &Endpoint, extra: Option<&Endpoint>) {
         let Some(incoming) = accept_any(ep, extra).await else {
             return;
         };
-        if !local(incoming.remote_address()) {
+        if !routable(incoming.remote_address()) {
             continue;
         }
         tokio::spawn(async move {
@@ -1199,7 +1204,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     let incoming = accept_any(&ep, ep_extra.as_ref())
                         .await
                         .context("encerrado")?;
-                    ensure!(local(incoming.remote_address()));
+                    ensure!(routable(incoming.remote_address()));
                     let c = timeout(Duration::from_secs(5), incoming).await??;
                     let (tx, mut rx) = timeout(Duration::from_secs(5), c.accept_bi()).await??;
                     let mut magic = [0u8; 4];
@@ -1388,7 +1393,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
 }
 
 pub async fn probe_info(addr: SocketAddr) -> Result<HostInfo> {
-    ensure!((local(addr) || addr.ip().is_loopback()) && addr.port() == 4343);
+    ensure!(routable(addr) && addr.port() == 4343);
     let socket = UdpSocket::bind(bind_for(addr)).await?;
     socket.connect((addr.ip(), 4344)).await?;
     let mut data = [0; 1200];
@@ -1409,7 +1414,7 @@ pub async fn probe_hosts(addrs: &[SocketAddr]) -> Vec<HostProbeResult> {
     let mut tasks = tokio::task::JoinSet::new();
     for (idx, &addr) in addrs.iter().take(64).enumerate() {
         tasks.spawn(async move {
-            if !(local(addr) || addr.ip().is_loopback()) || addr.port() != 4343 {
+            if !routable(addr) || addr.port() != 4343 {
                 return (
                     idx,
                     HostProbeResult {
@@ -1768,7 +1773,7 @@ fn is_local_network_denied(err: &std::io::Error) -> bool {
 }
 
 pub(crate) async fn lookup(addr: SocketAddr) -> Result<(bool, Vec<u8>)> {
-    ensure!(local(addr) && addr.port() == 4343);
+    ensure!(routable(addr) && addr.port() == 4343);
     let socket = UdpSocket::bind(bind_for(addr)).await?;
     socket.connect((addr.ip(), 4344)).await?;
     let mut data = [0; 1200];
@@ -1803,7 +1808,7 @@ pub(crate) async fn lookup(addr: SocketAddr) -> Result<(bool, Vec<u8>)> {
         crate::session_log::error("client", &format!("local-network-denied addr={addr}"));
         anyhow::bail!("local-network-denied: {msg}");
     }
-    let msg = "Host não encontrado na rede local (UDP 4344). Verifique se o Stream está aberto no Host e na mesma rede.";
+    let msg = "Host não encontrado (UDP 4344). Verifique se o Stream está aberto no Host e se as portas UDP 4343 e 4344 estão acessíveis.";
     println!("error host-unreachable {msg}");
     crate::session_log::error("client", &format!("host-unreachable addr={addr}"));
     anyhow::bail!("host-unreachable: {msg}")

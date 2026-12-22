@@ -1184,8 +1184,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     func connectWithHostPassword(host: String, password: String) {
         guard process == nil, !awaitingPermission else { return }
-        guard let destination = StreamAddress(host), destination.isLocal else {
-            show("Use IPv4 ou IPv6 local sem a porta, como 192.168.1.10 ou 100.x.y.z.", error: true)
+        guard let destination = StreamAddress(host) else {
+            show("Use um IPv4 ou IPv6 válido sem a porta (ex.: 192.168.1.10, 100.x.y.z ou IP público).", error: true)
             return
         }
         guard let pw = Self.sanitizedHostPassword(password) else {
@@ -1727,8 +1727,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         }
         guard !awaitingPermission else { return }
         let host = ip.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let destination = StreamAddress(host), destination.isLocal else {
-            show("Use IPv4 ou IPv6 local sem a porta, como 192.168.1.10 ou 100.x.y.z.", error: true)
+        guard let destination = StreamAddress(host) else {
+            show("Use um IPv4 ou IPv6 válido sem a porta (ex.: 192.168.1.10, 100.x.y.z ou IP público).", error: true)
             ip.selectText(nil)
             return
         }

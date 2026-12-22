@@ -203,6 +203,59 @@ impl DesktopInputRouter {
 /// (standard H.264/HEVC/AV1 bitstream compatible with VideoToolbox and D3D11; hosts
 /// without NVENC RFI automatically fall back to clean IDR). Enabled by default for
 /// RFD1 Game mode and controllable via `STREAM_RFI=1|0`.
+/// Micro-burst deadline pacer for QUIC datagrams (`send_datagram` bypasses BBR stream pacing).
+/// Small/medium P-frames (<= 14-24 KiB) incur zero pacing delay; large P-frames and massive
+/// keyframes spread smoothly at ~2-3x the negotiated bitrate to avoid Tailscale/WAN queue drops.
+struct RfdPacer {
+    free_burst_bytes: usize,
+    sent_bytes: usize,
+    next_send: Instant,
+    bytes_per_sec: f64,
+}
+impl RfdPacer {
+    fn for_frame(now: Instant, target_kbps: u32, keyframe: bool, rtt_ms: u64) -> Self {
+        let base_kbps = u64::from(target_kbps.max(4_000));
+        let pace_kbps = if keyframe {
+            if rtt_ms >= 25 {
+                (base_kbps * 2).clamp(48_000, 120_000)
+            } else {
+                (base_kbps * 3).clamp(100_000, 300_000)
+            }
+        } else if rtt_ms >= 25 {
+            (base_kbps * 3).clamp(80_000, 220_000)
+        } else {
+            (base_kbps * 4).clamp(160_000, 400_000)
+        };
+        let free_burst_bytes = if rtt_ms >= 25 { 14 * 1024 } else { 24 * 1024 };
+        Self {
+            free_burst_bytes,
+            sent_bytes: 0,
+            next_send: now,
+            bytes_per_sec: (pace_kbps as f64) * 125.0,
+        }
+    }
+    fn delay_for(&mut self, now: Instant, pkt_len: usize) -> Option<Duration> {
+        let prev = self.sent_bytes;
+        self.sent_bytes = prev.saturating_add(pkt_len);
+        if self.sent_bytes <= self.free_burst_bytes {
+            self.next_send = now;
+            return None;
+        }
+        let paced_bytes = if prev < self.free_burst_bytes {
+            self.sent_bytes - self.free_burst_bytes
+        } else {
+            pkt_len
+        };
+        let step = Duration::from_secs_f64((paced_bytes as f64) / self.bytes_per_sec);
+        if self.next_send < now {
+            self.next_send = now;
+        }
+        self.next_send += step;
+        let ahead = self.next_send.saturating_duration_since(now);
+        (ahead >= Duration::from_millis(1)).then_some(ahead)
+    }
+}
+
 fn should_enable_rfi(rfd: bool, env_override: Option<&str>, game_mode: bool) -> bool {
     rfd && match env_override {
         Some("1") => true,
@@ -1371,6 +1424,7 @@ pub(crate) async fn send_session_with_hello(
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
+            let mut pace_kbps = target;
             loop {
                 tokio::select! {
                     Some(req_at) = idr_rx.recv() => {
@@ -1406,6 +1460,7 @@ pub(crate) async fn send_session_with_hello(
                         }
                     }
                     Some(kbps) = rate_rx.recv() => {
+                        pace_kbps = kbps;
                         if let Some(ch) = cmd_media.as_mut() {
                             let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
                         }
@@ -1481,25 +1536,19 @@ pub(crate) async fn send_session_with_hello(
                                     continue;
                                 }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
-                                let total_pkts = pkts.len();
-                                // Rely on Quinn's BBR pacer for P-frames (zero artificial sleep latency).
-                                // Only apply at most two 1 ms cushions for massive keyframes (>= 120 shards)
-                                // so NIC/VPN TX rings absorb huge IDRs without stalling the pipe or triggering client timeouts.
-                                let kf_sleep_stride = if keyframe && total_pkts >= 120 {
-                                    (total_pkts / 3).max(40)
-                                } else {
-                                    usize::MAX
-                                };
-                                let mut sleeps_done: usize = 0;
+                                let frame_rtt_ms = c_media.rtt().as_millis() as u64;
+                                let mut rfd_pacer = RfdPacer::for_frame(
+                                    Instant::now(),
+                                    pace_kbps,
+                                    keyframe,
+                                    frame_rtt_ms,
+                                );
                                 let mut request_recovery_idr = false;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
-                                    if idx > 0 {
-                                        if idx % kf_sleep_stride == 0 && sleeps_done < 2 {
-                                            tokio::time::sleep(Duration::from_millis(1)).await;
-                                            sleeps_done += 1;
-                                        } else if idx % 32 == 0 {
-                                            tokio::task::yield_now().await;
-                                        }
+                                    if let Some(wait) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
+                                        tokio::time::sleep(wait).await;
+                                    } else if idx > 0 && idx % 32 == 0 {
+                                        tokio::task::yield_now().await;
                                     }
                                     let bytes = bytes::Bytes::from(pkt);
                                     match c_media.send_datagram(bytes.clone()) {
@@ -3189,6 +3238,31 @@ fn rfi_policy_defaults_to_game_mode_and_respects_override() {
     assert!(!should_enable_rfi(true, None, false));
     assert!(should_enable_rfi(true, Some("1"), false));
     assert!(!should_enable_rfi(true, Some("0"), true));
+}
+
+#[test]
+fn rfd_pacer_zero_delay_small_frames_and_smooth_bursts() {
+    let t0 = Instant::now();
+    // Small P-frame (12 shards x 1096 B = ~13 KB) on 57 ms WAN -> 0 delay.
+    let mut small = RfdPacer::for_frame(t0, 40_000, false, 57);
+    for _ in 0..12 {
+        assert!(small.delay_for(t0, 1096).is_none());
+    }
+    // Large 800 KB startup keyframe on 57 ms WAN (40 Mbps target -> paced at 80 Mbps = 10 KB/ms).
+    let mut kf = RfdPacer::for_frame(t0, 40_000, true, 57);
+    let mut sim_now = t0;
+    let mut total_wait = Duration::ZERO;
+    for _ in 0..740 {
+        if let Some(d) = kf.delay_for(sim_now, 1096) {
+            total_wait += d;
+            sim_now += d;
+        }
+    }
+    // 740 * 1096 B = ~811 KB minus 14 KB free burst = ~797 KB / 10 KB/ms ~= 79.7 ms.
+    assert!(
+        total_wait >= Duration::from_millis(65) && total_wait <= Duration::from_millis(95),
+        "unexpected keyframe pacing duration: {total_wait:?}"
+    );
 }
 
 #[test]
