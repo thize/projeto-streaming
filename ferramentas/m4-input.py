@@ -1,7 +1,7 @@
 """Assert the complete two-contact wire format from the native synthetic fixture."""
 from pathlib import Path
 import json,struct,subprocess as sp
-payload=sp.check_output(['target/native/extra-input-test.exe'])
+payload=sp.check_output([str(Path('target/native/extra-input-test.exe').resolve())])
 assert len(payload)==24*5
 packets=[payload[i:i+24] for i in range(0,len(payload),24)]
 for seq,p in enumerate(packets,1):

@@ -576,7 +576,8 @@ struct NativeNvenc {
         }else{
             encCfg.profileGUID=NV_ENC_AV1_PROFILE_MAIN_GUID;
             auto& a=encCfg.encodeCodecConfig.av1Config;
-            a.level=NV_ENC_LEVEL_AUTOSELECT;
+            a.level=NV_ENC_LEVEL_AV1_AUTOSELECT;
+            a.tier=NV_ENC_TIER_AV1_0;
             a.chromaFormatIDC=1u;
             a.inputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
             a.outputBitDepth=tenBit?NV_ENC_BIT_DEPTH_10:NV_ENC_BIT_DEPTH_8;
