@@ -2588,6 +2588,7 @@ pub(crate) async fn client_with_status(
     let mut last_complete_frame_ms = 0u64;
     let mut last_datagram_seen_ms = 0u64;
     let mut last_watchdog_idr_ms = 0u64;
+    let mut last_backpressure_idr_ms = 0u64;
     let mut cached_rtt_ms = c.rtt().as_millis() as u64;
     let mut next_rtt_refresh_ms = 30u64;
     let waiting_video_since = Instant::now();
@@ -2842,7 +2843,13 @@ pub(crate) async fn client_with_status(
                             rfd_header_sent = true;
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                            if rfd_rx.force_idr(now, cached_rtt_ms) && end.is_none() {
+                            // Throttle backpressure IDR requests (>= 1000 ms) so momentary player stalls never
+                            // trigger a 150 ms keyframe flood that starves both the decoder and the network.
+                            if end.is_none()
+                                && now.saturating_sub(last_backpressure_idr_ms) >= 1000
+                                && rfd_rx.force_idr(now, cached_rtt_ms)
+                            {
+                                last_backpressure_idr_ms = now;
                                 let idr_pkt =
                                     engine::fec::encode_idr_request(rfd_rx.last_delivered());
                                 let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));

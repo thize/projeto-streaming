@@ -1706,6 +1706,7 @@ static void decodeRaw(MTKView *view) {
     std::vector<AnnexBNal> nalusBuf;
     std::atomic_bool stopLoop{false};
     std::atomic_bool needRebuild{false};
+    std::atomic_bool vtDecodedAny{false};
     std::atomic_int consecutiveErrs{0};
     __block bool loggedErr = false;
 
@@ -1866,7 +1867,8 @@ static void decodeRaw(MTKView *view) {
         }
 
         if (needRebuild.exchange(false, std::memory_order_acq_rel)) {
-            if (consecutiveErrs.load(std::memory_order_relaxed) >= 3) {
+            if (!vtDecodedAny.load(std::memory_order_acquire)
+                && consecutiveErrs.load(std::memory_order_relaxed) >= 3) {
                 if (activateSoftwareFallback("decode_errors")) {
                     if (!decodeSoftwareFrame(frameBuf.data(), frameLen, ++ptsSeq)) break;
                     continue;
@@ -1920,6 +1922,7 @@ static void decodeRaw(MTKView *view) {
         VTDecodeInfoFlags infoFlags = 0;
         std::atomic_bool *stopPtr = &stopLoop;
         std::atomic_bool *rebuildPtr = &needRebuild;
+        std::atomic_bool *decodedAnyPtr = &vtDecodedAny;
         std::atomic_int *errsPtr = &consecutiveErrs;
         st = VTDecompressionSessionDecodeFrameWithOutputHandler(session, sampleBuf,
             kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags,
@@ -1932,13 +1935,24 @@ static void decodeRaw(MTKView *view) {
                         fflush(stderr);
                         loggedErr = true;
                     }
-                    if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr || errs >= 3) {
+                    const bool hwProven = decodedAnyPtr->load(std::memory_order_acquire);
+                    const bool sessionBroken =
+                        (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr);
+                    if (sessionBroken) {
                         rebuildPtr->store(true, std::memory_order_release);
+                        requestIdrFromHost();
+                    } else if (errs >= (hwProven ? 6 : 3)) {
+                        // Once HW VideoToolbox has decoded cleanly, transient -12909 (bad data /
+                        // missing reference after packet loss) must NOT drop us to CPU software decode.
+                        if (!hwProven) {
+                            rebuildPtr->store(true, std::memory_order_release);
+                        }
                         requestIdrFromHost();
                     }
                     return;
                 }
                 loggedErr = false;
+                decodedAnyPtr->store(true, std::memory_order_release);
                 errsPtr->store(0, std::memory_order_relaxed);
                 const CFTimeInterval decEnd = CACurrentMediaTime();
                 const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
@@ -1966,8 +1980,16 @@ static void decodeRaw(MTKView *view) {
                 fflush(stderr);
                 loggedErr = true;
             }
-            if (st == kVTInvalidSessionErr || st == kVTVideoDecoderMalfunctionErr || errs >= 3) {
+            const bool hwProven = vtDecodedAny.load(std::memory_order_acquire);
+            const bool sessionBroken =
+                (st == kVTInvalidSessionErr || st == kVTVideoDecoderMalfunctionErr);
+            if (sessionBroken) {
                 needRebuild.store(true, std::memory_order_release);
+                requestIdrFromHost();
+            } else if (errs >= (hwProven ? 6 : 3)) {
+                if (!hwProven) {
+                    needRebuild.store(true, std::memory_order_release);
+                }
                 requestIdrFromHost();
             }
         }
