@@ -1,4 +1,7 @@
-use super::{Lobby, Theme};
+use super::{
+    Lobby,
+    ui::theme::{Theme, mix},
+};
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, rgb};
 use std::process::Command;
 #[derive(Clone, serde::Deserialize)]
@@ -153,7 +156,7 @@ impl Panel {
             .flex_col()
             .child(
                 div()
-                    .bg(rgb(theme.card))
+                    .bg(rgb(theme.panel))
                     .border_b_1()
                     .border_color(rgb(theme.line))
                     .px_4()
@@ -170,7 +173,7 @@ impl Panel {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme.dim))
+                                    .text_color(rgb(theme.muted))
                                     .child("/ Clientes autorizados"),
                             ),
                     )
@@ -182,10 +185,10 @@ impl Panel {
                             .px_3()
                             .py_1()
                             .text_sm()
-                            .bg(rgb(theme.soft))
+                            .bg(rgb(theme.panel2))
                             .border_1()
                             .border_color(rgb(theme.line))
-                            .hover(move |s| s.bg(rgb(theme.hover)))
+                            .hover(move |s| s.bg(rgb(theme.line)))
                             .child("Voltar")
                             .on_click(cx.listener(|s, _, _, cx| s.act("p", cx))),
                     ),
@@ -193,7 +196,7 @@ impl Panel {
             .child(
                 div().flex_1().p_4().child(
                     div()
-                        .bg(rgb(theme.card))
+                        .bg(rgb(theme.panel))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .rounded_lg()
@@ -211,13 +214,13 @@ impl Panel {
                             div()
                                 .rounded_md()
                                 .bg(rgb(if self.pending {
-                                    theme.danger_soft
+                                    mix(theme.err, theme.panel, 0.16)
                                 } else {
-                                    theme.accent_soft
+                                    mix(theme.accent, theme.panel, 0.16)
                                 }))
                                 .border_1()
                                 .border_color(rgb(if self.pending {
-                                    theme.danger
+                                    theme.err
                                 } else {
                                     theme.line
                                 }))
@@ -226,16 +229,12 @@ impl Panel {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(id))
-                                .child(div().text_xs().text_color(rgb(theme.dim)).child(profile)),
+                                .child(div().text_xs().text_color(rgb(theme.muted)).child(profile)),
                         )
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(if self.pending {
-                                    theme.danger
-                                } else {
-                                    theme.dim
-                                }))
+                                .text_color(rgb(if self.pending { theme.err } else { theme.muted }))
                                 .child(if self.pending {
                                     "Revogar o acesso deste cliente e encerrar a sessão?".to_owned()
                                 } else {
@@ -262,16 +261,16 @@ impl Panel {
                                         .border_1()
                                         .border_color(rgb(theme.line))
                                         .bg(rgb(if is_danger {
-                                            theme.danger_soft
+                                            mix(theme.err, theme.panel, 0.16)
                                         } else {
-                                            theme.soft
+                                            theme.panel2
                                         }))
                                         .text_color(rgb(if is_danger {
-                                            theme.danger
+                                            theme.err
                                         } else {
                                             theme.text
                                         }))
-                                        .hover(move |s| s.bg(rgb(theme.hover)))
+                                        .hover(move |s| s.bg(rgb(theme.line)))
                                         .child(label)
                                         .on_click(cx.listener(move |s, _, _, cx| s.act(key, cx)))
                                 })),
@@ -279,7 +278,7 @@ impl Panel {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(theme.dim))
+                                .text_color(rgb(theme.muted))
                                 .child("X revogar ou cancelar  ·  Enter confirmar  ·  Esc voltar"),
                         ),
                 ),

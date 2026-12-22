@@ -211,6 +211,12 @@ pub struct AppSettings {
     pub host: HostSettings,
     #[serde(default)]
     pub debug_logs: bool,
+    /// Tema da interface: "system" (ou vazio), "light" ou "dark".
+    #[serde(default)]
+    pub theme: String,
+    /// Ordenação escolhida na tabela de logs, ex.: "time:asc" (vazio = padrão).
+    #[serde(default)]
+    pub log_sort: String,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -239,6 +245,8 @@ impl AppSettings {
             client: ClientSettings::default(),
             host: HostSettings::default(),
             debug_logs: false,
+            theme: String::new(),
+            log_sort: String::new(),
             path: Some(path.clone()),
         };
         let Ok(meta) = path.metadata() else {

@@ -1,8 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use gpui::{
-    App, Bounds, Context, FontWeight, Window, WindowAppearance, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    prelude::*, px, size,
 };
 use std::{net::SocketAddr, process::Command};
 mod access_panel;
@@ -13,6 +13,7 @@ mod quick;
 mod session_log;
 mod session_state;
 mod settings;
+mod ui;
 #[cfg(windows)]
 #[allow(dead_code)]
 mod vdisplay;
@@ -47,6 +48,9 @@ fn local_client_name() -> String {
 enum ViewTab {
     Client,
     Host,
+    Session,
+    Settings,
+    Logs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -56,9 +60,6 @@ enum ClientField {
     Ip,
     Password,
     DiscoveredPassword,
-    CustomWidth,
-    CustomHeight,
-    CustomFps,
     RenameDevice,
 }
 
@@ -68,82 +69,7 @@ enum HostField {
     None,
     Pin,
     PermanentPassword,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Theme {
-    pub canvas: u32,
-    pub card: u32,
-    pub soft: u32,
-    pub accent_soft: u32,
-    pub line: u32,
-    pub text: u32,
-    pub dim: u32,
-    pub blue: u32,
-    #[allow(dead_code)]
-    pub blue_hover: u32,
-    pub link: u32,
-    pub ok: u32,
-    pub ok_soft: u32,
-    pub danger: u32,
-    pub danger_soft: u32,
-    pub warn: u32,
-    pub warn_soft: u32,
-    pub tab_active: u32,
-    pub tab_text: u32,
-    pub hover: u32,
-    pub on_blue: u32,
-}
-
-impl Theme {
-    pub(crate) fn from_window(window: &Window) -> Self {
-        match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self {
-                canvas: 0x12171e,
-                card: 0x1a2029,
-                soft: 0x242d39,
-                accent_soft: 0x213248,
-                line: 0x39424e,
-                text: 0xedf3fb,
-                dim: 0xb1bfce,
-                blue: 0x2875d7,
-                blue_hover: 0x3582e6,
-                link: 0xaacfff,
-                ok: 0x6ee6ac,
-                ok_soft: 0x1c352d,
-                danger: 0xff9999,
-                danger_soft: 0x3a2126,
-                warn: 0xffd08a,
-                warn_soft: 0x382e1d,
-                tab_active: 0x2875d7,
-                tab_text: 0xffffff,
-                hover: 0x2f3a4a,
-                on_blue: 0xffffff,
-            },
-            _ => Self {
-                canvas: 0xe9edf2,
-                card: 0xffffff,
-                soft: 0xf5f7fa,
-                accent_soft: 0xecf4ff,
-                line: 0xdce1e7,
-                text: 0x202731,
-                dim: 0x55616f,
-                blue: 0x0965c9,
-                blue_hover: 0x0857b0,
-                link: 0x0965c9,
-                ok: 0x147047,
-                ok_soft: 0xe7f6ee,
-                danger: 0xbb2525,
-                danger_soft: 0xfdecec,
-                warn: 0x8a5400,
-                warn_soft: 0xfff4db,
-                tab_active: 0x263044,
-                tab_text: 0xffffff,
-                hover: 0xe4e9f0,
-                on_blue: 0xffffff,
-            },
-        }
-    }
+    CatalogPath,
 }
 
 fn filter_ip_chars(raw: &str) -> String {
@@ -155,13 +81,6 @@ fn filter_ip_chars(raw: &str) -> String {
 
 fn filter_pin_chars(raw: &str) -> String {
     raw.chars().filter(|c| c.is_ascii_digit()).take(4).collect()
-}
-
-fn format_pin(pin: &str) -> String {
-    pin.chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn append_password_chars(buf: &mut String, raw: &str) {
@@ -897,8 +816,7 @@ struct Lobby {
     confirm_forget: Option<SocketAddr>,
     focus: gpui::FocusHandle,
     tab: ViewTab,
-    settings_open: bool,
-    settings_tab: ViewTab,
+    ui: ui::state::State,
     selected: usize,
     client_catalog: ClientCatalog,
     client_cmd: Option<std::sync::mpsc::SyncSender<String>>,
@@ -911,9 +829,6 @@ struct Lobby {
     lan_pw_input: String,
     show_lan_pw: bool,
     lan_pw_error: Option<String>,
-    custom_width_input: String,
-    custom_height_input: String,
-    custom_fps_input: String,
     client_native_size: Option<(u16, u16)>,
     device_statuses: std::collections::HashMap<SocketAddr, quick::HostProbeResult>,
     host_missing_permissions: std::collections::HashMap<SocketAddr, Vec<String>>,
@@ -1010,9 +925,9 @@ impl Lobby {
                 if opened {
                     let msg = format!("Pasta de logs aberta: {}", dir.display());
                     if for_host {
-                        self.availability = msg;
+                        self.say_host(msg);
                     } else {
-                        self.status = msg;
+                        self.say(msg);
                     }
                 } else {
                     let alert = UiAlert {
@@ -1027,10 +942,10 @@ impl Lobby {
                         actions: vec![],
                     };
                     if for_host {
-                        self.availability = format!("Logs em: {}", dir.display());
+                        self.say_host(format!("Logs em: {}", dir.display()));
                         self.host_alert = Some(alert);
                     } else {
-                        self.status = format!("Logs em: {}", dir.display());
+                        self.say(format!("Logs em: {}", dir.display()));
                         self.client_alert = Some(alert);
                     }
                 }
@@ -1045,10 +960,10 @@ impl Lobby {
                     actions: vec![],
                 };
                 if for_host {
-                    self.availability = alert.message.clone();
+                    self.say_host(alert.message.clone());
                     self.host_alert = Some(alert);
                 } else {
-                    self.status = alert.message.clone();
+                    self.say(alert.message.clone());
                     self.client_alert = Some(alert);
                 }
             }
@@ -1058,7 +973,7 @@ impl Lobby {
     fn copy_host_ip(&mut self, ip: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(ip.clone()));
         self.copied_ip = Some((ip.clone(), std::time::Instant::now()));
-        self.availability = format!("IP {ip} copiado.");
+        self.say_host(format!("IP {ip} copiado."));
         cx.notify();
     }
 
@@ -1072,7 +987,6 @@ impl Lobby {
         if self.result.is_some() {
             self.cancel_active_client();
         }
-        self.client_alert = None;
         let target = self.last_retry_addr.or_else(|| self.resolve_client_addr());
         if let Some(addr) = target {
             self.start_client_connection(
@@ -1168,10 +1082,10 @@ impl Lobby {
             let _ = this.update(cx, move |s, cx| {
                 match res {
                     Ok(()) => {
-                        s.availability = "Dispositivo revogado.".into();
+                        s.say_host("Dispositivo revogado.");
                         s.refresh_host_peers(cx);
                     }
-                    Err(e) => s.availability = e.to_string(),
+                    Err(e) => s.say_host(e.to_string()),
                 }
                 cx.notify();
             });
@@ -1202,6 +1116,10 @@ impl Lobby {
                         s.host_focus = HostField::None;
                         s.host_pw_msg =
                             "Senha permanente salva. Já ativa para novas conexões.".into();
+                        if matches!(s.ui.modal, Some(ui::state::Modal::HostPassword)) {
+                            s.ui.modal = None;
+                            s.toast("Senha permanente salva.");
+                        }
                     }
                     Err(e) => s.host_pw_msg = e.to_string(),
                 }
@@ -1225,6 +1143,7 @@ impl Lobby {
                         s.host_pw_configured = false;
                         s.host_pw_input.clear();
                         s.host_pw_msg = "Senha permanente removida.".into();
+                        s.toast("Senha permanente removida.");
                     }
                     Err(e) => s.host_pw_msg = e.to_string(),
                 }
@@ -1298,6 +1217,7 @@ impl Lobby {
         self.cancel_lan_password_prompt();
         self.last_stage = "cancelled".into();
         self.status = "Conexão encerrada.".into();
+        self.drop_stale_alert();
     }
 
     fn connect_client(&mut self, cx: &mut Context<Self>) {
@@ -1308,6 +1228,7 @@ impl Lobby {
         }
         self.focus_field = ClientField::None;
         let Some(addr) = self.resolve_client_addr() else {
+            self.ui.ip_error = true;
             self.status =
                 "Digite ou escolha um IP local/Tailscale válido (ex.: 192.168.1.50 ou 100.x.y.z)."
                     .into();
@@ -1341,30 +1262,6 @@ impl Lobby {
             );
         }
         cx.notify();
-    }
-
-    fn commit_custom_resolution(&mut self) {
-        if let Ok(w) = self.custom_width_input.trim().parse::<u16>()
-            && (640..=7680).contains(&w)
-        {
-            self.settings.client.custom_width = w & !1;
-        }
-        if let Ok(h) = self.custom_height_input.trim().parse::<u16>()
-            && (360..=4320).contains(&h)
-        {
-            self.settings.client.custom_height = h & !1;
-        }
-        self.custom_width_input = self.settings.client.custom_width.to_string();
-        self.custom_height_input = self.settings.client.custom_height.to_string();
-        let _ = self.settings.save();
-    }
-
-    fn commit_custom_fps(&mut self) {
-        if let Ok(fps) = self.custom_fps_input.trim().parse::<u16>() {
-            self.settings.client.fps = fps.clamp(10, 500);
-        }
-        self.custom_fps_input = self.settings.client.fps.to_string();
-        let _ = self.settings.save();
     }
 
     fn commit_rename_device(&mut self) {
@@ -1406,10 +1303,9 @@ impl Lobby {
                 .spawn();
             #[cfg(target_os = "linux")]
             let _ = Command::new("xdg-open").arg(&found).spawn();
-            self.status = format!("Abrindo {}", found.display());
+            self.say(format!("Abrindo {}", found.display()));
         } else {
-            self.status =
-                "Execute `python3 ferramentas/benchmark.py` para gerar benchmark.html.".into();
+            self.say("Execute `python3 ferramentas/benchmark.py` para gerar benchmark.html.");
         }
     }
 
@@ -1433,7 +1329,8 @@ impl Lobby {
         self.client_ip = addr.ip().to_string();
         self.pin_code = None;
         self.last_stage.clear();
-        self.client_alert = None;
+        self.ui.alert_stale = self.client_alert.is_some();
+        self.ui.ip_error = false;
         self.last_client_stderr = None;
         self.last_retry_addr = Some(addr);
         self.client_catalog.clear();
@@ -1464,6 +1361,7 @@ impl Lobby {
             Err(err) => {
                 let detail = session_log::redact(&err.to_string());
                 self.status = "Não foi possível iniciar o cliente.".into();
+                self.ui.alert_stale = false;
                 self.client_alert = Some(UiAlert {
                     kind: AlertKind::Error,
                     code: "launch-failed".into(),
@@ -1620,11 +1518,14 @@ impl Lobby {
     }
 
     fn run_diagnose(&mut self, cx: &mut Context<Self>) {
+        if self.ui.logs.diag_running {
+            return;
+        }
         let exe = std::env::current_exe()
             .ok()
             .map(|p| p.with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)));
         let Some(exe) = exe else {
-            self.status = "Não foi possível localizar stream.".into();
+            self.say("Não foi possível localizar stream.");
             cx.notify();
             return;
         };
@@ -1635,7 +1536,9 @@ impl Lobby {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "diagnostic.json".into());
         self.status = "Gerando diagnóstico…".into();
+        self.ui.logs.diag_running = true;
         cx.notify();
+        let report = out.clone();
         cx.spawn(async move |this, cx| {
             let ok = cx
                 .background_executor()
@@ -1649,11 +1552,15 @@ impl Lobby {
                 })
                 .await;
             let _ = this.update(cx, move |s, cx| {
-                s.status = if ok {
-                    format!("Diagnóstico salvo: {filename}")
+                s.ui.logs.diag_running = false;
+                if ok {
+                    if let Ok(json) = std::fs::read_to_string(&report) {
+                        s.ui.logs.diag = ui::logs::parse_diag(json, filename.clone());
+                    }
+                    s.say(format!("Diagnóstico salvo: {filename}"));
                 } else {
-                    "Falha ao gerar diagnóstico.".into()
-                };
+                    s.say("Falha ao gerar diagnóstico.");
+                }
                 cx.notify();
             });
         })
@@ -1739,8 +1646,32 @@ impl Lobby {
             return;
         }
         let cmd_mod = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
-
-        if self.tab == ViewTab::Host && !self.settings_open {
+        if self.overlay_key(event, cx) {
+            return;
+        }
+        // Com um modal na tela, Esc e Enter são dele e nada vaza para a página de trás.
+        let modal = self.modal_open();
+        if modal {
+            match key {
+                "escape" => {
+                    self.close_modal();
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_modal(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let host_field = match self.host_focus {
+            HostField::Pin => !modal && self.tab == ViewTab::Host,
+            HostField::PermanentPassword => modal,
+            HostField::CatalogPath => !modal && self.tab == ViewTab::Settings,
+            HostField::None => false,
+        };
+        if host_field {
             match self.host_focus {
                 HostField::Pin => {
                     match key {
@@ -1795,15 +1726,6 @@ impl Lobby {
                 }
                 HostField::PermanentPassword => {
                     match key {
-                        "escape" => {
-                            self.host_focus = HostField::None;
-                            cx.notify();
-                            return;
-                        }
-                        "enter" => {
-                            self.save_host_password(cx);
-                            return;
-                        }
                         "backspace" => {
                             if self.host_pw_input.pop().is_some() {
                                 cx.notify();
@@ -1844,13 +1766,55 @@ impl Lobby {
                     }
                     return;
                 }
+                HostField::CatalogPath => {
+                    match key {
+                        "escape" => self.host_focus = HostField::None,
+                        "enter" => self.apply_catalog(false, cx),
+                        "backspace" => {
+                            self.ui.catalog_path.pop();
+                        }
+                        "v" if cmd_mod => {
+                            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                                self.ui.catalog_path = text
+                                    .trim()
+                                    .trim_matches('"')
+                                    .chars()
+                                    .filter(|c| !c.is_control())
+                                    .take(1024)
+                                    .collect();
+                            }
+                        }
+                        _ if cmd_mod || event.keystroke.modifiers.alt => {}
+                        _ => {
+                            if let Some(raw) = event
+                                .keystroke
+                                .key_char
+                                .as_deref()
+                                .or((key.len() == 1).then_some(key))
+                            {
+                                for ch in raw.chars() {
+                                    if !ch.is_control() && self.ui.catalog_path.len() < 1024 {
+                                        self.ui.catalog_path.push(ch);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 HostField::None => {}
             }
         }
 
-        if self.tab == ViewTab::Client || self.settings_open {
+        let client_field = match self.focus_field {
+            ClientField::Ip | ClientField::Password => !modal && self.tab == ViewTab::Client,
+            ClientField::DiscoveredPassword | ClientField::RenameDevice => modal,
+            ClientField::None => false,
+        };
+        if client_field {
             match self.focus_field {
-                ClientField::Ip if !self.settings_open => {
+                ClientField::Ip => {
                     match key {
                         "escape" => {
                             self.focus_field = ClientField::None;
@@ -1862,6 +1826,7 @@ impl Lobby {
                             return;
                         }
                         "backspace" => {
+                            self.ui.ip_error = false;
                             if self.client_ip.pop().is_some() {
                                 cx.notify();
                             }
@@ -1874,6 +1839,7 @@ impl Lobby {
                                 .unwrap_or_default();
                             let clean = filter_ip_chars(pasted.trim());
                             if !clean.is_empty() {
+                                self.ui.ip_error = false;
                                 self.client_ip = clean;
                                 cx.notify();
                             }
@@ -1892,6 +1858,7 @@ impl Lobby {
                     {
                         let clean = filter_ip_chars(raw);
                         if !clean.is_empty() && self.client_ip.len() < 64 {
+                            self.ui.ip_error = false;
                             let avail = 64 - self.client_ip.len();
                             self.client_ip.extend(clean.chars().take(avail));
                             cx.notify();
@@ -1899,7 +1866,7 @@ impl Lobby {
                     }
                     return;
                 }
-                ClientField::Password if !self.settings_open => {
+                ClientField::Password => {
                     match key {
                         "escape" => {
                             self.focus_field = ClientField::None;
@@ -1950,17 +1917,8 @@ impl Lobby {
                     }
                     return;
                 }
-                ClientField::DiscoveredPassword if !self.settings_open => {
+                ClientField::DiscoveredPassword => {
                     match key {
-                        "escape" => {
-                            self.cancel_lan_password_prompt();
-                            cx.notify();
-                            return;
-                        }
-                        "enter" => {
-                            self.submit_lan_password(cx);
-                            return;
-                        }
                         "backspace" => {
                             if self.lan_pw_input.pop().is_some() {
                                 self.lan_pw_error = None;
@@ -1998,81 +1956,11 @@ impl Lobby {
                     }
                     return;
                 }
-                ClientField::CustomWidth | ClientField::CustomHeight | ClientField::CustomFps
-                    if self.settings_open =>
-                {
-                    let is_w = self.focus_field == ClientField::CustomWidth;
-                    let is_h = self.focus_field == ClientField::CustomHeight;
-                    match key {
-                        "escape" | "enter" => {
-                            if is_w || is_h {
-                                self.commit_custom_resolution();
-                            } else {
-                                self.commit_custom_fps();
-                            }
-                            self.focus_field = ClientField::None;
-                            cx.notify();
-                            return;
-                        }
-                        "backspace" => {
-                            if is_w {
-                                self.custom_width_input.pop();
-                            } else if is_h {
-                                self.custom_height_input.pop();
-                            } else {
-                                self.custom_fps_input.pop();
-                            }
-                            cx.notify();
-                            return;
-                        }
-                        _ => {}
-                    }
-                    if cmd_mod || event.keystroke.modifiers.alt {
-                        return;
-                    }
-                    if let Some(raw) = event
-                        .keystroke
-                        .key_char
-                        .as_deref()
-                        .or((key.len() == 1).then_some(key))
-                    {
-                        let buf = if is_w {
-                            &mut self.custom_width_input
-                        } else if is_h {
-                            &mut self.custom_height_input
-                        } else {
-                            &mut self.custom_fps_input
-                        };
-                        let max_len = if is_w || is_h { 4 } else { 3 };
-                        for ch in raw.chars() {
-                            if ch.is_ascii_digit() && buf.len() < max_len {
-                                buf.push(ch);
-                            }
-                        }
+                ClientField::RenameDevice => {
+                    if key == "backspace" {
+                        self.rename_input.pop();
                         cx.notify();
-                    }
-                    return;
-                }
-                ClientField::RenameDevice if !self.settings_open => {
-                    match key {
-                        "escape" => {
-                            self.rename_addr = None;
-                            self.rename_input.clear();
-                            self.focus_field = ClientField::None;
-                            cx.notify();
-                            return;
-                        }
-                        "enter" => {
-                            self.commit_rename_device();
-                            cx.notify();
-                            return;
-                        }
-                        "backspace" => {
-                            self.rename_input.pop();
-                            cx.notify();
-                            return;
-                        }
-                        _ => {}
+                        return;
                     }
                     if cmd_mod || event.keystroke.modifiers.alt {
                         return;
@@ -2092,11 +1980,26 @@ impl Lobby {
                     }
                     return;
                 }
-                _ => {}
+                ClientField::None => {}
             }
         }
+        if modal {
+            return;
+        }
 
+        if key == "escape" {
+            self.focus_field = ClientField::None;
+            self.host_focus = HostField::None;
+        } else if !cmd_mod
+            && !event.keystroke.modifiers.alt
+            && (key == "/" || event.keystroke.key_char.as_deref() == Some("/"))
+        {
+            self.toggle_palette();
+            cx.notify();
+            return;
+        }
         self.act(key, cx);
+        cx.notify();
     }
 
     fn act(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -2104,80 +2007,51 @@ impl Lobby {
             self.confirm = false;
         }
         let address = self.routes[self.route];
-        match key {
-            "tab-client" => {
-                self.settings_open = false;
-                self.focus_field = ClientField::None;
-                self.host_focus = HostField::None;
-                self.tab = ViewTab::Client;
+        if key.starts_with("tab-") || key.starts_with("focus-") {
+            self.commit_number();
+            self.ui.menu = None;
+        }
+        if key.starts_with("tab-") {
+            if !(key == "tab-client" && self.tab == ViewTab::Client) {
+                self.ui.order.clear();
             }
-            "tab-host" => {
+            if key != "tab-client" {
                 self.cancel_lan_password_prompt();
-                self.settings_open = false;
-                self.focus_field = ClientField::None;
-                self.host_focus = if self.pin_request.is_some() {
-                    HostField::Pin
-                } else {
-                    HostField::None
-                };
+            }
+            self.focus_field = ClientField::None;
+            self.host_focus = HostField::None;
+        }
+        match key {
+            "tab-client" => self.tab = ViewTab::Client,
+            "tab-host" => {
+                if self.pin_request.is_some() {
+                    self.host_focus = HostField::Pin;
+                }
                 self.tab = ViewTab::Host;
                 self.refresh_host_peers(cx);
             }
-            "toggle-settings" => {
-                self.cancel_lan_password_prompt();
-                if !self.settings_open {
-                    self.settings_tab = self.tab;
-                }
-                self.settings_open = !self.settings_open;
-                self.focus_field = ClientField::None;
-                self.host_focus = HostField::None;
-                if self.settings_open && self.settings_tab == ViewTab::Host {
+            "tab-session" => self.tab = ViewTab::Session,
+            "tab-settings" => {
+                self.tab = ViewTab::Settings;
+                if self.ui.scope == ui::state::Scope::Host {
                     self.devices.refresh_hardware();
                 }
             }
-            "settings-tab-client" => {
-                self.settings_tab = ViewTab::Client;
-                self.focus_field = ClientField::None;
+            "tab-logs" => {
+                self.tab = ViewTab::Logs;
+                self.refresh_logs(cx);
             }
-            "settings-tab-host" => {
-                self.settings_tab = ViewTab::Host;
-                self.focus_field = ClientField::None;
-                self.devices.refresh_hardware();
+            "escape" if self.panel.is_none() && std::env::args_os().len() == 1 => {
+                self.ui.palette = None;
+                self.ui.menu = None;
+                self.close_modal();
             }
             "focus-ip" => self.focus_field = ClientField::Ip,
             "focus-client-pw" => self.focus_field = ClientField::Password,
             "focus-lan-pw" if self.result.is_none() && self.lan_pw_addr.is_some() => {
                 self.focus_field = ClientField::DiscoveredPassword;
             }
-            "paste-lan-pw" if self.result.is_none() && self.lan_pw_addr.is_some() => {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .unwrap_or_default();
-                self.lan_pw_input = sanitize_password_paste(&text);
-                self.lan_pw_error = None;
-                self.focus_field = ClientField::DiscoveredPassword;
-            }
             "toggle-show-lan-pw" => self.show_lan_pw = !self.show_lan_pw,
-            "submit-lan-pw" => return self.submit_lan_password(cx),
-            "cancel-lan-pw" => self.cancel_lan_password_prompt(),
-            "focus-custom-w" => self.focus_field = ClientField::CustomWidth,
-            "focus-custom-h" => self.focus_field = ClientField::CustomHeight,
-            "focus-custom-fps" => self.focus_field = ClientField::CustomFps,
-            "commit-custom-res" => {
-                self.commit_custom_resolution();
-                self.focus_field = ClientField::None;
-            }
-            "commit-custom-fps" => {
-                self.commit_custom_fps();
-                self.focus_field = ClientField::None;
-            }
-            "commit-rename" => self.commit_rename_device(),
-            "cancel-rename" => {
-                self.rename_addr = None;
-                self.rename_input.clear();
-                self.focus_field = ClientField::None;
-            }
             "focus-host-pin" => self.host_focus = HostField::Pin,
             "focus-host-pw" => self.host_focus = HostField::PermanentPassword,
             "open-benchmark" => self.open_benchmark_html(),
@@ -2191,16 +2065,8 @@ impl Lobby {
             }
             "toggle-show-client-pw" => self.show_client_password = !self.show_client_password,
             "toggle-show-host-pw" => self.show_host_pw = !self.show_host_pw,
-            "toggle-host-pin-view" => {
-                self.host_pin_perms = if self.host_pin_perms & quick::PERM_CONTROL != 0 {
-                    0
-                } else {
-                    quick::PERM_ALL
-                };
-            }
             "pin-confirm" => self.submit_host_pin(false),
             "pin-deny" => self.submit_host_pin(true),
-            "host-pw-save" => return self.save_host_password(cx),
             "host-pw-remove" => return self.remove_host_password(cx),
             "host-refresh-peers" => return self.refresh_host_peers(cx),
             "host-toggle-auto" => {
@@ -2220,106 +2086,6 @@ impl Lobby {
                     0
                 };
                 self.persist_and_apply_host_settings();
-            }
-            "host-toggle-display-mode" => {
-                self.settings.host.allow_client_display_mode =
-                    !self.settings.host.allow_client_display_mode;
-                self.persist_and_apply_host_settings();
-            }
-            "host-toggle-virtual-display" => {
-                self.settings.host.allow_virtual_display =
-                    !self.settings.host.allow_virtual_display;
-                self.persist_and_apply_host_settings();
-            }
-            "host-cycle-max-bitrate" => {
-                let choices = [0u32, 150_000, 50_000, 25_000, 12_000];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.host.max_bitrate_kbps)
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.host.max_bitrate_kbps = choices[idx];
-                self.persist_and_apply_host_settings();
-            }
-            "host-cycle-encoder" => {
-                let choices = ["auto", "nvenc", "amf", "qsv", "cpu"];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.host.encoder_backend.as_str())
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.host.encoder_backend = choices[idx].to_owned();
-                self.persist_and_apply_host_settings();
-            }
-            "client-cycle-resolution" => {
-                let choices: Vec<&str> = if self.client_native_size.is_some() {
-                    vec![
-                        "client_native",
-                        "host_native",
-                        "720p",
-                        "1080p",
-                        "1440p",
-                        "2560x1080",
-                        "3440x1440",
-                        "4k",
-                        "custom",
-                    ]
-                } else {
-                    vec![
-                        "host_native",
-                        "720p",
-                        "1080p",
-                        "1440p",
-                        "2560x1080",
-                        "3440x1440",
-                        "4k",
-                        "custom",
-                    ]
-                };
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.client.resolution.as_str())
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.client.resolution = choices[idx].to_owned();
-                let _ = self.settings.save();
-            }
-            "client-cycle-scale" => {
-                let choices = [100u16, 125, 150, 175, 200, 50, 75, 85];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.client.resolution_scale)
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.client.resolution_scale = choices[idx];
-                let _ = self.settings.save();
-            }
-            "client-cycle-fps" => {
-                let choices = [30u16, 60, 90, 120, 144, 165, 240, 360];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.client.fps)
-                    .map_or(1, |i| (i + 1) % choices.len());
-                self.settings.client.fps = choices[idx];
-                self.custom_fps_input = self.settings.client.fps.to_string();
-                let _ = self.settings.save();
-            }
-            "client-cycle-bitrate" => {
-                let choices = [
-                    0u32, 500, 1_000, 4_000, 8_000, 12_000, 20_000, 35_000, 50_000, 80_000,
-                    100_000, 150_000, 250_000, 500_000,
-                ];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.client.bitrate_kbps)
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.client.bitrate_kbps = choices[idx];
-                let _ = self.settings.save();
-            }
-            "client-cycle-codec" => {
-                let choices = ["auto", "h264", "hevc", "av1"];
-                let idx = choices
-                    .iter()
-                    .position(|&v| v == self.settings.client.codec.as_str())
-                    .map_or(0, |i| (i + 1) % choices.len());
-                self.settings.client.codec = choices[idx].to_owned();
-                let _ = self.settings.save();
             }
             "client-display-host" => {
                 self.settings.client.display_target = "host".into();
@@ -2385,25 +2151,8 @@ impl Lobby {
                     .into();
                 let _ = self.settings.save();
             }
-            "client-cycle-webcam" => {
-                self.settings.client.webcam_mode =
-                    match self.settings.client.webcam_mode.as_str() {
-                        "off" => "obs",
-                        "obs" => "preview",
-                        _ => "off",
-                    }
-                    .into();
-                let _ = self.settings.save();
-            }
             "client-toggle-hdr" => {
                 self.settings.client.hdr = !self.settings.client.hdr;
-                let _ = self.settings.save();
-            }
-            "client-toggle-match-display" => {
-                let next = !self.settings.client.match_host_display;
-                self.settings.client.match_host_display = next;
-                self.settings.client.display_target =
-                    if next { "host_match" } else { "host" }.into();
                 let _ = self.settings.save();
             }
             "client-toggle-mouse" => {
@@ -2427,9 +2176,8 @@ impl Lobby {
                 let _ = self.settings.save();
             }
             "open-client-settings" => {
-                self.settings_tab = ViewTab::Client;
-                self.settings_open = true;
-                self.focus_field = ClientField::None;
+                self.ui.scope = ui::state::Scope::Client;
+                return self.act("tab-settings", cx);
             }
             "client-toggle-audio" => {
                 self.settings.client.audio = !self.settings.client.audio;
@@ -2452,7 +2200,6 @@ impl Lobby {
                 let _ = self.settings.save();
             }
             "scan-now" => return self.run_scan_now(cx),
-            "diagnose" => return self.run_diagnose(cx),
             "toggle-debug-logs" => {
                 self.settings.debug_logs = !self.settings.debug_logs;
                 let _ = self.settings.save();
@@ -2472,36 +2219,16 @@ impl Lobby {
             }
             "open-logs" => self.open_logs_folder(false),
             "open-logs-host" => self.open_logs_folder(true),
-            "dismiss-client-alert" => self.client_alert = None,
+            "dismiss-client-alert" => {
+                self.client_alert = None;
+                self.ui.alert_stale = false;
+            }
             "dismiss-host-alert" => self.host_alert = None,
             "alert-retry" => return self.retry_client_connection(false, cx),
             "alert-try-h264" => return self.retry_client_connection(true, cx),
             "connect-primary" => return self.connect_client(cx),
             "cancel-client" => self.cancel_active_client(),
-            "paste-ip" if self.result.is_none() => {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .unwrap_or_default();
-                let clean = filter_ip_chars(text.trim());
-                if !clean.is_empty() {
-                    self.client_ip = clean;
-                    self.focus_field = ClientField::None;
-                }
-            }
-            "paste-client-pw" => {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|i| i.text())
-                    .unwrap_or_default();
-                self.client_password = text
-                    .trim()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(128)
-                    .collect();
-            }
-            "allow" | "desktop" | "deny" => {
+            "allow" | "desktop" | "view" | "deny" => {
                 if let Some(code) = self.request.take()
                     && let Some(host) = self.listener.as_mut()
                 {
@@ -2566,8 +2293,7 @@ impl Lobby {
             "enter"
                 if std::env::args_os().len() == 1
                     && self.panel.is_none()
-                    && self.tab == ViewTab::Client
-                    && !self.settings_open =>
+                    && self.tab == ViewTab::Client =>
             {
                 return self.connect_client(cx);
             }
@@ -2610,7 +2336,15 @@ impl Lobby {
             );
         }
         self.status = alert.message.clone();
+        self.ui.alert_stale = false;
         self.client_alert = Some(alert);
+    }
+
+    /// Tira da tela o erro antigo que esperava a resposta de uma nova tentativa.
+    fn drop_stale_alert(&mut self) {
+        if std::mem::take(&mut self.ui.alert_stale) {
+            self.client_alert = None;
+        }
     }
 
     fn apply_host_alert(&mut self, alert: UiAlert) {
@@ -2640,7 +2374,8 @@ impl Lobby {
                 let clean = detail.trim().to_owned();
                 if !clean.is_empty() {
                     self.last_client_stderr = Some(clean.clone());
-                    if let Some(alert) = &mut self.client_alert
+                    if !self.ui.alert_stale
+                        && let Some(alert) = &mut self.client_alert
                         && alert.detail.is_none()
                     {
                         alert.detail = Some(clean);
@@ -2739,6 +2474,10 @@ impl Lobby {
                         if ready {
                             self.pin_code = None;
                             self.stage_connected = true;
+                            self.drop_stale_alert();
+                            if self.tab == ViewTab::Client {
+                                self.tab = ViewTab::Session;
+                            }
                             if let Some(addr) = self.connecting_addr {
                                 let _ = self.saved_devices.remember_named(
                                     addr,
@@ -2827,7 +2566,6 @@ impl Lobby {
                                 // Auto-switch only when Client is not currently showing its own PIN.
                                 if self.pin_code.is_none() {
                                     self.tab = ViewTab::Host;
-                                    self.settings_open = false;
                                     self.host_focus = HostField::Pin;
                                 }
                                 cx.notify();
@@ -2864,7 +2602,6 @@ impl Lobby {
                                 self.request = Some((*code).to_owned());
                                 if self.pin_code.is_none() {
                                     self.tab = ViewTab::Host;
-                                    self.settings_open = false;
                                 }
                                 self.availability = format!("{ip} solicita acesso (legado).");
                                 cx.notify();
@@ -2930,6 +2667,10 @@ impl Lobby {
                     }
                 }
             }
+        }
+        // Um pedido de PIN troca de aba sozinho; o número em edição não pode engolir o teclado.
+        if self.tab != ViewTab::Settings {
+            self.commit_number();
         }
         if !pending_host_alerts.is_empty() {
             for alert in pending_host_alerts {
@@ -3021,6 +2762,7 @@ impl Lobby {
             && let Ok(ok) = rx.try_recv()
         {
             self.drain_client_progress(cx);
+            self.drop_stale_alert();
             if self.last_stage != "cancelled" {
                 if !ok {
                     if let Some(alert) = &mut self.client_alert {
@@ -3044,7 +2786,10 @@ impl Lobby {
                         };
                         self.apply_client_alert(UiAlert {
                             kind: AlertKind::Error,
-                            code: if self.last_stage.is_empty() {
+                            // Uma etapa de progresso (ex.: "looking") não é um código de erro.
+                            code: if self.last_stage.is_empty()
+                                || connection_stage_for_token(&self.last_stage).is_some()
+                            {
                                 "connect-failed".into()
                             } else {
                                 self.last_stage.clone()
@@ -3178,100 +2923,6 @@ impl Lobby {
         cx.notify();
     }
 
-    fn render_setting_row(
-        id: &'static str,
-        title: &'static str,
-        subtitle: &'static str,
-        on: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        div()
-            .border_t_1()
-            .border_color(rgb(theme.line))
-            .pt_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(div().text_xs().text_color(rgb(theme.dim)).child(subtitle)),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .rounded_md()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_1()
-                    .border_color(rgb(if on { theme.blue } else { theme.line }))
-                    .bg(rgb(if on { theme.blue } else { theme.soft }))
-                    .text_color(rgb(if on { theme.on_blue } else { theme.dim }))
-                    .child(if on { "Ativo" } else { "Desligado" })
-                    .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx))),
-            )
-            .into_any_element()
-    }
-
-    fn render_cycle_row(
-        id: &'static str,
-        title: &'static str,
-        subtitle: &'static str,
-        value: String,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        div()
-            .border_t_1()
-            .border_color(rgb(theme.line))
-            .pt_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(div().text_xs().text_color(rgb(theme.dim)).child(subtitle)),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .rounded_md()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.soft))
-                    .text_color(rgb(theme.link))
-                    .child(value)
-                    .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx))),
-            )
-            .into_any_element()
-    }
-
     fn client_profile_summary(&self) -> String {
         let target_label = match self.settings.client.display_target.as_str() {
             "virtual" => "Monitor Virtual",
@@ -3326,3158 +2977,6 @@ impl Lobby {
             "{target_label} · {res} · {} fps · {bitrate} · {codec} · {chroma}{hdr}{fs}",
             self.settings.client.fps
         )
-    }
-
-    fn render_client_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (eff_w, eff_h) = self.effective_client_dims();
-        let res_label = match self.settings.client.resolution.as_str() {
-            "client_native" | "client_safe" => {
-                if let Some((cw, ch)) = self.client_native_size {
-                    let ar = stream_access::profile::aspect_ratio_label(cw, ch);
-                    format!("Tela do Cliente · {cw}×{ch} ({ar})")
-                } else {
-                    "Nativa do Host".to_owned()
-                }
-            }
-            "720p" => "720p · 1280×720 (16:9)".to_owned(),
-            "1080p" => "1080p · 1920×1080 (16:9)".to_owned(),
-            "1440p" => "1440p · 2560×1440 (16:9)".to_owned(),
-            "2560x1080" => "Ultrawide · 2560×1080 (21:9)".to_owned(),
-            "3440x1440" => "Ultrawide QHD · 3440×1440 (21:9)".to_owned(),
-            "4k" => "4K UHD · 3840×2160 (16:9)".to_owned(),
-            "custom" => {
-                let ar = stream_access::profile::aspect_ratio_label(
-                    self.settings.client.custom_width,
-                    self.settings.client.custom_height,
-                );
-                format!(
-                    "Personalizada · {}×{} ({ar})",
-                    self.settings.client.custom_width, self.settings.client.custom_height
-                )
-            }
-            _ => "Nativa do Host".to_owned(),
-        };
-        let scale_label = if eff_w == 0 || eff_h == 0 {
-            format!("{}% · segue o Host", self.settings.client.resolution_scale)
-        } else {
-            let ar = stream_access::profile::aspect_ratio_label(eff_w, eff_h);
-            format!(
-                "{}% · saída {eff_w}×{eff_h} ({ar})",
-                self.settings.client.resolution_scale
-            )
-        };
-        let auto_kbps_est = {
-            let auto = stream_access::profile::auto_kbps(eff_w, eff_h, self.settings.client.fps);
-            if self.settings.client.yuv444 {
-                ((u64::from(auto) * 150) / 100).min(500_000) as u32
-            } else {
-                auto
-            }
-        };
-        let bitrate_label = if self.settings.client.bitrate_kbps == 0 {
-            format!("Automático ({} Mbps)", (auto_kbps_est + 500) / 1000)
-        } else if self.settings.client.bitrate_kbps < 1000 {
-            format!(
-                "{:.1} Mbps",
-                f64::from(self.settings.client.bitrate_kbps) / 1000.0
-            )
-        } else {
-            format!("{} Mbps", (self.settings.client.bitrate_kbps + 500) / 1000)
-        };
-        let codec_label = match self.settings.client.codec.as_str() {
-            "h264" => "H.264 (Compatibilidade)",
-            "hevc" => "HEVC / H.265 (Nitidez)",
-            "av1" => "AV1 (Experimental)",
-            _ => "Automático (Recomendado)",
-        }
-        .to_owned();
-        let mouse_label = if self.settings.client.mouse_mode == "relative" {
-            "Mouse de jogo (Relativo)"
-        } else {
-            "Cursor normal (Desktop)"
-        }
-        .to_owned();
-        let shortcuts_hint = match self.settings.client.capture_system_shortcuts.as_str() {
-            "never" => {
-                "Alt+Tab, Win e atalhos do sistema permanecem no cliente. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna atalhos."
-            }
-            "always" => {
-                "Passa Alt+Tab, Win, Cmd+Tab, Ctrl+Shift+Esc e PrintScreen ao host em janela e tela cheia. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna."
-            }
-            _ => {
-                "Passa atalhos do sistema ao host automaticamente em tela cheia. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna."
-            }
-        };
-        let webcam_label = match self.settings.client.webcam_mode.as_str() {
-            "obs" => "Apps (OBS Virtual Camera · 640×360)",
-            "preview" => "Prévia na janela do Host (160×90)",
-            _ => "Desativada",
-        }
-        .to_owned();
-        let display_hint = match self.settings.client.display_target.as_str() {
-            "virtual" => {
-                "Cria um monitor virtual isolado no Host com a resolução acima (não altera a tela física)."
-            }
-            "host_match" => {
-                "Ajusta temporariamente o monitor físico do Host (Windows) e restaura ao sair."
-            }
-            _ => "Usa o monitor físico atual do Host com escala automática.",
-        };
-        let custom_ar = match (
-            self.custom_width_input.trim().parse::<u16>(),
-            self.custom_height_input.trim().parse::<u16>(),
-        ) {
-            (Ok(w), Ok(h)) if (640..=7680).contains(&w) && (360..=4320).contains(&h) => {
-                format!("→ {}", stream_access::profile::aspect_ratio_label(w, h))
-            }
-            _ => "640–7680 × 360–4320".to_owned(),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            // Card 1: Tela e Monitor no Host
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Tela e Monitor no Host"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div().flex().gap_1().children(
-                                    [
-                                        ("client-display-host", "Monitor do Host", "host"),
-                                        ("client-display-match", "Ajustar monitor", "host_match"),
-                                        ("client-display-virtual", "Monitor Virtual", "virtual"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(id, label, key)| {
-                                        let active = self.settings.client.display_target == key;
-                                        div()
-                                            .id(id)
-                                            .flex_1()
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .flex()
-                                            .justify_center()
-                                            .border_1()
-                                            .border_color(rgb(if active {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            }))
-                                            .bg(rgb(if active {
-                                                theme.accent_soft
-                                            } else {
-                                                theme.soft
-                                            }))
-                                            .text_color(rgb(if active {
-                                                theme.link
-                                            } else {
-                                                theme.dim
-                                            }))
-                                            .child(label)
-                                            .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme.dim))
-                                    .child(display_hint),
-                            ),
-                    )
-                    .child(Self::render_cycle_row(
-                        "client-cycle-resolution",
-                        "Resolução",
-                        "Inclui tela do Cliente, ultrawide, aspect ratio e personalizada.",
-                        res_label,
-                        theme,
-                        cx,
-                    ))
-                    .when(self.settings.client.resolution == "custom", |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("custom-w")
-                                        .w(px(84.))
-                                        .cursor_text()
-                                        .rounded_md()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(
-                                            if self.focus_field == ClientField::CustomWidth {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            },
-                                        ))
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .child(if self.focus_field == ClientField::CustomWidth {
-                                            format!("{}|", self.custom_width_input)
-                                        } else {
-                                            self.custom_width_input.clone()
-                                        })
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("focus-custom-w", cx)),
-                                        ),
-                                )
-                                .child(div().text_xs().text_color(rgb(theme.dim)).child("×"))
-                                .child(
-                                    div()
-                                        .id("custom-h")
-                                        .w(px(84.))
-                                        .cursor_text()
-                                        .rounded_md()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(
-                                            if self.focus_field == ClientField::CustomHeight {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            },
-                                        ))
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .child(if self.focus_field == ClientField::CustomHeight {
-                                            format!("{}|", self.custom_height_input)
-                                        } else {
-                                            self.custom_height_input.clone()
-                                        })
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("focus-custom-h", cx)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme.ok))
-                                        .child(custom_ar),
-                                )
-                                .child(
-                                    div()
-                                        .id("commit-custom-res")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .bg(rgb(theme.accent_soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.blue))
-                                        .text_color(rgb(theme.link))
-                                        .child("Aplicar")
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.act("commit-custom-res", cx)
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(Self::render_cycle_row(
-                        "client-cycle-scale",
-                        "Escala de resolução (Artemis)",
-                        "Multiplica a resolução base de 50% a 200%.",
-                        scale_label,
-                        theme,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(rgb(theme.line))
-                            .pt_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Taxa de quadros (FPS)"),
-                                    )
-                                    .child(div().text_xs().text_color(rgb(theme.dim)).child(
-                                        "Clique para alternar ou digite um valor (10–500 Hz).",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("client-cycle-fps")
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .bg(rgb(theme.soft))
-                                            .text_color(rgb(theme.link))
-                                            .child(format!("{} fps", self.settings.client.fps))
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.act("client-cycle-fps", cx)
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("custom-fps")
-                                            .w(px(52.))
-                                            .cursor_text()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(theme.soft))
-                                            .border_1()
-                                            .border_color(rgb(
-                                                if self.focus_field == ClientField::CustomFps {
-                                                    theme.blue
-                                                } else {
-                                                    theme.line
-                                                },
-                                            ))
-                                            .child(if self.focus_field == ClientField::CustomFps {
-                                                format!("{}|", self.custom_fps_input)
-                                            } else {
-                                                self.custom_fps_input.clone()
-                                            })
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.act("focus-custom-fps", cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(Self::render_setting_row(
-                        "client-toggle-fullscreen",
-                        "Tela cheia sem bordas",
-                        "Abre em tela cheia (atalho durante sessão: Ctrl+Alt+Shift+X).",
-                        self.settings.client.fullscreen,
-                        theme,
-                        cx,
-                    )),
-            )
-            // Card 2: Qualidade, Codec e Fluidez
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Qualidade, Codec e Fluidez"),
-                    )
-                    .child(Self::render_cycle_row(
-                        "client-cycle-bitrate",
-                        "Bitrate",
-                        "Automático usa a fórmula de área + FPS do Artemis.",
-                        bitrate_label,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_cycle_row(
-                        "client-cycle-codec",
-                        "Codec de vídeo",
-                        "Automático prioriza HEVC por hardware quando disponível.",
-                        codec_label,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-yuv444",
-                        "Texto nítido (YUV 4:4:4)",
-                        "Máxima nitidez em texto na GPU (H.264/HEVC).",
-                        self.settings.client.yuv444,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-hdr",
-                        "HDR / 10 bits",
-                        "Usa 10 bits quando cliente e host suportam.",
-                        self.settings.client.hdr,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-vsync",
-                        "V-Sync (evita tearing)",
-                        "Sincroniza com o monitor (desligado reduz latência).",
-                        self.settings.client.vsync,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-frame-pacing",
-                        "Suavização de quadros (Frame Pacing)",
-                        "Reduz engasgos em conexões com jitter.",
-                        self.settings.client.frame_pacing,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-overlay",
-                        "Overlay de estatísticas",
-                        "Mostrar métricas ao vivo (Ctrl+Alt+Shift+O).",
-                        self.settings.client.overlay,
-                        theme,
-                        cx,
-                    )),
-            )
-            // Card 3: Áudio, Mouse e Periféricos
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Áudio, Mouse e Periféricos"),
-                    )
-                    .child(Self::render_setting_row(
-                        "client-toggle-audio",
-                        "Ouvir som do computador",
-                        "Reproduzir o áudio enviado pelo host.",
-                        self.settings.client.audio,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_cycle_row(
-                        "client-cycle-audio-channels",
-                        "Canais de áudio",
-                        "Estéreo (2.0) ou Surround 5.1 quando suportado.",
-                        if self.settings.client.audio_channels == "5.1" {
-                            "5.1 Surround".into()
-                        } else {
-                            "Estéreo (2.0)".into()
-                        },
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-audio-fec",
-                        "Proteção de áudio (Opus FEC)",
-                        "Recupera pacotes Opus perdidos automaticamente.",
-                        self.settings.client.audio_fec,
-                        theme,
-                        cx,
-                    ))
-                    .when(cfg!(windows), |d| {
-                        d.child(Self::render_setting_row(
-                            "client-toggle-mic",
-                            "Enviar microfone",
-                            "Compartilhar voz com o host se permitido lá.",
-                            self.settings.client.microphone,
-                            theme,
-                            cx,
-                        ))
-                    })
-                    .child(Self::render_cycle_row(
-                        "client-toggle-mouse",
-                        "Modo do mouse",
-                        "Ctrl+Alt+Shift+Z libera/captura o mouse na janela · Ctrl+Alt+Shift+M alterna relativo/absoluto.",
-                        mouse_label,
-                        theme,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(rgb(theme.line))
-                            .pt_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Capturar atalhos do sistema (Artemis)"),
-                            )
-                            .child(
-                                div().flex().gap_1().children(
-                                    [
-                                        ("client-shortcuts-never", "Nunca", "never"),
-                                        ("client-shortcuts-fullscreen", "Tela cheia", "fullscreen"),
-                                        ("client-shortcuts-always", "Sempre", "always"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(id, label, key)| {
-                                        let active =
-                                            self.settings.client.capture_system_shortcuts == key;
-                                        div()
-                                            .id(id)
-                                            .flex_1()
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .flex()
-                                            .justify_center()
-                                            .border_1()
-                                            .border_color(rgb(if active {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            }))
-                                            .bg(rgb(if active {
-                                                theme.accent_soft
-                                            } else {
-                                                theme.soft
-                                            }))
-                                            .text_color(rgb(if active {
-                                                theme.link
-                                            } else {
-                                                theme.dim
-                                            }))
-                                            .child(label)
-                                            .on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme.dim))
-                                    .child(shortcuts_hint),
-                            ),
-                    )
-                    .child(Self::render_setting_row(
-                        "client-toggle-clip",
-                        "Sincronizar clipboard (texto, imagens, arquivos)",
-                        "Trocar texto copiado em ambos os sentidos.",
-                        self.settings.client.clipboard,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_setting_row(
-                        "client-toggle-lib",
-                        "Biblioteca de aplicativos",
-                        "Mostrar apps autorizados pelo host durante a sessão.",
-                        self.settings.client.library,
-                        theme,
-                        cx,
-                    ))
-                    .child(Self::render_cycle_row(
-                        "client-cycle-webcam",
-                        "Webcam",
-                        "Um único controle: desativada, OBS Virtual Camera ou prévia.",
-                        webcam_label,
-                        theme,
-                        cx,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    fn render_diagnostics_settings_card(
-        &self,
-        is_host: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let open_logs_id = if is_host {
-            "open-logs-host"
-        } else {
-            "open-logs"
-        };
-        div()
-            .bg(rgb(theme.card))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .rounded_lg()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Diagnóstico e Logs de Sessão"),
-            )
-            .child(Self::render_setting_row(
-                "toggle-debug-logs",
-                "Modo Debug (logs detalhados de sessão)",
-                "Grava eventos detalhados de vídeo, rede e captura (com redação automática de senhas/PINs) nos processos Cliente e Host.",
-                self.settings.debug_logs,
-                theme,
-                cx,
-            ))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
-                    .pt_3()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(open_logs_id)
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(theme.accent_soft))
-                            .border_1()
-                            .border_color(rgb(theme.blue))
-                            .text_color(rgb(theme.link))
-                            .hover(move |s| s.bg(rgb(theme.hover)))
-                            .child("📂 Abrir pasta de logs")
-                            .on_click(cx.listener(move |s, _, _, cx| s.act(open_logs_id, cx))),
-                    )
-                    .child(
-                        div()
-                            .id("diagnose")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(theme.soft))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .hover(move |s| s.bg(rgb(theme.hover)))
-                            .child("Exportar diagnóstico")
-                            .on_click(cx.listener(|s, _, _, cx| s.act("diagnose", cx))),
-                    )
-                    .child(
-                        div()
-                            .id("open-benchmark")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(theme.soft))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .text_color(rgb(theme.link))
-                            .hover(move |s| s.bg(rgb(theme.hover)))
-                            .child("Abrir Benchmark visual")
-                            .on_click(cx.listener(|s, _, _, cx| s.act("open-benchmark", cx))),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_alert_banner(
-        &self,
-        alert: &UiAlert,
-        is_host: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let (bg, border, fg, icon) = match alert.kind {
-            AlertKind::Error => (theme.danger_soft, theme.danger, theme.danger, "⛔"),
-            AlertKind::Warning => (theme.warn_soft, theme.warn, theme.warn, "⚠"),
-            AlertKind::Info => (theme.accent_soft, theme.blue, theme.link, "ℹ"),
-        };
-        let dismiss_id = if is_host {
-            "dismiss-host-alert"
-        } else {
-            "dismiss-client-alert"
-        };
-        let open_logs_id = if is_host {
-            "open-logs-host"
-        } else {
-            "open-logs"
-        };
-        let detail = alert.detail.clone();
-        let actions = alert.actions.clone();
-        div()
-            .rounded_lg()
-            .bg(rgb(bg))
-            .border_1()
-            .border_color(rgb(border))
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(fg))
-                            .child(format!("{icon} {}", alert.title)),
-                    )
-                    .child(
-                        div()
-                            .id(dismiss_id)
-                            .cursor_pointer()
-                            .rounded_sm()
-                            .px_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(fg))
-                            .child("×")
-                            .on_click(cx.listener(move |s, _, _, cx| s.act(dismiss_id, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(theme.text))
-                    .child(alert.message.clone()),
-            )
-            .when_some(detail, |d, det| {
-                d.child(
-                    div()
-                        .rounded_sm()
-                        .bg(rgb(theme.card))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(theme.dim))
-                        .child(format!("Detalhe: {det}")),
-                )
-            })
-            .when(!actions.is_empty(), |d| {
-                d.child(div().flex().flex_wrap().items_center().gap_2().children(
-                    actions.into_iter().map(|act| {
-                        match act {
-                            AlertAction::TryH264 => div()
-                                .id("alert-try-h264")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(theme.blue))
-                                .text_color(rgb(theme.on_blue))
-                                .child("Tentar em H.264 (4:2:0)")
-                                .on_click(cx.listener(|s, _, _, cx| s.act("alert-try-h264", cx)))
-                                .into_any_element(),
-                            AlertAction::Retry => div()
-                                .id("alert-retry")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(theme.card))
-                                .border_1()
-                                .border_color(rgb(border))
-                                .text_color(rgb(theme.text))
-                                .child("Tentar novamente")
-                                .on_click(cx.listener(|s, _, _, cx| s.act("alert-retry", cx)))
-                                .into_any_element(),
-                            AlertAction::OpenLogs => div()
-                                .id(if is_host {
-                                    "host-alert-open-logs"
-                                } else {
-                                    "client-alert-open-logs"
-                                })
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(theme.card))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .text_color(rgb(theme.link))
-                                .child("Abrir logs")
-                                .on_click(cx.listener(move |s, _, _, cx| s.act(open_logs_id, cx)))
-                                .into_any_element(),
-                        }
-                    }),
-                ))
-            })
-            .into_any_element()
-    }
-
-    fn render_connection_progress_banner(
-        &self,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let step = self.stage_step.clamp(1, 5);
-        let ready = self.stage_connected;
-        let elapsed = self
-            .connecting_started
-            .map(|t| t.elapsed().as_secs())
-            .unwrap_or(0);
-        let target_label = match (self.connecting_name.as_deref(), self.connecting_addr) {
-            (Some(name), Some(addr)) if !name.trim().is_empty() => {
-                format!("{name} ({})", addr.ip())
-            }
-            (_, Some(addr)) => addr.ip().to_string(),
-            _ => self.client_ip.clone(),
-        };
-        let headline = if ready {
-            format!("● Conectado a {target_label}")
-        } else {
-            format!("Conectando a {target_label}")
-        };
-        let stage_text = if ready {
-            "Conectado · Ctrl+Alt+Shift+Z libera/captura o mouse · Ctrl+Alt+Shift+Q encerra"
-                .to_owned()
-        } else {
-            let label = if self.stage_label.is_empty() {
-                "Preparando conexão…"
-            } else {
-                self.stage_label.as_str()
-            };
-            format!("{step}/5 · {label}")
-        };
-        let accent_bg = if ready {
-            theme.ok_soft
-        } else {
-            theme.accent_soft
-        };
-        let accent_border = if ready { theme.ok } else { theme.blue };
-        let accent_fg = if ready { theme.ok } else { theme.link };
-
-        div()
-            .rounded_lg()
-            .bg(rgb(accent_bg))
-            .border_1()
-            .border_color(rgb(accent_border))
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(accent_fg))
-                                            .child(headline),
-                                    )
-                                    .when(!ready, |d| {
-                                        d.child(
-                                            div()
-                                                .rounded_sm()
-                                                .px_2()
-                                                .bg(rgb(theme.card))
-                                                .border_1()
-                                                .border_color(rgb(theme.line))
-                                                .text_xs()
-                                                .text_color(rgb(theme.dim))
-                                                .child(format!("{elapsed}s")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.text))
-                                    .child(stage_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("progress-cancel-client")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_3()
-                            .py_1()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(theme.danger_soft))
-                            .border_1()
-                            .border_color(rgb(theme.danger))
-                            .text_color(rgb(theme.danger))
-                            .child(if ready { "Desconectar" } else { "Cancelar" })
-                            .on_click(cx.listener(|s, _, _, cx| s.act("cancel-client", cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children((1u8..=5).map(|idx| {
-                        let filled = ready || idx <= step;
-                        div().flex_1().h(px(6.)).rounded_sm().bg(rgb(if filled {
-                            if ready { theme.ok } else { theme.blue }
-                        } else {
-                            theme.line
-                        }))
-                    })),
-            )
-            .into_any_element()
-    }
-
-    fn render_client_tab(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let ip_display = if self.client_ip.is_empty() {
-            "Ex.: 192.168.1.50 ou 100.x.y.z".to_owned()
-        } else if self.focus_field == ClientField::Ip {
-            format!("{}|", self.client_ip)
-        } else {
-            self.client_ip.clone()
-        };
-        let pw_display = if self.client_password.is_empty() {
-            "Senha permanente do host".to_owned()
-        } else {
-            let shown = if self.show_client_password {
-                self.client_password.clone()
-            } else {
-                "•".repeat(self.client_password.len())
-            };
-            if self.focus_field == ClientField::Password {
-                format!("{shown}|")
-            } else {
-                shown
-            }
-        };
-        let unseen_nearby: Vec<&quick::DiscoveredHost> = self
-            .discovered
-            .iter()
-            .filter(|h| !self.saved_devices.contains_address(h.address))
-            .collect();
-        let active_pin = self.pin_code.clone();
-        let busy = self.result.is_some();
-        let online_count = self
-            .saved_devices
-            .devices
-            .iter()
-            .filter(|d| {
-                self.device_statuses
-                    .get(&d.address)
-                    .is_some_and(|p| p.online)
-                    || self.discovered.iter().any(|h| h.address == d.address)
-            })
-            .count();
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(busy, |d| {
-                d.child(self.render_connection_progress_banner(theme, cx))
-            })
-            .when_some(self.client_alert.as_ref(), |d, alert| {
-                d.child(self.render_alert_banner(alert, false, theme, cx))
-            })
-            .when_some(self.pin_request.clone(), |d, (ip, name)| {
-                d.child(
-                    div()
-                        .rounded_lg()
-                        .bg(rgb(theme.accent_soft))
-                        .border_1()
-                        .border_color(rgb(theme.blue))
-                        .px_4()
-                        .py_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme.link))
-                                .child(format!("Pedido recebido de {name} ({ip})")),
-                        )
-                        .child(
-                            div()
-                                .id("jump-host-pin")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(theme.blue))
-                                .text_color(rgb(theme.on_blue))
-                                .child("Digitar PIN →")
-                                .on_click(cx.listener(|s, _, _, cx| s.act("tab-host", cx))),
-                        ),
-                )
-            })
-            .when_some(active_pin, |d, pin| {
-                let target_ip = self
-                    .connecting_addr
-                    .map(|a| a.ip().to_string())
-                    .unwrap_or_else(|| self.client_ip.clone());
-                d.child(
-                    div()
-                        .rounded_lg()
-                        .bg(rgb(theme.accent_soft))
-                        .border_1()
-                        .border_color(rgb(theme.blue))
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme.link))
-                                .child(format!("PAREANDO COM {target_ip}")),
-                        )
-                        .child(
-                            div()
-                                .text_3xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme.blue))
-                                .child(format_pin(&pin)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme.dim))
-                                .child("Digite este PIN no aplicativo do Host para conectar."),
-                        )
-                        .child(
-                            div()
-                                .id("cancel-pin")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_4()
-                                .py_1()
-                                .text_xs()
-                                .bg(rgb(theme.danger_soft))
-                                .text_color(rgb(theme.danger))
-                                .child("Cancelar")
-                                .on_click(cx.listener(|s, _, _, cx| s.act("cancel-client", cx))),
-                        ),
-                )
-            })
-            // Hero Card: Meus Computadores (topo da tela, com estado ao vivo + Conectar em cada card)
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Meus Computadores"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if online_count > 0 {
-                                                theme.ok
-                                            } else {
-                                                theme.dim
-                                            }))
-                                            .child(format!(
-                                                "{online_count} online · {} salvos",
-                                                self.saved_devices.devices.len()
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("scan-now")
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(theme.soft))
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .hover(move |s| s.bg(rgb(theme.hover)))
-                                            .child(if self.scanning {
-                                                "Verificando…"
-                                            } else {
-                                                "↻ Atualizar"
-                                            })
-                                            .on_click(cx.listener(|s, _, _, cx| s.act("scan-now", cx))),
-                                    ),
-                            ),
-                    )
-                    .when(self.saved_devices.devices.is_empty(), |card| {
-                        card.child(div().text_xs().text_color(rgb(theme.dim)).child(
-                            "Nenhum computador salvo ainda. Pareie abaixo ou conecte pelo IP para acompanhar o estado aqui.",
-                        ))
-                    })
-                    .children(self.saved_devices.devices.iter().take(12).enumerate().map(
-                        |(i, dev)| {
-                            let addr = dev.address;
-                            let probe = self.device_statuses.get(&addr);
-                            let disc_online = self.discovered.iter().any(|h| h.address == addr);
-                            let is_active_here = busy && self.connecting_addr == Some(addr);
-                            let (status_label, status_color, bg_color) = if is_active_here {
-                                ("● Conectando/Ativo".to_owned(), theme.ok, theme.ok_soft)
-                            } else if let Some(p) = probe {
-                                if p.online && p.busy {
-                                    ("● Em sessão".to_owned(), theme.warn, theme.warn_soft)
-                                } else if p.online {
-                                    let rtt = p.rtt_ms.map_or_else(String::new, |ms| format!(" · {ms} ms"));
-                                    (format!("● Online{rtt}"), theme.ok, theme.ok_soft)
-                                } else {
-                                    ("● Offline".to_owned(), theme.dim, theme.soft)
-                                }
-                            } else if disc_online {
-                                ("● Online".to_owned(), theme.ok, theme.ok_soft)
-                            } else if self.initial_probe_done {
-                                ("● Offline".to_owned(), theme.dim, theme.soft)
-                            } else {
-                                ("○ Verificando…".to_owned(), theme.dim, theme.soft)
-                            };
-                            let mut meta = vec![addr.ip().to_string()];
-                            if let Some(p) = probe {
-                                if p.virtual_display {
-                                    meta.push("Virtual".into());
-                                }
-                                if p.has_password {
-                                    meta.push("Senha".into());
-                                }
-                            }
-                            let confirming = self.confirm_forget == Some(addr);
-                            let renaming = self.rename_addr == Some(addr);
-                            let fav = dev.favorite;
-                            let current_name = dev.display_name();
-                            let missing_perms_note = self
-                                .host_missing_permissions
-                                .get(&addr)
-                                .and_then(|v| format_missing_permissions_summary(v));
-                            div()
-                                .id(("saved-pc", i))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .rounded_md()
-                                .px_3()
-                                .py_2()
-                                .bg(rgb(bg_color))
-                                .border_1()
-                                .border_color(rgb(if is_active_here {
-                                    theme.blue
-                                } else if missing_perms_note.is_some() {
-                                    theme.warn
-                                } else {
-                                    theme.line
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .id(("saved-fav", i))
-                                                .cursor_pointer()
-                                                .text_sm()
-                                                .text_color(rgb(if fav {
-                                                    theme.warn
-                                                } else {
-                                                    theme.dim
-                                                }))
-                                                .child(if fav { "★" } else { "☆" })
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    let _ = s.saved_devices.toggle_favorite(addr);
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .child(
-                                                    if renaming {
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap_1()
-                                                            .child(
-                                                                div()
-                                                                    .rounded_sm()
-                                                                    .bg(rgb(theme.card))
-                                                                    .border_1()
-                                                                    .border_color(rgb(theme.blue))
-                                                                    .px_2()
-                                                                    .py_1()
-                                                                    .text_xs()
-                                                                    .child(format!("{}|", self.rename_input)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .id(("saved-rename-ok", i))
-                                                                    .cursor_pointer()
-                                                                    .text_xs()
-                                                                    .text_color(rgb(theme.link))
-                                                                    .child("Salvar")
-                                                                    .on_click(cx.listener(|s, _, _, cx| s.act("commit-rename", cx))),
-                                                            )
-                                                            .into_any_element()
-                                                    } else {
-                                                        div()
-                                                            .flex()
-                                                            .flex_wrap()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_sm()
-                                                                    .child(current_name.clone()),
-                                                            )
-                                                            .when(missing_perms_note.is_some(), |r| {
-                                                                r.child(
-                                                                    div()
-                                                                        .rounded_sm()
-                                                                        .px_2()
-                                                                        .bg(rgb(theme.warn_soft))
-                                                                        .border_1()
-                                                                        .border_color(rgb(theme.warn))
-                                                                        .text_xs()
-                                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                                        .text_color(rgb(theme.warn))
-                                                                        .child("⚠ Permissão pendente"),
-                                                                )
-                                                            })
-                                                            .into_any_element()
-                                                    },
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(status_color))
-                                                        .child(status_label),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(theme.dim))
-                                                        .child(meta.join(" · ")),
-                                                )
-                                                .when_some(missing_perms_note, |c, note| {
-                                                    c.child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(theme.warn))
-                                                            .child(note),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .id(("saved-rename", i))
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .bg(rgb(theme.card))
-                                                .border_1()
-                                                .border_color(rgb(theme.line))
-                                                .child("✎")
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    s.rename_addr = Some(addr);
-                                                    s.rename_input = s
-                                                        .saved_devices
-                                                        .devices
-                                                        .iter()
-                                                        .find(|d| d.address == addr)
-                                                        .map(|d| d.name.clone())
-                                                        .unwrap_or_default();
-                                                    s.focus_field = ClientField::RenameDevice;
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(("saved-forget", i))
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .bg(rgb(theme.danger_soft))
-                                                .text_color(rgb(theme.danger))
-                                                .child(if confirming {
-                                                    "Confirmar?"
-                                                } else {
-                                                    "×"
-                                                })
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    s.forget_saved(addr, cx);
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(("saved-connect", i))
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_3()
-                                                .py_1()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .bg(rgb(if is_active_here {
-                                                    theme.danger_soft
-                                                } else {
-                                                    theme.blue
-                                                }))
-                                                .text_color(rgb(if is_active_here {
-                                                    theme.danger
-                                                } else {
-                                                    theme.on_blue
-                                                }))
-                                                .child(if is_active_here {
-                                                    "Desconectar"
-                                                } else {
-                                                    "Conectar →"
-                                                })
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    if s.result.is_some()
-                                                        && s.connecting_addr == Some(addr)
-                                                    {
-                                                        s.act("cancel-client", cx);
-                                                    } else {
-                                                        s.join(addr, cx);
-                                                    }
-                                                })),
-                                        ),
-                                )
-                        },
-                    )),
-            )
-            // Card 2: Conectar por IP (com botão Conectar inline)
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Conectar por IP"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("ip-input")
-                                    .flex_1()
-                                    .cursor_text()
-                                    .rounded_md()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(if self.focus_field == ClientField::Ip {
-                                        theme.blue
-                                    } else {
-                                        theme.line
-                                    }))
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .text_color(rgb(if self.client_ip.is_empty() {
-                                        theme.dim
-                                    } else {
-                                        theme.text
-                                    }))
-                                    .child(ip_display)
-                                    .on_click(cx.listener(|s, _, _, cx| s.act("focus-ip", cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("paste-ip")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_2()
-                                    .text_xs()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .hover(move |s| s.bg(rgb(theme.hover)))
-                                    .child("Colar")
-                                    .on_click(cx.listener(|s, _, _, cx| s.act("paste-ip", cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("connect-primary")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_4()
-                                    .py_2()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .bg(rgb(if busy { theme.danger_soft } else { theme.blue }))
-                                    .text_color(rgb(if busy {
-                                        theme.danger
-                                    } else {
-                                        theme.on_blue
-                                    }))
-                                    .child(if busy { "Desconectar" } else { "Conectar" })
-                                    .on_click(
-                                        cx.listener(|s, _, _, cx| s.act("connect-primary", cx)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-use-password")
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child(
-                                div()
-                                    .w(px(14.))
-                                    .h(px(14.))
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(rgb(if self.use_password {
-                                        theme.blue
-                                    } else {
-                                        theme.line
-                                    }))
-                                    .bg(rgb(if self.use_password {
-                                        theme.blue
-                                    } else {
-                                        theme.soft
-                                    }))
-                                    .text_xs()
-                                    .text_color(rgb(theme.on_blue))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if self.use_password { "✓" } else { "" }),
-                            )
-                            .child("Usar senha permanente do host")
-                            .on_click(cx.listener(|s, _, _, cx| s.act("toggle-use-password", cx))),
-                    )
-                    .when(self.use_password, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("client-pw-input")
-                                        .flex_1()
-                                        .cursor_text()
-                                        .rounded_md()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(
-                                            if self.focus_field == ClientField::Password {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            },
-                                        ))
-                                        .px_3()
-                                        .py_2()
-                                        .text_sm()
-                                        .text_color(rgb(if self.client_password.is_empty() {
-                                            theme.dim
-                                        } else {
-                                            theme.text
-                                        }))
-                                        .child(pw_display)
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("focus-client-pw", cx)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("paste-client-pw")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_2()
-                                        .py_2()
-                                        .text_xs()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .child("Colar")
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("paste-client-pw", cx)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("toggle-show-client-pw")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_2()
-                                        .py_2()
-                                        .text_xs()
-                                        .bg(rgb(theme.soft))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .child(if self.show_client_password {
-                                            "Ocultar"
-                                        } else {
-                                            "Mostrar"
-                                        })
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.act("toggle-show-client-pw", cx)
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child(self.status.clone()),
-                    ),
-            )
-            // Card 3: Faixa rápida de perfil (sem fullscreen duplicado)
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("client-mode-desktop")
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .border_1()
-                                            .border_color(rgb(
-                                                if self.settings.client.session_mode != "game" {
-                                                    theme.blue
-                                                } else {
-                                                    theme.line
-                                                },
-                                            ))
-                                            .bg(rgb(
-                                                if self.settings.client.session_mode != "game" {
-                                                    theme.accent_soft
-                                                } else {
-                                                    theme.soft
-                                                },
-                                            ))
-                                            .text_color(rgb(
-                                                if self.settings.client.session_mode != "game" {
-                                                    theme.link
-                                                } else {
-                                                    theme.dim
-                                                },
-                                            ))
-                                            .child("🖥 Trabalho / Desktop")
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.act("client-mode-desktop", cx)
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("client-mode-game")
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .border_1()
-                                            .border_color(rgb(
-                                                if self.settings.client.session_mode == "game" {
-                                                    theme.blue
-                                                } else {
-                                                    theme.line
-                                                },
-                                            ))
-                                            .bg(rgb(
-                                                if self.settings.client.session_mode == "game" {
-                                                    theme.accent_soft
-                                                } else {
-                                                    theme.soft
-                                                },
-                                            ))
-                                            .text_color(rgb(
-                                                if self.settings.client.session_mode == "game" {
-                                                    theme.link
-                                                } else {
-                                                    theme.dim
-                                                },
-                                            ))
-                                            .child("🎮 Jogos")
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.act("client-mode-game", cx)
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("open-client-settings")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .text_color(rgb(theme.link))
-                                    .child("Ajustar ⚙")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.act("open-client-settings", cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child(self.client_profile_summary()),
-                    ),
-            )
-            .when(!unseen_nearby.is_empty(), |root| {
-                root.child(
-                    div()
-                        .bg(rgb(theme.card))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .rounded_lg()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Encontrados na rede"),
-                        )
-                        .children(unseen_nearby.into_iter().take(6).enumerate().map(
-                            |(i, host)| {
-                                let addr = host.address;
-                                let mut meta = vec![addr.ip().to_string()];
-                                if host.via_tailscale {
-                                    meta.push("Tailscale".into());
-                                }
-                                if host.has_password {
-                                    meta.push("senha disponível".into());
-                                }
-                                let subtitle = meta.join(" · ");
-                                let prompt_open =
-                                    self.lan_pw_addr == Some(addr) && host.has_password;
-                                let lan_pw_display = if prompt_open {
-                                    if self.lan_pw_input.is_empty() {
-                                        "Senha permanente do host".to_owned()
-                                    } else {
-                                        let shown = if self.show_lan_pw {
-                                            self.lan_pw_input.clone()
-                                        } else {
-                                            "•".repeat(self.lan_pw_input.chars().count())
-                                        };
-                                        if self.focus_field == ClientField::DiscoveredPassword {
-                                            format!("{shown}|")
-                                        } else {
-                                            shown
-                                        }
-                                    }
-                                } else {
-                                    String::new()
-                                };
-                                let lan_pw_error = if prompt_open {
-                                    self.lan_pw_error.clone()
-                                } else {
-                                    None
-                                };
-                                let missing_perms_note = self
-                                    .host_missing_permissions
-                                    .get(&addr)
-                                    .and_then(|v| format_missing_permissions_summary(v));
-                                div()
-                                    .id(("lan-host", i))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_2()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(if prompt_open {
-                                        theme.blue
-                                    } else if missing_perms_note.is_some() {
-                                        theme.warn
-                                    } else {
-                                        theme.line
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_wrap()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .child(host.name.clone()),
-                                                            )
-                                                            .when(
-                                                                missing_perms_note.is_some(),
-                                                                |r| {
-                                                                    r.child(
-                                                                        div()
-                                                                            .rounded_sm()
-                                                                            .px_2()
-                                                                            .bg(rgb(theme.warn_soft))
-                                                                            .border_1()
-                                                                            .border_color(rgb(
-                                                                                theme.warn,
-                                                                            ))
-                                                                            .text_xs()
-                                                                            .font_weight(
-                                                                                FontWeight::SEMIBOLD,
-                                                                            )
-                                                                            .text_color(rgb(
-                                                                                theme.warn,
-                                                                            ))
-                                                                            .child(
-                                                                                "⚠ Permissão pendente",
-                                                                            ),
-                                                                    )
-                                                                },
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(rgb(theme.dim))
-                                                            .child(subtitle),
-                                                    )
-                                                    .when_some(missing_perms_note, |c, note| {
-                                                        c.child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(rgb(theme.warn))
-                                                                .child(note),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .when(host.has_password, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .id(("lan-pw", i))
-                                                                .cursor_pointer()
-                                                                .rounded_md()
-                                                                .px_3()
-                                                                .py_1()
-                                                                .text_xs()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .bg(rgb(theme.accent_soft))
-                                                                .border_1()
-                                                                .border_color(rgb(theme.blue))
-                                                                .text_color(rgb(theme.link))
-                                                                .child("Entrar com senha")
-                                                                .on_click(cx.listener(
-                                                                    move |s, _, _, cx| {
-                                                                        s.open_lan_password_prompt(
-                                                                            addr, cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .id(("lan-pair", i))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_3()
-                                                            .py_1()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .bg(rgb(theme.blue))
-                                                            .text_color(rgb(theme.on_blue))
-                                                            .child("Parear →")
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    s.join(addr, cx);
-                                                                },
-                                                            )),
-                                                    ),
-                                            ),
-                                    )
-                                    .when(prompt_open && !busy, |card| {
-                                        card.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .id(("lan-pw-input", i))
-                                                        .flex_1()
-                                                        .cursor_text()
-                                                        .rounded_md()
-                                                        .bg(rgb(theme.card))
-                                                        .border_1()
-                                                        .border_color(rgb(
-                                                            if self.focus_field
-                                                                == ClientField::DiscoveredPassword
-                                                            {
-                                                                theme.blue
-                                                            } else {
-                                                                theme.line
-                                                            },
-                                                        ))
-                                                        .px_3()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .text_color(rgb(
-                                                            if self.lan_pw_input.is_empty() {
-                                                                theme.dim
-                                                            } else {
-                                                                theme.text
-                                                            },
-                                                        ))
-                                                        .child(lan_pw_display)
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.act("focus-lan-pw", cx)
-                                                        })),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("lan-pw-paste", i))
-                                                        .cursor_pointer()
-                                                        .rounded_md()
-                                                        .px_2()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .bg(rgb(theme.card))
-                                                        .border_1()
-                                                        .border_color(rgb(theme.line))
-                                                        .child("Colar")
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.act("paste-lan-pw", cx)
-                                                        })),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("lan-pw-show", i))
-                                                        .cursor_pointer()
-                                                        .rounded_md()
-                                                        .px_2()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .bg(rgb(theme.card))
-                                                        .border_1()
-                                                        .border_color(rgb(theme.line))
-                                                        .child(if self.show_lan_pw {
-                                                            "Ocultar"
-                                                        } else {
-                                                            "Mostrar"
-                                                        })
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.act("toggle-show-lan-pw", cx)
-                                                        })),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("lan-pw-submit", i))
-                                                        .cursor_pointer()
-                                                        .rounded_md()
-                                                        .px_3()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .bg(rgb(theme.blue))
-                                                        .text_color(rgb(theme.on_blue))
-                                                        .child("Conectar")
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.act("submit-lan-pw", cx)
-                                                        })),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("lan-pw-cancel", i))
-                                                        .cursor_pointer()
-                                                        .rounded_md()
-                                                        .px_2()
-                                                        .py_1()
-                                                        .text_xs()
-                                                        .bg(rgb(theme.card))
-                                                        .border_1()
-                                                        .border_color(rgb(theme.line))
-                                                        .child("×")
-                                                        .on_click(cx.listener(|s, _, _, cx| {
-                                                            s.act("cancel-lan-pw", cx)
-                                                        })),
-                                                ),
-                                        )
-                                        .when_some(lan_pw_error, |d, err| {
-                                            d.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme.danger))
-                                                    .child(err),
-                                            )
-                                        })
-                                    })
-                            },
-                        )),
-                )
-            })
-            .when(
-                self.result.is_some() && !self.client_catalog.names.is_empty(),
-                |d| {
-                    d.child(
-                        div()
-                            .bg(rgb(theme.card))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .rounded_lg()
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Biblioteca do host"),
-                            )
-                            .child(
-                                div().flex().flex_wrap().gap_2().children(
-                                    self.client_catalog.names.iter().enumerate().map(
-                                        |(idx, name)| {
-                                            let running =
-                                                self.client_catalog.running.contains(&idx);
-                                            let owned = self.client_catalog.owned.contains(&idx);
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .rounded_md()
-                                                .bg(rgb(theme.soft))
-                                                .border_1()
-                                                .border_color(rgb(theme.line))
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .child(name.clone())
-                                                .child(
-                                                    div()
-                                                        .id(("cat-open", idx))
-                                                        .cursor_pointer()
-                                                        .rounded_md()
-                                                        .px_2()
-                                                        .py_1()
-                                                        .bg(rgb(theme.blue))
-                                                        .text_color(rgb(theme.on_blue))
-                                                        .child(if running {
-                                                            "Retomar"
-                                                        } else {
-                                                            "Abrir"
-                                                        })
-                                                        .on_click(cx.listener(
-                                                            move |s, _, _, cx| {
-                                                                s.send_catalog_cmd(idx as u8);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                )
-                                                .when(owned, |item| {
-                                                    item.child(
-                                                        div()
-                                                            .id(("cat-stop", idx))
-                                                            .cursor_pointer()
-                                                            .rounded_md()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .bg(rgb(theme.danger_soft))
-                                                            .text_color(rgb(theme.danger))
-                                                            .child("Encerrar")
-                                                            .on_click(cx.listener(
-                                                                move |s, _, _, cx| {
-                                                                    s.send_catalog_cmd(
-                                                                        32 + idx as u8,
-                                                                    );
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                })
-                                        },
-                                    ),
-                                ),
-                            ),
-                    )
-                },
-            )
-            .into_any_element()
-    }
-
-    fn render_host_tab(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let listening = self.listener.is_some();
-        let display_routes: Vec<SocketAddr> = {
-            let non_loopback: Vec<SocketAddr> = self
-                .routes
-                .iter()
-                .copied()
-                .filter(|addr| !addr.ip().is_loopback())
-                .collect();
-            if non_loopback.is_empty() {
-                self.routes.clone()
-            } else {
-                non_loopback
-            }
-        };
-        let badge = if self.pin_request.is_some() || self.request.is_some() {
-            ("● PIN pendente", theme.blue, theme.accent_soft)
-        } else if self.host_active_session {
-            ("● Em sessão", theme.ok, theme.ok_soft)
-        } else if listening {
-            ("● Recebendo conexões", theme.ok, theme.ok_soft)
-        } else {
-            ("● Pausado", theme.dim, theme.soft)
-        };
-        let pin_display = if self.host_pin_input.is_empty() {
-            "4 dígitos".to_owned()
-        } else if self.host_focus == HostField::Pin {
-            format!("{}|", self.host_pin_input)
-        } else {
-            self.host_pin_input.clone()
-        };
-        let host_pw_display = if self.host_pw_input.is_empty() {
-            if self.host_pw_configured {
-                "Digite para alterar a senha…".to_owned()
-            } else {
-                "Defina uma senha permanente (4–128 chars)".to_owned()
-            }
-        } else {
-            let shown = if self.show_host_pw {
-                self.host_pw_input.clone()
-            } else {
-                "•".repeat(self.host_pw_input.len())
-            };
-            if self.host_focus == HostField::PermanentPassword {
-                format!("{shown}|")
-            } else {
-                shown
-            }
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when_some(self.host_alert.as_ref(), |d, alert| {
-                d.child(self.render_alert_banner(alert, true, theme, cx))
-            })
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Este computador"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(theme.dim))
-                                            .child("Endereços disponíveis para conexão · Porta UDP 4343"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(badge.2))
-                                            .text_color(rgb(badge.1))
-                                            .child(badge.0),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(if listening { "disable" } else { "enable" })
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_3()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(if listening {
-                                                theme.soft
-                                            } else {
-                                                theme.blue
-                                            }))
-                                            .text_color(rgb(if listening {
-                                                theme.dim
-                                            } else {
-                                                theme.on_blue
-                                            }))
-                                            .border_1()
-                                            .border_color(rgb(if listening {
-                                                theme.line
-                                            } else {
-                                                theme.blue
-                                            }))
-                                            .child(if listening { "Pausar" } else { "Retomar" })
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.act(if listening { "disable" } else { "enable" }, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            display_routes.into_iter().enumerate().map(|(i, route_addr)| {
-                                let ip_str = route_addr.ip().to_string();
-                                let kind = classify_route_ip(route_addr.ip());
-                                let (tag_bg, tag_fg) = match kind {
-                                    "Tailscale" => (theme.ok_soft, theme.ok),
-                                    "LAN" => (theme.accent_soft, theme.link),
-                                    _ => (theme.card, theme.dim),
-                                };
-                                let copied = self
-                                    .copied_ip
-                                    .as_ref()
-                                    .is_some_and(|(last, _)| last == &ip_str);
-                                let ip_for_click = ip_str.clone();
-                                div()
-                                    .id(("host-ip-chip", i))
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(if copied {
-                                        theme.ok
-                                    } else {
-                                        theme.line
-                                    }))
-                                    .px_2()
-                                    .py_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .hover(move |s| s.bg(rgb(theme.hover)))
-                                    .child(
-                                        div()
-                                            .rounded_sm()
-                                            .px_2()
-                                            .bg(rgb(tag_bg))
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(tag_fg))
-                                            .child(kind),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme.text))
-                                            .child(ip_str),
-                                    )
-                                    .child(
-                                        div()
-                                            .rounded_sm()
-                                            .px_2()
-                                            .bg(rgb(if copied {
-                                                theme.ok_soft
-                                            } else {
-                                                theme.card
-                                            }))
-                                            .border_1()
-                                            .border_color(rgb(if copied {
-                                                theme.ok
-                                            } else {
-                                                theme.line
-                                            }))
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if copied {
-                                                theme.ok
-                                            } else {
-                                                theme.link
-                                            }))
-                                            .child(if copied { "✓ Copiado!" } else { "Copiar" }),
-                                    )
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.copy_host_ip(ip_for_click.clone(), cx);
-                                    }))
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child(self.availability.clone()),
-                    ),
-            )
-            .when_some(self.pin_request.clone(), |d, (req_ip, req_name)| {
-                d.child(
-                    div()
-                        .rounded_lg()
-                        .bg(rgb(theme.accent_soft))
-                        .border_1()
-                        .border_color(rgb(theme.blue))
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme.link))
-                                        .child(format!("Parear com {req_name} ({req_ip})")),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme.dim))
-                                        .child("Digite o PIN de 4 dígitos exibido na tela do cliente."),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("host-pin-input")
-                                        .w(px(140.))
-                                        .cursor_text()
-                                        .rounded_md()
-                                        .bg(rgb(theme.card))
-                                        .border_1()
-                                        .border_color(rgb(
-                                            if self.host_focus == HostField::Pin {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            },
-                                        ))
-                                        .px_3()
-                                        .py_2()
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(if self.host_pin_input.is_empty() {
-                                            theme.dim
-                                        } else {
-                                            theme.text
-                                        }))
-                                        .child(pin_display)
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.act("focus-host-pin", cx)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("pin-confirm")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_4()
-                                        .py_2()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .bg(rgb(theme.blue))
-                                        .text_color(rgb(theme.on_blue))
-                                        .child("Conectar")
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("pin-confirm", cx)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("pin-deny")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_3()
-                                        .py_2()
-                                        .text_sm()
-                                        .bg(rgb(theme.danger_soft))
-                                        .text_color(rgb(theme.danger))
-                                        .child("Recusar")
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.act("pin-deny", cx)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(
-                                    [
-                                        ("Controle", quick::PERM_CONTROL),
-                                        ("Mic", quick::PERM_MICROPHONE),
-                                        ("Webcam", quick::PERM_WEBCAM),
-                                        ("Clipboard", quick::PERM_CLIPBOARD),
-                                        ("Monitor Virtual", quick::PERM_DISPLAY),
-                                        ("Apps", quick::PERM_APPS),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(pi, (plabel, bit))| {
-                                        let on = self.host_pin_perms & bit != 0;
-                                        div()
-                                            .id(("pin-perm", pi))
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .border_1()
-                                            .border_color(rgb(if on {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            }))
-                                            .bg(rgb(if on {
-                                                theme.blue
-                                            } else {
-                                                theme.card
-                                            }))
-                                            .text_color(rgb(if on {
-                                                theme.on_blue
-                                            } else {
-                                                theme.dim
-                                            }))
-                                            .child(format!("{} {plabel}", if on { "✓" } else { "○" }))
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.host_pin_perms ^= bit;
-                                                cx.notify();
-                                            }))
-                                    }),
-                                ),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Senha permanente do host"),
-                            )
-                            .child(
-                                div()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .bg(rgb(if self.host_pw_configured {
-                                        theme.ok_soft
-                                    } else {
-                                        theme.soft
-                                    }))
-                                    .text_color(rgb(if self.host_pw_configured {
-                                        theme.ok
-                                    } else {
-                                        theme.dim
-                                    }))
-                                    .child(if self.host_pw_configured {
-                                        "● Ativa"
-                                    } else {
-                                        "Desativada"
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme.dim))
-                            .child("Permite que novos clientes pareiem sozinhos na primeira conexão, sem digitar PIN."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("host-pw-input")
-                                    .flex_1()
-                                    .cursor_text()
-                                    .rounded_md()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(
-                                        if self.host_focus == HostField::PermanentPassword {
-                                            theme.blue
-                                        } else {
-                                            theme.line
-                                        },
-                                    ))
-                                    .px_3()
-                                    .py_2()
-                                    .text_xs()
-                                    .text_color(rgb(if self.host_pw_input.is_empty() {
-                                        theme.dim
-                                    } else {
-                                        theme.text
-                                    }))
-                                    .child(host_pw_display)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.act("focus-host-pw", cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("toggle-show-host-pw")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_2()
-                                    .text_xs()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .child(if self.show_host_pw {
-                                        "Ocultar"
-                                    } else {
-                                        "Mostrar"
-                                    })
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.act("toggle-show-host-pw", cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("host-pw-save")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_2()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .bg(rgb(theme.blue))
-                                    .text_color(rgb(theme.on_blue))
-                                    .child("Salvar")
-                                    .on_click(
-                                        cx.listener(|s, _, _, cx| s.act("host-pw-save", cx)),
-                                    ),
-                            )
-                            .when(self.host_pw_configured, |r| {
-                                r.child(
-                                    div()
-                                        .id("host-pw-remove")
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_2()
-                                        .py_2()
-                                        .text_xs()
-                                        .bg(rgb(theme.danger_soft))
-                                        .text_color(rgb(theme.danger))
-                                        .child("Remover")
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.act("host-pw-remove", cx)
-                                        })),
-                                )
-                            }),
-                    )
-                    .when(!self.host_pw_msg.is_empty(), |r| {
-                        r.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme.dim))
-                                .child(self.host_pw_msg.clone()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .bg(rgb(theme.card))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Dispositivos pareados"),
-                            )
-                            .child(
-                                div()
-                                    .id("host-refresh-peers")
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .child("Atualizar")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.act("host-refresh-peers", cx)
-                                    })),
-                            ),
-                    )
-                    .when(self.host_peers.is_empty(), |c| {
-                        c.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme.dim))
-                                .child("Nenhum dispositivo pareado ainda."),
-                        )
-                    })
-                    .children(self.host_peers.iter().enumerate().map(|(i, peer)| {
-                        let p_clone = peer.clone();
-                        let mask = peer.perms_mask();
-                        let confirming = self.confirm_revoke_id.as_deref() == Some(peer.id.as_str());
-                        let label = if peer.name.is_empty() {
-                            peer.id.clone()
-                        } else {
-                            peer.name.clone()
-                        };
-                        let role = if mask & quick::PERM_CONTROL != 0 {
-                            "Permissões personalizadas".to_owned()
-                        } else if mask == 0 {
-                            "Só visualizar".to_owned()
-                        } else {
-                            "Sem controle (extras ativos)".to_owned()
-                        };
-                        div()
-                            .id(("peer-row", i))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(theme.soft))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(label),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme.dim))
-                                                    .child(role),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("peer-revoke", i))
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(theme.danger_soft))
-                                            .text_color(rgb(theme.danger))
-                                            .child(if confirming { "Confirmar?" } else { "Revogar" })
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.revoke_host_peer(p_clone.clone(), cx);
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div().flex().flex_wrap().gap_1().children(
-                                    [
-                                        ("Controle", quick::PERM_CONTROL),
-                                        ("Mic", quick::PERM_MICROPHONE),
-                                        ("Webcam", quick::PERM_WEBCAM),
-                                        ("Clipboard", quick::PERM_CLIPBOARD),
-                                        ("Monitor Virtual", quick::PERM_DISPLAY),
-                                        ("Apps", quick::PERM_APPS),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(bi, (blabel, bit))| {
-                                        let on = mask & bit != 0;
-                                        let peer_btn = peer.clone();
-                                        div()
-                                            .id(("peer-perm", i * 16 + bi))
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .border_1()
-                                            .border_color(rgb(if on {
-                                                theme.blue
-                                            } else {
-                                                theme.line
-                                            }))
-                                            .bg(rgb(if on {
-                                                theme.accent_soft
-                                            } else {
-                                                theme.card
-                                            }))
-                                            .text_color(rgb(if on {
-                                                theme.link
-                                            } else {
-                                                theme.dim
-                                            }))
-                                            .child(format!("{} {blabel}", if on { "✓" } else { "○" }))
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.toggle_host_peer_perm(
-                                                    peer_btn.clone(),
-                                                    bit,
-                                                    cx,
-                                                );
-                                            }))
-                                    }),
-                                ),
-                            )
-                    })),
-            )
-            .when_some(self.devices.preview.clone(), |d, img| {
-                d.child(gpui::img(img).w(px(160.)).h(px(90.)))
-            })
-            .into_any_element()
-    }
-}
-
-impl Render for Lobby {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::from_window(window);
-        self.devices.release(window);
-        if let Some(panel) = &self.panel {
-            return panel.render(self, theme, cx);
-        }
-        let simple = std::env::args_os().len() == 1;
-        let host_label = if self.pin_request.is_some() || self.request.is_some() {
-            "● PIN"
-        } else if self.listener.is_some() || self.sharing.is_some() {
-            "● Host"
-        } else {
-            "Host"
-        };
-
-        let body = if simple {
-            if self.settings_open {
-                let inner = if self.settings_tab == ViewTab::Host {
-                    self.devices.render_settings(&self.settings.host, theme, cx)
-                } else {
-                    self.render_client_settings(theme, cx)
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .bg(rgb(theme.card))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .rounded_lg()
-                            .p_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .pl_2()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Configurações"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .p_1()
-                                    .rounded_md()
-                                    .bg(rgb(theme.soft))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .children(
-                                        [
-                                            ("settings-tab-client", "🖥 Cliente", ViewTab::Client),
-                                            ("settings-tab-host", "📡 Host", ViewTab::Host),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(id, label, kind)| {
-                                                let active = self.settings_tab == kind;
-                                                div()
-                                                    .id(id)
-                                                    .cursor_pointer()
-                                                    .rounded_md()
-                                                    .px_3()
-                                                    .py_1()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .bg(rgb(if active {
-                                                        theme.tab_active
-                                                    } else {
-                                                        theme.soft
-                                                    }))
-                                                    .text_color(rgb(if active {
-                                                        theme.tab_text
-                                                    } else {
-                                                        theme.dim
-                                                    }))
-                                                    .child(label)
-                                                    .on_click(
-                                                        cx.listener(move |s, _, _, cx| {
-                                                            s.act(id, cx)
-                                                        }),
-                                                    )
-                                            },
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(inner)
-                    .child(self.render_diagnostics_settings_card(
-                        self.settings_tab == ViewTab::Host,
-                        theme,
-                        cx,
-                    ))
-                    .into_any_element()
-            } else {
-                match self.tab {
-                    ViewTab::Client => self.render_client_tab(theme, cx),
-                    ViewTab::Host => self.render_host_tab(theme, cx),
-                }
-            }
-        } else {
-            let picked = &self.library.hosts[self.selected];
-            div()
-                .bg(rgb(theme.card))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .rounded_lg()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Computadores"),
-                )
-                .children(self.library.hosts.iter().enumerate().map(|(i, host)| {
-                    let addr = host.address;
-                    let selected = self.selected == i;
-                    div()
-                        .id(i)
-                        .cursor_pointer()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .px_3()
-                        .py_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(if selected { theme.blue } else { theme.line }))
-                        .bg(rgb(if selected {
-                            theme.accent_soft
-                        } else {
-                            theme.soft
-                        }))
-                        .hover(move |s| s.bg(rgb(theme.hover)))
-                        .child(format!(
-                            "{}{}",
-                            if host.favorite { "★  " } else { "" },
-                            if host.name.is_empty() {
-                                addr.to_string()
-                            } else {
-                                host.name.clone()
-                            }
-                        ))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if self.active.contains(&addr) {
-                                    theme.ok
-                                } else {
-                                    theme.link
-                                }))
-                                .child(if self.active.contains(&addr) {
-                                    "● Em reprodução"
-                                } else {
-                                    "Conectar →"
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = i;
-                            this.act("enter", cx)
-                        }))
-                }))
-                .child(
-                    div().flex().flex_wrap().gap_2().children(
-                        [
-                            ("f", "Favorito", picked.favorite),
-                            ("o", "Overlay", picked.overlay),
-                            ("a", "Áudio", picked.listen),
-                            ("m", "Microfone", self.settings.client.microphone),
-                            ("w", "Acordar", false),
-                            ("p", "Acessos", false),
-                        ]
-                        .into_iter()
-                        .map(|(key, label, on)| {
-                            div()
-                                .id(key)
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(rgb(if on { theme.blue } else { theme.line }))
-                                .bg(rgb(if on { theme.blue } else { theme.soft }))
-                                .text_color(rgb(if on { theme.on_blue } else { theme.text }))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .text_sm()
-                                .child(label)
-                                .on_click(cx.listener(move |s, _, _, cx| s.act(key, cx)))
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .rounded_md()
-                        .bg(rgb(theme.soft))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .px_3()
-                        .py_2()
-                        .text_xs()
-                        .text_color(rgb(theme.dim))
-                        .child(self.status.clone()),
-                )
-                .into_any_element()
-        };
-
-        div()
-            .track_focus(&self.focus)
-            .on_key_down(
-                cx.listener(|s, event: &gpui::KeyDownEvent, _, cx| s.handle_key(event, cx)),
-            )
-            .size_full()
-            .bg(rgb(theme.canvas))
-            .text_color(rgb(theme.text))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(54.))
-                    .bg(rgb(theme.card))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div().flex().items_center().gap_2().child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Stream"),
-                        ),
-                    )
-                    .when(simple, |h| {
-                        h.child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .p_1()
-                                .rounded_md()
-                                .bg(rgb(theme.soft))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .children(
-                                    [
-                                        ("tab-client", "Cliente", ViewTab::Client),
-                                        ("tab-host", host_label, ViewTab::Host),
-                                    ]
-                                    .into_iter()
-                                    .map(
-                                        |(id, label, tab_kind)| {
-                                            let active =
-                                                !self.settings_open && self.tab == tab_kind;
-                                            div()
-                                                .id(id)
-                                                .cursor_pointer()
-                                                .rounded_md()
-                                                .px_4()
-                                                .py_1()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .bg(rgb(if active {
-                                                    theme.tab_active
-                                                } else {
-                                                    theme.soft
-                                                }))
-                                                .text_color(rgb(if active {
-                                                    theme.tab_text
-                                                } else {
-                                                    theme.dim
-                                                }))
-                                                .child(label)
-                                                .on_click(
-                                                    cx.listener(move |s, _, _, cx| s.act(id, cx)),
-                                                )
-                                        },
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("toggle-settings")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .border_1()
-                                .border_color(rgb(if self.settings_open {
-                                    theme.blue
-                                } else {
-                                    theme.line
-                                }))
-                                .bg(rgb(if self.settings_open {
-                                    theme.accent_soft
-                                } else {
-                                    theme.soft
-                                }))
-                                .text_color(rgb(if self.settings_open {
-                                    theme.link
-                                } else {
-                                    theme.text
-                                }))
-                                .child(if self.settings_open {
-                                    "← Voltar"
-                                } else {
-                                    "⚙ Config."
-                                })
-                                .on_click(cx.listener(|s, _, _, cx| s.act("toggle-settings", cx))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("body-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(body),
-            )
-            .into_any_element()
     }
 }
 
@@ -6786,7 +3285,9 @@ fn main() -> anyhow::Result<()> {
     crate::session_log::info("launcher", "launcher started");
     let library = Library::load(&std::env::args().skip(1).collect::<Vec<_>>())?;
     let hosts = library.hosts.iter().map(|h| h.address).collect::<Vec<_>>();
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_assets(ui::icons::Assets)
+        .run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -6797,7 +3298,7 @@ fn main() -> anyhow::Result<()> {
         let bounds = Bounds::centered(
             None,
             if simple_win {
-                size(px(600.), px(680.))
+                size(px(1120.), px(740.))
             } else {
                 size(px(640.), px(520. + hosts.len() as f32 * 56.))
             },
@@ -6806,6 +3307,18 @@ fn main() -> anyhow::Result<()> {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: simple_win.then(|| size(px(900.), px(620.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Stream".into()),
+                    // No Windows a barra é desenhada por nós (ver `ui::shell`).
+                    appears_transparent: ui::shell::WIN_CHROME,
+                    ..Default::default()
+                }),
+                window_background: if ui::shell::WIN_CHROME {
+                    WindowBackgroundAppearance::Blurred
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
                 ..Default::default()
             },
             move |window, cx| {
@@ -6820,6 +3333,12 @@ fn main() -> anyhow::Result<()> {
                                 .await;
                             if this
                                 .update(cx, |s, cx| {
+                                    if s.ui.expire() {
+                                        cx.notify()
+                                    }
+                                    if s.tab == ViewTab::Logs {
+                                        s.refresh_logs_if_due(cx)
+                                    }
                                     if s.listener.is_some()
                                         || s.sharing.is_some()
                                         || s.result.is_some()
@@ -6997,9 +3516,6 @@ fn main() -> anyhow::Result<()> {
                         .first()
                         .map(|d| d.address.ip().to_string())
                         .unwrap_or_default();
-                    let custom_width_input = app_settings.client.custom_width.to_string();
-                    let custom_height_input = app_settings.client.custom_height.to_string();
-                    let custom_fps_input = app_settings.client.fps.to_string();
                     let host_pin_perms = if app_settings.host.default_grant_is_desktop() {
                         quick::PERM_ALL
                     } else {
@@ -7022,8 +3538,7 @@ fn main() -> anyhow::Result<()> {
                         confirm_forget: None,
                         focus,
                         tab: ViewTab::Client,
-                        settings_open: false,
-                        settings_tab: ViewTab::Client,
+                        ui: Default::default(),
                         selected: 0,
                         client_catalog: ClientCatalog::default(),
                         client_cmd: None,
@@ -7036,9 +3551,6 @@ fn main() -> anyhow::Result<()> {
                         lan_pw_input: String::new(),
                         show_lan_pw: false,
                         lan_pw_error: None,
-                        custom_width_input,
-                        custom_height_input,
-                        custom_fps_input,
                         client_native_size,
                         device_statuses: std::collections::HashMap::new(),
                         host_missing_permissions: std::collections::HashMap::new(),
@@ -7102,9 +3614,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pin_formatting_and_filtering() {
+    fn pin_filtering() {
         assert_eq!(filter_pin_chars("4a8-2 99"), "4829");
-        assert_eq!(format_pin("4829"), "4 8 2 9");
     }
 
     #[test]
