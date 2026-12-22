@@ -1,4 +1,5 @@
-// Verificação das 10 interfaces: node design/ui-10-versoes/verify.cjs [--shots <pasta>]
+// Verificação das duas interfaces (1 · Obsidian e 9 · Compact Popover):
+//   node design/ui-10-versoes/verify.cjs [--shots <pasta>]
 // Precisa de Playwright (ou playwright-core) e do Google Chrome. PLAYWRIGHT_MODULE aponta outro caminho.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -21,9 +22,16 @@ function loadPlaywright() {
 
 const FILE = path.join(__dirname, 'index.html')
 const SHOTS = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null
+const UIS = [1, 9]
 const VIEWS = ['cliente', 'host', 'sessao', 'config', 'logs']
+const ERROS = ['CAP0', 'ACC0', 'NET0', 'BLK0', 'FW43', 'BSY0', 'PINX', 'PWDX', 'REV0', 'LIM0']
 const PASS = 'Permite que novos clientes pareiem sozinhos na primeira conexão, sem digitar PIN.'
 const LOCK_TOAST = 'Mouse liberado — clique na tela ou pressione Ctrl+Alt+Shift+Z para capturar'
+const PALETA = {
+  dark: { panel: '#202127', panel2: '#2b2d35', field: '#17181d', line: '#3a3c47', text: '#f0f0f4', muted: '#9b9da9', accent: '#ff6a3d', 'on-accent': '#1e0a02', ok: '#3fd68b', warn: '#f7b541', err: '#ff6b70' },
+  light: { panel: '#fbfbfd', panel2: '#f0f0f4', field: '#fff', line: '#dbdce3', text: '#1a1b21', muted: '#5f616d', accent: '#c2410c', 'on-accent': '#fff', ok: '#127a48', warn: '#925b00', err: '#c62a35' }
+}
+const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4', 'hdr', 'áudio', 'permissões', 'senha', 'pausar', 'ip', 'pin', 'conectar', 'diagnóstico', 'logs', 'firewall', 'tela preta', 'microfone']
 
 ;(async () => {
   const bytes = fs.statSync(FILE).size
@@ -32,6 +40,10 @@ const LOCK_TOAST = 'Mouse liberado — clique na tela ou pressione Ctrl+Alt+Shif
   assert.ok(!/<img\b/i.test(html), 'há <img> no HTML')
   assert.ok(!/\b100vh\b/.test(html), 'há 100vh no HTML')
   assert.ok(!/\bfetch\(|XMLHttpRequest|WebSocket\(/.test(html), 'há chamada de rede no HTML')
+  assert.ok(!/ipPaste|>\s*Colar\s*</.test(html), 'sobrou botão Colar no código')
+  // O visualizador do Orca define estes tokens no :root; a página não pode sobrescrevê-los.
+  const orca = /--(background|foreground|card|popover|primary|secondary|muted|accent|destructive|border|input|ring|radius|font-sans|font-mono|chart-\d)(-foreground)?\s*:/
+  for (const rule of html.match(/(^|\})\s*(:root[^{]*|html[^{]*|body[^{]*)\{[^}]*\}/gm) || []) assert.ok(!orca.test(rule), 'token do Orca no :root: ' + rule.slice(0, 80))
 
   const { chromium } = loadPlaywright()
   const browser = await chromium.launch({ channel: 'chrome', headless: true }).catch(() => chromium.launch({ headless: true }))
@@ -39,11 +51,12 @@ const LOCK_TOAST = 'Mouse liberado — clique na tela ou pressione Ctrl+Alt+Shif
   const external = new Set()
   let checks = 0
   const ok = (cond, label) => { checks++; assert.ok(cond, label) }
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true })
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light' })
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark' })
     await context.addInitScript(() => {
       window.__clip = []
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async v => { window.__clip.push(v) }, readText: async () => '100.101.7.22' } })
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async v => { window.__clip.push(v) }, readText: async () => '' } })
     })
     await context.route(/^https?:/, route => {
       external.add(new URL(route.request().url()).host)
@@ -59,36 +72,53 @@ const LOCK_TOAST = 'Mouse liberado — clique na tela ou pressione Ctrl+Alt+Shif
     const click = async sel => { await stage(sel).first().click() }
     const bar = async (a, v) => { await page.locator(`#bar [data-a="${a}"][data-v="${v}"]`).click() }
     const nav = v => click(`[data-a="nav"][data-v="${v}"]`)
-    const state = fn => page.evaluate(fn)
-    const reset = async () => { await bar('scenario', 'normal'); await state(() => { window.__stream.S.speed = 0.25 }) }
-    const shot = async name => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name + '.png') }) }
+    const state = (fn, arg) => page.evaluate(fn, arg)
+    const text = async sel => (await stage(sel).first().innerText()).trim()
+    const reset = async () => { await bar('scenario', 'normal'); await state(() => { window.__stream.S.speed = 0.2 }) }
+    const session = () => state(() => ({ ...window.__stream.S.session }))
+    const shot = async name => { if (SHOTS) { await page.waitForTimeout(350); await page.screenshot({ path: path.join(SHOTS, name + '.png') }) } }
 
-    // Texto crítico inteiro, nada estourando para os lados e todo controle alcançável.
+    // Nada cortado, nenhuma palavra partida, nenhum texto maior que o controle e nada estourando para os lados.
     async function layout(where) {
       const problems = await page.evaluate(() => {
-        const out = []
-        const app = document.querySelector('#stage .app')
+        const app = document.querySelector('#stage .app'), out = []
         const A = app.getBoundingClientRect()
-        if (document.documentElement.scrollWidth > innerWidth) out.push('página ' + document.documentElement.scrollWidth + ' > ' + innerWidth)
-        const name = e => e.tagName.toLowerCase() + '.' + String(e.getAttribute('class') || '').split(' ').join('.') + ' "' + (e.textContent || '').trim().slice(0, 30) + '"'
-        app.querySelectorAll('*').forEach(e => {
+        if (document.documentElement.scrollWidth > innerWidth) out.push('página estoura: ' + document.documentElement.scrollWidth)
+        const visible = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && +s.opacity > 0.05 }
+        const name = e => `${e.tagName.toLowerCase()}.${String(e.getAttribute('class') || '').split(' ')[0]} «${e.textContent.trim().replace(/\s+/g, ' ').slice(0, 30)}»`
+        for (const e of app.querySelectorAll('*')) {
           const s = getComputedStyle(e)
-          if (/(auto|scroll)/.test(s.overflowX) && !e.matches('input,select,textarea,[data-hscroll]') && e.scrollWidth > e.clientWidth + 2) out.push('rolagem lateral ' + name(e))
-        })
-        app.querySelectorAll('[data-crit],button,input,select').forEach(e => {
+          if (/(auto|scroll)/.test(s.overflowX) && !e.matches('input,select,textarea') && e.scrollWidth > e.clientWidth + 2) out.push('rolagem lateral: ' + name(e))
+        }
+        for (const e of app.querySelectorAll('button,input,select,h1,h2,h3,h4,label,b,strong,em,small,p,span,a,code,dt,dd')) {
+          if (!visible(e) || e.closest('.sr-only,.sr,[aria-hidden="true"]')) continue
           const r = e.getBoundingClientRect()
-          if (!r.width || e.closest('[data-hscroll]')) return
-          if (r.right > A.right + 1 || r.left < A.left - 1) out.push('fora da janela ' + name(e))
-          if (!e.matches('[data-crit]')) return
+          if (r.right > A.right + 1 || r.left < A.left - 1) out.push('fora da janela: ' + name(e))
+          for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+            const ox = getComputedStyle(a).overflowX
+            if (ox === 'visible') continue
+            const box = a.getBoundingClientRect()
+            if (r.right > box.right + 2 || r.left < box.left - 2) { out.push('cortado: ' + name(e)); break }
+          }
+        }
+        for (const e of app.querySelectorAll('button,.badge,.hpill,[data-crit]')) {
           let box = e
           while (box && getComputedStyle(box).display === 'inline') box = box.parentElement
-          if (box && box.scrollWidth > box.clientWidth + 2) out.push('texto cortado ' + name(e))
-          for (let p = e.parentElement; p && p !== app; p = p.parentElement) {
-            if (getComputedStyle(p).overflowX === 'visible') continue
-            const P = p.getBoundingClientRect()
-            if (r.right > P.right + 2 || r.left < P.left - 2) { out.push('texto escondido ' + name(e)); break }
+          if (visible(e) && box && box.scrollWidth > box.clientWidth + 2) out.push('texto maior que o controle: ' + name(e))
+        }
+        const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT)
+        for (let t; (t = walk.nextNode());) {
+          const el = t.parentElement
+          if (!visible(el) || el.closest('.sr-only,.sr,pre')) continue
+          const words = /[^\s\-/:.@_+→·]{3,}/g
+          for (let m; (m = words.exec(t.data));) {
+            const range = document.createRange()
+            range.setStart(t, m.index)
+            range.setEnd(t, m.index + m[0].length)
+            const tops = [...range.getClientRects()].map(x => x.top)
+            if (tops.length > 1 && Math.max(...tops) - Math.min(...tops) > 5) out.push(`palavra partida: ${m[0]} em ${name(el)}`)
           }
-        })
+        }
         return [...new Set(out)].slice(0, 6)
       })
       ok(!problems.length, `${where}: ${problems.join(' | ')}`)
@@ -111,392 +141,570 @@ const LOCK_TOAST = 'Mouse liberado — clique na tela ou pressione Ctrl+Alt+Shif
       })
       ok(!blocked.length, `${where}: ${blocked.join(' | ')}`)
     }
+    const canvasSignature = () => page.evaluate(() => {
+      const c = document.querySelector('#stage .stage canvas')
+      if (!c || !c.clientWidth || !c.width) return null
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      let lit = 0, sum = [0, 0, 0]
+      for (let i = 0; i < d.length; i += 97 * 4) { if (d[i] + d[i + 1] + d[i + 2] > 40) lit++; sum[0] += d[i]; sum[1] += d[i + 1]; sum[2] += d[i + 2] }
+      const n = d.length / (97 * 4)
+      return { lit, mean: sum.map(x => x / n) }
+    })
     async function canvasAlive(where) {
       await page.waitForFunction(() => {
         const c = document.querySelector('#stage .stage canvas')
-        if (!c || !c.clientWidth || !c.clientHeight || !c.width) return false
+        if (!c || !c.clientWidth || !c.width) return false
         const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
         for (let i = 0; i < d.length; i += 4001 * 4) if (d[i] + d[i + 1] + d[i + 2] > 40) return true
         return false
       }, null, { timeout: 4000 }).catch(() => assert.fail(where + ': canvas vazio'))
       checks++
     }
+    // Quantas vezes o estado do Host aparece na interface (fora de logs, avisos passageiros e busca).
+    const hostStatusCount = () => page.evaluate(() => {
+      const app = document.querySelector('#stage .app'), found = []
+      const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT)
+      for (let t; (t = walk.nextNode());) {
+        const el = t.parentElement
+        if (el.closest('.lines,.tbl,.toasts,.pal,pre') || !el.getClientRects().length) continue
+        if (/Recebendo conexões|Pausado/.test(t.data)) found.push(t.data.trim())
+      }
+      return { found, pause: app.querySelectorAll('[data-a="pause"]').length, pill: app.querySelectorAll('[data-host-status]').length }
+    })
+    // O card de alerta: superfície neutra, borda uniforme de 1 px, uma linha de ações e detalhes recolhidos.
+    async function alertCard(sel, where) {
+      const card = stage(sel).first()
+      const style = await card.evaluate(e => {
+        const s = getComputedStyle(e), probe = document.createElement('i')
+        probe.style.cssText = 'background:var(--panel2);border-top:1px solid var(--line)'
+        e.parentElement.appendChild(probe)
+        const p = getComputedStyle(probe), want = [p.backgroundColor, p.borderTopColor]
+        probe.remove()
+        return { widths: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth], colors: [s.borderTopColor, s.borderLeftColor], shadow: s.boxShadow, bg: s.backgroundColor, want, inModal: !!e.closest('.modal,.wd'), before: getComputedStyle(e, '::before').content }
+      })
+      ok(style.widths.every(w => w === '1px'), `${where}: borda não uniforme ${style.widths}`)
+      ok(style.colors[0] === style.colors[1] && style.colors[0] === style.want[1], `${where}: borda colorida ${style.colors}`)
+      ok(style.inModal || style.shadow === 'none', `${where}: sombra ou faixa lateral ${style.shadow}`)
+      ok(style.bg === style.want[0] && style.before === 'none', `${where}: fundo tingido ${style.bg}`)
+      ok(await card.locator('.alrt-bar').count() === 1, `${where}: não tem uma única linha de ações`)
+      const buttons = await card.locator('.alrt-bar button:not(.alrt-more)').count()
+      ok(buttons >= 1 && buttons <= 2, `${where}: ${buttons} ações`)
+      ok(await card.locator('.alrt-bar .btn.pri').count() === 1, `${where}: precisa de 1 ação principal`)
+      const tops = await card.locator('.alrt-bar button').evaluateAll(l => l.map(e => { const r = e.getBoundingClientRect(); return r.top + r.height / 2 }))
+      ok(Math.max(...tops) - Math.min(...tops) < 6, `${where}: ações em mais de uma linha`)
+      ok(await card.locator('.alrt-code').count() === 1 && await card.locator('h3').count() === 1, `${where}: sem código ou título`)
+      ok(await card.locator('[data-a="report"],[data-a="openLogs"],pre').count() === 0, `${where}: relatório, logs ou rastreio à mostra com detalhes fechados`)
+      await card.locator('.alrt-more').click()
+      ok(await card.locator('.alrt-detail [data-a="report"]').count() === 1 && await card.locator('.alrt-detail [data-a="openLogs"]').count() === 1, `${where}: detalhes sem relatório e logs`)
+      await card.locator('.alrt-more').click()
+      ok(await card.locator('.alrt-detail').count() === 0, `${where}: detalhes não fecham`)
+    }
+    const noPaste = async where => ok(await page.locator('button', { hasText: /\bColar\b/ }).count() === 0, `${where}: botão Colar`)
 
-    // Galeria
-    ok(await page.locator('#gallery .g-card').count() === 10, 'galeria não mostra 10 cartões')
-    for (let n = 1; n <= 10; n++) ok((await page.locator(`#gallery .g-card .pv-wrap .app.v${n}`).innerText()).length > 80, `prévia ${n} vazia`)
-    await shot('galeria')
-    await page.locator('#gallery .g-open').nth(2).click()
-    ok(await stage('.app.v3').count() === 1, 'cartão da galeria não abre o conceito')
+    // Vitrine: só as duas interfaces, abrindo direto na 1
+    ok(await stage('.app.v1').count() === 1, 'não abre direto na UI 1')
+    ok(await page.locator('#gallery,.g-card').count() === 0, 'galeria ainda existe')
+    ok((await page.locator('#bar [data-a="ver"]').allInnerTexts()).join('|') === 'UI 1 · Obsidian|UI 9 · Compact Popover', 'seletor de interfaces')
+    ok(await state(() => Object.keys(window.__stream.VERSIONS).join()) === '1,9', 'há outros conceitos no código')
 
-    for (let n = 1; n <= 10; n++) {
-      const tag = `conceito ${n}`
+    for (const n of UIS) {
+      const tag = `UI ${n}`
       await bar('ver', n)
+
+      // Paleta idêntica nas duas, nos dois temas, e botão sol/lua dentro da interface (req. 13)
+      for (const theme of ['dark', 'light']) {
+        await bar('theme', theme)
+        await reset()
+        const vars = await state(keys => { const s = getComputedStyle(document.querySelector('#stage .app')); return Object.fromEntries(keys.map(k => [k, s.getPropertyValue('--' + k).trim()])) }, Object.keys(PALETA[theme]))
+        assert.deepEqual(vars, PALETA[theme], `${tag}: paleta ${theme}`)
+        checks++
+        for (const v of VIEWS) {
+          await nav(v)
+          ok((await stage('.app').innerText()).trim().length > 100, `${tag}/${theme}/${v}: vazio`)
+          // busca e tema fixos na barra em todas as abas (req. 12 e 13)
+          ok(await stage('.chrome [data-a="cmdk"]').count() === 1, `${tag}/${v}: sem botão de busca`)
+          ok(await stage('.chrome [data-a="themeToggle"]').count() === 1, `${tag}/${v}: sem botão de tema`)
+          // estado do Host em um único lugar (req. 11)
+          const st = await hostStatusCount()
+          ok(st.found.length === 1 && st.pause === 1 && st.pill === 1, `${tag}/${v}: estado repetido ${JSON.stringify(st)}`)
+          await noPaste(`${tag}/${v}`)
+          await layout(`${tag}/${theme}/${v}`)
+          await reachable(`${tag}/${theme}/${v}`)
+          await shot(`ui${n}-${theme}-${v}`)
+        }
+      }
+      await bar('theme', 'dark')
       await reset()
-      ok(await stage(`.app.v${n}`).count() === 1, tag + ' não abriu')
+      const modeBefore = await stage('.app').getAttribute('data-mode')
+      ok(await stage('[data-a="themeToggle"] [data-sun]').count() === 1, tag + ': ícone de sol no escuro')
+      await click('.chrome [data-a="themeToggle"]')
+      ok(await stage('.app').getAttribute('data-mode') === 'light' && modeBefore === 'dark', tag + ': botão não trocou o tema')
+      ok(await state(() => document.documentElement.dataset.theme) === 'light' && await page.locator('#bar [data-a="theme"][data-v="light"][aria-pressed="true"]').count() === 1, tag + ': barra não acompanhou o tema')
+      ok(await stage('[data-a="themeToggle"] [data-moon]').count() === 1, tag + ': ícone de lua no claro')
+      await click('.chrome [data-a="themeToggle"]')
+      ok(await stage('.app').getAttribute('data-mode') === 'dark', tag + ': botão não voltou ao escuro')
 
-      // 1. Todas as superfícies, sem sessão e com sessão
-      for (const v of VIEWS) {
-        await nav(v)
-        ok(await stage(`.app[data-view="${v}"]`).count() === 1, `${tag}: ${v} não abriu`)
-        ok((await stage('.app').innerText()).trim().length > 120, `${tag}: ${v} vazio`)
-        await layout(`${tag}/${v}`)
-        await reachable(`${tag}/${v}`)
-      }
+      // Engrenagem de verdade (req. 10)
+      ok(await stage('[data-a="nav"][data-v="config"] [data-gear]').count() === 1, tag + ': Configurações sem engrenagem')
+      ok(await stage('[data-a="themeToggle"] [data-gear]').count() === 0, tag + ': tema com ícone de engrenagem')
+      ok((await stage('[data-a="nav"][data-v="config"] [data-gear]').getAttribute('d')).split('L').length === 32, tag + ': engrenagem sem 8 dentes')
 
-      // 2. Permissões do Host
-      await nav('host')
-      ok((await stage('[data-host-status]').first().innerText()).includes('Recebendo conexões'), tag + ': estado inicial do host')
-      ok((await stage('.app').innerText()).includes(PASS), tag + ': texto da senha permanente incompleto')
-      for (const [label, ip] of [['LAN', '192.168.1.27'], ['Tailscale', '100.124.34.69'], ['IPv6', 'fd7a:115c:a1e0::5f28:2246'], ['UDP', '4343']]) {
-        await click(`.ipc[data-v="${ip}"]`)
-        ok(await state(() => window.__clip.at(-1)) === ip, `${tag}: chip ${label} copiou valor errado`)
-        ok((await stage(`.ipc[data-v="${ip}"]`).first().innerText()).includes('Copiado!'), `${tag}: chip ${label} sem retorno`)
-      }
-      for (const perm of ['screen', 'access']) {
-        await click(`[data-a="perm"][data-v="${perm}"]`)
-        const badges = await stage('[data-host-status]').allInnerTexts()
-        ok(badges.length && badges.every(t => t.includes('Permissão necessária') && !t.includes('Recebendo')), `${tag}: selo mentindo sem ${perm}: ${badges}`)
-        ok(await stage('[data-perm-banner]').count() >= 1, `${tag}: sem aviso de ${perm}`)
-        for (const a of ['sysOpen', 'recheck', 'reopen']) ok(await stage(`[data-perm-banner] [data-a="${a}"]`).count() >= 1, `${tag}: aviso sem ${a}`)
-        await layout(`${tag}/host sem ${perm}`)
-        await click(`[data-a="perm"][data-v="${perm}"]`)
-      }
-      await click('[data-a="perm"][data-v="screen"]')
-      await click('[data-a="perm"][data-v="access"]')
-      if (await stage('[data-a="permModal"]').count()) ok((await stage('[data-a="permModal"]').first().innerText()).includes('2'), tag + ': botão Permissões sem contador')
-      await shot(`v${n}-host-sem-permissao`)
-
-      // 3. Conectar: cinco etapas, sessão e canvas
-      await reset()
-      await nav('cliente')
-      await click('[data-a="connect"][data-id="gamer"]')
-      ok(await stage('[data-stepper]').count() >= 1, tag + ': sem etapas de conexão')
-      ok(await stage('[data-stepper] li').count() === 5, tag + ': etapas diferentes de 5')
-      await click('[data-stepper] [data-a="cancel"]')
-      ok(await state(() => !window.__stream.S.conn), tag + ': cancelar não cancelou')
-      await click('[data-a="connect"][data-id="gamer"]')
-      await stage('.app[data-view="sessao"] .stage canvas').first().waitFor()
-      await canvasAlive(tag)
-      await layout(`${tag}/sessão ativa`)
-      await reachable(`${tag}/sessão ativa`)
-      await shot(`v${n}-sessao`)
-
-      // 4. Mouse Lock por botão, atalho e clique no vídeo
-      const locked = () => state(() => window.__stream.S.session.locked)
-      const cursor = () => page.locator('#stage .stage').evaluate(e => getComputedStyle(e).cursor)
-      ok(await locked() && await cursor() === 'none', tag + ': não começa capturado')
-      await click('[data-a="lockToggle"][data-lock]')
-      ok(!(await locked()) && await cursor() !== 'none', tag + ': botão não liberou o mouse')
-      ok((await stage('.toast').allInnerTexts()).includes(LOCK_TOAST), tag + ': sem aviso de mouse liberado')
-      await page.keyboard.press('Control+Alt+Shift+KeyZ')
-      ok(await locked() && await cursor() === 'none', tag + ': atalho não capturou')
-      await page.keyboard.press('Control+Alt+Shift+KeyZ')
-      ok(!(await locked()), tag + ': atalho não liberou')
-      ok((await stage('[data-lockhint]').innerText()).includes('Mouse liberado'), tag + ': sem dica no vídeo')
-      await page.locator('#stage .stage canvas').click({ position: { x: 60, y: 140 } })
-      ok(await locked(), tag + ': clique no vídeo não recapturou')
-
-      // 5. Atalhos e controles da sessão
-      const s = () => state(() => ({ ...window.__stream.S.session }))
-      const before = await s()
-      for (const k of ['KeyO', 'KeyM', 'KeyX', 'KeyK']) await page.keyboard.press('Control+Alt+Shift+' + k)
-      await page.keyboard.press('F8')
-      const after = await s()
-      ok(after.hud !== before.hud && after.mouse !== before.mouse && after.full && after.sysKeys !== before.sysKeys && after.mic !== before.mic, tag + ': atalhos da sessão')
-      ok(await stage('.app.fs').count() === 1, tag + ': sem tela cheia')
-      await click('.fsbar [data-a="full"]')
-      await page.keyboard.press('Control+Alt+Shift+KeyO')
-      ok(await stage('[data-hud]').count() === 1, tag + ': HUD não voltou')
-      await click('[data-a="codec"][data-v="AV1"]')
-      ok((await stage('[data-hud]').innerText()).includes('AV1'), tag + ': codec não trocou')
-      await click('[data-a="webcam"]')
-      await click('[data-a="clipOpen"]')
-      await click('.modal [data-a="clipSend"]')
-      await click('[data-a="apps"]')
-      await click('[data-a="app"][data-v="Blender"]')
-      ok((await s()).app === 'Blender' && (await s()).webcam, tag + ': biblioteca ou webcam')
-
-      // 6. Tela preta: watchdog e recuperação
-      await click('[data-a="codec"][data-v="HEVC"]')
-      await click('[data-black]')
-      await stage('[data-watchdog]').waitFor()
-      ok(await stage('[data-watchdog] [data-a="recover"]').count() === 2, tag + ': watchdog sem botões de recuperação')
-      ok(/0 quadros/i.test(await stage('[data-watchdog]').innerText()), tag + ': watchdog sem diagnóstico')
-      await layout(`${tag}/watchdog`)
-      await shot(`v${n}-watchdog`)
-      await click('[data-watchdog] [data-a="recover"][data-v="h264"]')
-      await stage('.wd').waitFor({ state: 'detached' })
-      const fixed = await s()
-      ok(fixed.codec === 'H.264' && fixed.chroma === '4:2:0' && !fixed.wd, tag + ': recuperação H.264 4:2:0')
-      await click('[data-a="disconnect"]')
-      ok(await state(() => !window.__stream.S.session), tag + ': não desconectou')
-
-      // 7. Cenários da barra
-      await bar('scenario', 'black')
-      await stage('[data-watchdog]').waitFor()
-      await click('[data-watchdog] [data-a="recover"][data-v="raw1"]')
-      await stage('.wd').waitFor({ state: 'detached' })
-      ok((await s()).transport.includes('RAW1'), tag + ': recuperação RAW1')
-
-      await bar('scenario', 'perm')
-      if (n !== 10) await bar('permSide', 'host')
-      ok((await stage('[data-host-status]').first().innerText()).includes('Permissão necessária'), tag + ': cenário sem permissão no host')
-      ok(await stage('[data-perm-banner]').count() >= 1, tag + ': cenário sem aviso no host')
-      await layout(`${tag}/cenário permissão host`)
-      await shot(`v${n}-cenario-permissao-host`)
-      if (n !== 10) await bar('permSide', 'client')
-      await stage('[data-error="CAP0"]').first().waitFor()
-      for (const a of ['sysOpen', 'retry', 'report', 'openLogs']) ok(await stage(`[data-error] [data-a="${a}"]`).count() >= 1, `${tag}: erro CAP0 sem ${a}`)
-      await layout(`${tag}/cenário permissão cliente`)
-      await shot(`v${n}-cenario-permissao-cliente`)
-
-      await bar('scenario', 'pin')
-      ok(await stage('[data-pairing] .pinbox').count() === 4 && await stage('[data-pairing] [role="switch"]').count() === 6, tag + ': pedido de PIN incompleto')
-      ok(await stage('[data-pairing] [data-a="approve"]').first().isDisabled(), tag + ': autoriza sem PIN')
-      await stage('[data-pairing] .pinbox').first().pressSequentially('1111', { delay: 30 })
-      await click('[data-pairing] [data-a="approve"]')
-      ok((await stage('[data-pairing]').innerText()).includes('PIN incorreto'), tag + ': PIN errado aceito')
-      await layout(`${tag}/pareamento`)
-      await shot(`v${n}-pin`)
-      await click('[data-pairing] [data-a="pinFill"]')
-      await click('[data-pairing] [data-a="approve"]')
-      ok(await state(() => window.__stream.S.devices.length === 4 && !window.__stream.S.pairing), tag + ': pareamento não concluiu')
-
-      await bar('scenario', 'live')
-      await canvasAlive(tag + ' (cenário Em Sessão)')
-
-      // 8. Todos os erros do simulador
-      await reset()
-      const keys = await state(() => Object.keys(window.__stream.VERSIONS && { CAP0: 1, ACC0: 1, NET0: 1, BLK0: 1, FW43: 1, BSY0: 1, PINX: 1, PWDX: 1, REV0: 1, LIM0: 1 }))
-      await nav('cliente')
-      for (const key of keys) {
-        await click('[data-a="errMenu"]')
-        await click(`[data-a="simErr"][data-v="${key}"]`)
-        ok(await stage(`[data-error="${key}"]`).count() === 1, `${tag}: erro ${key} não apareceu`)
-        ok(await stage(`[data-error="${key}"] .errc-actions button`).count() >= 1, `${tag}: erro ${key} sem ação`)
-        ok(await stage(`[data-error="${key}"] [data-a="report"]`).count() === 1 && await stage(`[data-error="${key}"] [data-a="openLogs"]`).count() === 1, `${tag}: erro ${key} sem relatório/logs`)
-        await layout(`${tag}/erro ${key}`)
-        await click(`[data-error="${key}"] header [data-a="errClose"]`)
-      }
-
-      // 9. Cliente: favorito, renomear, esquecer, IP, senha, PIN e perfil
+      // Encontrados: "Parear com PIN" sempre o mais à direita e alinhado (req. 2)
       await reset()
       await nav('cliente')
-      if (n !== 3) await click('[data-a="fav"][data-id="office"]')
-      else { await click('[data-a="deckSel"][data-id="office"]'); await click('.d3-main [data-a="fav"]') }
-      ok(await state(() => window.__stream.S.computers.find(c => c.id === 'office').fav), tag + ': favorito')
-      await click('[data-a="rename"][data-id="office"]')
-      await stage('.modal input').fill('Estação Azul')
-      await page.keyboard.press('Enter')
-      ok((await stage('.app').innerText()).toUpperCase().includes('ESTAÇÃO AZUL'), tag + ': renomear')
-      await click('[data-a="forget"][data-id="office"]')
-      await click('.modal [data-a="forgetYes"]')
-      ok(await state(() => window.__stream.S.computers.length === 3), tag + ': esquecer')
-      await click('[data-a="profile"][data-v="game"]')
-      ok(await state(() => { const c = window.__stream.S.cfg.client; return !c.yuv444 && c.mouse === 'rel' && c.fec && c.fps === 120 }), tag + ': perfil Jogos')
-      await stage('[data-i="ipAddr"]').first().fill('300.1.1.1')
-      await click('[data-a="ipConnect"]')
-      ok((await stage('.ipform .err-text').first().innerText()).includes('IPv4 inválido'), tag + ': validação de IPv4')
-      await stage('[data-i="ipAddr"]').first().fill('fd7a:115c:a1e0::zz')
-      await click('[data-a="ipConnect"]')
-      ok((await stage('.ipform .err-text').first().innerText()).includes('IPv6 inválido'), tag + ': validação de IPv6')
-      await stage('[data-i="ipAddr"]').first().fill('192.168.1.99')
-      await click('[data-a="ipConnect"]')
-      ok(await stage('.modal .bigpin b').count() === 4, tag + ': IP novo não pede PIN')
-      await click('.modal [data-a="pairCancel"]')
-      await click('[data-a="pwOpen"][data-id="sala"]')
-      await stage('.modal input').fill('erro')
-      await click('.modal [data-a="pwSubmit"]')
-      ok((await stage('.modal').innerText()).includes('incorreta'), tag + ': senha errada aceita')
-      await stage('.modal input').fill('casa-2026')
-      await click('.modal [data-a="pwSubmit"]')
-      await stage('.app[data-view="sessao"] .stage').first().waitFor()
-      await click('[data-a="disconnect"]')
+      const rows = await page.evaluate(() => [...document.querySelectorAll('#stage [data-found]')].map(row => {
+        const btns = [...row.querySelectorAll('button')].map(b => ({ t: b.textContent.trim(), r: b.getBoundingClientRect().right }))
+        const last = btns.reduce((a, b) => (b.r > a.r ? b : a))
+        return { last: last.t, right: last.r, labels: btns.map(b => b.t) }
+      }))
+      ok(rows.length === 3 && rows.every(r => r.last === 'Parear com PIN'), `${tag}: PIN não é o mais à direita ${JSON.stringify(rows)}`)
+      ok(Math.max(...rows.map(r => r.right)) - Math.min(...rows.map(r => r.right)) < 1.5, `${tag}: botões PIN desalinhados`)
+      ok(rows.filter(r => r.labels.includes('Entrar com senha')).length === 2, `${tag}: Entrar com senha`)
+
+      // Copiar o PIN (req. 3)
       await click('[data-a="pairStart"][data-id="ana"]')
+      const code = await state(() => window.__stream.S.pairing.code)
+      ok((await text('.modal .b-copypin')) === 'Copiar', tag + ': sem botão Copiar no PIN')
+      await click('.modal .b-copypin')
+      ok(await state(() => window.__clip.at(-1)) === code && (await text('.modal .b-copypin')) === 'Copiado', tag + ': PIN não copiado')
+      await layout(`${tag}/PIN`)
+      await shot(`ui${n}-pin`)
       await click('.modal [data-a="pairSim"]')
       await stage('.app[data-view="sessao"] .stage').first().waitFor()
       await click('[data-a="disconnect"]')
 
-      // 10. Host: senha, dispositivos, pausa
+      // Card de erro em todos os casos (req. 4)
+      await reset()
+      await nav('cliente')
+      for (const key of ERROS) {
+        await click('[data-a="errMenu"]')
+        await click(`[data-a="simErr"][data-v="${key}"]`)
+        ok(await stage(`[data-error="${key}"]`).count() === 1, `${tag}: erro ${key} não apareceu`)
+        if (key === 'LIM0') ok(await stage(`[data-error="${key}"] .alrt-bar .btn`).count() === 1, `${tag}: LIM0`)
+        else await alertCard(`[data-error="${key}"]`, `${tag}/erro ${key}`)
+        await layout(`${tag}/erro ${key}`)
+        if (key === 'ACC0') await shot(`ui${n}-erro`)
+        await click(`[data-error="${key}"] [data-a="errClose"]`)
+        ok(await stage('[data-error]').count() === 0, `${tag}: erro ${key} não fecha`)
+      }
+
+      // Permissões compactas na pílula única (req. 9)
       await reset()
       await nav('host')
+      ok((await text('[data-host-status] span')) === '● Recebendo conexões · 2/2', tag + ': pílula 2/2')
+      ok(await stage('[data-a="perm"]').count() === 0, tag + ': lista de permissões aberta com 2/2')
+      await shot(`ui${n}-host-2de2`)
+      await click('[data-host-status]')
+      ok(await stage('[data-a="perm"]').count() === 2 && await stage('[data-host-status][aria-expanded="true"]').count() === 1, tag + ': pílula não abre as permissões')
+      await layout(`${tag}/permissões 2 de 2`)
+      await click('[data-a="perm"][data-v="access"]')
+      ok((await text('[data-host-status] span')) === '⚠ Permissões 1/2', tag + ': pílula 1/2')
+      ok((await text('[data-k="permpanel"]')).includes('Acessibilidade') && await stage('[data-k="permpanel"] [data-a="sysOpen"]').count() === 1 && await stage('[data-k="permpanel"] [data-a="recheck"]').count() === 1, tag + ': sem passos para corrigir')
+      await alertCard('[data-k="permpanel"]', `${tag}/permissão 1 de 2`)
+      await layout(`${tag}/permissão 1 de 2`)
+      await shot(`ui${n}-host-1de2`)
+      await click('[data-a="perm"][data-v="screen"]')
+      ok((await text('[data-host-status] span')) === '⚠ Permissões 0/2', tag + ': pílula 0/2')
+      ok((await stage('[data-host-status]').count()) === 1 && !(await stage('.app').innerText()).includes('Recebendo conexões'), tag + ': selo mentindo sem permissão')
+      await nav('cliente')
+      ok((await text('[data-host-status] span')) === '⚠ Permissões 0/2', tag + ': pílula fora do Host')
+      await click('[data-host-status]')
+      ok(await stage('.app[data-view="host"] [data-k="permpanel"]').count() === 1, tag + ': pílula não leva às permissões')
+      await click('[data-a="permDetail"]')
+      for (const a of ['reopen', 'permSide', 'report', 'openLogs']) ok(await stage(`[data-k="permpanel"] [data-a="${a}"]`).count() === 1, `${tag}: detalhes sem ${a}`)
+      await click('[data-a="perm"][data-v="screen"]')
+      await click('[data-a="perm"][data-v="access"]')
+      ok((await text('[data-host-status] span')) === '● Recebendo conexões · 2/2', tag + ': não voltou a 2/2')
+
+      // Estado pausado também num lugar só (req. 11)
+      await reset()
+      await nav('host')
+      await click('[data-a="pause"]')
+      for (const v of VIEWS) {
+        await nav(v)
+        const st = await hostStatusCount()
+        ok(st.found.length === 1 && st.found[0] === '⏸ Pausado' && st.pause === 1, `${tag}/${v}: pausado repetido ${JSON.stringify(st)}`)
+      }
+      await click('[data-a="pause"]')
+
+      // Aparelhos pareados com os 6 ícones (req. 8)
+      await reset()
+      await nav('host')
+      ok(await stage('.dev').count() === 3 && await stage('.dev .pi').count() === 18, tag + ': ícones de permissão')
+      ok((await stage('.dev .pi').evaluateAll(l => l.every(e => e.querySelector('svg') && /: (permitido|bloqueado)/.test(e.title)))), tag + ': ícones sem SVG ou dica')
+      const webcam = '.pi[data-id="ipad"][data-v="webcam"]'
+      ok(await stage(webcam + '.off').count() === 1 && await stage(webcam).evaluate(e => getComputedStyle(e, '::after').content !== 'none'), tag + ': negada sem risco')
+      await click(webcam)
+      ok(await stage(webcam + '.on').count() === 1 && await state(() => window.__stream.S.devices[0].grants.webcam), tag + ': ícone não alterna')
+      await click('[data-a="selDev"][data-id="pixel"]')
+      ok(await stage('.dev-more .pill').count() === 6, tag + ': pílulas do aparelho')
+      await click('.dev-more [data-a="renameDev"]')
+      await stage('.modal input').fill('Celular da Ana')
+      await page.keyboard.press('Enter')
+      ok((await stage('.app').innerText()).includes('Celular da Ana'), tag + ': renomear aparelho')
+      await layout(`${tag}/aparelho aberto`)
+      await shot(`ui${n}-aparelhos`)
+      await click('.dev-more [data-a="revoke"]')
+      await click('.modal [data-a="revokeYes"]')
+      ok(await state(() => window.__stream.S.devices.length === 2), tag + ': revogar')
+
+      // Endereços e senha permanente
+      ok((await stage('.app').innerText()).includes(PASS), tag + ': texto da senha permanente')
+      for (const ip of ['192.168.1.27', '100.124.34.69', 'fd7a:115c:a1e0::5f28:2246', '4343']) {
+        await click(`.ipc[data-v="${ip}"]`)
+        ok(await state(() => window.__clip.at(-1)) === ip, `${tag}: chip copiou errado ${ip}`)
+      }
       await click('[data-a="passRemove"]')
       ok((await stage('.app').innerText()).includes('Desativada'), tag + ': remover senha')
       await click('[data-a="passOpen"]')
       await stage('.modal input').fill('nova-senha')
       await page.keyboard.press('Enter')
       ok(await state(() => window.__stream.S.password === 'nova-senha'), tag + ': definir senha')
-      await click('[data-a="grant"][data-v="webcam"]')
-      ok(await state(() => window.__stream.S.devices[0].grants.webcam), tag + ': permissão por aparelho')
-      await click(n === 4 ? '[data-a="revoke"][data-id="ipad"]' : '[data-a="revoke"]')
-      await click('.modal [data-a="revokeYes"]')
-      ok(await state(() => window.__stream.S.devices.length === 2), tag + ': revogar')
-      await click('[data-a="pause"]')
-      ok((await stage('[data-host-status]').first().innerText()).includes('Pausado'), tag + ': pausar')
-      await click('[data-a="pause"]')
 
-      // 11. Configurações (dois escopos) e logs
+      // Monitor físico padrão mantido com explicação (req. 5)
       await nav('config')
-      if (n === 10) ok(await stage('.s10-cfg .pane').count() === 2, tag + ': escopos lado a lado')
-      else {
-        await click('[data-a="scope"][data-v="host"]')
-        ok((await stage('.app').innerText()).includes('Monitor'), tag + ': escopo Host')
-        await layout(`${tag}/config host`)
-        await click('[data-a="scope"][data-v="client"]')
+      await click('[data-a="scope"][data-v="host"]')
+      const mon = await text('[data-k="o-host-monitor"]')
+      ok(mon.includes('Monitor físico padrão') && mon.includes('Usado quando o cliente escolhe o monitor físico do Host'), tag + ': Monitor físico padrão')
+      await layout(`${tag}/config host`)
+
+      // Sliders com valor digitado e volta ao padrão (req. 7)
+      await click('[data-a="scope"][data-v="client"]')
+      await click('[data-a="cat"][data-v="Vídeo"]')
+      const num = id => stage(`input.num[data-id="client.${id}"]`)
+      const range = id => stage(`input.range[data-id="client.${id}"]`)
+      const cfg = k => state(k => window.__stream.S.cfg.client[k], k)
+      const rst = id => stage(`[data-a="cfgReset"][data-id="client.${id}"]`)
+      await num('fps').fill('')
+      await num('fps').pressSequentially('144', { delay: 30 })
+      ok(await num('fps').inputValue() === '144' && await cfg('fps') === 144 && await range('fps').inputValue() === '144', tag + ': digitar 144 fps')
+      await num('fps').press('Enter')
+      ok((await rst('fps').getAttribute('title')) === 'Voltar ao padrão (60 fps)', tag + ': dica do padrão')
+      await num('fps').fill('9999')
+      await num('fps').press('Enter')
+      ok(await cfg('fps') === 500 && await num('fps').inputValue() === '500', tag + ': limite máximo de fps')
+      await num('fps').fill('1')
+      await num('fps').press('Tab')
+      ok(await cfg('fps') === 30 && await num('fps').inputValue() === '30', tag + ': limite mínimo de fps')
+      await rst('fps').click()
+      ok(await cfg('fps') === 60 && await num('fps').inputValue() === '60', tag + ': padrão de fps')
+      await num('fps').fill('240')
+      await num('fps').press('Enter')
+      await range('fps').dblclick()
+      ok(await cfg('fps') === 60, tag + ': duplo clique no slider')
+      await num('bitrate').fill('45')
+      await num('bitrate').press('Enter')
+      ok(await cfg('bitrate') === 45 && await cfg('brAuto') === false, tag + ': digitar bitrate')
+      await rst('bitrate').click()
+      ok(await cfg('bitrate') === 30 && await cfg('brAuto') === true, tag + ': padrão de bitrate')
+      await layout(`${tag}/config vídeo`)
+      await shot(`ui${n}-sliders`)
+      await click('[data-a="cat"][data-v="Tela"]')
+      await num('scale').fill('125')
+      await num('scale').press('Enter')
+      ok(await cfg('scale') === 125, tag + ': digitar escala')
+      await rst('scale').click()
+      ok(await cfg('scale') === 100, tag + ': padrão de escala')
+
+      // Monitor do Host nas configurações e na sessão (req. 6)
+      const opts = await stage('[data-k="o-client-monitor"] .seg button').allInnerTexts()
+      ok(opts.join('|') === 'Monitor 1 (Principal)|Monitor 2 (Secundário)|Monitor Virtual', `${tag}: opções de monitor ${opts}`)
+      await click('[data-k="o-client-monitor"] [data-v="Monitor 2 (Secundário)"]')
+      await nav('cliente')
+      await click('[data-a="connect"][data-id="gamer"]')
+      await stage('.app[data-view="sessao"] .stage canvas').first().waitFor()
+      ok((await session()).monitor === 'm2' && (await session()).res === '1920×1080', tag + ': configuração de monitor ignorada')
+      const bars = await stage('[data-monitors] button').allInnerTexts()
+      ok(bars.join('|') === 'Monitor 1 · 2560×1440|Monitor 2 · 1920×1080|Monitor Virtual', `${tag}: seletor de monitor ${bars}`)
+      await click('[data-monitors] [data-v="m1"]')
+      await canvasAlive(tag)
+      await page.waitForTimeout(150)
+      const first = await canvasSignature()
+      ok((await text('[data-hud]')).includes('2560×1440'), tag + ': HUD monitor 1')
+      await click('[data-monitors] [data-v="m2"]')
+      await page.waitForTimeout(150)
+      const second = await canvasSignature()
+      ok((await session()).res === '1920×1080' && (await text('[data-hud]')).includes('1920×1080'), tag + ': HUD monitor 2')
+      ok(first.mean.some((c, i) => Math.abs(c - second.mean[i]) > 8), tag + ': canvas não mudou de monitor')
+      ok(await state(() => window.__stream.S.logs.some(l => l.msg === 'Monitor alterado: Monitor 2 · 1920×1080')), tag + ': troca de monitor sem log')
+      await layout(`${tag}/sessão monitor 2`)
+      await shot(`ui${n}-monitor2`)
+      await click('[data-monitors] [data-v="vd"]')
+      ok((await session()).monitor === 'vd', tag + ': monitor virtual')
+      await click('[data-a="disconnect"]')
+
+      // Conexão em cinco etapas, mouse lock e atalhos
+      await reset()
+      await nav('cliente')
+      await click('[data-a="connect"][data-id="gamer"]')
+      ok(await stage('[data-stepper] li').count() === 5, tag + ': etapas de conexão')
+      await click('[data-stepper] [data-a="cancel"]')
+      ok(await state(() => !window.__stream.S.conn), tag + ': cancelar')
+      await click('[data-a="connect"][data-id="gamer"]')
+      await stage('.app[data-view="sessao"] .stage canvas').first().waitFor()
+      await canvasAlive(tag)
+      await layout(`${tag}/sessão`)
+      await reachable(`${tag}/sessão`)
+      const locked = async () => (await session()).locked
+      const cursor = () => page.locator('#stage .stage').evaluate(e => getComputedStyle(e).cursor)
+      ok(await locked() && await cursor() === 'none', tag + ': não começa capturado')
+      await click('[data-a="lockToggle"][data-lock]')
+      ok(!(await locked()) && await cursor() !== 'none', tag + ': botão não liberou')
+      ok((await stage('.toast').allInnerTexts()).includes(LOCK_TOAST), tag + ': aviso de mouse liberado')
+      await page.keyboard.press('Control+Alt+Shift+KeyZ')
+      ok(await locked(), tag + ': atalho não capturou')
+      await page.keyboard.press('Control+Alt+Shift+KeyZ')
+      await page.locator('#stage .stage canvas').click({ position: { x: 60, y: 140 } })
+      ok(await locked(), tag + ': clique no vídeo não recapturou')
+      const before = await session()
+      for (const k of ['KeyO', 'KeyM', 'KeyX', 'KeyK']) await page.keyboard.press('Control+Alt+Shift+' + k)
+      await page.keyboard.press('F8')
+      const after = await session()
+      ok(after.hud !== before.hud && after.mouse !== before.mouse && after.full && after.sysKeys !== before.sysKeys && after.mic !== before.mic, tag + ': atalhos da sessão')
+      await click('.fsbar [data-a="full"]')
+      await page.keyboard.press('Control+Alt+Shift+KeyO')
+      await click('[data-a="codec"][data-v="AV1"]')
+      ok((await text('[data-hud]')).includes('AV1'), tag + ': codec')
+      await click('[data-a="webcam"]')
+      await click('[data-a="clipOpen"]')
+      await click('.modal [data-a="clipSend"]')
+      await click('[data-a="apps"]')
+      await click('[data-a="app"][data-v="Blender"]')
+      ok((await session()).app === 'Blender' && (await session()).webcam, tag + ': biblioteca ou webcam')
+
+      // Tela preta: mesmo card, recuperação em um toque
+      await click('[data-a="codec"][data-v="HEVC"]')
+      await click('[data-black]')
+      await stage('[data-watchdog]').waitFor()
+      ok(/0 quadros/i.test(await text('[data-watchdog]')), tag + ': watchdog sem diagnóstico')
+      await alertCard('[data-watchdog] .alrt', `${tag}/watchdog`)
+      await layout(`${tag}/watchdog`)
+      await shot(`ui${n}-tela-preta`)
+      await click('[data-watchdog] [data-v="h264"]')
+      await stage('.wd').waitFor({ state: 'detached' })
+      ok((await session()).codec === 'H.264' && (await session()).chroma === '4:2:0', tag + ': recuperação H.264')
+      await click('[data-a="disconnect"]')
+      ok(await state(() => !window.__stream.S.session), tag + ': desconectar')
+
+      // Cenários da barra
+      await bar('scenario', 'black')
+      await stage('[data-watchdog]').waitFor()
+      await click('[data-watchdog] [data-v="raw1"]')
+      await stage('.wd').waitFor({ state: 'detached' })
+      ok((await session()).transport.includes('RAW1'), tag + ': recuperação RAW1')
+      await bar('scenario', 'perm')
+      await bar('permSide', 'host')
+      ok((await text('[data-host-status] span')) === '⚠ Permissões 0/2' && await stage('[data-k="permpanel"]').count() === 1, tag + ': cenário sem permissão no Host')
+      await layout(`${tag}/cenário permissão`)
+      await shot(`ui${n}-cenario-permissao`)
+      await bar('permSide', 'client')
+      await stage('[data-error="CAP0"]').first().waitFor()
+      await alertCard('[data-error="CAP0"]', `${tag}/cenário permissão cliente`)
+      await layout(`${tag}/cenário permissão cliente`)
+      await bar('scenario', 'pin')
+      ok(await stage('[data-pairing] .pinbox').count() === 4 && await stage('[data-pairing] [role="switch"]').count() === 6, tag + ': pedido de PIN')
+      ok(await stage('[data-pairing] [data-a="approve"]').isDisabled(), tag + ': autoriza sem PIN')
+      await stage('[data-pairing] .pinbox').first().pressSequentially('1111', { delay: 30 })
+      await click('[data-pairing] [data-a="approve"]')
+      ok((await text('[data-pairing]')).includes('PIN incorreto'), tag + ': PIN errado aceito')
+      await layout(`${tag}/pareamento`)
+      await click('[data-a="pinFill"]')
+      await click('[data-pairing] [data-a="approve"]')
+      ok(await state(() => window.__stream.S.devices.length === 4 && !window.__stream.S.pairing), tag + ': pareamento')
+      const hosted = await hostStatusCount()
+      ok(hosted.pill === 1 && hosted.pause === 1, tag + ': estado repetido em sessão recebida')
+      await layout(`${tag}/host em sessão`)
+      await bar('scenario', 'live')
+      await canvasAlive(tag + ' (Em Sessão)')
+
+      // Cliente: favorito, renomear, esquecer, perfil, IP e senha
+      await reset()
+      await nav('cliente')
+      await click('[data-a="fav"][data-id="office"]')
+      ok(await state(() => window.__stream.S.computers.find(c => c.id === 'office').fav), tag + ': favorito')
+      await click('[data-a="rename"][data-id="office"]')
+      await stage('.modal input').fill('Estação Azul')
+      await page.keyboard.press('Enter')
+      ok((await stage('.app').innerText()).includes('Estação Azul'), tag + ': renomear')
+      await click('[data-a="forget"][data-id="office"]')
+      await click('.modal [data-a="forgetYes"]')
+      ok(await state(() => window.__stream.S.computers.length === 3), tag + ': esquecer')
+      await click('[data-a="profile"][data-v="game"]')
+      ok(await state(() => { const c = window.__stream.S.cfg.client; return !c.yuv444 && c.mouse === 'rel' && c.fec && c.fps === 120 }), tag + ': perfil Jogos')
+      const ip = stage('[data-i="ipAddr"]').first()
+      for (const [value, message] of [['300.1.1.1', 'IPv4 inválido'], ['fd7a:115c:a1e0::zz', 'IPv6 inválido']]) {
+        await ip.fill(value)
+        await click('[data-a="ipConnect"]')
+        ok((await text('.ipform .err-text')).includes(message), `${tag}: ${message}`)
       }
+      await click('.ipform [data-a="ipFill"]')
+      ok(await ip.inputValue() === '192.168.1.42', tag + ': endereço recente')
+      await click('.ipform .check')
+      await noPaste(`${tag}/IP com senha`)
+      await click('.ipform .check')
+      await ip.fill('192.168.1.99')
+      await click('[data-a="ipConnect"]')
+      ok(await stage('.modal .bigpin b').count() === 4, tag + ': IP novo não pede PIN')
+      await click('.modal [data-a="pairCancel"]')
+      await click('[data-a="pwOpen"][data-id="sala"]')
+      await noPaste(`${tag}/senha`)
+      await stage('.modal input').fill('erro')
+      await click('.modal [data-a="pwSubmit"]')
+      ok((await text('.modal')).includes('incorreta'), tag + ': senha errada aceita')
+      await stage('.modal input').fill('casa-2026')
+      await click('.modal [data-a="pwSubmit"]')
+      await stage('.app[data-view="sessao"] .stage').first().waitFor()
+      await click('[data-a="disconnect"]')
+
+      // Busca global (req. 12)
+      await reset()
+      for (const v of VIEWS) {
+        await nav(v)
+        await click('.chrome [data-a="cmdk"]')
+        ok(await stage('.pal input').evaluate(e => e === document.activeElement), `${tag}/${v}: busca sem foco`)
+        await page.keyboard.press('Escape')
+        ok(await stage('.pal').count() === 0, `${tag}/${v}: busca não fecha`)
+      }
+      const search = async (q, key = 'Meta+KeyK') => {
+        await page.keyboard.press(key)
+        await stage('.pal input').fill(q)
+      }
+      for (const q of BUSCAS) {
+        await search(q)
+        ok(await stage('.pal li button').count() >= 1, `${tag}: busca "${q}" sem resultado`)
+        await page.keyboard.press('Escape')
+      }
+      await search('monitor')
+      await layout(`${tag}/busca`)
+      await shot(`ui${n}-busca`)
+      await page.keyboard.press('Escape')
+      await search('fps', 'Slash')
+      await page.keyboard.press('Enter')
+      ok(await state(() => window.__stream.S.view === 'config' && window.__stream.S.cat === 'Vídeo') && await stage('.hl[data-k="o-client-fps"]').count() === 1, tag + ': busca não leva ao ajuste')
+      ok(await stage('.hl[data-k="o-client-fps"]').evaluate(e => { const r = e.getBoundingClientRect(), b = e.closest('.scroll').getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1 }), tag + ': ajuste destacado fora da vista')
+      await search('encoder')
+      await page.keyboard.press('Enter')
+      ok(await stage('.hl[data-k="o-host-encoder"]').count() === 1, tag + ': busca não leva ao ajuste do Host')
+      await search('ipad')
+      await click('.pal li button')
+      ok(await stage('.app[data-view="host"] .dev.hl .dev-more').count() === 1, tag + ': busca não leva ao aparelho')
+      await search('permissões')
+      await page.keyboard.press('Enter')
+      ok(await stage('[data-k="permpanel"]').count() === 1, tag + ': busca não abre permissões')
+      await search('pausar')
+      await page.keyboard.press('Enter')
+      ok(await state(() => window.__stream.S.paused), tag + ': busca não pausa')
+      await search('retomar')
+      await page.keyboard.press('Enter')
+      await search('PC da Sala')
+      await page.keyboard.press('Enter')
+      ok(await stage('.modal .bigpin').count() === 1, tag + ': busca não pareia')
+      await click('.modal [data-a="pairCancel"]')
+      await search('firewall')
+      await page.keyboard.press('Enter')
+      ok(await stage('[data-error="FW43"]').count() === 1, tag + ': busca não simula erro')
+      await search('PC Gamer')
+      await page.keyboard.press('Enter')
+      await stage('.app[data-view="sessao"] .stage').first().waitFor()
+      await search('desconectar')
+      await page.keyboard.press('Enter')
+      ok(await state(() => !window.__stream.S.session), tag + ': busca não desconecta')
+
+      // Logs e diagnóstico
+      await reset()
       await nav('logs')
       const count = await state(() => window.__stream.S.logs.length)
       await click('[data-a="debug"]')
       ok(await state(() => window.__stream.S.logs.length) > count, tag + ': log não cresce')
       for (const f of ['warn', 'error', 'debug', 'info', 'all']) await click(`[data-a="logFilter"][data-v="${f}"]`)
-      ok((await stage('.app').innerText()).includes('Senhas, PINs e clipboard redigidos'), tag + ': selo de privacidade')
+      ok((await stage('.app').innerText()).includes('Senhas, PINs e clipboard redigidos'), tag + ': privacidade')
+      if (n === 1) {
+        const header = () => stage('th:has([data-v="src"][data-id="o1log"])')
+        for (const want of ['ascending', 'descending', null]) {
+          await header().locator('button').click()
+          ok(await header().getAttribute('aria-sort') === want, `tabela: ordem ${want}`)
+        }
+      }
       await click('[data-a="exportLog"]')
-      ok((await stage('.modal pre').innerText()).includes('Stream 0.2.1'), tag + ': exportar .log')
+      ok((await text('.modal pre')).includes('Stream 0.2.1'), tag + ': exportar .log')
       await click('.modal [data-a="copyLog"]')
       await state(() => { window.__stream.S.speed = 0.05 })
       await click('[data-a="diagRun"]')
       await page.waitForFunction(() => window.__stream.S.diag.res.length === 20 && !window.__stream.S.diag.running)
-      ok((await stage('.diag pre').innerText()).includes('"schema": 1'), tag + ': JSON do diagnóstico')
+      ok((await text('.diag pre')).includes('"schema": 1'), tag + ': JSON do diagnóstico')
       await layout(`${tag}/diagnóstico`)
-      await shot(`v${n}-logs`)
 
-      // 12. Windows
+      // Moldura Windows
+      await reset()
       await bar('plat', 'win')
       await nav('host')
-      const text = await stage('.app').innerText()
-      ok(/Este PC/i.test(text) && text.includes('DXGI') && !/Este Mac/i.test(text), tag + ': moldura Windows')
+      await click('[data-host-status]')
+      const win = await stage('.app').innerText()
+      ok(/Este PC/i.test(win) && win.includes('DXGI') && !/Este Mac/i.test(win), tag + ': moldura Windows')
       ok(await stage('.wc').count() >= 1 && await stage('.tl').count() === 0, tag + ': controles de janela')
-      for (const v of VIEWS) { await nav(v); await layout(`${tag}/windows/${v}`) }
       await bar('plat', 'mac')
       console.log(`✓ ${tag} · ${await state(() => window.__stream.VERSIONS[window.__stream.S.version].name)}`)
     }
 
-    // Recursos próprios de alguns conceitos
-    await reset()
-    await bar('ver', 4)
-    await nav('cliente')
-    await page.keyboard.press('Meta+KeyK')
-    await stage('.pal input').fill('jogos')
-    await page.keyboard.press('Enter')
-    ok(await state(() => window.__stream.S.profile === 'game'), 'paleta ⌘K não executa')
-    await page.keyboard.press('Control+KeyK')
-    await stage('.pal input').fill('conectar pc gamer')
-    await page.keyboard.press('Enter')
-    await stage('.app[data-view="sessao"]').waitFor()
-    await reset()
-    await nav('cliente')
-    const header = () => stage('th:has([data-v="name"][data-id="l4pc"])')
-    for (const want of ['ascending', 'descending', null]) {
-      await click('[data-a="sort"][data-id="l4pc"][data-v="name"]')
-      ok(await header().getAttribute('aria-sort') === want, 'ordenação da tabela: ' + want)
-    }
-    await page.keyboard.press('KeyG')
-    await page.keyboard.press('KeyH')
-    ok(await stage('.app[data-view="host"]').count() === 1, 'atalho G H')
-
-    await bar('ver', 9)
-    await nav('cliente')
-    await stage('[data-i="query"]').fill('workstation')
-    await page.keyboard.press('Enter')
-    await stage('.app[data-view="sessao"]').waitFor()
-    ok(await state(() => window.__stream.S.session.hostId === 'office'), 'busca do popover não conecta')
-
-    await reset()
-    await bar('ver', 10)
-    ok(await stage('.pane.cli').count() === 1 && await stage('.pane.hst').count() === 1, 'dupla não mostra os dois lados')
-    await click('[data-a="connect"][data-id="gamer"]')
-    await stage('.app[data-view="sessao"] .stage').first().waitFor()
-    ok((await stage('[data-host-status]').first().innerText()).includes('Em sessão'), 'dupla: host não reage à sessão')
-    await click('[data-a="perm"][data-v="screen"]')
-    await stage('[data-watchdog]').waitFor()
-    ok((await stage('[data-watchdog]').innerText()).includes('CAP0'), 'dupla: cliente não reage à permissão')
-    await shot('v10-dupla-reagindo')
-
-    // Navegação da vitrine e temas
-    await reset()
-    await bar('ver', 1)
-    await page.locator('body').press('ArrowRight')
-    ok(await stage('.app.v2').count() === 1, 'seta direita')
-    await page.locator('body').press('ArrowLeft')
-    await page.locator('body').press('Alt+Digit0')
-    ok(await stage('.app.v10').count() === 1, 'Alt+0')
-    await bar('theme', 'dark')
-    ok(await state(() => document.documentElement.dataset.theme) === 'dark', 'tema escuro')
-    await bar('ver', 2)
-    ok(await stage('.app.v2[data-mode="light"]').count() === 1, 'cores originais deveriam manter o 02 claro')
-    await page.locator('#bar [data-a="native"]').click()
-    for (const theme of ['dark', 'light']) {
+    // Larguras menores e as duas molduras, com os estados mais densos abertos
+    for (const [width, platform, theme] of [[1280, 'win', 'dark'], [1024, 'mac', 'dark'], [900, 'mac', 'light'], [760, 'mac', 'dark'], [760, 'mac', 'light'], [760, 'win', 'dark']]) {
+      await page.setViewportSize({ width, height: 860 })
       await bar('theme', theme)
-      for (let n = 1; n <= 10; n++) {
+      for (const n of UIS) {
         await bar('ver', n)
-        ok(await stage(`.app.v${n}[data-mode="${theme}"]`).count() === 1, `conceito ${n} não segue o tema ${theme}`)
-        for (const v of ['cliente', 'host']) {
-          await nav(v)
-          await layout(`conceito ${n}/${theme}/${v}`)
-          await shot(`tema-${theme}-v${n}-${v}`)
+        await reset()
+        await bar('plat', platform)
+        const where = s => `${width}px/${platform}/${theme} UI ${n}: ${s}`
+        for (const v of VIEWS) { await nav(v); await layout(where(v)) }
+        await nav('cliente')
+        for (const key of ERROS) {
+          // o simulador volta para a moldura do Mac nos erros de macOS; repõe a moldura em teste
+          await state(([k, p]) => { window.__stream.A.simErr(null, k); window.__stream.S.platform = p; window.__stream.render() }, [key, platform])
+          await layout(where('erro ' + key))
+          await click('[data-a="errClose"]')
         }
+        await click('[data-host-status]')
+        await layout(where('permissões 2/2'))
+        await click('[data-a="perm"][data-v="screen"]')
+        await click('[data-a="perm"][data-v="access"]')
+        await click('[data-a="selDev"][data-id="ipad"]')
+        await layout(where('permissões 0/2 e aparelho aberto'))
+        await shot(`w${width}-${platform}-${theme}-ui${n}-host`)
+        await nav('config')
+        for (const cat of ['Tela', 'Vídeo', 'Áudio', 'Entrada', 'Extras']) { await click(`[data-a="cat"][data-v="${cat}"]`); await layout(where('ajustes ' + cat)) }
+        await click('[data-a="scope"][data-v="host"]')
+        await layout(where('ajustes Host'))
+        await click('.chrome [data-a="cmdk"]')
+        await layout(where('busca'))
+        await page.keyboard.press('Escape')
+        await state(() => { window.__stream.A.startDemo() })
+        await stage('.app[data-view="sessao"] .stage canvas').first().waitFor()
+        await layout(where('sessão ativa'))
+        await shot(`w${width}-${platform}-${theme}-ui${n}-sessao`)
+        await click('[data-black]')
+        await stage('[data-watchdog]').waitFor()
+        await layout(where('tela preta'))
       }
+      await bar('plat', 'mac')
     }
+
+    // Tema lembrado, teclas da vitrine e rede
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await bar('theme', 'light')
     await page.reload()
     ok(await state(() => document.documentElement.dataset.theme) === 'light', 'tema não foi lembrado')
     await bar('theme', 'system')
-    await page.locator('#bar [data-a="native"]').click()
-
-    // Larguras menores (visualizador embutido e janela pequena): nada cortado, nenhuma palavra partida ao meio
-    const clipped = () => state(() => {
-      const app = document.querySelector('#stage .app'), out = []
-      const visible = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && +s.opacity > 0.05 }
-      const name = e => `${e.tagName.toLowerCase()} «${e.textContent.trim().replace(/\s+/g, ' ').slice(0, 30)}»`
-      for (const e of app.querySelectorAll('button,input,select,h1,h2,h3,h4,td,th,label,b,strong,em,small,p,span,a,code')) {
-        if (!visible(e) || e.closest('.sr-only,[aria-hidden="true"]')) continue
-        const r = e.getBoundingClientRect()
-        for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
-          const ox = getComputedStyle(a).overflowX
-          if (ox === 'visible') continue
-          if (ox !== 'hidden' && ox !== 'clip' && a.scrollWidth > a.clientWidth + 2) break
-          const box = a.getBoundingClientRect()
-          if (r.right > box.right + 2 || r.left < box.left - 2) { out.push('cortado: ' + name(e)); break }
-        }
-      }
-      for (const e of app.querySelectorAll('button,.badge')) if (visible(e) && e.scrollWidth > e.clientWidth + 2) out.push('texto maior que o controle: ' + name(e))
-      const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT)
-      for (let t; (t = walk.nextNode());) {
-        const el = t.parentElement
-        if (!visible(el) || el.closest('.sr-only,pre')) continue
-        const words = /[^\s\-/:.@_+→·]{3,}/g
-        for (let m; (m = words.exec(t.data));) {
-          const range = document.createRange()
-          range.setStart(t, m.index)
-          range.setEnd(t, m.index + m[0].length)
-          const tops = [...range.getClientRects()].map(x => x.top)
-          if (tops.length > 1 && Math.max(...tops) - Math.min(...tops) > 5) out.push(`palavra partida: ${m[0]} em ${name(el)}`)
-        }
-      }
-      return out
-    })
-    for (const [width, platform] of [[1024, 'mac'], [900, 'mac'], [760, 'mac'], [760, 'win']]) {
-      await page.setViewportSize({ width, height: 860 })
-      await bar('plat', platform)
-      for (let n = 1; n <= 10; n++) {
-        await bar('ver', n)
-        for (const v of VIEWS) {
-          if (v === 'sessao') await state(() => window.__stream.A.startDemo())
-          else await nav(v)
-          await page.waitForTimeout(200)
-          const where = `${width}px/${platform}: conceito ${n}/${v}`
-          ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${where} estoura a página`)
-          const bad = await clipped()
-          ok(bad.length === 0, `${where}: ${bad.slice(0, 5).join(' | ')}`)
-        }
-        await nav('host')
-        await shot(`w${width}-${platform}-v${n}-host`)
-      }
-    }
+    ok(await state(() => document.documentElement.dataset.theme) === 'dark', 'tema não segue o sistema')
+    await bar('ver', 1)
+    await page.locator('body').click({ position: { x: 4, y: 300 } })
+    await page.keyboard.press('ArrowRight')
+    ok(await stage('.app.v9').count() === 1, 'seta não troca de interface')
+    await page.keyboard.press('Alt+Digit1')
+    ok(await stage('.app.v1').count() === 1, 'Alt+1')
 
     ok([...external].every(h => h === 'fonts.googleapis.com'), 'rede externa inesperada: ' + [...external])
     assert.deepEqual(errors, [])
-    console.log(`\nOK · ${checks} verificações · 10 conceitos + galeria · ${(bytes / 1024).toFixed(1)} KB · 0 console.error · 0 pageerror`)
+    console.log(`\nOK · ${checks} verificações · UI 1 e UI 9 · ${bytes} bytes (${(bytes / 1024).toFixed(1)} KB) · 0 console.error · 0 pageerror`)
   } catch (e) {
     if (errors.length) console.error(errors.join('\n'))
     throw e
