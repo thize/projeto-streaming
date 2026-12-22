@@ -17,6 +17,14 @@ enum class DesktopKeyKind : int {
 };
 
 static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
+static bool mouseCaptured = false;
+static bool relativeMode = false;
+static bool inLiveResize = false;
+static bool pendingNonClientActivate = false;
+static bool hasVirtualCursor = false;
+static CGPoint virtualCursorPt = CGPointZero;
+static unsigned swallowMouseUpMask = 0;
+static bool gMouseAtExitRegistered = false;
 static SysShortcutMode sysShortcutMode = SysShortcutMode::Fullscreen;
 static bool sysShortcutOverrideActive = false;
 static bool sysShortcutOverrideValue = false;
@@ -26,6 +34,12 @@ static void (*onMinimizeWindow)(NSWindow *) = nullptr;
 static void (*onCursorStateChanged)() = nullptr;
 static bool (*isWindowFullscreenFn)(NSWindow *) = nullptr;
 static void (*onSysShortcutStateChanged)(NSWindow *) = nullptr;
+static bool (*associateMouseFn)(bool associated) = nullptr;
+static void (*cursorHideFn)(bool hide) = nullptr;
+static void (*warpMouseFn)(CGPoint cgScreenPt) = nullptr;
+static bool (*shouldHideOsCursorWhenCapturedFn)() = nullptr;
+static void (*onMouseCaptureSync)(NSWindow *window) = nullptr;
+static void (*onToastMessage)(NSString *text, bool persistent) = nullptr;
 static NSMenuItem *gSysShortcutMenuItem = nil;
 
 static SysShortcutMode parseSysShortcutMode(const char *v) {
@@ -76,14 +90,119 @@ static void keyReport(uint8_t action, uint8_t scan=0) {
     p[4]=16;p[5]=action;p[6]=scan;
     report(p);
 }
-static void grabMouse(bool grab){
-    if(grab==grabbed)return;
-    if(CGAssociateMouseAndMouseCursorPosition(!grab)!=kCGErrorSuccess)return;
-    if(grab && !cursorHidden){[NSCursor hide];cursorHidden=true;}
-    else if(!grab && cursorHidden){[NSCursor unhide];cursorHidden=false;}
-    grabbed=grab;absolute=!grab;
-    posX=posY=0;
-    if(onCursorStateChanged)onCursorStateChanged();
+static bool setMouseAssociated(bool associated) {
+    if (associateMouseFn) return associateMouseFn(associated);
+    return CGAssociateMouseAndMouseCursorPosition(associated) == kCGErrorSuccess;
+}
+static void setOsCursorHidden(bool hide) {
+    if (hide == cursorHidden) return;
+    if (cursorHideFn) {
+        cursorHideFn(hide);
+    } else if (hide) {
+        [NSCursor hide];
+    } else {
+        [NSCursor unhide];
+    }
+    cursorHidden = hide;
+}
+static void warpOsCursorToCGPoint(CGPoint pt) {
+    if (warpMouseFn) {
+        warpMouseFn(pt);
+    } else {
+        CGWarpMouseCursorPosition(pt);
+    }
+}
+static void showPlayerToast(NSString *text, bool persistent) {
+    if (onToastMessage) onToastMessage(text, persistent);
+}
+static void ensureMouseAtExitSafety() {
+    if (gMouseAtExitRegistered) return;
+    gMouseAtExitRegistered = true;
+    atexit([] {
+        if (mouseCaptured) {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            mouseCaptured = false;
+            grabbed = false;
+        }
+        if (cursorHidden) {
+            CGDisplayShowCursor(kCGNullDirectDisplay);
+            cursorHidden = false;
+        }
+    });
+}
+static CGRect clampBoundsOrFallback(CGRect viewBounds, CGRect imgRect) {
+    return (!CGRectIsEmpty(imgRect) && imgRect.size.width >= 1.0 && imgRect.size.height >= 1.0)
+        ? imgRect
+        : viewBounds;
+}
+static CGPoint clampPointToRect(CGPoint pt, CGRect rect) {
+    if (CGRectIsEmpty(rect)) return pt;
+    const double maxX = rect.size.width > 1.0 ? (CGRectGetMaxX(rect) - 0.5) : CGRectGetMinX(rect);
+    const double maxY = rect.size.height > 1.0 ? (CGRectGetMaxY(rect) - 0.5) : CGRectGetMinY(rect);
+    return CGPointMake(
+        fmin(maxX, fmax(CGRectGetMinX(rect), pt.x)),
+        fmin(maxY, fmax(CGRectGetMinY(rect), pt.y)));
+}
+static CGPoint advanceVirtualCursor(CGPoint current, double dx, double dy, CGRect bounds, bool isFlipped) {
+    CGPoint next = CGPointMake(current.x + dx, current.y + (isFlipped ? dy : -dy));
+    return clampPointToRect(next, bounds);
+}
+static CGPoint appKitScreenPointToCG(NSPoint nsPt, CGFloat primaryScreenHeight) {
+    return CGPointMake(nsPt.x, primaryScreenHeight - nsPt.y);
+}
+static void syncCapturedCursorHiddenState() {
+    if (!mouseCaptured) {
+        setOsCursorHidden(false);
+        return;
+    }
+    const bool hide = relativeMode ||
+        (shouldHideOsCursorWhenCapturedFn ? shouldHideOsCursorWhenCapturedFn() : true);
+    setOsCursorHidden(hide);
+}
+static void setMouseCapturedState(bool capture) {
+    if (capture) ensureMouseAtExitSafety();
+    if (capture != mouseCaptured) {
+        if (!setMouseAssociated(!capture)) return;
+        mouseCaptured = capture;
+    }
+    grabbed = mouseCaptured && relativeMode;
+    absolute = !relativeMode;
+    if (mouseCaptured && relativeMode) {
+        posX = posY = 0;
+    }
+    if (!mouseCaptured) {
+        swallowMouseUpMask = 0;
+    }
+    syncCapturedCursorHiddenState();
+    if (onCursorStateChanged) onCursorStateChanged();
+}
+static void setRelativeMouseMode(bool rel, NSWindow *window, bool showToast = false) {
+    relativeMode = rel;
+    absolute = !relativeMode;
+    grabbed = mouseCaptured && relativeMode;
+    if (relativeMode) posX = posY = 0;
+    if (mouseCaptured) {
+        syncCapturedCursorHiddenState();
+        if (onMouseCaptureSync) onMouseCaptureSync(window);
+        if (onCursorStateChanged) onCursorStateChanged();
+    }
+    if (showToast) {
+        showPlayerToast(
+            relativeMode
+                ? @"Mouse: Jogo (Relativo) · Ctrl+Alt+Shift+M para alternar"
+                : @"Mouse: Desktop (Absoluto) · Ctrl+Alt+Shift+M para alternar",
+            false);
+    }
+}
+static void grabMouse(bool grab) {
+    if (grab) {
+        relativeMode = true;
+        absolute = false;
+        setMouseCapturedState(true);
+    } else {
+        // Release confinement without destroying the user's selected relativeMode!
+        setMouseCapturedState(false);
+    }
 }
 // ANSI and ISO positions to PC Set 1. E0 is encoded in the high bit.
 // Windows applies its active layout, including dead keys and right Alt.
@@ -112,10 +231,11 @@ static bool modifierFlagIsDown(unsigned k, uint64_t flags) {
     return (flags & genMasks[idx]) != 0;
 }
 static void inputTitle(NSWindow *window){
+    if (!window) return;
     const bool cap = shouldCaptureSysShortcuts(window);
-    window.title=paused?@"Stream · Controle pausado · Ctrl+Alt+Shift+Z para retomar":
-        [NSString stringWithFormat:@"Stream · %@ · Atalhos: %@ (Ctrl+Alt+Shift+K) · X tela cheia · M mouse · Q sai%@",
-            grabbed?@"Jogo":@"Desktop",cap?@"Host":@"Mac",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
+    window.title=paused?@"Stream · Mouse liberado · Clique na janela ou Ctrl+Alt+Shift+Z para capturar · Q sai":
+        [NSString stringWithFormat:@"Stream · %@ · Atalhos: %@ (K) · Z libera mouse · X tela cheia · M mouse · Q sai%@",
+            relativeMode?@"Jogo":@"Desktop",cap?@"Host":@"Mac",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
 }
 static void toggleSysShortcutCapture(NSWindow *window, bool emitReset = true) {
     const bool next = !shouldCaptureSysShortcuts(window);
@@ -126,9 +246,30 @@ static void toggleSysShortcutCapture(NSWindow *window, bool emitReset = true) {
     inputTitle(window);
     syncSysShortcutMenu(window);
 }
+static void setPausedState(NSWindow *window, bool nextPaused, bool notifyToast = true) {
+    paused = nextPaused;
+    if (paused) {
+        padsInput(false);
+        setMouseCapturedState(false);
+        if (notifyToast) {
+            showPlayerToast(@"Mouse liberado · clique na janela ou pressione Ctrl+Alt+Shift+Z para capturar", true);
+        }
+    } else {
+        pendingNonClientActivate = false;
+        if (onMouseCaptureSync) onMouseCaptureSync(window);
+        else setMouseCapturedState(true);
+        if (notifyToast) {
+            showPlayerToast(@"Mouse capturado · Ctrl+Alt+Shift+Z para liberar", false);
+        }
+    }
+    if (onCursorStateChanged) onCursorStateChanged();
+    if (onSysShortcutStateChanged) onSysShortcutStateChanged(window);
+    inputTitle(window);
+    syncSysShortcutMenu(window);
+}
 static void resetDesktop(){
     keyReport(2);
-    grabMouse(false);
+    setMouseCapturedState(false);
     if(onCursorStateChanged)onCursorStateChanged();
 }
 static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uint64_t flags, bool isRepeat, bool fromTap){
@@ -143,12 +284,11 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
             switch(k){
                 case 12: [window close];return;
                 case 6:
-                    paused=!paused;
-                    if(paused){padsInput(false);grabMouse(false);}
-                    if(onCursorStateChanged)onCursorStateChanged();
-                    if(onSysShortcutStateChanged)onSysShortcutStateChanged(window);
+                    setPausedState(window, !paused, true);
+                    return;
+                case 46:
+                    if(!paused) setRelativeMouseMode(!relativeMode, window, true);
                     break;
-                case 46: if(!paused)grabMouse(!grabbed);break;
                 case 7:
                 case 3:
                     if(onFullscreenToggle)onFullscreenToggle(window);
@@ -391,6 +531,7 @@ static void padsInput(bool active){
 -(void)toggleOverlay:(id)sender;
 -(void)toggleFullscreen:(id)sender;
 -(void)toggleSysShortcuts:(id)sender;
+-(void)toggleMousePause:(id)sender;
 @end
 @implementation RemoteCommands
 -(void)toggleOverlay:(id)sender{
@@ -406,6 +547,11 @@ static void padsInput(bool active){
 -(void)toggleSysShortcuts:(id)sender{
     (void)sender;
     toggleSysShortcutCapture(NSApp.keyWindow);
+}
+-(void)toggleMousePause:(id)sender{
+    (void)sender;
+    keyReport(2);
+    setPausedState(NSApp.keyWindow, !paused, true);
 }
 -(void)sendShortcut:(NSMenuItem*)sender{
     if(!desktopInput||paused||!NSApp.keyWindow)return;
@@ -427,6 +573,8 @@ static void commandMenu(){
     ov.target=target;
     NSMenuItem *fs=[appMenu addItemWithTitle:@"Alternar tela cheia  ·  Ctrl+Alt+Shift+X" action:@selector(toggleFullscreen:) keyEquivalent:@""];
     fs.target=target;
+    NSMenuItem *mp=[appMenu addItemWithTitle:@"Liberar / capturar mouse  ·  Ctrl+Alt+Shift+Z" action:@selector(toggleMousePause:) keyEquivalent:@""];
+    mp.target=target;
     NSMenuItem *sc=[appMenu addItemWithTitle:@"Passar atalhos do sistema ao host  ·  Ctrl+Alt+Shift+K" action:@selector(toggleSysShortcuts:) keyEquivalent:@""];
     sc.target=target;
     gSysShortcutMenuItem=sc;

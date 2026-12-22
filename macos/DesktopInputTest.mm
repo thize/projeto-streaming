@@ -14,6 +14,13 @@ int main(){
         int channel[2];assert(pipe(channel)==0);
         assert(fcntl(channel[0],F_SETFL,O_NONBLOCK)==0);
         assert(dup2(channel[1],STDOUT_FILENO)!=-1);
+        static bool fakeAssoc=true, fakeHidden=false, fakeHideWhenCaptured=true, fakeToastPersistent=false;
+        static int assocCalls=0, hideCalls=0, toastCalls=0;
+        static NSString *lastToast=nil;
+        associateMouseFn=[](bool a){ fakeAssoc=a; ++assocCalls; return true; };
+        cursorHideFn=[](bool h){ fakeHidden=h; ++hideCalls; };
+        shouldHideOsCursorWhenCapturedFn=[]{ return fakeHideWhenCaptured; };
+        onToastMessage=[](NSString *t, bool p){ lastToast=t; fakeToastPersistent=p; ++toastCalls; };
         auto check=[&](int action,int code){
             uint8_t p[24];assert(read(channel[0],p,24)==24);
             assert(p[4]==16&&p[5]==action&&p[6]==code);
@@ -142,6 +149,64 @@ int main(){
         assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,NSEventModifierFlagCommand,false,false));check(1,0xdb);
         assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,false));check(0,0xdb);
         isWindowFullscreenFn=nullptr;
+
+        // Artemis/Moonlight mouse capture parity: decoupled confinement + relativeMode + Ctrl+Alt+Shift+Z/M + clamping.
+        setMouseCapturedState(false);
+        assocCalls=0; hideCalls=0; toastCalls=0; fakeHideWhenCaptured=true;
+
+        // Desktop (absolute) mode captures mouse (disassociates cursor) and hides OS cursor when host renders cursor.
+        relativeMode=false; absolute=true; paused=false;
+        setMouseCapturedState(true);
+        assert(mouseCaptured && !fakeAssoc && fakeHidden && !grabbed && absolute && assocCalls==1 && hideCalls==1);
+
+        // When CUR1 hostCursorSync is active in Desktop mode, OS cursor is visible (synced shape) while still confined.
+        fakeHideWhenCaptured=false;
+        syncCapturedCursorHiddenState();
+        assert(mouseCaptured && !fakeAssoc && !fakeHidden && !grabbed && absolute);
+
+        // Ctrl+Alt+Shift+M switches orthogonally to Game (Relative) mode WITHOUT dropping capture, hiding OS cursor.
+        assert(key(NSEventTypeKeyDown,46,shortcut));check(2,0);
+        assert(mouseCaptured && relativeMode && !absolute && grabbed && fakeHidden);
+        assert(toastCalls>=1 && !fakeToastPersistent && [lastToast containsString:@"Relativo"]);
+
+        // Ctrl+Alt+Shift+Z releases mouse capture, restores OS cursor, shows persistent toast, and PRESERVES relativeMode!
+        assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
+        assert(paused && !mouseCaptured && fakeAssoc && !fakeHidden && !grabbed);
+        assert(relativeMode && !absolute); // relativeMode MUST NOT be overwritten!
+        assert(fakeToastPersistent && [lastToast containsString:@"Mouse liberado"]);
+
+        // Repeat Z while paused is suppressed.
+        assert(key(NSEventTypeKeyDown,6,shortcut,true));
+        assert(paused && !mouseCaptured);
+
+        // Ctrl+Alt+Shift+Z resumes capture in preserved relativeMode with transient toast.
+        assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
+        assert(!paused && mouseCaptured && !fakeAssoc && fakeHidden && relativeMode && grabbed);
+        assert(!fakeToastPersistent && [lastToast containsString:@"Mouse capturado"]);
+
+        // Focus loss (resetDesktop) releases capture while preserving relativeMode.
+        resetDesktop();check(2,0);
+        assert(!mouseCaptured && fakeAssoc && !fakeHidden && !grabbed && relativeMode && !absolute);
+
+        // Virtual cursor clamping & multi-monitor AppKit -> CG coordinate conversion.
+        CGRect viewBounds=CGRectMake(0,0,1000,800);
+        CGRect letterbox=CGRectMake(0,118.75,1000,562.5);
+        assert(CGRectEqualToRect(clampBoundsOrFallback(viewBounds,letterbox),letterbox));
+        assert(CGRectEqualToRect(clampBoundsOrFallback(viewBounds,CGRectZero),viewBounds));
+        CGPoint cur=CGPointMake(500,400);
+        // Large positive deltaX / positive deltaY (downward in Cocoa non-flipped => Y decreases) clamps inside letterbox.
+        CGPoint br=advanceVirtualCursor(cur,5000,5000,letterbox,false);
+        assert(fabs(br.x-999.5)<0.01 && fabs(br.y-118.75)<0.01);
+        // Large negative deltaX / negative deltaY (upward => Y increases) clamps to top-left of letterbox.
+        CGPoint tl=advanceVirtualCursor(cur,-5000,-5000,letterbox,false);
+        assert(fabs(tl.x-0.0)<0.01 && fabs(tl.y-(118.75+562.5-0.5))<0.01);
+        // Negative secondary monitor to the left/above primary 1080p screen preserves signed CG coordinates.
+        CGPoint cgNeg=appKitScreenPointToCG(NSMakePoint(-1200, 1280), 1080);
+        assert(fabs(cgNeg.x-(-1200.0))<0.01 && fabs(cgNeg.y-(-200.0))<0.01);
+
+        // Reset test hooks cleanly before gamepad tests.
+        relativeMode=false; absolute=true; paused=false;
+        associateMouseFn=nullptr; cursorHideFn=nullptr; shouldHideOsCursorWhenCapturedFn=nullptr; onToastMessage=nullptr;
         auto pad=[&](unsigned slot,unsigned sequence,bool present,unsigned buttons=0,unsigned left=0){
             uint8_t p[24];assert(read(channel[0],p,24)==24);
             uint32_t seq;memcpy(&seq,p,4);

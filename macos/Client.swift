@@ -343,7 +343,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let audioFecOption = NSButton(checkboxWithTitle: "Proteção de áudio (Opus FEC)", target: nil, action: nil)
     let micOption = NSButton(checkboxWithTitle: "Enviar microfone (F8)", target: nil, action: nil)
     let mouseModeControl = NSSegmentedControl(labels: ["Cursor normal (Desktop)", "Mouse de jogo (Relativo)"], trackingMode: .selectOne, target: nil, action: nil)
-    private let mouseModeHint = NSTextField(labelWithString: "Alterne durante a sessão com Ctrl+Alt+Shift+M.")
+    private let mouseModeHint = NSTextField(labelWithString: "Mouse preso à janela · Ctrl+Alt+Shift+Z libera/captura · Ctrl+Alt+Shift+M alterna.")
     let shortcutCaptureControl = NSSegmentedControl(labels: ["Nunca", "Tela cheia", "Sempre"], trackingMode: .selectOne, target: nil, action: nil)
     private let shortcutCaptureHint = NSTextField(wrappingLabelWithString: "")
     private let shortcutAccessButton = NSButton(title: "Acessibilidade →", target: nil, action: nil)

@@ -237,6 +237,48 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
     return built;
 }
 
+static NSCursor *currentSyncedCursorForView(NSView *view);
+static void showMouseToast(NSString *text, bool persistent);
+static void syncMouseCaptureForWindow(NSWindow *window);
+
+static bool shouldHideOsCursorWhenCaptured() {
+    return relativeMode || !hostCursorSync || !hostCursorVisible;
+}
+
+static bool shouldCaptureMouseForWindow(NSWindow *window) {
+    return mouse && window && NSApp.active && window.isKeyWindow &&
+           !paused && !inLiveResize && !pendingNonClientActivate && !window.isMiniaturized;
+}
+
+static void warpCursorToViewPoint(NSWindow *window, NSView *view, CGPoint viewPt) {
+    if (!window || !view) return;
+    NSPoint winPt = [view convertPoint:NSMakePoint(viewPt.x, viewPt.y) toView:nil];
+    NSPoint screenPt = [window convertPointToScreen:winPt];
+    const CGFloat primaryH = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if (primaryH <= 0.0) return;
+    warpOsCursorToCGPoint(appKitScreenPointToCG(screenPt, primaryH));
+}
+
+static bool handleClickToRecapture(NSWindow *window, NSView *view, NSEvent *e) {
+    if (!mouse || !paused || !window || !view || !e) return false;
+    NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
+    if (!NSPointInRect(pt, view.bounds)) return false;
+    CGRect bounds = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
+    virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y), bounds);
+    hasVirtualCursor = true;
+    swallowMouseUpMask |= (1u << (unsigned(e.buttonNumber) & 31u));
+    setPausedState(window, false, true);
+    return true;
+}
+
+static bool consumeSwallowedMouseUp(NSEvent *e) {
+    if (!e || swallowMouseUpMask == 0) return false;
+    const unsigned bit = 1u << (unsigned(e.buttonNumber) & 31u);
+    if ((swallowMouseUpMask & bit) == 0) return false;
+    swallowMouseUpMask &= ~bit;
+    return true;
+}
+
 @interface StreamMetalView : MTKView
 @property(strong) NSTrackingArea *cursorArea;
 @property(strong) NSCursor *lastAppliedCursor;
@@ -257,9 +299,17 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
 }
 -(void)setFrameSize:(NSSize)newSize {
     [super setFrameSize:newSize];
-    [self refreshCursor];
+    if (mouseCaptured && self.window) {
+        syncMouseCaptureForWindow(self.window);
+    } else {
+        [self refreshCursor];
+    }
 }
 -(NSCursor *)desiredCursorForPoint:(NSPoint)pt {
+    if (mouseCaptured) {
+        if (relativeMode || !hostCursorSync || !hostCursorVisible) return invisibleCursor();
+        return currentSyncedCursorForView(self);
+    }
     CursorDisplayMode mode = resolveClientCursorMode(
         self.bounds, videoSize, pt, mouse, paused,
         self.window.isKeyWindow, NSApp.active, grabbed,
@@ -271,7 +321,9 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
 -(void)resetCursorRects {
     [self discardCursorRects];
     if (mouse && !paused && self.window.isKeyWindow && NSApp.active) {
-        NSRect area = grabbed ? self.bounds : NSIntersectionRect(self.bounds, videoRect(self.bounds, videoSize));
+        NSRect area = (mouseCaptured || grabbed)
+            ? self.bounds
+            : NSIntersectionRect(self.bounds, videoRect(self.bounds, videoSize));
         if (!NSIsEmptyRect(area)) {
             NSCursor *cur = [self desiredCursorForPoint:NSMakePoint(NSMidX(area), NSMidY(area))];
             [self addCursorRect:area cursor:cur];
@@ -286,18 +338,22 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
     [desired set];
 }
 -(void)cursorUpdate:(NSEvent *)event {
-    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    NSPoint pt = (mouseCaptured && hasVirtualCursor)
+        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+        : [self convertPoint:event.locationInWindow fromView:nil];
     [self enforceCursorForPoint:pt force:YES];
 }
 -(void)mouseMoved:(NSEvent *)event {
-    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    NSPoint pt = (mouseCaptured && hasVirtualCursor)
+        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+        : [self convertPoint:event.locationInWindow fromView:nil];
     [self enforceCursorForPoint:pt force:NO];
 }
 -(void)mouseEntered:(NSEvent *)event {
     [self cursorUpdate:event];
 }
 -(void)mouseExited:(NSEvent *)event {
-    if (!grabbed && !cursorHidden) {
+    if (!mouseCaptured && !grabbed && !cursorHidden) {
         NSCursor *arrow = [NSCursor arrowCursor];
         self.lastAppliedCursor = arrow;
         [arrow set];
@@ -306,14 +362,54 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
 -(void)refreshCursor {
     if (!self.window) return;
     [self.window invalidateCursorRectsForView:self];
-    NSPoint pt = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    NSPoint pt = (mouseCaptured && hasVirtualCursor)
+        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+        : [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     [self enforceCursorForPoint:pt force:YES];
 }
 @end
 
 static __weak StreamMetalView *gStreamView = nil;
+static __weak NSWindow *gPlayerWindow = nil;
+
+static void syncMouseCaptureForWindow(NSWindow *window) {
+    NSWindow *w = window ?: gPlayerWindow;
+    if (!shouldCaptureMouseForWindow(w)) {
+        setMouseCapturedState(false);
+        return;
+    }
+    StreamMetalView *view = gStreamView;
+    if (!view && [w.contentView isKindOfClass:StreamMetalView.class]) {
+        view = (StreamMetalView *)w.contentView;
+    }
+    if (!view || CGRectIsEmpty(view.bounds)) return;
+    CGRect bounds = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
+    CGPoint centerPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    const bool wasCaptured = mouseCaptured;
+    if (!wasCaptured || !hasVirtualCursor) {
+        NSPoint cur = [view convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
+        virtualCursorPt = NSPointInRect(cur, view.bounds)
+            ? clampPointToRect(CGPointMake(cur.x, cur.y), bounds)
+            : centerPt;
+        hasVirtualCursor = true;
+    } else {
+        virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
+    }
+    setMouseCapturedState(true);
+    if (mouseCaptured) {
+        CGPoint warpTarget = (relativeMode || !hostCursorSync || !hostCursorVisible) ? centerPt : virtualCursorPt;
+        warpCursorToViewPoint(w, view, warpTarget);
+    }
+}
+
 static void handleCursorStateChanged() {
+    syncCapturedCursorHiddenState();
     StreamMetalView *v = gStreamView;
+    if (mouseCaptured && v && gPlayerWindow && !relativeMode && hostCursorSync && hostCursorVisible && hasVirtualCursor) {
+        CGRect bounds = clampBoundsOrFallback(v.bounds, videoRect(v.bounds, videoSize));
+        virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
+        warpCursorToViewPoint(gPlayerWindow, v, virtualCursorPt);
+    }
     if (v) [v refreshCursor];
 }
 
@@ -346,7 +442,6 @@ static void sendInputCoalesced(MTKView *view, NSEvent *event) {
 
 static CFMachPortRef gSysKeyTap = nullptr;
 static CFRunLoopSourceRef gSysKeyTapSource = nullptr;
-static __weak NSWindow *gPlayerWindow = nil;
 static bool gSysKeyTapWanted = false;
 static bool gLoggedTapUnavailable = false;
 static bool gTapSwallowed[128];
@@ -617,14 +712,18 @@ static void installInput(NSWindow *window) {
     onSysShortcutStateChanged = syncSysKeyTap;
     gPlayerWindow = window;
     const char *mode = getenv("STREAM_MOUSE");
-    absolute = mode && !strcmp(mode, "absolute");
     initialRelative = mode && !strcmp(mode, "relative");
-    mouse = absolute || initialRelative;
+    relativeMode = initialRelative;
+    absolute = !relativeMode;
+    mouse = (mode && !strcmp(mode, "absolute")) || initialRelative;
     pad = !desktopInput && enabledFlag("STREAM_PAD");
     mic = enabledFlag("STREAM_MIC_GRANTED");
     emitInput = mouse || pad || mic;
     window.acceptsMouseMovedEvents = mouse;
     onCursorStateChanged = handleCursorStateChanged;
+    shouldHideOsCursorWhenCapturedFn = shouldHideOsCursorWhenCaptured;
+    onMouseCaptureSync = syncMouseCaptureForWindow;
+    onToastMessage = showMouseToast;
     if (mic) window.title = @"Stream · Microfone ativo · F8 silencia";
     if (desktopInput) { inputTitle(window); commandMenu(); syncSysKeyTap(window); }
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -632,15 +731,19 @@ static void installInput(NSWindow *window) {
         if (gFullscreenTransition) return;
         syncSysKeyTap(window);
         if (desktopInput) inputTitle(window);
+        syncMouseCaptureForWindow(window);
         handleCursorStateChanged();
     }];
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
         if (gFullscreenTransition) return;
+        pendingNonClientActivate = false;
         if (desktopInput) { resetDesktop(); padsInput(false); inputTitle(window); }
+        else setMouseCapturedState(false);
         syncSysKeyTap(window);
         handleCursorStateChanged();
     }];
     [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        setMouseCapturedState(false);
         teardownSysKeyTap();
     }];
     [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
@@ -661,6 +764,18 @@ static void installInput(NSWindow *window) {
                 else [window toggleFullScreen:nil];
                 return nil;
             }
+            if (mouse && down && !e.isARepeat && e.keyCode == 6 && (e.modifierFlags & local) == local) {
+                setPausedState(window, !paused, true);
+                return nil;
+            }
+            if (mouse && !paused && down && !e.isARepeat && e.keyCode == 46 && (e.modifierFlags & local) == local) {
+                setRelativeMouseMode(!relativeMode, window, true);
+                return nil;
+            }
+            if (mouse && down && !e.isARepeat && e.keyCode == 12 && (e.modifierFlags & local) == local) {
+                [window close];
+                return nil;
+            }
             if (down && e.keyCode == 53) { [window close]; return nil; }
             if (mic && down && !e.isARepeat && e.keyCode == 100) {
                 muted = !muted;
@@ -668,36 +783,99 @@ static void installInput(NSWindow *window) {
                 return nil;
             }
             const unsigned short codes[] = {13, 0, 1, 2, 49, 14, 3};
-            if (mouse) for (int i = 0; i < 7; i++) if (e.keyCode == codes[i]) {
+            if (mouse && !paused) for (int i = 0; i < 7; i++) if (e.keyCode == codes[i]) {
                 if (!down) keys &= ~(1 << i);
                 else if (!e.isARepeat) keys |= 1 << i;
                 sendInput((MTKView *)window.contentView, nil, false);
                 return nil;
             }
-        } else if (paused) {
-            return e;
-        } else if (e.type == NSEventTypeScrollWheel) {
-            if (desktopInput) { wheel(e); }
-        } else if (e.type == NSEventTypeOtherMouseDown || e.type == NSEventTypeOtherMouseUp ||
-                   e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp ||
-                   e.type == NSEventTypeRightMouseDown || e.type == NSEventTypeRightMouseUp) {
+        } else if (e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeRightMouseUp || e.type == NSEventTypeOtherMouseUp) {
+            if (consumeSwallowedMouseUp(e)) return nil;
+            if (paused) return e;
             if (mouse) {
                 StreamMetalView *mv = (StreamMetalView *)window.contentView;
                 if ([mv isKindOfClass:StreamMetalView.class]) {
-                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil] force:NO];
+                    NSPoint pt = (mouseCaptured && hasVirtualCursor)
+                        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+                        : [mv convertPoint:e.locationInWindow fromView:nil];
+                    [mv enforceCursorForPoint:pt force:NO];
                 }
                 hasPendingMousePt = false;
                 lastMouseSent = CACurrentMediaTime();
                 sendInput((MTKView *)window.contentView, e, false);
             }
+        } else if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown || e.type == NSEventTypeOtherMouseDown) {
+            StreamMetalView *mv = (StreamMetalView *)window.contentView;
+            if (paused) {
+                if ([mv isKindOfClass:StreamMetalView.class] && handleClickToRecapture(window, mv, e)) {
+                    return nil;
+                }
+                return e;
+            }
+            if (mouse && [mv isKindOfClass:StreamMetalView.class]) {
+                NSPoint pt = [mv convertPoint:e.locationInWindow fromView:nil];
+                if (!NSPointInRect(pt, mv.bounds) && !mouseCaptured) {
+                    pendingNonClientActivate = true;
+                    return e;
+                }
+                if (pendingNonClientActivate && NSPointInRect(pt, mv.bounds)) {
+                    pendingNonClientActivate = false;
+                    virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y),
+                        clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize)));
+                    hasVirtualCursor = true;
+                    syncMouseCaptureForWindow(window);
+                }
+                NSPoint curPt = (mouseCaptured && hasVirtualCursor)
+                    ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+                    : pt;
+                [mv enforceCursorForPoint:curPt force:NO];
+                hasPendingMousePt = false;
+                lastMouseSent = CACurrentMediaTime();
+                sendInput((MTKView *)window.contentView, e, false);
+            }
+        } else if (paused) {
+            return e;
+        } else if (e.type == NSEventTypeScrollWheel) {
+            if (desktopInput) { wheel(e); }
         } else if (e.type == NSEventTypeMouseMoved || e.type == NSEventTypeLeftMouseDragged ||
                    e.type == NSEventTypeRightMouseDragged || e.type == NSEventTypeOtherMouseDragged) {
             if (mouse) {
                 StreamMetalView *mv = (StreamMetalView *)window.contentView;
                 if ([mv isKindOfClass:StreamMetalView.class]) {
-                    [mv enforceCursorForPoint:[mv convertPoint:e.locationInWindow fromView:nil] force:NO];
-                }
-                if (!absolute) {
+                    if (pendingNonClientActivate) {
+                        NSPoint pt = [mv convertPoint:e.locationInWindow fromView:nil];
+                        if (NSPointInRect(pt, mv.bounds) && NSEvent.pressedMouseButtons == 0) {
+                            pendingNonClientActivate = false;
+                            virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y),
+                                clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize)));
+                            hasVirtualCursor = true;
+                            syncMouseCaptureForWindow(window);
+                        } else {
+                            return e;
+                        }
+                    }
+                    if (!mouseCaptured && !inLiveResize) {
+                        syncMouseCaptureForWindow(window);
+                    }
+                    if (relativeMode) {
+                        posX += (int)round(e.deltaX);
+                        posY += (int)round(e.deltaY);
+                    } else if (mouseCaptured) {
+                        CGRect bounds = clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize));
+                        if (!hasVirtualCursor) {
+                            virtualCursorPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+                            hasVirtualCursor = true;
+                        }
+                        virtualCursorPt = advanceVirtualCursor(virtualCursorPt, e.deltaX, e.deltaY, bounds, mv.isFlipped);
+                        if (hostCursorSync && hostCursorVisible) {
+                            warpCursorToViewPoint(window, mv, virtualCursorPt);
+                        }
+                    }
+                    NSPoint curPt = (mouseCaptured && hasVirtualCursor)
+                        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+                        : [mv convertPoint:e.locationInWindow fromView:nil];
+                    [mv enforceCursorForPoint:curPt force:NO];
+                } else if (relativeMode) {
                     posX += (int)round(e.deltaX);
                     posY += (int)round(e.deltaY);
                 }
@@ -761,13 +939,15 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
     if (active && mouse) {
         NSPoint winPt = explicitWinPt ? *explicitWinPt
             : (event ? event.locationInWindow : view.window.mouseLocationOutsideOfEventStream);
-        NSPoint pt = [view convertPoint:winPt fromView:nil];
+        NSPoint pt = (!relativeMode && mouseCaptured && hasVirtualCursor)
+            ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
+            : [view convertPoint:winPt fromView:nil];
         NSRect image = view.bounds;
-        if (absolute) {
+        if (!relativeMode) {
             packet[16] = 1;
-            image = videoRect(view.bounds, videoSize);
+            image = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
         }
-        if (grabbed || NSPointInRect(pt, image)) {
+        if (mouseCaptured || grabbed || NSPointInRect(pt, image)) {
             unsigned buttons = NSEvent.pressedMouseButtons & 31;
             if (event && event.buttonNumber >= 0 && event.buttonNumber < 5) {
                 unsigned bit = 1u << event.buttonNumber;
@@ -776,14 +956,14 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
             }
             packet[15] = buttons & 3;
             if (desktopInput) packet[18] = buttons & 28;
-            if (absolute && image.size.width > 0 && image.size.height > 0) {
+            if (!relativeMode && image.size.width > 0 && image.size.height > 0) {
                 double nx = fmin(1.0, fmax(0.0, (pt.x - NSMinX(image)) / image.size.width));
                 double rawY = (pt.y - NSMinY(image)) / image.size.height;
                 double ny = fmin(1.0, fmax(0.0, view.isFlipped ? rawY : 1.0 - rawY));
                 posX = (uint32_t)llround(nx * 65535.0);
                 posY = (uint32_t)llround(ny * 65535.0);
             }
-        } else if (absolute) {
+        } else if (!relativeMode) {
             packet[14] = 0; packet[5] = 0;
         }
     }
@@ -2079,23 +2259,54 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 -(void)windowDidBecomeKey:(NSNotification *)notification {
     if (gFullscreenTransition) return;
-    if (desktopInput && initialRelative && !paused && !grabbed) {
-        grabMouse(true);
+    NSWindow *w = notification.object;
+    StreamMetalView *v = gStreamView;
+    if (mouse && !paused && w && v) {
+        NSPoint pt = [v convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
+        if (!NSPointInRect(pt, v.bounds) && NSEvent.pressedMouseButtons != 0) {
+            pendingNonClientActivate = true;
+        } else {
+            pendingNonClientActivate = false;
+        }
     }
-    syncSysKeyTap(notification.object);
-    if (desktopInput) inputTitle(notification.object);
+    syncMouseCaptureForWindow(w);
+    syncSysKeyTap(w);
+    if (desktopInput) inputTitle(w);
     handleCursorStateChanged();
 }
 -(void)windowDidResignKey:(NSNotification *)notification {
     if (gFullscreenTransition) return;
+    pendingNonClientActivate = false;
     keys = 0;
     if (pad) { extraInput(nil, nullptr, false); simplePad(nil, nullptr); }
     if (desktopInput) { resetDesktop(); padsInput(false); inputTitle(notification.object); }
+    else setMouseCapturedState(false);
     syncSysKeyTap(notification.object);
     handleCursorStateChanged();
 }
+-(void)windowWillStartLiveResize:(NSNotification *)notification {
+    (void)notification;
+    inLiveResize = true;
+    setMouseCapturedState(false);
+}
+-(void)windowDidEndLiveResize:(NSNotification *)notification {
+    inLiveResize = false;
+    pendingNonClientActivate = true;
+    syncMouseCaptureForWindow(notification.object);
+}
+-(void)windowDidMove:(NSNotification *)notification {
+    if (mouseCaptured) syncMouseCaptureForWindow(notification.object);
+}
+-(void)windowDidMiniaturize:(NSNotification *)notification {
+    (void)notification;
+    setMouseCapturedState(false);
+}
+-(void)windowDidDeminiaturize:(NSNotification *)notification {
+    syncMouseCaptureForWindow(notification.object);
+}
 -(void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    setMouseCapturedState(false);
     teardownSysKeyTap();
     closeFrames();
     if (gRenderThread.joinable()) gRenderThread.join();
@@ -2108,7 +2319,8 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     if (size.width > 0 && size.height > 0) {
         self.needsRedraw = YES;
         renderNeedsRedraw.store(true, std::memory_order_release);
-        handleCursorStateChanged();
+        if (mouseCaptured && view.window) syncMouseCaptureForWindow(view.window);
+        else handleCursorStateChanged();
         if (useDirectRenderThread.load(std::memory_order_acquire)) {
             renderWake.notify_one();
         } else if (self.lastPixel && view.window) {
@@ -2118,6 +2330,8 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 -(void)windowDidEnterFullScreen:(NSNotification *)notification {
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
+    pendingNonClientActivate = false;
+    syncMouseCaptureForWindow(notification.object);
     self.needsRedraw = YES;
     renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;
@@ -2129,6 +2343,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 -(void)windowDidExitFullScreen:(NSNotification *)notification {
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
+    syncMouseCaptureForWindow(notification.object);
     self.needsRedraw = YES;
     renderNeedsRedraw.store(true, std::memory_order_release);
     StreamMetalView *v = gStreamView;
@@ -2397,7 +2612,8 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     if (vw != prevW || vh != prevH) {
         dispatch_async(dispatch_get_main_queue(), ^{
             videoSize = CGSizeMake(vw, vh);
-            handleCursorStateChanged();
+            if (mouseCaptured && gPlayerWindow) syncMouseCaptureForWindow(gPlayerWindow);
+            else handleCursorStateChanged();
         });
     }
 
@@ -2528,7 +2744,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     }
     [lines addObject:[NSString stringWithFormat:@"Fila    Subst %u  ·  Indisp %u  ·  GPU %u",
         s.superseded, s.unavailable, s.gpuErrors]];
-    [lines addObject:@"Ctrl+Alt+Shift+O overlay  ·  Ctrl+Alt+Shift+X tela cheia"];
+    [lines addObject:@"Ctrl+Alt+Shift+O overlay  ·  X tela cheia  ·  Z liberar mouse"];
     return [lines componentsJoinedByString:@"\n"];
 }
 
@@ -2650,6 +2866,8 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         gFullscreenTransition = false;
+        pendingNonClientActivate = false;
+        syncMouseCaptureForWindow(window);
         syncSysKeyTap(window);
         if (desktopInput) inputTitle(window);
         requestFullscreenRedraw();
@@ -2679,6 +2897,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
         }
         [window makeKeyAndOrderFront:nil];
         gFullscreenTransition = false;
+        syncMouseCaptureForWindow(window);
         syncSysKeyTap(window);
         requestFullscreenRedraw();
     }
@@ -2759,6 +2978,79 @@ static void minimizePlayerWindow(NSWindow *window) {
         : [NSColor colorWithWhite:1.0 alpha:0.18]).CGColor;
 }
 @end
+
+@interface MouseToastView : NSView
+@property(strong) NSTextField *label;
+@property(assign) uint64_t generation;
+-(void)showMessage:(NSString *)text persistent:(BOOL)persistent;
+-(void)hideToast;
+@end
+
+@implementation MouseToastView
+-(instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.055 green:0.075 blue:0.115 alpha:0.90] CGColor];
+    self.layer.cornerRadius = 10;
+    self.layer.borderWidth = 1;
+    self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.20] CGColor];
+    self.hidden = YES;
+
+    _label = [NSTextField labelWithString:@""];
+    _label.translatesAutoresizingMaskIntoConstraints = NO;
+    _label.editable = NO;
+    _label.selectable = NO;
+    _label.bezeled = NO;
+    _label.drawsBackground = NO;
+    _label.alignment = NSTextAlignmentCenter;
+    _label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _label.textColor = [NSColor colorWithWhite:0.96 alpha:0.98];
+    [self addSubview:_label];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_label.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+        [_label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+        [_label.topAnchor constraintEqualToAnchor:self.topAnchor constant:7],
+        [_label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-7]
+    ]];
+    return self;
+}
+-(NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+-(void)showMessage:(NSString *)text persistent:(BOOL)persistent {
+    _generation += 1;
+    const uint64_t gen = _generation;
+    _label.stringValue = text ?: @"";
+    self.layer.borderColor = (persistent
+        ? [NSColor colorWithSRGBRed:1.0 green:0.78 blue:0.32 alpha:0.65]
+        : [NSColor colorWithWhite:1.0 alpha:0.20]).CGColor;
+    self.hidden = (_label.stringValue.length == 0);
+    if (!persistent && !self.hidden) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (self.generation == gen) self.hidden = YES;
+        });
+    }
+}
+-(void)hideToast {
+    _generation += 1;
+    self.hidden = YES;
+}
+@end
+
+static MouseToastView *mouseToast = nil;
+static void showMouseToast(NSString *text, bool persistent) {
+    if (!mouseToast) return;
+    if ([NSThread isMainThread]) {
+        [mouseToast showMessage:text persistent:persistent];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [mouseToast showMessage:text persistent:persistent];
+        });
+    }
+}
 
 #ifndef STREAM_METAL_TEST
 static OverlayHUDView *overlayHud = nil;
@@ -2846,6 +3138,13 @@ int main() {
         [NSLayoutConstraint activateConstraints:@[
             [statusBanner.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
             [statusBanner.centerYAnchor constraintEqualToAnchor:view.centerYAnchor]
+        ]];
+
+        mouseToast = [[MouseToastView alloc] initWithFrame:NSZeroRect];
+        [view addSubview:mouseToast];
+        [NSLayoutConstraint activateConstraints:@[
+            [mouseToast.topAnchor constraintEqualToAnchor:view.topAnchor constant:14],
+            [mouseToast.centerXAnchor constraintEqualToAnchor:view.centerXAnchor]
         ]];
 
         // Lightweight heartbeat keeps key watchdog & gamepad polling alive without a 60 Hz display link.
@@ -2968,6 +3267,7 @@ int main() {
                 syncSysKeyTap(window);
             });
         }
+        syncMouseCaptureForWindow(window);
         [view refreshCursor];
         if (const char *cursorEnv = getenv("STREAM_CURSOR_FD")) {
             int cursorFd = atoi(cursorEnv);

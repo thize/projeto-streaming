@@ -225,6 +225,60 @@ int main(){
         [banner setMessage:@"Sem vídeo" detail:@"Teste" isError:YES];
         assert([banner hitTest:NSMakePoint(10,10)]==nil);
 
+        // Verify MouseToastView is click-through and handles persistent/transient release states.
+        MouseToastView *toast=[[MouseToastView alloc] initWithFrame:NSMakeRect(0,0,420,34)];
+        assert(toast.hidden);
+        [toast showMessage:@"Mouse liberado · clique na janela" persistent:YES];
+        assert(!toast.hidden && [toast.label.stringValue containsString:@"Mouse liberado"]);
+        assert([toast hitTest:NSMakePoint(10,10)]==nil);
+        [toast hideToast];
+        assert(toast.hidden);
+
+        // Verify click-to-recapture inside content view swallows down+up and ignores titlebar clicks.
+        static bool testAssoc=true, testHidden=false;
+        associateMouseFn=[](bool a){ testAssoc=a; return true; };
+        cursorHideFn=[](bool h){ testHidden=h; };
+        shouldHideOsCursorWhenCapturedFn=shouldHideOsCursorWhenCaptured;
+        NSWindow *capWin=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,800,600)
+            styleMask:kWindowedStyleMask backing:NSBackingStoreBuffered defer:NO];
+        StreamMetalView *capView=[[StreamMetalView alloc] initWithFrame:NSMakeRect(0,0,800,600) device:gpu];
+        capWin.contentView=capView;
+        mouse=true; paused=true; relativeMode=false; absolute=true; hostCursorSync=true; hostCursorVisible=true;
+        videoSize=CGSizeMake(1920,1080);
+        // Click in titlebar (y=620 > 600) must NOT recapture.
+        NSEvent *titleClick=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(100,620)
+            modifierFlags:0 timestamp:0 windowNumber:capWin.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1.0];
+        assert(!handleClickToRecapture(capWin, capView, titleClick));
+        assert(paused && swallowMouseUpMask==0);
+        // Click inside video area (x=400, y=300) recaptures immediately and swallows down+up.
+        NSEvent *insideDown=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(400,300)
+            modifierFlags:0 timestamp:0 windowNumber:capWin.windowNumber context:nil eventNumber:2 clickCount:1 pressure:1.0];
+        NSEvent *insideUp=[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSMakePoint(400,300)
+            modifierFlags:0 timestamp:0 windowNumber:capWin.windowNumber context:nil eventNumber:3 clickCount:1 pressure:0.0];
+        assert(handleClickToRecapture(capWin, capView, insideDown));
+        assert(!paused && hasVirtualCursor && fabs(virtualCursorPt.x-400.0)<0.5 && fabs(virtualCursorPt.y-300.0)<0.5);
+        assert(consumeSwallowedMouseUp(insideUp));
+        assert(!consumeSwallowedMouseUp(insideUp)); // second up not swallowed
+        // Verify mouse capture disassociation & OS cursor visibility transitions on macOS.
+        setMouseCapturedState(true);
+        assert(!testAssoc && !testHidden); // Desktop + CUR1 active: disassociated + synced OS cursor visible
+        // Verify cursor visibility helper for single-cursor guarantee (CUR1 vs baked vs relative).
+        relativeMode=false; hostCursorSync=true; hostCursorVisible=true;
+        assert(!shouldHideOsCursorWhenCaptured()); // synced CUR1 visible, host stripped cursor from video
+        hostCursorVisible=false;
+        assert(shouldHideOsCursorWhenCaptured());  // host hid cursor
+        syncCapturedCursorHiddenState();
+        assert(testHidden);
+        hostCursorSync=false; hostCursorVisible=true;
+        assert(shouldHideOsCursorWhenCaptured());  // host baked cursor in video => local OS cursor hidden
+        hostCursorSync=true; relativeMode=true;
+        assert(shouldHideOsCursorWhenCaptured());  // relative game mode => local OS cursor always hidden
+        // Reset state cleanly and verify OS association + cursor restored.
+        setMouseCapturedState(false);
+        assert(testAssoc && !testHidden);
+        mouse=false; paused=false; relativeMode=false; absolute=true; hostCursorSync=false; hostCursorVisible=true;
+        associateMouseFn=nullptr; cursorHideFn=nullptr; shouldHideOsCursorWhenCapturedFn=nullptr;
+
         // Verify software AVFrame -> CVPixelBuffer conversion (YUV420P & YUV444P) + Metal direct render.
         for (AVPixelFormat fmt : {AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV444P}) {
             AVFrame *sw = av_frame_alloc();
