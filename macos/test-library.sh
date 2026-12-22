@@ -97,5 +97,5 @@ driver = driver.replace('try state("closed",[],[])','''try state("state",[],[])
         print("OK revocation, stale callbacks, nonce reuse, pending close and renewal")''')
 print(driver)
 PYTEST
-swiftc "$work/Host.swift" macos/StreamAddress.swift -o "$work/test"
+swiftc "$work/Host.swift" macos/Theme.swift macos/StreamAddress.swift -o "$work/test"
 "$work/test" "$app" "$id"

@@ -52,7 +52,9 @@ final class Diagnostics: NSObject {
         return base.appendingPathComponent("Logs/Stream", isDirectory: true)
     }
 
-    let button = NSButton(title: "Diagnóstico…", target: nil, action: nil)
+    // A página de Logs troca o botão pelo dela e recebe o relatório para mostrar os cenários.
+    var button = NSButton(title: "Diagnóstico…", target: nil, action: nil)
+    var onReport: ((Data) -> Void)?
     let logsButton = NSButton(title: "Abrir Pasta de Logs…", target: nil, action: nil)
 
     override init() {
@@ -86,6 +88,7 @@ final class Diagnostics: NSObject {
                     self.failure(window,"Não foi possível executar o teste local.")
                     return
                 }
+                self.onReport?(bytes)
                 self.preview(bytes).beginSheetModal(for: window) { response in
                     guard response == .alertFirstButtonReturn else { return }
                     let panel = NSSavePanel()

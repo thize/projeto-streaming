@@ -85,8 +85,13 @@ import Cocoa
         precondition(HostPanel.parsePerms("0x15", profile: "View") == 0x15)
         precondition(HostPanel.parsePerms(nil, profile: "Desktop") == HostPanel.permAll)
         precondition(HostPanel.parsePerms(nil, profile: "View") == 0)
+        // Permissões por aparelho: a primeira linha expandida mostra as seis pílulas sem sobreposição.
+        host.permissionProvider = { (true, true) }
+        host.refreshPermissionStatus()
+        host.showDevicesForTesting([["id":"mac-screen-1111111111abcdef","profile":"Desktop","revision":String(repeating:"a",count:64),"name":"iPhone"]])
         let permBtns = [host.permCtrlBtn, host.permMicBtn, host.permCamBtn, host.permClipBtn, host.permDispBtn, host.permAppsBtn]
         for (i, a) in permBtns.enumerated() {
+            precondition(!a.isHidden && a.frame.width > 0 && a.state == .on)
             precondition(content.bounds.contains(a.frame))
             for (j, b) in permBtns.enumerated() where j > i {
                 precondition(!a.frame.intersects(b.frame))
@@ -95,18 +100,12 @@ import Cocoa
         precondition(settingsView.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
             !$0.itemTitles.contains("Rede limitada · 720p · 30 fps · 1,5 Mbps")
         })
-        let header = content.subviews.filter { $0.frame.minY == 596 }
-        precondition(header.count == 2)
-        for view in header {
-            precondition(content.bounds.contains(view.frame))
-            precondition(view.fittingSize.width <= view.frame.width)
-            for neighbor in header where neighbor !== view {
-                precondition(!view.frame.intersects(neighbor.frame))
-            }
-        }
+        // A pílula e o botão de pausar vão para a barra superior do app e têm largura fixa.
+        precondition(host.permissionsButton.intrinsicContentSize.width == 200)
+        precondition(host.pauseButton.intrinsicContentSize.width == 28)
         precondition(host.permissionsButton.target === host && host.permissionsButton.action != nil)
         // Confirm "Criar sala…" button is completely gone.
-        precondition(content.subviews.compactMap { $0 as? NSButton }.allSatisfy {
+        precondition(host.page.subviews.compactMap { $0 as? NSButton }.allSatisfy {
             !$0.title.contains("sala")
         })
 
@@ -119,7 +118,7 @@ import Cocoa
         host.permissionProvider = { (false, false) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions)
-        precondition(host.permissionsButton.title == "⚠ Permissões (2)")
+        precondition(host.permissionsButton.title == "⚠ Permissões 0/2")
         precondition(host.hostBadge.stringValue == "● Gravação de Tela pendente")
         precondition(!host.hostBadge.stringValue.contains("Recebendo conexões"))
         precondition(!host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
@@ -141,21 +140,21 @@ import Cocoa
         host.permissionProvider = { (false, true) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions && !host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
-        precondition(host.permissionsButton.title == "⚠ Permissões (1)")
+        precondition(host.permissionsButton.title == "⚠ Permissões 1/2")
         precondition(host.hostBadge.stringValue == "● Gravação de Tela pendente")
         precondition(host.permScreenBtn.fittingSize.width <= host.permScreenBtn.frame.width)
 
         host.permissionProvider = { (true, false) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions && host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
-        precondition(host.permissionsButton.title == "⚠ Permissões (1)")
+        precondition(host.permissionsButton.title == "⚠ Permissões 1/2")
         precondition(host.hostBadge.stringValue == "● Somente visualização (sem Acessibilidade)")
         precondition(host.permAccessBtn.fittingSize.width <= host.permAccessBtn.frame.width)
 
         host.permissionProvider = { (true, true) }
         host.refreshPermissionStatus()
         precondition(!host.hasMissingPermissions && host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
-        precondition(host.permissionsButton.title == "✓ Permissões")
+        precondition(host.permissionsButton.title == "⏸ Pausado")
         precondition(host.hostPwHint.frame.height >= 36)
         let normalPwRequired = host.hostPwHint.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: host.hostPwHint.frame.width, height: 200))
         precondition(normalPwRequired.height <= host.hostPwHint.frame.height)
@@ -182,8 +181,11 @@ import Cocoa
 
         // Verify categorized IPs and 6 granular PIN permission checkboxes do not overlap.
         precondition(!host.categorizedIPs.isEmpty)
+        host.event("pin-request 192.168.1.10 NotebookSala")
+        precondition(host.hasPendingRequest)
         let pinBtns = [host.pinAllowMic, host.pinAllowCam, host.pinAllowClip, host.pinAllowDisp, host.pinAllowApps]
         for (i, a) in pinBtns.enumerated() {
+            precondition(!a.isHidden && a.frame.width > 0)
             precondition(content.bounds.contains(a.frame))
             for (j, b) in pinBtns.enumerated() where j > i {
                 precondition(!a.frame.intersects(b.frame))
@@ -195,9 +197,7 @@ import Cocoa
         let ownerWindow = NSWindow(contentRect: NSMakeRect(0, 0, 640, 740), styleMask: [.titled], backing: .buffered, defer: false)
         let container = NSView(frame: NSMakeRect(0, 0, 640, 686))
         embedHost.embed(in: container, ownerWindow: ownerWindow)
-        let dividerLines = container.subviews.filter { $0.frame.height == 1 }
-        precondition(dividerLines.count == 2)
-        precondition(dividerLines.allSatisfy { $0.frame.width == 640 && $0.frame.minX == 0 })
+        precondition(embedHost.page.superview === container && embedHost.page.frame.width == 640)
 
         // Verify report no longer mentions "Criar sala" and includes Local Network note.
         let fullReport = HostPanel.permissionReport(capture: false, input: false)
@@ -208,6 +208,6 @@ import Cocoa
             !$0.itemTitles.contains("127.0.0.1") && !$0.itemTitles.contains("::1")
         })
         precondition(!host.localIPs.isEmpty)
-        print("OK host layout, flush dividers, permissions UX, non-restarting device selection, host alerts, and all four permission combinations")
+        print("OK host layout, embedded page, permissions UX, non-restarting device selection, host alerts, and all four permission combinations")
     }
 }

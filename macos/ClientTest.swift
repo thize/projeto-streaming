@@ -80,18 +80,19 @@ enum ClientTest {
         let pwButtons = pwRow.views.compactMap { $0 as? NSButton }
         let pwLabels = pwRow.views.compactMap { $0 as? NSTextField }
         guard let pwBtn = pwButtons.first(where: { $0.title == "Entrar com senha" && $0.identifier?.rawValue == "discovered.password.100.110.60.42" }),
-              let pairBtn = pwButtons.first(where: { $0.title == "Parear" && $0.identifier?.rawValue == "discovered.pair.100.110.60.42" }) else {
+              let pairBtn = pwButtons.first(where: { $0.title == "Parear com PIN" && $0.identifier?.rawValue == "discovered.pair.100.110.60.42" }) else {
             preconditionFailure("Expected both password and pair buttons for host with password")
         }
         precondition(pwBtn.frame.maxX < pairBtn.frame.minX)
         precondition(pwLabels.allSatisfy { $0.frame.maxX < pwBtn.frame.minX })
-        precondition(pwLabels.contains { $0.stringValue.contains("Tailscale") && $0.stringValue.contains("Senha disponível") })
+        precondition(pwLabels.contains { $0.stringValue == "Tailscale" })
+        precondition(pwLabels.contains { $0.stringValue == "Senha disponível" })
 
         let noPwRow = client.makeDiscoveredHostRowViews(host: "192.168.1.55", index: 1, x: 18, y: 78, width: 592)
         let noPwButtons = noPwRow.views.compactMap { $0 as? NSButton }
         let noPwLabels = noPwRow.views.compactMap { $0 as? NSTextField }
         precondition(!noPwButtons.contains { $0.title == "Entrar com senha" })
-        precondition(noPwButtons.contains { $0.title == "Parear" && $0.identifier?.rawValue == "discovered.pair.192.168.1.55" })
+        precondition(noPwButtons.contains { $0.title == "Parear com PIN" && $0.identifier?.rawValue == "discovered.pair.192.168.1.55" })
         precondition(!noPwLabels.contains { $0.stringValue.contains("Senha disponível") })
 
         client.applyNearbyInfoLines([
@@ -301,6 +302,28 @@ enum ClientTest {
         client.rebuildClientHome()
         precondition(client.ip.superview === ipSuperviewBefore)
         precondition(client.window.firstResponder === responderBefore)
+
+        // Logs: nível/origem do registro e ciclo de ordenação (asc, desc, padrão).
+        let parsed = LogReader.parse("""
+        [2026-01-02T10:00:00.000Z] [client] starting connection
+        [2026-01-02T10:00:01.000Z] [host-stderr] permission-missing accessibility
+        [2026-01-02T10:00:02.000Z] [client] error connect-failed timeout
+        """)
+        precondition(parsed.map(\.source) == ["Cliente", "Host", "Cliente"])
+        precondition(parsed.map(\.level) == [.info, .warn, .error])
+        precondition(parsed[0].date != nil)
+        precondition(LogSort.apply(nil, to: parsed).map(\.order) == [2, 1, 0])
+        let first = LogSort.next(nil, .level)
+        let second = LogSort.next(first, .level)
+        precondition(first?.ascending == true && second?.ascending == false && LogSort.next(second, .level) == nil)
+        precondition(LogSort.apply(first, to: parsed).map(\.level) == [.error, .warn, .info])
+        precondition(LogSort.apply(second, to: parsed).map(\.level) == [.info, .warn, .error])
+        precondition(LogSort(stored: first?.stored) == first && LogSort(stored: "nada") == nil)
+
+        // Busca sem acento nem caixa.
+        let sample = [PaletteItem(group: "Permissões", title: "Gravação de Tela", symbol: "lock", run: {})]
+        precondition(CommandPalette.matching(sample, "gravacao TELA").count == 1)
+        precondition(CommandPalette.matching(sample, "microfone").isEmpty)
 
         // Session log redaction check.
         let redacted = StreamLogStore.redact("pin 4829 password=supersecret")
