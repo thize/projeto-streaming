@@ -14,7 +14,7 @@ pub const FLAG_KEYFRAME: u8 = 1;
 pub const MAX_DATA_SHARDS: usize = 192;
 pub const MAX_PARITY_SHARDS: usize = 63;
 pub const MAX_BLOCKS: usize = 16;
-pub const MAX_FRAME_BYTES: usize = MAX_BLOCKS * MAX_DATA_SHARDS * SHARD_PAYLOAD;
+pub const MAX_FRAME_BYTES: usize = MAX_BLOCKS * MAX_DATA_SHARDS * MAX_SHARD_PAYLOAD;
 pub const CODEC_H264: u8 = 1;
 pub const CODEC_HEVC: u8 = 2;
 pub const CODEC_AV1: u8 = 3;
@@ -368,15 +368,21 @@ impl FrameSender {
         self.next_frame_id
     }
 
+    pub fn max_frame_bytes(&self) -> usize {
+        MAX_BLOCKS * MAX_DATA_SHARDS * self.shard_payload
+    }
+
     pub fn encode_frame(&mut self, codec_id: u8, keyframe: bool, frame: &[u8]) -> Vec<Vec<u8>> {
         assert!(
             matches!(codec_id, CODEC_H264 | CODEC_HEVC | CODEC_AV1),
             "invalid codec_id"
         );
+        let limit = self.max_frame_bytes();
         assert!(
-            !frame.is_empty() && frame.len() <= MAX_FRAME_BYTES,
-            "invalid frame length {}",
-            frame.len()
+            !frame.is_empty() && frame.len() <= limit,
+            "invalid frame length {} (max {})",
+            frame.len(),
+            limit
         );
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
@@ -1403,5 +1409,32 @@ mod tests {
         assert!(!idr_after && !rx.need_idr() && out.len() == 1 && out[0].data == kf_payload);
         assert!(rx.force_idr(2000, 40));
         assert!(rx.need_idr());
+    }
+
+    #[test]
+    fn max_frame_bytes_matches_shard_payload_without_panic() {
+        let mut tx_max = FrameSender::with_shard_payload(6, MAX_SHARD_PAYLOAD);
+        assert_eq!(
+            tx_max.max_frame_bytes(),
+            MAX_BLOCKS * MAX_DATA_SHARDS * MAX_SHARD_PAYLOAD
+        );
+        assert_eq!(tx_max.max_frame_bytes(), MAX_FRAME_BYTES);
+        // Frame larger than old SHARD_PAYLOAD limit (3_317_760) must encode cleanly at MAX_SHARD_PAYLOAD.
+        let large = make_payload(MAX_BLOCKS * MAX_DATA_SHARDS * SHARD_PAYLOAD + 4096, 55);
+        assert!(large.len() <= tx_max.max_frame_bytes());
+        let pkts = tx_max.encode_frame(CODEC_HEVC, true, &large);
+        let mut rx = FrameReceiver::default();
+        for p in &pkts {
+            assert!(rx.push(p, 0));
+        }
+        let (out, idr) = rx.drain(0, 20);
+        assert!(!idr && out.len() == 1 && out[0].data == large);
+
+        let tx_small = FrameSender::with_shard_payload(6, 600);
+        assert_eq!(
+            tx_small.max_frame_bytes(),
+            MAX_BLOCKS * MAX_DATA_SHARDS * 600
+        );
+        assert!(tx_small.max_frame_bytes() < MAX_FRAME_BYTES);
     }
 }

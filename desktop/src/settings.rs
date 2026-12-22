@@ -88,7 +88,7 @@ pub struct ClientSettings {
     #[serde(default)]
     pub window_mode: String,
     pub hdr: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub yuv444: bool,
     pub vsync: bool,
     pub frame_pacing: bool,
@@ -126,7 +126,7 @@ impl Default for ClientSettings {
             display_target: default_display_target(),
             window_mode: default_window_mode(),
             hdr: false,
-            yuv444: true,
+            yuv444: false,
             vsync: false,
             frame_pacing: false,
             fullscreen: false,
@@ -209,6 +209,8 @@ impl HostSettings {
 pub struct AppSettings {
     pub client: ClientSettings,
     pub host: HostSettings,
+    #[serde(default)]
+    pub debug_logs: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -236,6 +238,7 @@ impl AppSettings {
         let fallback = Self {
             client: ClientSettings::default(),
             host: HostSettings::default(),
+            debug_logs: false,
             path: Some(path.clone()),
         };
         let Ok(meta) = path.metadata() else {
@@ -392,7 +395,8 @@ mod tests {
 
         let mut s = AppSettings::load_from(path.clone());
         assert_eq!(s.client.session_mode, "desktop");
-        assert!(s.client.yuv444);
+        assert!(!s.client.yuv444);
+        assert!(!s.debug_logs);
         assert!(!s.client.vsync);
         assert!(!s.client.frame_pacing);
         assert!(!s.client.fullscreen);
@@ -453,11 +457,13 @@ mod tests {
         s.host.encoder_backend = "nvenc".into();
         s.host.default_grant = "view".into();
         s.host.mic_output = Some("CABLE Input".into());
+        s.debug_logs = true;
         s.save().unwrap();
 
         let reloaded = AppSettings::load_from(path.clone());
         assert_eq!(reloaded.client, s.client);
         assert_eq!(reloaded.host, s.host);
+        assert!(reloaded.debug_logs);
         assert!(!reloaded.host.default_grant_is_desktop());
 
         // Legacy partial JSON migrates native/fullscreen/match_host_display/camera fields cleanly.

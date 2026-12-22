@@ -641,8 +641,8 @@ pub(crate) async fn send_session_with_hello(
     ensure!(c.max_datagram_size().unwrap_or(0) >= SIZE + 11);
 
     let allow_control = perms & crate::pair::PERM_CONTROL != 0;
-    let desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop && allow_control;
-    let view_only = !allow_control;
+    let mut desktop = mode == "desktop" && grants == crate::pair::Grants::Desktop && allow_control;
+    let mut view_only = !allow_control;
     ensure!(
         !fixture
             || (mode == "demo"
@@ -650,6 +650,53 @@ pub(crate) async fn send_session_with_hello(
                 && commands.is_none()
                 && c.remote_address().ip().is_loopback())
     );
+    // macOS pre-flight Screen Recording check BEFORE writing DTP1/RFD1 so clients fail fast with CAP0.
+    #[cfg(target_os = "macos")]
+    if mode != "demo" && !fixture && !crate::apple::screen_recording_granted() {
+        let msg = "Gravação de Tela não autorizada neste Mac. Autorize em Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela e reabra o Stream.";
+        println!("permission-missing screen_recording {msg}");
+        crate::session_log::error(
+            "host",
+            &format!("permission-missing screen_recording: {msg}"),
+        );
+        let _ = ctrl.write_all(b"CAP0").await;
+        let _ = ctrl.finish();
+        let _ = timeout(Duration::from_millis(500), ctrl.stopped()).await;
+        anyhow::bail!("host-missing-screen-recording: {msg}");
+    }
+    let mut downgraded_accessibility = false;
+    #[cfg(target_os = "macos")]
+    let mut mac_input = if mode != "demo" && allow_control && (grants.input() || desktop) {
+        if !crate::apple::accessibility_granted() {
+            let msg = "Acessibilidade não autorizada neste Mac — sessão iniciada em modo somente visualização. Autorize em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade.";
+            println!("permission-missing accessibility {msg}");
+            crate::session_log::warn("host", &format!("permission-missing accessibility: {msg}"));
+            desktop = false;
+            view_only = true;
+            downgraded_accessibility = true;
+            None
+        } else {
+            match crate::apple::Input::session(true).await {
+                Ok(input) => input,
+                Err(err) => {
+                    let msg = "Acessibilidade indisponível neste Mac — sessão iniciada em modo somente visualização. Autorize em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade.";
+                    println!("permission-missing accessibility {msg}");
+                    crate::session_log::warn(
+                        "host",
+                        &format!("mac_input session failed, downgrading to view-only: {err:#}"),
+                    );
+                    desktop = false;
+                    view_only = true;
+                    downgraded_accessibility = true;
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = (&mut desktop, &mut view_only, &mut downgraded_accessibility);
     // DTP1 is required by the mobile catalog. In the fixture only the wire
     // handshake changes. Desktop input devices remain disabled.
     let ordered_protocol = desktop || demo_mask == crate::extras::LIBRARY;
@@ -761,11 +808,6 @@ pub(crate) async fn send_session_with_hello(
     if desktop {
         pads.enable_desktop();
     }
-    #[cfg(target_os = "macos")]
-    let mut mac_input = crate::apple::Input::session(
-        mode != "demo" && allow_control && (grants.input() || desktop),
-    )
-    .await?;
     let mut watchdog = interval(Duration::from_millis(20));
 
     let caps = &hello[..3] == b"CP1" || &hello[..3] == b"CP2";
@@ -776,8 +818,11 @@ pub(crate) async fn send_session_with_hello(
     };
     let (encoder, mut ten) =
         media::selection_for_client(mode, if caps { hello[3] } else { 3 }, client_profile);
-    let yuv444 =
-        cfg!(windows) && !encoder.starts_with("av1_") && client_profile.is_some_and(|p| p.yuv444());
+    let yuv444 = cfg!(windows)
+        && !encoder.starts_with("av1_")
+        && (!encoder.starts_with("h264_")
+            || std::env::var("STREAM_FORCE_H264_444").as_deref() == Ok("1"))
+        && client_profile.is_some_and(|p| p.yuv444());
     if yuv444 {
         // Native D3D11 NVENC uses 8-bit AYUV for 4:4:4; keep 10-bit strictly on P010 4:2:0.
         ten = false;
@@ -830,11 +875,28 @@ pub(crate) async fn send_session_with_hello(
             _ => VERSION,
         }
     };
+    if downgraded_accessibility {
+        ctrl.write_all(b"VNW1").await?;
+    }
     if ordered_protocol {
         c.set_max_concurrent_uni_streams(1u8.into());
         ctrl.write_all(b"DTP1").await?;
     }
     ctrl.write_all(header).await?;
+    crate::session_log::info(
+        "host",
+        &format!(
+            "session_start peer={} mode={} encoder={} header={} yuv444={} ten={} desktop={} view_only={}",
+            c.remote_address().ip(),
+            mode,
+            encoder,
+            std::str::from_utf8(header).unwrap_or("?"),
+            yuv444,
+            ten,
+            desktop,
+            view_only
+        ),
+    );
     #[cfg(windows)]
     if commands.is_some() && crate::extras::flags() & crate::extras::SCREEN != 0 {
         ensure!(std::env::var_os("STREAM_DISPLAY_KEY").is_some());
@@ -1034,7 +1096,7 @@ pub(crate) async fn send_session_with_hello(
     });
     #[cfg(target_os = "macos")]
     let mac_ctrl_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let (mut child, _capture) = media::source(
+    let (mut child, _capture) = match media::source(
         mode,
         encoder.clone(),
         ten,
@@ -1044,7 +1106,29 @@ pub(crate) async fn send_session_with_hello(
         &video_req,
         #[cfg(target_os = "macos")]
         media::MacSource::DirectWithControl(_quality_tx, mac_ctrl_slot.clone()),
-    )?;
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            let reason = media::last_capture_error().unwrap_or_else(|| format!("{err:#}"));
+            println!("capture-failed");
+            println!("host-error host-capture-failed {reason}");
+            crate::session_log::error("host", &format!("capture-failed spawn: {reason}"));
+            c.close(2u32.into(), b"ENC0");
+            return Err(err);
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    if let Ok(Some(early_exit)) = child.try_wait()
+        && !early_exit.success()
+    {
+        let reason = media::last_capture_error()
+            .unwrap_or_else(|| format!("captura encerrou imediatamente ({early_exit})"));
+        println!("capture-failed");
+        println!("host-error host-capture-failed {reason}");
+        crate::session_log::error("host", &format!("capture-failed early exit: {reason}"));
+        c.close(2u32.into(), b"ENC0");
+        anyhow::bail!("host-capture-failed: {reason}");
+    }
     let mut pipe_raw = child.stdout.take();
     let mut pipe = if rfd { None } else { pipe_raw.take() };
     let mut stream = if use_reliable_stream {
@@ -1099,6 +1183,8 @@ pub(crate) async fn send_session_with_hello(
     let (rfi_tx, mut rfi_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(16);
     let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
     let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
+    let frames_delivered_confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target_fps_rfd = video_req.fps.unwrap_or(60).clamp(10, 500) as usize;
     fn desired_base_fec(is_yuv444: bool, rtt_ms: u64) -> u8 {
         match (is_yuv444, rtt_ms >= 30) {
             (true, true) => 12,
@@ -1111,6 +1197,7 @@ pub(crate) async fn send_session_with_hello(
     let mut rfd_media_task = if rfd {
         let mut rfd_pipe = pipe_raw.take();
         let c_media = c.clone();
+        let confirmed_media = frames_delivered_confirmed.clone();
         let default_codec = if encoder.starts_with("hevc_") {
             engine::fec::CODEC_HEVC
         } else if encoder.starts_with("av1_") {
@@ -1119,7 +1206,7 @@ pub(crate) async fn send_session_with_hello(
             engine::fec::CODEC_H264
         };
         let mut cmd_media = command.take();
-        let is_yuv444 = client_profile.is_some_and(|p| p.yuv444());
+        let is_yuv444 = yuv444;
         #[cfg(target_os = "macos")]
         let mac_ctrl_media = mac_ctrl.clone();
         Some(tokio::spawn(async move {
@@ -1128,9 +1215,11 @@ pub(crate) async fn send_session_with_hello(
             let max_dg = c_media
                 .max_datagram_size()
                 .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
+            // Start conservatively <= SHARD_PAYLOAD (1080) until frames are confirmed delivered so
+            // 1280-MTU Tailscale/PPPoE/VPN links never PMTUD-blackhole on the very first IDR.
             let shard_payload = max_dg
                 .saturating_sub(engine::fec::HEADER_LEN)
-                .clamp(960, engine::fec::MAX_SHARD_PAYLOAD);
+                .clamp(600, engine::fec::SHARD_PAYLOAD);
             let initial_base_fec = desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
             let mut sender =
                 engine::fec::FrameSender::with_shard_payload(initial_base_fec, shard_payload);
@@ -1138,13 +1227,16 @@ pub(crate) async fn send_session_with_hello(
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
+            let frame_period_ms = (1000 / target_fps_rfd.max(10)).max(4);
             loop {
                 tokio::select! {
                     Some(req_at) = idr_rx.recv() => {
                         if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
                             last_idr = Some(Instant::now());
-                            last_fec_bump = Instant::now();
-                            sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
+                            if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                last_fec_bump = Instant::now();
+                                sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
+                            }
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(b"I").await;
                             }
@@ -1157,8 +1249,10 @@ pub(crate) async fn send_session_with_hello(
                     Some((first, last)) = rfi_rx.recv() => {
                         if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
                             last_rfi = Some(Instant::now());
-                            last_fec_bump = Instant::now();
-                            sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
+                            if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                last_fec_bump = Instant::now();
+                                sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
+                            }
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
                             }
@@ -1217,33 +1311,50 @@ pub(crate) async fn send_session_with_hello(
                                     last_fec_bump = Instant::now();
                                 }
                                 let keyframe = detect_keyframe(codec_id, &frame);
-                                let cur_max = engine::fec::MAX_BLOCKS
-                                    * engine::fec::MAX_DATA_SHARDS
-                                    * sender.shard_payload();
-                                if frame.len() > cur_max {
-                                    eprintln!("quadro RFD1 excede limite ({} bytes), solicitando próximo", frame.len());
-                                    continue;
-                                }
-                                // Refresh shard size dynamically in both directions as MTU settles or shrinks.
+                                // Refresh shard size FIRST (capped at SHARD_PAYLOAD until first delivery is confirmed),
+                                // then validate against sender.max_frame_bytes() so fec::encode_frame can never panic.
                                 let live_dg = c_media
                                     .max_datagram_size()
                                     .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
+                                let payload_cap = if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                    engine::fec::MAX_SHARD_PAYLOAD
+                                } else {
+                                    engine::fec::SHARD_PAYLOAD
+                                };
                                 let live_payload = live_dg
                                     .saturating_sub(engine::fec::HEADER_LEN)
-                                    .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                    .clamp(600, payload_cap);
                                 if live_payload != sender.shard_payload() {
                                     sender.set_shard_payload(live_payload);
                                 }
+                                if frame.len() > sender.max_frame_bytes() {
+                                    let msg = format!(
+                                        "quadro RFD1 excede limite ({} > {} bytes), solicitando próximo",
+                                        frame.len(),
+                                        sender.max_frame_bytes()
+                                    );
+                                    eprintln!("{msg}");
+                                    crate::session_log::warn("host", &msg);
+                                    continue;
+                                }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
-                                let pace_large = pkts.len() >= 24;
-                                let max_sleeps: usize = if keyframe { 6 } else { 3 };
+                                let total_pkts = pkts.len();
+                                let pace_large = total_pkts >= 20;
+                                // Pace bursts evenly across the frame budget (~10 pkts/ms, bounded to frame budget)
+                                // so large keyframes never dump 100+ shards into Wi-Fi/Tailscale NIC queues at once.
+                                let max_pace_ms = if keyframe {
+                                    frame_period_ms.clamp(10, 33)
+                                } else {
+                                    (frame_period_ms / 2).max(4)
+                                };
+                                let pkts_per_ms = (total_pkts / max_pace_ms).max(10);
                                 let mut sleeps_done: usize = 0;
                                 let mut request_recovery_idr = false;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
                                     if pace_large
                                         && idx > 0
-                                        && idx % 12 == 0
-                                        && sleeps_done < max_sleeps
+                                        && idx % pkts_per_ms == 0
+                                        && sleeps_done < max_pace_ms
                                     {
                                         tokio::time::sleep(Duration::from_millis(1)).await;
                                         sleeps_done += 1;
@@ -1258,7 +1369,7 @@ pub(crate) async fn send_session_with_hello(
                                                 .saturating_sub(engine::fec::HEADER_LEN);
                                             let shrunk = cur_live
                                                 .min(sender.shard_payload().saturating_sub(120))
-                                                .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                                .clamp(600, payload_cap);
                                             sender.set_shard_payload(shrunk);
                                             request_recovery_idr = true;
                                             break;
@@ -1279,7 +1390,7 @@ pub(crate) async fn send_session_with_hello(
                                                     let shrunk = sender
                                                         .shard_payload()
                                                         .saturating_sub(120)
-                                                        .clamp(600, engine::fec::MAX_SHARD_PAYLOAD);
+                                                        .clamp(600, payload_cap);
                                                     sender.set_shard_payload(shrunk);
                                                     request_recovery_idr = true;
                                                     break;
@@ -1287,6 +1398,10 @@ pub(crate) async fn send_session_with_hello(
                                                 Ok(Err(e)) => return Err(e.into()),
                                                 Err(_) => {
                                                     eprintln!("rfd_send_timeout keyframe={keyframe}, descartando quadro e pedindo IDR");
+                                                    crate::session_log::warn(
+                                                        "host",
+                                                        &format!("rfd_send_timeout keyframe={keyframe}"),
+                                                    );
                                                     request_recovery_idr = true;
                                                     break;
                                                 }
@@ -1366,6 +1481,11 @@ pub(crate) async fn send_session_with_hello(
                     }
                     if d.len()==4{let _=requests.try_send(d);continue}
                     if d.len()==17 && d[4]==12 {
+                        if let Ok(bytes_arr) = <[u8; 8]>::try_from(&d[5..13])
+                            && u64::from_be_bytes(bytes_arr) > 0
+                        {
+                            frames_delivered_confirmed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         if let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive {
                             if rfd {
                                 let _ = rate_tx.try_send(kbps);
@@ -1523,10 +1643,22 @@ pub(crate) async fn send_session_with_hello(
     drop(game);
     #[cfg(windows)]
     drop(pads);
-    ensure!(
-        child.wait().await?.success() && tx.count > 0,
-        "falha de captura ou codificação"
-    );
+    let capture_status = child.wait().await?;
+    if !capture_status.success() || tx.count == 0 {
+        let reason = media::last_capture_error().unwrap_or_else(|| {
+            format!(
+                "falha de captura ou codificação ({capture_status}, frames={})",
+                tx.count
+            )
+        });
+        if tx.count == 0 {
+            println!("capture-failed");
+            println!("host-error host-capture-failed {reason}");
+            crate::session_log::error("host", &format!("capture-failed: {reason}"));
+            c.close(2u32.into(), b"ENC0");
+        }
+        anyhow::bail!("falha de captura ou codificação: {reason}");
+    }
     if let Some(mut s) = stream {
         s.finish()?;
         timeout(AUTH, s.stopped())
@@ -1776,8 +1908,23 @@ pub(crate) async fn client_with_status(
     client_cfg.transport_config(Arc::new(client_transport));
     ep.set_default_client_config(client_cfg);
     status("connecting");
-    let connection = timeout(AUTH, ep.connect(addr, "stream.local")?).await?;
-    if let Err(quinn::ConnectionError::TransportError(error)) = &connection {
+    crate::session_log::info("client", &format!("connecting addr={addr} nearby={nearby}"));
+    let connect_result = match timeout(AUTH, ep.connect(addr, "stream.local")?).await {
+        Ok(res) => res,
+        Err(_) => {
+            if nearby {
+                let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
+                status(&format!("error udp-4343-blocked {msg}"));
+                crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
+                anyhow::bail!("udp-4343-blocked: {msg}");
+            }
+            let msg = "Tempo esgotado ao conectar ao Host (UDP 4343).";
+            status(&format!("error connect-timeout {msg}"));
+            crate::session_log::error("client", &format!("connect-timeout addr={addr}"));
+            anyhow::bail!("connect-timeout: {msg}");
+        }
+    };
+    if let Err(quinn::ConnectionError::TransportError(error)) = &connect_result {
         use rustls::AlertDescription::{
             BadCertificate, CertificateExpired, DecryptError, UnknownCA,
         };
@@ -1786,9 +1933,26 @@ pub(crate) async fn client_with_status(
             .any(|alert| error.code == quinn::TransportErrorCode::crypto(alert.into()))
         {
             status("certificate");
+            let msg = "Certificado do Host não confere com o pareamento salvo.";
+            status(&format!("error certificate-mismatch {msg}"));
+            crate::session_log::error("client", "certificate-mismatch");
         }
     }
-    let c = connection?;
+    let c = match connect_result {
+        Ok(c) => c,
+        Err(quinn::ConnectionError::TimedOut) if nearby => {
+            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
+            status(&format!("error udp-4343-blocked {msg}"));
+            crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
+            anyhow::bail!("udp-4343-blocked: {msg}");
+        }
+        Err(err) => {
+            let msg = format!("Falha ao conectar ao Host: {err}");
+            status(&format!("error connect-failed {msg}"));
+            crate::session_log::error("client", &msg);
+            return Err(err.into());
+        }
+    };
     status("auth");
     if let Some(pass) = password {
         key = stream_access::guest(&c, pass, false).await?.to_vec();
@@ -1827,13 +1991,51 @@ pub(crate) async fn client_with_status(
     }
     let mut ok = [0; 4];
     timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+    let check_ctrl_error = |tag: &[u8; 4]| -> Result<()> {
+        let (code, msg) = match tag {
+            b"CAP0" => (
+                "host-missing-screen-recording",
+                "O Mac Host ainda não tem permissão de Gravação de Tela. No Mac Host, abra Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela, ative o Stream e reabra o app.",
+            ),
+            b"ACC0" => (
+                "host-missing-accessibility",
+                "O Mac Host está sem permissão de Acessibilidade para controle remoto.",
+            ),
+            b"ENC0" => (
+                "host-capture-failed",
+                "O Host falhou ao iniciar a captura/codificação de vídeo. Verifique os logs no Host.",
+            ),
+            b"BSY0" => (
+                "host-busy",
+                "O Host já está em uma sessão ativa com outro dispositivo.",
+            ),
+            b"DSP0" => (
+                "host-display-unavailable",
+                "O monitor selecionado (ou Monitor Virtual) não está disponível no Host.",
+            ),
+            b"LIM0" => (
+                "host-peer-limit",
+                "O Host atingiu o limite máximo de 16 dispositivos pareados.",
+            ),
+            _ => return Ok(()),
+        };
+        status(code);
+        status(&format!("error {code} {msg}"));
+        crate::session_log::error("client", &format!("{code}: {msg}"));
+        anyhow::bail!("{code}: {msg}");
+    };
     if &ok == b"REV0" {
         status("revoked");
+        crate::session_log::warn("client", "pareamento revogado pelo host (REV0)");
         return Err(AuthRevoked.into());
     }
-    if &ok == b"DSP0" {
-        status("host-display-unavailable");
-        anyhow::bail!("monitor indisponível no host");
+    check_ctrl_error(&ok)?;
+    if &ok == b"VNW1" {
+        let msg = "O Mac Host está sem permissão de Acessibilidade — tela conectada em modo somente visualização. Autorize Acessibilidade no Mac Host para controlar mouse e teclado.";
+        status(&format!("warning host-missing-accessibility {msg}"));
+        crate::session_log::warn("client", "host-missing-accessibility (VNW1 downgrade)");
+        timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+        check_ctrl_error(&ok)?;
     }
     let desktop = &ok == b"DTP1";
     if desktop {
@@ -1842,6 +2044,7 @@ pub(crate) async fn client_with_status(
             "controle completo requer acesso pareado pelo launcher"
         );
         timeout(AUTH, ctrl.read_exact(&mut ok)).await??;
+        check_ctrl_error(&ok)?;
         status("desktop");
     }
     let shared = &ok == b"OBS1";
@@ -1876,6 +2079,14 @@ pub(crate) async fn client_with_status(
         false,
     )?;
     health.stage(Stage::Player);
+    let transport_label = std::str::from_utf8(&ok).unwrap_or("?").to_owned();
+    crate::session_log::info(
+        "client",
+        &format!(
+            "authenticated transport={transport_label} desktop={desktop} rfd={rfd} reliable={reliable}"
+        ),
+    );
+    status("waiting-video");
     #[cfg(target_os = "macos")]
     let (feedback, output) =
         if desktop && !headless && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0") {
@@ -1921,6 +2132,22 @@ pub(crate) async fn client_with_status(
             cursor: cursor_rx,
         },
     )?;
+    #[derive(Clone, Copy)]
+    enum PlayerSignal {
+        FirstFrame,
+        DecoderFailed,
+        VideoTimeout,
+    }
+    let (player_sig_tx, mut player_sig_rx) = tokio::sync::mpsc::channel::<PlayerSignal>(8);
+    media::spawn_stderr_drain(player.stderr.take(), "player", move |line| {
+        if line.contains("first_frame_rendered=1") {
+            let _ = player_sig_tx.try_send(PlayerSignal::FirstFrame);
+        } else if line.contains("player_decoder_failed=1") {
+            let _ = player_sig_tx.try_send(PlayerSignal::DecoderFailed);
+        } else if line.contains("player_video_timeout=1") {
+            let _ = player_sig_tx.try_send(PlayerSignal::VideoTimeout);
+        }
+    });
     #[cfg(target_os = "macos")]
     let cursor_task = cursor_tx.map(|mut cursor_tx| {
         let c_cur = c.clone();
@@ -2169,6 +2396,10 @@ pub(crate) async fn client_with_status(
     let mut last_datagrams_rx = c.stats().udp_rx.datagrams;
     let mut last_datagram_seen_ms = 0u64;
     let mut last_watchdog_idr_ms = 0u64;
+    let waiting_video_since = Instant::now();
+    let mut first_video_frame_received = false;
+    let mut warned_no_video = false;
+    let mut player_fatal_signal: Option<PlayerSignal> = None;
     health.stage(Stage::Receive);
     let report_step = if rfd { 500u64 } else { 1000u64 };
     let mut report = report_step;
@@ -2201,6 +2432,22 @@ pub(crate) async fn client_with_status(
                 }
                 anyhow::bail!("player encerrado {exit}")
             }
+            Some(sig) = player_sig_rx.recv() => {
+                match sig {
+                    PlayerSignal::FirstFrame => {
+                        if !first_video_frame_received {
+                            first_video_frame_received = true;
+                            status("video-ready");
+                            crate::session_log::info("client", "video-ready (first_frame_rendered)");
+                        }
+                    }
+                    PlayerSignal::DecoderFailed | PlayerSignal::VideoTimeout => {
+                        if !first_video_frame_received {
+                            player_fatal_signal = Some(sig);
+                        }
+                    }
+                }
+            }
             Some(muted) = mute_rx.recv() => {
                 audio.mute(muted);
             }
@@ -2229,7 +2476,19 @@ pub(crate) async fn client_with_status(
                 }
             }
             d = c.read_datagram() => {
-                let d = d?;
+                let d = match d {
+                    Ok(d) => d,
+                    Err(quinn::ConnectionError::ApplicationClosed(ref close))
+                        if close.reason.as_ref() == b"ENC0" =>
+                    {
+                        let msg = "O Host falhou ao iniciar a captura/codificação de vídeo. Verifique os logs no Host.";
+                        status("host-capture-failed");
+                        status(&format!("error host-capture-failed {msg}"));
+                        crate::session_log::error("client", "host closed with ENC0");
+                        anyhow::bail!("host-capture-failed: {msg}");
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 #[cfg(target_os="macos")]
                 if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
                     if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
@@ -2251,6 +2510,11 @@ pub(crate) async fn client_with_status(
             }
             chunk=async {video.as_mut().unwrap().read(&mut video_buf).await},if video.is_some()=>{
                 if let Some(n)=chunk?{
+                    if !first_video_frame_received && n > 0 {
+                        first_video_frame_received = true;
+                        status("video-ready");
+                        crate::session_log::info("client", "video-ready (reliable stream)");
+                    }
                     timeout(Duration::from_secs(10), frames.send(video_buf[..n].to_vec()))
                         .await
                         .context("player sobrecarregado")??;
@@ -2297,6 +2561,11 @@ pub(crate) async fn client_with_status(
             }
             if !rec.frames.is_empty() {
                 last_complete_frame_ms = now;
+                if !first_video_frame_received {
+                    first_video_frame_received = true;
+                    status("video-ready");
+                    crate::session_log::info("client", "video-ready (RFD1)");
+                }
             } else if end.is_none()
                 && (rfd_rx.need_idr() || now.saturating_sub(last_complete_frame_ms) > 1500)
                 && now.saturating_sub(last_datagram_seen_ms) < 2000
@@ -2339,6 +2608,11 @@ pub(crate) async fn client_with_status(
                 c.send_datagram(id.to_be_bytes().to_vec().into())?;
             }
             if !out.is_empty() {
+                if !first_video_frame_received {
+                    first_video_frame_received = true;
+                    status("video-ready");
+                    crate::session_log::info("client", "video-ready (datagram)");
+                }
                 for block in out.chunks(SIZE) {
                     frames
                         .try_send(block.to_vec())
@@ -2346,8 +2620,87 @@ pub(crate) async fn client_with_status(
                 }
             }
         }
+        if !headless && !first_video_frame_received && end.is_none() {
+            let waited = waiting_video_since.elapsed();
+            if waited >= Duration::from_secs(5) && !warned_no_video {
+                warned_no_video = true;
+                let qs = c.stats();
+                let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
+                crate::session_log::warn(
+                    "client",
+                    &format!(
+                        "video-stalled 5s transport={} rtt_ms={} udp_tx_bytes={} udp_rx_bytes={} udp_rx_dgrams={} lost_pkts={} stats={:?}",
+                        transport_label,
+                        c.rtt().as_millis(),
+                        qs.udp_tx.bytes,
+                        qs.udp_rx.bytes,
+                        qs.udp_rx.datagrams,
+                        qs.path.lost_packets,
+                        active_stats
+                    ),
+                );
+                status(
+                    "warning video-stalled Nenhum quadro de vídeo recebido em 5s — verificando captura/transporte...",
+                );
+                if rfd {
+                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                }
+            }
+            if waited >= Duration::from_secs(6) || player_fatal_signal.is_some() {
+                let qs = c.stats();
+                let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
+                let reason_tag = match player_fatal_signal {
+                    Some(PlayerSignal::DecoderFailed) => "player_decoder_failed",
+                    Some(PlayerSignal::VideoTimeout) => "player_video_timeout",
+                    _ => "video_timeout_6s",
+                };
+                crate::session_log::error(
+                    "client",
+                    &format!(
+                        "video-timeout reason={} transport={} rtt_ms={} udp_tx_bytes={} udp_rx_bytes={} udp_rx_dgrams={} lost_pkts={} stats={:?}",
+                        reason_tag,
+                        transport_label,
+                        c.rtt().as_millis(),
+                        qs.udp_tx.bytes,
+                        qs.udp_rx.bytes,
+                        qs.udp_rx.datagrams,
+                        qs.path.lost_packets,
+                        active_stats
+                    ),
+                );
+                let msg = "Conectado ao host, mas nenhum quadro de vídeo chegou em 6s. Tente modo compatível (H.264 4:2:0) ou verifique se o monitor do host está ligado.";
+                status(&format!("error video-timeout {msg}"));
+                if let Some(t) = input_task {
+                    t.abort();
+                }
+                if let Some(t) = extras_task {
+                    t.abort();
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(t) = cursor_task {
+                    t.abort();
+                }
+                let _ = player.kill().await;
+                ep.close(1u32.into(), b"video timeout");
+                let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;
+                anyhow::bail!("video-timeout: {msg}");
+            }
+        }
         if now >= report {
             let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
+            crate::session_log::debug(
+                "client",
+                &format!(
+                    "metrics elapsed_ms={} rtt_ms={} delivered={} lost={} recovered={} nacks={}",
+                    now,
+                    c.rtt().as_millis(),
+                    active_stats.delivered,
+                    active_stats.lost,
+                    active_stats.recovered,
+                    active_stats.nacks
+                ),
+            );
             sequence = sequence.wrapping_add(1);
             c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
             #[cfg(target_os = "macos")]
@@ -2539,4 +2892,50 @@ fn cp2_authenticate_and_cp1_backward_compat() {
     let mut bad = [7; 36];
     bad[..4].copy_from_slice(&[b'C', b'P', b'9', 0]);
     assert!(authenticate(&bad, &keys).is_err());
+}
+
+#[tokio::test]
+async fn client_recognizes_all_ctrl_error_tags_and_emits_structured_errors() -> Result<()> {
+    let cases: &[(&[u8; 4], &str)] = &[
+        (b"CAP0", "host-missing-screen-recording"),
+        (b"ACC0", "host-missing-accessibility"),
+        (b"ENC0", "host-capture-failed"),
+        (b"BSY0", "host-busy"),
+        (b"DSP0", "host-display-unavailable"),
+        (b"LIM0", "host-peer-limit"),
+    ];
+    for &(tag, expected_code) in cases {
+        let (ep, invite, _) = server("127.0.0.1:0".parse()?)?;
+        let addr = ep.local_addr()?;
+        let host = async move {
+            let c = ep.accept().await.unwrap().await?;
+            let (mut tx, mut rx) = c.accept_bi().await?;
+            let mut hello = [0u8; 36];
+            rx.read_exact(&mut hello).await?;
+            tx.write_all(tag).await?;
+            tx.finish()?;
+            let _ = timeout(Duration::from_millis(400), tx.stopped()).await;
+            Ok::<_, anyhow::Error>(())
+        };
+        let events = std::sync::Mutex::new(Vec::<String>::new());
+        let cli = client_with_status(addr, &invite, true, false, |s| {
+            events.lock().unwrap().push(s.to_owned());
+        });
+        let (h_res, c_res) = timeout(AUTH, async { tokio::join!(host, cli) }).await?;
+        h_res?;
+        let err = c_res.unwrap_err().to_string();
+        assert!(
+            err.contains(expected_code),
+            "tag {:?}: err={err}",
+            std::str::from_utf8(tag)
+        );
+        let seen = events.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|e| e.starts_with(&format!("error {expected_code} "))),
+            "tag {:?}: seen={seen:?}",
+            std::str::from_utf8(tag)
+        );
+    }
+    Ok(())
 }

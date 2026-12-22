@@ -5,6 +5,9 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 
+#[path = "session_log.rs"]
+mod session_log;
+
 fn private(ip: Ipv4Addr) -> bool {
     ip.is_private()
         || ip.is_loopback()
@@ -109,6 +112,14 @@ impl Share {
         if let Some(dir) = sanitize_report_dir(std::env::var_os("STREAM_REPORT_DIR")) {
             cmd.env("STREAM_REPORT_DIR", dir);
         }
+        if let Some(log_dir) = std::env::var_os("STREAM_LOG_DIR") {
+            cmd.env("STREAM_LOG_DIR", log_dir);
+        }
+        let debug_logs = crate::settings::AppSettings::load_default().debug_logs
+            || std::env::var("STREAM_DEBUG_LOG").as_deref() == Ok("1");
+        if debug_logs {
+            cmd.env("STREAM_DEBUG_LOG", "1");
+        }
         if mode == "available" && std::env::var("STREAM_CPU_FALLBACK").as_deref() == Ok("1") {
             cmd.env("STREAM_ENCODER", "libx264").env("STREAM_FPS", "30");
         }
@@ -122,7 +133,7 @@ impl Share {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         // A stalled remote reader must never block the launcher or its Pause button.
         let (commands, input) = mpsc::sync_channel::<String>(4);
@@ -135,6 +146,7 @@ impl Share {
             }
         });
         let (tx, lines) = mpsc::sync_channel(16);
+        let tx_err = tx.clone();
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -143,6 +155,21 @@ impl Share {
                 }
             }
         });
+        if let Some(stderr) = child.stderr.take() {
+            session_log::init("launcher-host", debug_logs);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    session_log::record_stderr_line("host", &line);
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("host-error ")
+                        || trimmed.starts_with("capture-failed")
+                        || trimmed.starts_with("permission-missing ")
+                    {
+                        let _ = tx_err.try_send(trimmed.to_owned());
+                    }
+                }
+            });
+        }
         Ok(Self {
             child,
             commands,

@@ -24,7 +24,10 @@ mod policy;
 mod room;
 #[cfg(windows)]
 mod service;
+mod session_log;
 mod session_state;
+#[allow(dead_code)]
+mod settings;
 mod tools;
 #[cfg(windows)]
 mod touch;
@@ -56,8 +59,36 @@ async fn main() -> Result<()> {
     if args.as_slice() == ["native-sink"] {
         return video::run();
     }
+    if let Some(cmd) = args.first().map(String::as_str)
+        && matches!(
+            cmd,
+            "available"
+                | "host"
+                | "connect"
+                | "connect-artemis"
+                | "connect-password"
+                | "reconnect"
+                | "mac-client"
+                | "play"
+                | "verify"
+                | "paired"
+                | "paired-verify"
+                | "agent"
+                | "service"
+                | "room"
+                | "isolated"
+        )
+    {
+        let debug = settings::AppSettings::load_default().debug_logs;
+        session_log::init(cmd, debug);
+    }
     let run = async {
         match args.as_slice() {
+            [a] if a == "log-dir" => {
+                let dir = session_log::ensure_log_dir()?;
+                println!("{}", dir.display());
+                Ok(())
+            }
             [a] if a == "nearby" => nearby::scan().await,
             [a] if a == "nearby-info" => nearby::scan_info().await,
             [a, addr] if a == "probe-host" => {

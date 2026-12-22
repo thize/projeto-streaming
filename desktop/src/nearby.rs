@@ -42,6 +42,26 @@ pub struct HostInfo {
     pub busy: bool,
     #[serde(default)]
     pub virtual_display: bool,
+    #[serde(default)]
+    pub missing_permissions: Vec<String>,
+}
+
+fn live_missing_permissions() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut missing = Vec::new();
+        if !crate::apple::screen_recording_granted() {
+            missing.push("screen_recording".to_owned());
+        }
+        if !crate::apple::accessibility_granted() {
+            missing.push("accessibility".to_owned());
+        }
+        missing
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -461,6 +481,7 @@ pub async fn scan_info() -> Result<()> {
                 v: 1,
                 busy: false,
                 virtual_display: false,
+                missing_permissions: Vec::new(),
             });
             Some((ip, info, "lan"))
         });
@@ -531,6 +552,7 @@ pub(crate) async fn advertise(
                 v: 4,
                 busy: busy.load(Ordering::Relaxed),
                 virtual_display: has_vdisplay,
+                missing_permissions: live_missing_permissions(),
             })?;
             let answer = [INFO, &payload].concat();
             let _ = socket.send_to(&answer, peer).await;
@@ -733,8 +755,9 @@ async fn approve_pin(
     let Some((peer_name, _existing, removed_ids)) =
         resolve_peer_slot(peers, &client_device_id, &client_name)
     else {
-        let _ = tx.write_all(&[2u8]).await;
+        let _ = tx.write_all(&[3u8]).await;
         let _ = tx.finish();
+        let _ = timeout(Duration::from_millis(500), tx.stopped()).await;
         anyhow::bail!("limite de aparelhos");
     };
     println!("pin-request {} {}", c.remote_address().ip(), client_name);
@@ -838,8 +861,9 @@ async fn approve_password(
     let Some((peer_name, existing, removed_ids)) =
         resolve_peer_slot(peers, &client_device_id, &client_name)
     else {
-        let _ = tx.write_all(&[2u8]).await;
+        let _ = tx.write_all(&[3u8]).await;
         let _ = tx.finish();
+        let _ = timeout(Duration::from_millis(500), tx.stopped()).await;
         anyhow::bail!("limite de aparelhos");
     };
     let Some(pw) = password else {
@@ -1033,6 +1057,65 @@ fn enrollment_state(peer_count: usize, enroll: bool) -> Result<bool> {
     ensure!(paired || peer_count < MAX_PEERS, "limite de aparelhos");
     Ok(paired)
 }
+fn classify_host_error(err: &anyhow::Error) -> Option<(&'static str, String)> {
+    let raw = format!("{err:#}");
+    let lower = raw.to_ascii_lowercase();
+    if lower == "recusado" || lower == "cliente saiu" || lower == "encerrado" {
+        return None;
+    }
+    if lower.contains("host-missing-screen-recording") {
+        return Some((
+            "host-missing-screen-recording",
+            "Gravação de Tela não autorizada neste Mac. Autorize em Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela.".to_owned(),
+        ));
+    }
+    if lower.contains("host-capture-failed") || lower.contains("falha de captura") {
+        return Some((
+            "host-capture-failed",
+            format!("Falha ao iniciar captura ou codificação no Host: {raw}"),
+        ));
+    }
+    if lower.contains("limite de aparelhos") {
+        return Some((
+            "host-peer-limit",
+            "Limite máximo de 16 dispositivos pareados atingido.".to_owned(),
+        ));
+    }
+    if lower.contains("convite inválido") || lower.contains("pareamento revogado") {
+        return Some((
+            "auth-failed",
+            "Cliente recusado: credencial inválida ou revogada.".to_owned(),
+        ));
+    }
+    Some(("session-failed", raw))
+}
+
+async fn reject_while_busy(ep: &Endpoint, extra: Option<&Endpoint>) {
+    loop {
+        let Some(incoming) = accept_any(ep, extra).await else {
+            return;
+        };
+        if !local(incoming.remote_address()) {
+            continue;
+        }
+        tokio::spawn(async move {
+            let Ok(Ok(c)) = timeout(Duration::from_secs(3), incoming).await else {
+                return;
+            };
+            let Ok(Ok((mut tx, mut rx))) = timeout(Duration::from_secs(3), c.accept_bi()).await
+            else {
+                return;
+            };
+            let mut magic = [0u8; 4];
+            let _ = timeout(Duration::from_millis(500), rx.read_exact(&mut magic)).await;
+            let _ = tx.write_all(b"BSY0").await;
+            let _ = tx.finish();
+            let _ = timeout(Duration::from_millis(400), tx.stopped()).await;
+            c.close(0u32.into(), b"busy");
+        });
+    }
+}
+
 async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Result<()> {
     if guest_mode(std::env::var("STREAM_GUEST").ok().as_deref()) {
         return guests(addr, commands).await;
@@ -1221,7 +1304,8 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                 })
                                 .collect();
                             let _busy = BusyGuard::enter(&busy_flag);
-                            net::send_session_with_hello(
+                            let busy_reject = reject_while_busy(&ep, ep_extra.as_ref());
+                            let active = net::send_session_with_hello(
                                 c,
                                 tx,
                                 rx,
@@ -1231,8 +1315,12 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                                 Some(commands),
                                 #[cfg(debug_assertions)]
                                 None,
-                            )
-                            .await?;
+                            );
+                            tokio::pin!(busy_reject, active);
+                            tokio::select! {
+                                res = &mut active => { res?; }
+                                _ = &mut busy_reject => {}
+                            }
                         }
                     }
                     Ok::<_, anyhow::Error>(())
@@ -1264,6 +1352,10 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                         res=&mut session=>{
                             if let Err(err)=res {
                                 eprintln!("session_error: {err:#}");
+                                crate::session_log::error("host", &format!("session_error: {err:#}"));
+                                if let Some((code, msg)) = classify_host_error(&err) {
+                                    println!("host-error {code} {msg}");
+                                }
                             }
                             break;
                         }
@@ -1389,7 +1481,20 @@ async fn pair_pin(
     roots.add(cert.to_vec().into())?;
     let mut ep = Endpoint::client(bind_for(addr))?;
     ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
-    let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
+    let c = match timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(quinn::ConnectionError::TimedOut)) | Err(_) => {
+            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
+            println!("error udp-4343-blocked {msg}");
+            crate::session_log::error("client", &format!("pair_pin udp-4343-blocked addr={addr}"));
+            anyhow::bail!("udp-4343-blocked: {msg}");
+        }
+        Ok(Err(e)) => {
+            println!("error connect-failed Falha ao conectar para pareamento: {e}");
+            crate::session_log::error("client", &format!("pair_pin connect failed: {e}"));
+            return Err(e.into());
+        }
+    };
     let (mut tx, mut rx) = c.open_bi().await?;
     println!("pin {pin}");
     let magic = if device_id.is_some() {
@@ -1400,10 +1505,43 @@ async fn pair_pin(
     write_pair_intro(&mut tx, magic, client_name, device_id.as_deref(), &msg_a).await?;
 
     let mut status = [0u8; 1];
-    timeout(PIN_WAIT, rx.read_exact(&mut status)).await??;
+    match timeout(PIN_WAIT, rx.read_exact(&mut status)).await {
+        Ok(Ok(())) => {}
+        Err(_) => {
+            let msg = "O PIN expirou após 90 segundos. Gere um novo pedido.";
+            println!("pin-expired");
+            println!("error pin-expired {msg}");
+            crate::session_log::warn("client", "pair_pin pin-expired (90s)");
+            anyhow::bail!("pin-expired: {msg}");
+        }
+        Ok(Err(e)) => return Err(e.into()),
+    }
+    if status[0] == b'B' {
+        let mut rest = [0u8; 3];
+        if timeout(Duration::from_millis(300), rx.read_exact(&mut rest))
+            .await
+            .is_ok_and(|r| r.is_ok())
+            && &rest == b"SY0"
+        {
+            let msg = "O Host já está em uma sessão ativa com outro dispositivo.";
+            println!("error host-busy {msg}");
+            crate::session_log::warn("client", "pair_pin host-busy (BSY0)");
+            anyhow::bail!("host-busy: {msg}");
+        }
+    }
+    if status[0] == 3 {
+        let msg =
+            "O Host atingiu o limite de 16 dispositivos pareados. Revogue um dispositivo no Host.";
+        println!("error host-peer-limit {msg}");
+        crate::session_log::error("client", "pair_pin host-peer-limit");
+        anyhow::bail!("host-peer-limit: {msg}");
+    }
     if status != [1] {
         println!("pin-denied");
-        anyhow::bail!("pedido recusado ou limite atingido");
+        let msg = "Pedido de pareamento recusado no Host.";
+        println!("error pin-denied {msg}");
+        crate::session_log::info("client", "pair_pin denied");
+        anyhow::bail!("pedido recusado");
     }
     let mut msg_b_len_buf = [0u8; 2];
     timeout(Duration::from_secs(10), rx.read_exact(&mut msg_b_len_buf)).await??;
@@ -1470,7 +1608,23 @@ async fn pair_password(
     roots.add(cert.to_vec().into())?;
     let mut ep = Endpoint::client(bind_for(addr))?;
     ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
-    let c = timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await??;
+    let c = match timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(quinn::ConnectionError::TimedOut)) | Err(_) => {
+            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
+            println!("error udp-4343-blocked {msg}");
+            crate::session_log::error(
+                "client",
+                &format!("pair_password udp-4343-blocked addr={addr}"),
+            );
+            anyhow::bail!("udp-4343-blocked: {msg}");
+        }
+        Ok(Err(e)) => {
+            println!("error connect-failed Falha ao conectar ao Host: {e}");
+            crate::session_log::error("client", &format!("pair_password connect failed: {e}"));
+            return Err(e.into());
+        }
+    };
     let (mut tx, mut rx) = c.open_bi().await?;
     let magic = if device_id.is_some() {
         b"PWP2"
@@ -1481,14 +1635,37 @@ async fn pair_password(
 
     let mut status = [0u8; 1];
     timeout(Duration::from_secs(10), rx.read_exact(&mut status)).await??;
+    if status[0] == b'B' {
+        let mut rest = [0u8; 3];
+        if timeout(Duration::from_millis(300), rx.read_exact(&mut rest))
+            .await
+            .is_ok_and(|r| r.is_ok())
+            && &rest == b"SY0"
+        {
+            let msg = "O Host já está em uma sessão ativa com outro dispositivo.";
+            println!("error host-busy {msg}");
+            crate::session_log::warn("client", "pair_password host-busy (BSY0)");
+            anyhow::bail!("host-busy: {msg}");
+        }
+    }
     match status[0] {
         0 => {
             println!("password-disabled");
+            let msg = "Host sem senha permanente configurada.";
+            println!("error password-disabled {msg}");
             anyhow::bail!("host sem senha permanente configurada");
         }
         1 => {}
+        3 => {
+            let msg = "O Host atingiu o limite de 16 dispositivos pareados. Revogue um dispositivo no Host.";
+            println!("error host-peer-limit {msg}");
+            crate::session_log::error("client", "pair_password host-peer-limit");
+            anyhow::bail!("host-peer-limit: {msg}");
+        }
         _ => {
             println!("password-wrong");
+            let msg = "Limite de aparelhos atingido ou senha recusada no Host.";
+            println!("error host-peer-limit {msg}");
             anyhow::bail!("limite de aparelhos atingido no host");
         }
     }
@@ -1575,23 +1752,61 @@ pub async fn connect_password(addr: SocketAddr, password: &str, client_name: &st
     Ok(())
 }
 
+fn is_local_network_denied(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // EPERM (1) or EHOSTUNREACH (65) / ENETUNREACH (51) when macOS Local Network privacy blocks UDP.
+        matches!(err.raw_os_error(), Some(1 | 51 | 65))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 pub(crate) async fn lookup(addr: SocketAddr) -> Result<(bool, Vec<u8>)> {
     ensure!(local(addr) && addr.port() == 4343);
     let socket = UdpSocket::bind(bind_for(addr)).await?;
     socket.connect((addr.ip(), 4344)).await?;
     let mut data = [0; 1200];
+    let mut saw_denied = false;
     for _ in 0..3 {
-        socket.send(HELLO).await?;
-        if let Ok(n) = timeout(Duration::from_millis(500), socket.recv(&mut data)).await {
-            let response = data[..n?]
-                .strip_prefix(HELLO)
-                .context("resposta inválida")?;
-            let (&paired, cert) = response.split_first().context("certificado ausente")?;
-            ensure!(paired <= 1);
-            return Ok((paired == 1, cert.to_vec()));
+        if let Err(err) = socket.send(HELLO).await {
+            if is_local_network_denied(&err) {
+                saw_denied = true;
+                break;
+            }
+            return Err(err.into());
+        }
+        match timeout(Duration::from_millis(500), socket.recv(&mut data)).await {
+            Ok(Ok(n)) => {
+                let response = data[..n].strip_prefix(HELLO).context("resposta inválida")?;
+                let (&paired, cert) = response.split_first().context("certificado ausente")?;
+                ensure!(paired <= 1);
+                return Ok((paired == 1, cert.to_vec()));
+            }
+            Ok(Err(err)) => {
+                if is_local_network_denied(&err) {
+                    saw_denied = true;
+                    break;
+                }
+            }
+            Err(_) => {}
         }
     }
-    anyhow::bail!("PC indisponível")
+    if saw_denied {
+        let msg = "Permissão de Rede Local negada no macOS. Ative em Ajustes do Sistema → Privacidade e Segurança → Rede Local.";
+        println!("error local-network-denied {msg}");
+        crate::session_log::error("client", &format!("local-network-denied addr={addr}"));
+        anyhow::bail!("local-network-denied: {msg}");
+    }
+    let msg = "Host não encontrado na rede local (UDP 4344). Verifique se o Stream está aberto no Host e na mesma rede.";
+    println!("error host-unreachable {msg}");
+    crate::session_log::error("client", &format!("host-unreachable addr={addr}"));
+    anyhow::bail!("host-unreachable: {msg}")
 }
 
 fn verify_retry(paired: bool, fingerprint: &str, expected: Option<&str>) -> Result<()> {
@@ -2405,6 +2620,117 @@ mod tests {
         assert_ne!(updated_id.key, first_key);
         assert_eq!(updated_id.key, second_key);
         assert!(removed2.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_info_missing_permissions_peer_limit_byte_and_busy_reject() -> Result<()> {
+        // 1. HostInfo backward-compatible serde default and explicit missing_permissions roundtrip.
+        let legacy: HostInfo =
+            serde_json::from_str(r#"{"name":"Mac","has_password":false,"v":4}"#)?;
+        assert!(legacy.missing_permissions.is_empty());
+        let with_perms = HostInfo {
+            name: "MacHost".into(),
+            has_password: true,
+            v: 4,
+            busy: false,
+            virtual_display: true,
+            missing_permissions: vec!["screen_recording".into(), "accessibility".into()],
+        };
+        let encoded = serde_json::to_vec(&with_perms)?;
+        let decoded: HostInfo = serde_json::from_slice(&encoded)?;
+        assert_eq!(
+            decoded.missing_permissions,
+            vec!["screen_recording", "accessibility"]
+        );
+
+        // 2. classify_host_error suppresses explicit refusal and maps structured errors.
+        assert!(classify_host_error(&anyhow::anyhow!("recusado")).is_none());
+        assert_eq!(
+            classify_host_error(&anyhow::anyhow!("host-missing-screen-recording: denied"))
+                .unwrap()
+                .0,
+            "host-missing-screen-recording"
+        );
+        assert_eq!(
+            classify_host_error(&anyhow::anyhow!("limite de aparelhos"))
+                .unwrap()
+                .0,
+            "host-peer-limit"
+        );
+
+        // 3. MAX_PEERS returns distinct byte [3u8] in approve_pin.
+        let identity = Identity::generate(Grants::Desktop)?;
+        let (server, _, _) = net::server_with("127.0.0.1:0".parse()?, identity.clone())?;
+        let mut client = Endpoint::client("127.0.0.1:0".parse()?)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(identity.cert.clone().into())?;
+        client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+
+        let full_peers: Vec<(String, Identity)> = (0..MAX_PEERS)
+            .map(|i| {
+                let mut id = identity.clone();
+                id.name = format!("Peer{i}");
+                id.device_id = format!("{i:032x}");
+                (format!("{ID}-{i:016x}"), id)
+            })
+            .collect();
+        let (_tx_cmd, mut rx_cmd) = mpsc::channel(1);
+        let host_full = async {
+            let c = server.accept().await.unwrap().await?;
+            let (tx, mut rx) = c.accept_bi().await?;
+            let mut magic = [0u8; 4];
+            rx.read_exact(&mut magic).await?;
+            approve_pin(
+                c,
+                tx,
+                rx,
+                &identity,
+                &full_peers,
+                true,
+                |_, _, _| Ok(()),
+                &mut rx_cmd,
+            )
+            .await
+        };
+        let peer_full = async {
+            let c = client
+                .connect(server.local_addr()?, "stream.local")?
+                .await?;
+            let (mut tx, mut rx) = c.open_bi().await?;
+            let (_st, msg_a) = stream_access::spake2_pin_start_client("1234")?;
+            write_pair_intro(
+                &mut tx,
+                b"PIN2",
+                "ExtraDevice",
+                Some("ffffffffffffffffffffffffffffffff"),
+                &msg_a,
+            )
+            .await?;
+            let mut status = [0u8; 1];
+            rx.read_exact(&mut status).await?;
+            Ok::<u8, anyhow::Error>(status[0])
+        };
+        let (h_full, p_full) = timeout(Duration::from_secs(5), async {
+            tokio::join!(host_full, peer_full)
+        })
+        .await?;
+        assert!(h_full.is_err());
+        assert_eq!(p_full?, 3u8);
+
+        // 4. reject_while_busy responds with BSY0 immediately to a second concurrent client.
+        let busy_srv = server.clone();
+        let reject_task = tokio::spawn(async move { reject_while_busy(&busy_srv, None).await });
+        let c2 = client
+            .connect(server.local_addr()?, "stream.local")?
+            .await?;
+        let (mut tx2, mut rx2) = c2.open_bi().await?;
+        tx2.write_all(b"CP2\x01").await?;
+        let mut tag = [0u8; 4];
+        timeout(Duration::from_secs(2), rx2.read_exact(&mut tag)).await??;
+        assert_eq!(&tag, b"BSY0");
+        reject_task.abort();
+        server.close(0u32.into(), b"done");
         Ok(())
     }
 }

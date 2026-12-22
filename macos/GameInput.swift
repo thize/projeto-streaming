@@ -2,7 +2,14 @@ import AppKit
 import ApplicationServices
 
 guard CommandLine.arguments.count == 2, let pid = Int32(CommandLine.arguments[1]),
-      pid == 0 || pid > 1, AXIsProcessTrusted() else { exit(2) }
+      pid == 0 || pid > 1 else {
+    FileHandle.standardError.write(Data("INPUT_ERROR=invalid_arguments\n".utf8))
+    exit(2)
+}
+guard AXIsProcessTrusted() else {
+    FileHandle.standardError.write(Data("INPUT_ERROR=accessibility_denied\n".utf8))
+    exit(2)
+}
 let desktopMode = (pid == 0)
 let game: NSRunningApplication? = desktopMode ? nil : NSRunningApplication(processIdentifier: pid)
 if !desktopMode && game == nil { exit(2) }

@@ -6,6 +6,26 @@ use std::{
     process::{Command, Stdio},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+pub fn screen_recording_granted() -> bool {
+    // SAFETY: CGPreflightScreenCaptureAccess takes no pointers and performs a read-only TCC check.
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+pub fn accessibility_granted() -> bool {
+    // SAFETY: AXIsProcessTrusted takes no pointers and performs a read-only TCC check.
+    unsafe { AXIsProcessTrusted() }
+}
 pub fn vault(op: &str, account: &str, data: &[u8]) -> Result<Vec<u8>> {
     let mut proc = Command::new(std::env::current_exe()?.with_file_name("peer-vault"))
         .args([op, account])
@@ -204,7 +224,16 @@ impl Input {
         let Some(pid) = Self::target(allow)? else {
             return Ok(None);
         };
-        Self::open(pid, Self::acquire(pid).await?).map(Some)
+        ensure!(
+            accessibility_granted(),
+            "accessibility_denied: permissão de Acessibilidade não autorizada no macOS"
+        );
+        let mut input = Self::open(pid, Self::acquire(pid).await?)?;
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        if let Some(status) = input.child.try_wait()? {
+            anyhow::bail!("accessibility_denied: game-input encerrou imediatamente ({status})");
+        }
+        Ok(Some(input))
     }
     async fn acquire(pid: i32) -> Result<std::fs::File> {
         tokio::time::timeout(std::time::Duration::from_secs(1), async {

@@ -748,6 +748,8 @@ struct NativeNvenc {
         auto t1=std::chrono::steady_clock::now();
         lastConvMs=std::chrono::duration<double,std::milli>(t1-t0).count();
 
+        if(ctx)ctx->Flush();
+
         NV_ENC_MAP_INPUT_RESOURCE map{};
         map.version=NV_ENC_MAP_INPUT_RESOURCE_VER;
         map.registeredResource=registered;
