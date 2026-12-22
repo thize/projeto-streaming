@@ -316,6 +316,11 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .hl{animation:hl 2.4s ease-out;outline:2px solid color-mix(in srgb,var(--accent) 75%,transparent);outline-offset:-2px;border-radius:var(--rs)}
 @keyframes hl{0%,55%{background-color:color-mix(in srgb,var(--accent) 20%,transparent)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Navegação das duas interfaces (barra lateral da 1 e barra de baixo da 9): mesmo ícone, destaque e hover */
+.o1-side .nav-b,.c9-pop>nav .nav-b{display:flex;align-items:center;border:0;background:transparent;border-radius:8px;color:var(--muted);font-weight:600}
+.o1-side .nav-b:hover,.c9-pop>nav .nav-b:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+.o1-side .nav-b[aria-current=page],.c9-pop>nav .nav-b[aria-current=page]{background:color-mix(in srgb,var(--accent) 18%,transparent);color:color-mix(in srgb,var(--accent) 80%,var(--text))}
+
 /* ===== 1 · Obsidian Native: janela com barra lateral, paleta da UI 9 ===== */
 .app.v1{--r:11px;--rs:7px;background:var(--canvas)}
 .o1{display:grid;grid-template-columns:212px minmax(0,1fr);height:100%;background:radial-gradient(420px 320px at 0% 100%,color-mix(in srgb,var(--accent) 9%,transparent),transparent),var(--canvas)}
@@ -325,11 +330,8 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .o1-brand i{width:30px;height:30px;border-radius:8px;background:var(--accent);box-shadow:inset 0 1px 0 #fff5;flex:none}
 .o1-brand small{display:block;color:var(--muted);font-size:11px}
 .o1-side nav{display:flex;flex-direction:column;gap:2px}
-.o1-side .nav-b{display:flex;align-items:center;gap:9px;border:0;background:transparent;padding:6px 9px;border-radius:7px;text-align:left;font-weight:500}
+.o1-side .nav-b{gap:10px;padding:8px 10px;text-align:left}
 .o1-side .nav-b span{flex:1}
-.o1-side .nav-b .ic{color:var(--accent)}
-.o1-side .nav-b[aria-current=page]{background:var(--accent);color:var(--on-accent)}
-.o1-side .nav-b[aria-current=page] .ic{color:var(--on-accent)}
 .o1-main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .o1-bar{display:flex;align-items:center;gap:8px;padding:0 14px;height:52px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
 .o1-bar h1{font-size:15px;white-space:nowrap}
@@ -387,8 +389,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .c9-body.sess>*{flex:1}
 .c9-body h3{font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin-top:3px}
 .c9-pop>nav{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);padding:4px;gap:2px;flex:none}
-.c9-pop>nav .nav-b{display:flex;flex-direction:column;align-items:center;gap:2px;border:0;background:transparent;border-radius:8px;padding:5px 2px;font-size:10.5px;color:var(--muted);font-weight:600}
-.c9-pop>nav .nav-b[aria-current=page]{background:color-mix(in srgb,var(--accent) 18%,transparent);color:color-mix(in srgb,var(--accent) 80%,var(--text))}
+.c9-pop>nav .nav-b{flex-direction:column;gap:2px;padding:5px 2px;font-size:10.5px}
 .c9-list{display:flex;flex-direction:column;gap:1px}
 .c9-item{display:flex;align-items:center;gap:7px;padding:6px 7px;border-radius:8px;flex-wrap:wrap}
 .c9-item:hover{background:var(--panel2)}
@@ -411,7 +412,8 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 @container (max-width:1000px){
  .o1{grid-template-columns:62px minmax(0,1fr)}
  .o1-side .nav-b span,.o1-brand div{display:none}
- .o1-side .nav-b{justify-content:center}
+ .o1-side .nav-b{justify-content:center;position:relative}
+ .o1-side .nav-b .dot{position:absolute;top:6px;right:6px;width:6px;height:6px}
  .o1-cols,.o1-cols.even{grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:860px){
@@ -1068,7 +1070,7 @@ VERSIONS[1]={name:'Obsidian Native',short:'Obsidian',
  render(){const v=S.view;return`<div class="o1">
   <aside class="o1-side">${isMac()?`<div class="o1-top">${lights()}</div>`:''}
    <div class="o1-brand"><i></i><div><b>Stream</b><small>${hostLabel()} · 0.2.1</small></div></div>
-   <nav aria-label="Seções">${navBtns(v,{label:(k,l)=>k==='host'?hostLabel():l,extra:k=>k==='sessao'&&S.session?'<i class="dot tone-info"></i>':''})}</nav></aside>
+   <nav aria-label="Seções">${navBtns(v,{s:17,label:(k,l)=>k==='host'?hostLabel():l,extra:k=>k==='sessao'&&S.session?'<i class="dot tone-info"></i>':''})}</nav></aside>
   <main class="o1-main"><header class="o1-bar chrome"><h1>${viewTitle(v)}</h1><span class="grow"></span>${hostControls()}<span class="sep"></span>${chromeTools()}${winctl()}</header>
   <div class="o1-body ${v==='sessao'?'sess':'scroll'}">${this[v]()}</div></main></div>`},
  cliente(){

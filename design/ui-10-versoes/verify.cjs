@@ -785,6 +785,37 @@ const SHIFT_SWEEP = () => {
       console.log(`✓ ${tag} · ${await state(() => window.__stream.VERSIONS[window.__stream.S.version].name)}`)
     }
 
+    // A barra lateral da UI 1 tem o mesmo visual da barra de baixo da UI 9: ícone, destaque, cor e hover
+    for (const theme of ZERO_ONLY ? [] : ['dark', 'light']) {
+      for (const platform of ['mac', 'win']) {
+        await bar('theme', theme)
+        const styles = {}
+        for (const n of UIS) {
+          await bar('ver', n)
+          await reset()
+          await bar('plat', platform)
+          await nav('host')
+          const read = v => stage(`.nav-b[data-v="${v}"]`).first().evaluate(e => {
+            const s = getComputedStyle(e), icon = e.querySelector('svg')
+            return { bg: s.backgroundColor, color: s.color, weight: s.fontWeight, radius: s.borderTopLeftRadius, icon: icon.getBoundingClientRect().width, iconColor: getComputedStyle(icon).color }
+          })
+          const active = await read('host'), idle = await read('logs')
+          await stage('.nav-b[data-v="logs"]').hover()
+          const hover = await read('logs')
+          await page.mouse.move(0, 0)
+          styles[n] = { active, idle, hover }
+          if (n === 1) await shot(`ui1-menu-${theme}-${platform}`)
+        }
+        const where = `menu ${theme}/${platform}`
+        assert.deepEqual(styles[1], styles[9], `${where}: UI 1 diferente da UI 9`)
+        checks++
+        const { active, idle, hover } = styles[1]
+        ok(active.bg !== idle.bg && active.color !== idle.color && hover.bg !== idle.bg, `${where}: sem destaque ou hover`)
+        ok([active, idle, hover].every(x => x.iconColor === x.color), `${where}: ícone com cor própria`)
+      }
+      await bar('plat', 'mac')
+    }
+
     // Larguras menores e as duas molduras, com os estados mais densos abertos
     for (const [width, platform, theme] of ZERO_ONLY ? [] : [[1280, 'win', 'dark'], [1024, 'mac', 'dark'], [900, 'mac', 'light'], [760, 'mac', 'dark'], [760, 'mac', 'light'], [760, 'win', 'dark']]) {
       await page.setViewportSize({ width, height: 860 })
