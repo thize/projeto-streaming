@@ -1,5 +1,6 @@
 // Verificação das duas interfaces (1 · Obsidian e 9 · Compact Popover):
-//   node design/ui-10-versoes/verify.cjs [--shots <pasta>]
+//   node design/ui-10-versoes/verify.cjs [--shots <pasta>] [--zero]
+// --zero roda só a suíte de geometria (nada sai do lugar ao clicar).
 // Precisa de Playwright (ou playwright-core) e do Google Chrome. PLAYWRIGHT_MODULE aponta outro caminho.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -22,6 +23,7 @@ function loadPlaywright() {
 
 const FILE = path.join(__dirname, 'index.html')
 const SHOTS = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null
+const ZERO_ONLY = process.argv.includes('--zero')
 const UIS = [1, 9]
 const VIEWS = ['cliente', 'host', 'sessao', 'config', 'logs']
 const ERROS = ['CAP0', 'ACC0', 'NET0', 'BLK0', 'FW43', 'BSY0', 'PINX', 'PWDX', 'REV0', 'LIM0']
@@ -32,6 +34,121 @@ const PALETA = {
   light: { panel: '#fbfbfd', panel2: '#f0f0f4', field: '#fff', line: '#dbdce3', text: '#1a1b21', muted: '#5f616d', accent: '#c2410c', 'on-accent': '#fff', ok: '#127a48', warn: '#925b00', err: '#c62a35' }
 }
 const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4', 'hdr', 'áudio', 'permissões', 'senha', 'pausar', 'ip', 'pin', 'conectar', 'diagnóstico', 'logs', 'firewall', 'tela preta', 'microfone']
+
+// Geometria no navegador: fotografa o botão e os vizinhos da mesma barra e diz quem saiu do lugar.
+const SHIFT_LIB = () => {
+  const GROUPS = '.chrome,.sc-row,nav,.row,.seg,.ips,.alrt-bar,.ctl,.o1-float,.fsbar,.found-acts,.pis,.acts,.bigpin,.filters,thead'
+  const ALIAS = { diagStop: 'diagRun', wake: 'connect' }
+  const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' }
+  // a região separa botões de mesma ação (a aba "Cliente" e o "Ver computadores" do meio da tela)
+  const region = e => String(e.closest('#bar,nav,header,.modal,.fsbar,.empty,.stagew,.o1-stage,.o1-body,.c9-body')?.className || '').split(' ')[0]
+  const base = e => [region(e), e.tagName, ALIAS[e.dataset.a] || e.dataset.a, e.dataset.id, e.dataset.v, e.dataset.i, e.dataset.c, e.type].join('|')
+  const all = () => [...document.querySelectorAll('#bar button,#stage button,#stage select,#stage input')]
+  const sig = e => base(e) + '#' + all().filter(x => base(x) === base(e)).indexOf(e)
+  const find = k => all().filter(x => base(x) === k.split('#')[0])[+k.split('#')[1]]
+  const name = e => `${e.dataset.a || e.dataset.i || e.dataset.c || e.tagName}${e.dataset.v ? '=' + e.dataset.v : ''}${e.dataset.id ? '[' + e.dataset.id + ']' : ''}`
+  window.__shift = {
+    visible,
+    snap(el) {
+      const group = el.closest(GROUPS) || el.parentElement
+      const members = new Set([el, ...group.querySelectorAll('button,select,input')])
+      return [...members].filter(visible).map(e => { const r = e.getBoundingClientRect(); return { k: sig(e), n: name(e), x: r.left, y: r.top, clicked: e === el } })
+    },
+    diff(snap) {
+      const out = []
+      for (const m of snap) {
+        const e = find(m.k)
+        if (!e || !visible(e)) continue
+        const r = e.getBoundingClientRect(), dx = r.left - m.x, dy = r.top - m.y
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) out.push(`${m.clicked ? 'o próprio ' : 'vizinho '}${m.n} andou ${Math.round(dx)},${Math.round(dy)}`)
+      }
+      return out
+    }
+  }
+}
+
+// Estados varridos: em cada um, todo botão visível é clicado a partir do zero.
+const SHIFT_SWEEP = () => {
+  const { S, A, render } = window.__stream
+  const go = v => A.nav(null, v)
+  const live = () => openSession(findComp('gamer'))
+  const cfg = (scope, cat) => () => { go('config'); S.settingsScope = scope; S.cat = cat }
+  const states = {
+    'cliente': () => go('cliente'),
+    'cliente, menu de erro aberto': () => { go('cliente'); S.errMenu = true },
+    'cliente com erro': () => { go('cliente'); S.err = { key: 'ACC0' } },
+    'cliente com erro e detalhes': () => { go('cliente'); S.err = { key: 'CAP0' }; S.errOpen = true },
+    'cliente, IP com senha errada': () => { go('cliente'); Object.assign(S.ip, { addr: '192.168.1.50', usePass: true, pass: 'erro' }) },
+    'cliente, IP com senha certa': () => { go('cliente'); Object.assign(S.ip, { addr: '192.168.1.50', usePass: true, pass: 'casa-2026' }) },
+    'cliente conectando': () => { go('cliente'); A.connect('office') },
+    'host': () => go('host'),
+    'host, permissões 2/2': () => { go('host'); S.permOpen = true },
+    'host, permissões 0/2': () => { go('host'); S.perm = { screen: false, access: false }; S.permDetail = true },
+    'host pareando': () => { go('host'); A.simPair() },
+    'host, pareamento com PIN errado': () => { go('host'); A.simPair(); S.pairing.entered = ['1', '1', '1', '1'] },
+    'host em sessão': () => { go('host'); A.simPair(); A.pairSim() },
+    'host, aparelho aberto': () => { go('host'); A.selDev('ipad') },
+    'host sem senha': () => { go('host'); S.password = '' },
+    'host, erro em janela': () => { go('host'); S.err = { key: 'FW43' }; S.errOpen = true },
+    'sessão vazia': () => go('sessao'),
+    'sessão': live,
+    'sessão, mouse solto': () => { live(); S.session.locked = false },
+    'sessão, biblioteca': () => { live(); S.session.apps = true },
+    'sessão, tela cheia': () => { live(); S.session.full = true },
+    'sessão, tela preta': () => { live(); S.session.wd = { phase: 'diag', cause: 'zero' }; S.wdOpen = true },
+    'ajustes Tela': cfg('client', 'Tela'),
+    'ajustes Vídeo': cfg('client', 'Vídeo'),
+    'ajustes Áudio': cfg('client', 'Áudio'),
+    'ajustes Entrada': cfg('client', 'Entrada'),
+    'ajustes Extras': cfg('client', 'Extras'),
+    'ajustes Host': cfg('host', 'Host'),
+    'logs': () => go('logs'),
+    'logs com diagnóstico': () => { go('logs'); S.diag = { running: false, res: Array.from({ length: 20 }, (_, i) => diagSample(i)) } },
+    'janela de PIN': () => { go('cliente'); A.pairStart('ana') },
+    'janela de senha': () => { go('cliente'); A.pwOpen('sala'); S.modal.value = 'erro' },
+    'janela de nova senha': () => { go('host'); A.passOpen(); S.modal.value = '1' },
+    'janela de renomear': () => { go('cliente'); A.rename('office'); S.modal.value = '' },
+    'janela de permissões': () => { go('host'); A.sysOpen(null, 'screen') },
+    'janela de texto': () => { live(); A.clipOpen(); S.modal.value = '' }
+  }
+  const { platform, version, themePref } = S
+  const setup = name => {
+    applyScenario('normal')
+    S.platform = platform
+    S.version = version
+    A.theme(null, themePref)
+    S.speed = 1000
+    S.permDetail = false
+    states[name]()
+    S.toasts = []
+    render()
+    document.querySelectorAll('#stage *').forEach(e => { e.style && e.style.removeProperty('--hold'); if (e.scrollTop) e.scrollTop = 0 })
+    window.scrollTo(0, 0)
+  }
+  const targets = () => [...document.querySelectorAll('#bar button,#stage button,#stage input[type=checkbox]')].filter(e => !e.disabled && window.__shift.visible(e))
+  const problems = []
+  let clicks = 0
+  for (const name of Object.keys(states)) {
+    setup(name)
+    const total = targets().length
+    for (let i = 0; i < total; i++) {
+      setup(name)
+      const el = targets()[i]
+      if (!el) continue
+      el.scrollIntoView({ block: 'center', inline: 'nearest' })
+      const snap = window.__shift.snap(el)
+      el.click()
+      S.toasts = []
+      render()
+      clicks++
+      const moved = window.__shift.diff(snap)
+      if (moved.length) problems.push(`${name} · clique em ${snap.find(m => m.clicked)?.n}: ${moved.slice(0, 3).join('; ')}`)
+    }
+  }
+  setup('cliente')
+  S.speed = 0.2
+  return { clicks, problems }
+}
 
 ;(async () => {
   const bytes = fs.statSync(FILE).size
@@ -62,6 +179,7 @@ const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4',
       external.add(new URL(route.request().url()).host)
       route.fulfill({ contentType: 'text/css', body: '' })
     })
+    await context.addInitScript(SHIFT_LIB)
     const page = await context.newPage()
     page.setDefaultTimeout(5000)
     page.on('pageerror', e => errors.push('pageerror: ' + e.message))
@@ -129,7 +247,7 @@ const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4',
         if (toasts.length) window.__stream.render()
         const out = []
         document.querySelectorAll('#stage .app :is(button,input,select)').forEach(e => {
-          if (e.disabled || !e.getBoundingClientRect().width) return
+          if (e.disabled || !e.getBoundingClientRect().width || getComputedStyle(e).visibility === 'hidden') return // lugar reservado de um botão oculto
           e.scrollIntoView({ block: 'center', inline: 'nearest' })
           const r = e.getBoundingClientRect()
           const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
@@ -207,7 +325,7 @@ const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4',
     ok((await page.locator('#bar [data-a="ver"]').allInnerTexts()).join('|') === 'UI 1 · Obsidian|UI 9 · Compact Popover', 'seletor de interfaces')
     ok(await state(() => Object.keys(window.__stream.VERSIONS).join()) === '1,9', 'há outros conceitos no código')
 
-    for (const n of UIS) {
+    for (const n of ZERO_ONLY ? [] : UIS) {
       const tag = `UI ${n}`
       await bar('ver', n)
 
@@ -643,11 +761,32 @@ const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4',
       ok(/Este PC/i.test(win) && win.includes('DXGI') && !/Este Mac/i.test(win), tag + ': moldura Windows')
       ok(await stage('.wc').count() >= 1 && await stage('.tl').count() === 0, tag + ': controles de janela')
       await bar('plat', 'mac')
+      // Barra lateral da UI 1: sem os botões de janela do macOS, o menu sobe na moldura Windows
+      if (n === 1) {
+        const side = async plat => {
+          await bar('plat', plat)
+          await nav('cliente')
+          await layout(`${tag}/barra lateral ${plat}`)
+          await shot(`ui1-barra-${plat}`)
+          return page.evaluate(() => {
+            const app = document.querySelector('#stage .app'), top = e => e.getBoundingClientRect().top - app.getBoundingClientRect().top
+            const brand = app.querySelector('.o1-brand'), first = app.querySelector('.o1-side .nav-b'), bar = app.querySelector('.o1-bar')
+            const logo = brand.querySelector('i').getBoundingClientRect(), head = bar.getBoundingClientRect()
+            return { brand: top(brand), menu: top(first), gap: first.getBoundingClientRect().top - brand.getBoundingClientRect().bottom, center: logo.top + logo.height / 2 - (head.top + head.height / 2), lights: app.querySelectorAll('.o1-side .tl').length }
+          })
+        }
+        const mac = await side('mac'), win = await side('win')
+        ok(mac.lights === 1 && win.lights === 0, `${tag}: botões de janela na barra lateral`)
+        ok(win.brand < mac.brand - 20 && win.menu < mac.menu - 20, `${tag}: menu lateral não subiu no Windows ${JSON.stringify({ mac, win })}`)
+        ok(win.gap >= 8 && mac.gap >= 8, `${tag}: marca encosta no menu`)
+        ok(Math.abs(win.center) <= 2, `${tag}: marca desalinhada da barra de cima no Windows (${win.center})`)
+        await bar('plat', 'mac')
+      }
       console.log(`✓ ${tag} · ${await state(() => window.__stream.VERSIONS[window.__stream.S.version].name)}`)
     }
 
     // Larguras menores e as duas molduras, com os estados mais densos abertos
-    for (const [width, platform, theme] of [[1280, 'win', 'dark'], [1024, 'mac', 'dark'], [900, 'mac', 'light'], [760, 'mac', 'dark'], [760, 'mac', 'light'], [760, 'win', 'dark']]) {
+    for (const [width, platform, theme] of ZERO_ONLY ? [] : [[1280, 'win', 'dark'], [1024, 'mac', 'dark'], [900, 'mac', 'light'], [760, 'mac', 'dark'], [760, 'mac', 'light'], [760, 'win', 'dark']]) {
       await page.setViewportSize({ width, height: 860 })
       await bar('theme', theme)
       for (const n of UIS) {
@@ -687,6 +826,141 @@ const BUSCAS = ['fps', 'bitrate', 'codec', 'monitor', 'mouse', 'debug', '4:4:4',
       }
       await bar('plat', 'mac')
     }
+
+    // ===== Geometria: nada sai do lugar ao clicar =====
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const moved = []
+    const snap = sel => stage(sel).first().evaluate(e => window.__shift.snap(e))
+    const diff = s => page.evaluate(s => window.__shift.diff(s), s)
+    // clique de verdade, com o mouse: mede antes, clica, mede de novo; "volta" clica outra vez para desfazer
+    async function still(where, sel, back = false) {
+      await stage(sel).first().scrollIntoViewIfNeeded()
+      const before = await snap(sel)
+      ok(before.some(m => m.clicked), `${where}: ${sel} não está visível`)
+      for (let i = 0; i < (back ? 2 : 1); i++) {
+        await stage(sel).first().click()
+        await state(() => { window.__stream.S.toasts = []; window.__stream.render() })
+        const d = await diff(before)
+        checks++
+        if (d.length) moved.push(`${where} · ${sel}${i ? ' (de volta)' : ''}: ${d.join('; ')}`)
+      }
+    }
+    for (const [width, platform, theme] of [[1280, 'mac', 'dark'], [760, 'mac', 'light'], [1280, 'win', 'light'], [760, 'win', 'dark']]) {
+      await page.setViewportSize({ width, height: 860 })
+      await bar('theme', theme)
+      for (const n of UIS) {
+        const tag = `${width}px/${platform}/${theme} UI ${n}`
+        await bar('ver', n)
+        await bar('plat', platform)
+        await reset()
+        await state(p => { window.__stream.S.platform = p; window.__stream.render() }, platform)
+        const fresh = async view => { await reset(); await state(p => { window.__stream.S.platform = p; window.__stream.render() }, platform); await nav(view) }
+
+        await fresh('cliente')
+        await still(tag, '.chrome [data-a="pause"]', true)
+        await still(tag, '.chrome [data-a="themeToggle"]', true)
+        await still(tag, '[data-host-status]', true)
+        await fresh('cliente')
+        await still(tag, '[data-a="fav"][data-id="office"]', true)
+        await still(tag, '[data-a="profile"][data-v="game"]')
+        await still(tag, '[data-a="profile"][data-v="work"]')
+        await click('.ipform .check')
+        await still(tag, '[data-a="ipShow"]', true)
+        await still(tag, '[data-a="errMenu"]', true)
+        await click('[data-a="errMenu"]')
+        await click('[data-a="simErr"][data-v="CAP0"]')
+        await still(tag, '[data-a="errDetail"]', true)
+        await click('[data-a="errDetail"]')
+        await still(tag, '[data-a="report"]')
+        await fresh('cliente')
+        await still(tag, '[data-a="connect"][data-id="gamer"]')
+        await state(() => window.__stream.A.cancel())
+
+        await fresh('cliente')
+        await click('[data-a="pairStart"][data-id="ana"]')
+        await still(tag + ' PIN', '.modal .b-copypin', true)
+        await click('.modal [data-a="pairCancel"]')
+        await click('[data-a="pwOpen"][data-id="sala"]')
+        await still(tag + ' senha', '.modal [data-a="pwShow"]', true)
+        await stage('.modal input').fill('erro')
+        await still(tag + ' senha errada', '.modal [data-a="pwSubmit"]')
+
+        await fresh('host')
+        for (const ip of ['192.168.1.27', '100.124.34.69']) await still(tag, `.ipc[data-v="${ip}"]`)
+        for (const g of ['control', 'mic', 'webcam', 'clipboard', 'vdisplay', 'apps']) await still(tag, `.pi[data-id="ipad"][data-v="${g}"]`, true)
+        await still(tag, '[data-a="selDev"][data-id="pixel"]', true)
+        await still(tag, '[data-host-status]', true)
+        await click('[data-host-status]')
+        await still(tag, '[data-a="perm"][data-v="access"]', true)
+        await still(tag, '[data-a="perm"][data-v="screen"]')
+        await still(tag, '[data-a="permDetail"]', true)
+        await still(tag, '.chrome [data-a="pause"]', true)
+        await fresh('host')
+        await still(tag, '[data-a="passRemove"]')
+
+        await fresh('config')
+        await click('[data-a="cat"][data-v="Vídeo"]')
+        await still(tag, '[data-a="cfgSw"][data-id="client.brAuto"]', true)
+        for (const [cat, id, value] of [['Vídeo', 'fps', '144'], ['Vídeo', 'bitrate', '45'], ['Tela', 'scale', '125']]) {
+          await click(`[data-a="cat"][data-v="${cat}"]`)
+          const num = stage(`input.num[data-id="client.${id}"]`)
+          await num.scrollIntoViewIfNeeded()
+          const before = await snap(`input.num[data-id="client.${id}"]`)
+          const same = async step => { const d = await diff(before); checks++; if (d.length) moved.push(`${tag} · ${id}, ${step}: ${d.join('; ')}`) }
+          if (await stage(`[data-a="cfgReset"][data-id="client.${id}"]`).count()) moved.push(`${tag} · ↺ Padrão de ${id} à mostra no padrão`)
+          checks++
+          await num.fill(value)
+          await same('digitar')
+          await still(tag, `[data-a="cfgReset"][data-id="client.${id}"]`)
+          await same('voltar ao padrão')
+        }
+        await click('[data-a="cat"][data-v="Extras"]')
+        await still(tag, '[data-a="cfgSw"][data-id="client.debug"]', true)
+        for (const cat of ['Tela', 'Vídeo', 'Entrada']) await still(tag, `[data-a="cat"][data-v="${cat}"]`)
+        await still(tag, '[data-a="scope"][data-v="host"]')
+        await still(tag, '[data-a="scope"][data-v="client"]')
+
+        await fresh('logs')
+        await still(tag, '[data-a="debug"]', true)
+        for (const f of ['warn', 'error', 'debug', 'info', 'all']) await still(tag, `[data-a="logFilter"][data-v="${f}"]`)
+        if (n === 1) for (const col of ['t', 'lvl', 'src', 'msg']) await still(tag, `th [data-v="${col}"]`, true)
+        await state(() => { window.__stream.S.speed = 1000 })
+        await still(tag, '[data-a="diagRun"]')
+
+        await fresh('sessao')
+        await state(() => window.__stream.A.startDemo())
+        await stage('.app[data-view="sessao"] .stage canvas').first().waitFor()
+        for (const a of ['lockToggle', 'hud', 'mouseMode', 'sysKeys', 'mic', 'webcam', 'apps']) await still(tag, `.c9-sess [data-a="${a}"], .o1-sess [data-a="${a}"]`, true)
+        for (const c of ['H.264', 'AV1', 'HEVC']) await still(tag, `[data-a="codec"][data-v="${c}"]`)
+        for (const m of ['m2', 'vd', 'm1']) await still(tag, `[data-monitors] [data-v="${m}"]`)
+        await click('[data-a="full"]')
+        await still(tag + ' tela cheia', '.fsbar [data-a="lockToggle"]', true)
+        await click('.fsbar [data-a="full"]')
+        await still(tag, '[data-black]')
+        await state(() => { const s = window.__stream.S.session; s.wd = { phase: 'diag', cause: 'zero' }; window.__stream.render() })
+        await still(tag + ' watchdog', '[data-a="wdDetail"]', true)
+
+        const r = await page.evaluate(SHIFT_SWEEP)
+        checks += r.clicks
+        moved.push(...r.problems.map(x => `${tag} · ${x}`))
+        console.log(`✓ geometria ${tag}: ${r.clicks} cliques varridos`)
+      }
+      await bar('plat', 'mac')
+    }
+    // Pausar/Retomar parado em todas as larguras, nos dois temas
+    for (const width of [1280, 1024, 900, 760]) {
+      await page.setViewportSize({ width, height: 860 })
+      for (const theme of ['dark', 'light']) {
+        await bar('theme', theme)
+        for (const n of UIS) {
+          await bar('ver', n)
+          await reset()
+          for (const v of VIEWS) { await nav(v); await still(`${width}px/${theme} UI ${n}/${v}`, '.chrome [data-a="pause"]', true) }
+        }
+      }
+    }
+    assert.ok(!moved.length, `${moved.length} deslocamentos:\n  ` + [...new Set(moved)].slice(0, 80).join('\n  '))
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
 
     // Tema lembrado, teclas da vitrine e rede
     await page.setViewportSize({ width: 1280, height: 860 })
