@@ -46,13 +46,31 @@ struct NetworkReport: Codable {
 }
 
 final class Diagnostics: NSObject {
+    static var logDirectoryURL: URL {
+        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library")
+        return base.appendingPathComponent("Logs/Stream", isDirectory: true)
+    }
+
     let button = NSButton(title: "Diagnóstico…", target: nil, action: nil)
+    let logsButton = NSButton(title: "Abrir Pasta de Logs…", target: nil, action: nil)
+
     override init() {
         super.init()
         button.frame = NSMakeRect(302, 517, 140, 32)
         button.target = self
         button.action = #selector(start)
         button.toolTip = "Simular 20 condições de rede e revisar o relatório local"
+
+        logsButton.target = self
+        logsButton.action = #selector(openLogsFolder)
+        logsButton.toolTip = "Abrir ~/Library/Logs/Stream no Finder"
+    }
+
+    @objc func openLogsFolder() {
+        let dir = Self.logDirectoryURL
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
     }
 
     @objc func start() {

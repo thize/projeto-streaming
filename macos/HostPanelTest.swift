@@ -104,49 +104,110 @@ import Cocoa
                 precondition(!view.frame.intersects(neighbor.frame))
             }
         }
-        let button = header.compactMap { $0 as? NSButton }.first { $0.title == "Permissões…" }
-        precondition(button?.target === host && button?.action != nil)
+        precondition(host.permissionsButton.target === host && host.permissionsButton.action != nil)
         // Confirm "Criar sala…" button is completely gone.
         precondition(content.subviews.compactMap { $0 as? NSButton }.allSatisfy {
             !$0.title.contains("sala")
         })
 
-        // Inline missing-permissions banner & Settings deep-link buttons across all 4 states.
+        // Inline missing-permissions action card, truthful badge, permissionsButton count, and Settings deep-link buttons across all 4 states.
         var openedURLs: [URL] = []
+        var relaunched = false
         host.openSettingsURL = { url in openedURLs.append(url); return true }
+        host.relaunchApp = { relaunched = true }
+
         host.permissionProvider = { (false, false) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions)
+        precondition(host.permissionsButton.title == "⚠ Permissões (2)")
+        precondition(host.hostBadge.stringValue == "● Gravação de Tela pendente")
+        precondition(!host.hostBadge.stringValue.contains("Recebendo conexões"))
         precondition(!host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
         precondition(!host.permScreenBtn.frame.intersects(host.permAccessBtn.frame))
+        precondition(!host.permRecheckBtn.frame.intersects(host.permRelaunchBtn.frame))
         precondition(content.bounds.contains(host.permScreenBtn.frame) && content.bounds.contains(host.permAccessBtn.frame))
         precondition(host.permScreenBtn.fittingSize.width <= host.permScreenBtn.frame.width)
         precondition(host.permAccessBtn.fittingSize.width <= host.permAccessBtn.frame.width)
+        // Verify hostPwHint fits 2+ wrapped lines without clipping even in compact (missing-permissions) layout.
+        precondition(host.hostPwHint.frame.height >= 36)
+        let compactPwRequired = host.hostPwHint.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: host.hostPwHint.frame.width, height: 200))
+        precondition(compactPwRequired.height <= host.hostPwHint.frame.height)
         host.permScreenBtn.performClick(nil)
         host.permAccessBtn.performClick(nil)
+        host.permRelaunchBtn.performClick(nil)
         precondition(openedURLs == [HostPanel.screenCaptureSettingsURL, HostPanel.accessibilitySettingsURL])
+        precondition(relaunched)
 
         host.permissionProvider = { (false, true) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions && !host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
+        precondition(host.permissionsButton.title == "⚠ Permissões (1)")
+        precondition(host.hostBadge.stringValue == "● Gravação de Tela pendente")
         precondition(host.permScreenBtn.fittingSize.width <= host.permScreenBtn.frame.width)
 
         host.permissionProvider = { (true, false) }
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions && host.permScreenBtn.isHidden && !host.permAccessBtn.isHidden)
+        precondition(host.permissionsButton.title == "⚠ Permissões (1)")
+        precondition(host.hostBadge.stringValue == "● Somente visualização (sem Acessibilidade)")
         precondition(host.permAccessBtn.fittingSize.width <= host.permAccessBtn.frame.width)
 
         host.permissionProvider = { (true, true) }
         host.refreshPermissionStatus()
         precondition(!host.hasMissingPermissions && host.permScreenBtn.isHidden && host.permAccessBtn.isHidden)
+        precondition(host.permissionsButton.title == "✓ Permissões")
+        precondition(host.hostPwHint.frame.height >= 36)
+        let normalPwRequired = host.hostPwHint.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: host.hostPwHint.frame.width, height: 200))
+        precondition(normalPwRequired.height <= host.hostPwHint.frame.height)
 
-        // Verify report no longer mentions "Criar sala".
-        precondition(!HostPanel.permissionReport(capture: false, input: false).contains("Criar sala"))
+        // Verify selectedDeviceChanged() does NOT trigger a host restart.
+        let restartsBefore = host.idleRestartCount
+        host.selectedDeviceChanged()
+        precondition(host.idleRestartCount == restartsBefore && !host.isSharing)
+
+        // Verify new Host error/warning/permission-missing tokens persist across "desktop"/"available" and clear on session start.
+        host.event("permission-missing screen_recording Permissão de tela pendente")
+        precondition(host.hasHostAlert && host.hostAlertIsError && host.hostAlertMessage.contains("tela"))
+        host.event("desktop")
+        precondition(host.hasHostAlert)
+        host.event("available")
+        precondition(host.hasHostAlert)
+        host.event("streaming-desktop 192.168.1.50")
+        precondition(!host.hasHostAlert)
+
+        host.event("host-warning video-stalled Quadro atrasado")
+        precondition(host.hasHostAlert && !host.hostAlertIsError)
+        host.dismissHostAlert()
+        precondition(!host.hasHostAlert)
+
+        // Verify categorized IPs and 6 granular PIN permission checkboxes do not overlap.
+        precondition(!host.categorizedIPs.isEmpty)
+        let pinBtns = [host.pinAllowMic, host.pinAllowCam, host.pinAllowClip, host.pinAllowDisp, host.pinAllowApps]
+        for (i, a) in pinBtns.enumerated() {
+            precondition(content.bounds.contains(a.frame))
+            for (j, b) in pinBtns.enumerated() where j > i {
+                precondition(!a.frame.intersects(b.frame))
+            }
+        }
+
+        // Verify embed() renders flush full-width dividers with zero stepped lines.
+        let embedHost = HostPanel()
+        let ownerWindow = NSWindow(contentRect: NSMakeRect(0, 0, 640, 740), styleMask: [.titled], backing: .buffered, defer: false)
+        let container = NSView(frame: NSMakeRect(0, 0, 640, 686))
+        embedHost.embed(in: container, ownerWindow: ownerWindow)
+        let dividerLines = container.subviews.filter { $0.frame.height == 1 }
+        precondition(dividerLines.count == 2)
+        precondition(dividerLines.allSatisfy { $0.frame.width == 640 && $0.frame.minX == 0 })
+
+        // Verify report no longer mentions "Criar sala" and includes Local Network note.
+        let fullReport = HostPanel.permissionReport(capture: false, input: false)
+        precondition(!fullReport.contains("Criar sala"))
+        precondition(fullReport.contains("Rede Local"))
         // Host no longer exposes an IP selector popup (listens on all local IPv4 + IPv6 interfaces).
         precondition(settingsView.subviews.compactMap { $0 as? NSPopUpButton }.allSatisfy {
             !$0.itemTitles.contains("127.0.0.1") && !$0.itemTitles.contains("::1")
         })
         precondition(!host.localIPs.isEmpty)
-        print("OK host layout and all four permission combinations and permission loss")
+        print("OK host layout, flush dividers, permissions UX, non-restarting device selection, host alerts, and all four permission combinations")
     }
 }

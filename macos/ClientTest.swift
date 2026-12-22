@@ -100,20 +100,44 @@ enum ClientTest {
         precondition(!client.discoveredHostHasPassword("100.110.60.42"))
 
         // Persistent settings, display targets, scaling, unified webcam & mode switching.
+        // yuv444 now defaults to false (matching backend fix to prevent black screens).
         client.accessibilityGranted = { true }
         client.loadPersistedClientSettings()
+        precondition(client.yuv444Option.state == .off)
         client.sessionModeControl.selectedSegment = 0
         client.sessionModeChanged()
-        precondition(client.yuv444Option.state == .on)
+        precondition(client.yuv444Option.state == .off)
         precondition(client.mouseModeControl.selectedSegment == 0)
         precondition(client.audioFecOption.state == .on)
         let desktopEnv = client.sessionEnvironment()
-        precondition(desktopEnv["STREAM_CLIENT_YUV444"] == "1")
+        precondition(desktopEnv["STREAM_CLIENT_YUV444"] == "0")
         precondition(desktopEnv["STREAM_CLIENT_GAME_MODE"] == "0")
         precondition(desktopEnv["STREAM_CLIENT_AUDIO_FEC"] == "1")
         precondition(desktopEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "0")
         precondition(desktopEnv["STREAM_SESSION_MODE"] == "desktop")
         precondition(desktopEnv["STREAM_CAPTURE_SYS_KEYS"] == "fullscreen")
+        // Explicit user opt-in enables YUV 4:4:4.
+        client.yuv444Option.state = .on
+        precondition(client.sessionEnvironment()["STREAM_CLIENT_YUV444"] == "1")
+
+        // AV1 hardware decode capability check & Debug logs env propagation.
+        client.codecPopup.selectItem(at: 0) // auto
+        client.av1HardwareDecodeSupported = { false }
+        precondition(!(client.sessionEnvironment()["STREAM_ACCEPT"] ?? "").contains("av1"))
+        client.av1HardwareDecodeSupported = { true }
+        precondition((client.sessionEnvironment()["STREAM_ACCEPT"] ?? "").contains("av1"))
+        client.codecPopup.selectItem(at: 3) // explicit av1 (allows software fallback)
+        client.av1HardwareDecodeSupported = { false }
+        precondition((client.sessionEnvironment()["STREAM_ACCEPT"] ?? "").contains("av1"))
+        client.codecPopup.selectItem(at: 0)
+
+        precondition(client.sessionEnvironment()["STREAM_DEBUG_LOG"] == nil)
+        client.debugLogsOption.state = .on
+        client.savePersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_DEBUG_LOG"] == "1")
+        client.debugLogsOption.state = .off
+        client.savePersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_DEBUG_LOG"] == nil)
 
         // Switch to virtual display + custom resolution + scale + OBS webcam + fullscreen + 5.1 audio + frame pacing.
         client.displayTargetControl.selectedSegment = 2 // virtual
@@ -201,6 +225,87 @@ enum ClientTest {
         client.forgetDevice(endpoint: "100.64.10.42:4343", purgeKeychain: false)
         precondition(client.savedDevices.devices.isEmpty)
 
-        print("OK ResolutionCatalog, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, and saved devices")
+        // Structured errors, warnings, progress stages, and HostInfo.missing_permissions decoding.
+        let jsonWithPerms = """
+        {"endpoint":"192.168.1.77:4343","online":true,"busy":false,"name":"MacMini","has_password":false,"virtual_display":true,"rtt_ms":3,"missing_permissions":["screen_recording","accessibility"]}
+        """.data(using: .utf8)!
+        let decodedWithPerms = try! JSONDecoder().decode(HostProbeState.self, from: jsonWithPerms)
+        precondition(decodedWithPerms.missing_permissions == ["screen_recording", "accessibility"])
+        let jsonLegacy = """
+        {"endpoint":"192.168.1.78:4343","online":true,"busy":false,"name":"OldHost","has_password":false,"virtual_display":false,"rtt_ms":5}
+        """.data(using: .utf8)!
+        let decodedLegacy = try! JSONDecoder().decode(HostProbeState.self, from: jsonLegacy)
+        precondition(decodedLegacy.missing_permissions == nil)
+
+        client.applyNearbyInfoLines([
+            "192.168.1.77\tMacMini\t0\t0\t1\tlan\tscreen_recording,accessibility"
+        ])
+        precondition(client.missingPermissions(forHost: "192.168.1.77") == ["screen_recording", "accessibility"])
+        let warnRow = client.makeDiscoveredHostRowViews(host: "192.168.1.77", index: 0, x: 18, y: 16, width: 592)
+        let warnLabels = warnRow.views.compactMap { $0 as? NSTextField }
+        precondition(warnLabels.contains { $0.stringValue.contains("Permissão pendente") })
+
+        client.update("waiting-video")
+        precondition(client.stage == "waiting-video" && Client.connectionStageInfo(for: "waiting-video").step == 5)
+        client.update("video-ready")
+        precondition(client.stage == "video-ready")
+
+        client.update("warning host-missing-accessibility Host sem Acessibilidade")
+        precondition(client.activeWarning?.code == "host-missing-accessibility")
+        precondition(client.activeWarning?.title.contains("somente visualização") == true)
+
+        client.update("error host-missing-screen-recording Screen Recording missing on host")
+        precondition(client.activeFeedback?.code == "host-missing-screen-recording")
+        precondition(client.activeFeedback?.title.contains("Gravação de Tela") == true)
+        precondition(client.activeFeedback?.primaryAction == .retry)
+        precondition(client.activeFeedback?.secondaryAction == .openLogs)
+
+        var openedClientURLs: [URL] = []
+        client.openSettingsURL = { url in openedClientURLs.append(url); return true }
+        client.update("error local-network-denied EPERM sending UDP")
+        precondition(client.activeFeedback?.code == "local-network-denied")
+        precondition(client.activeFeedback?.primaryAction == .openLocalNetworkSettings)
+        client.openLocalNetworkSettings()
+        precondition(openedClientURLs == [HostPanel.localNetworkSettingsURL])
+
+        client.codecPopup.selectItem(at: 2) // hevc
+        client.yuv444Option.state = .on
+        client.hdrOption.state = .on
+        client.update("error video-timeout 0 frames received in 8s")
+        precondition(client.activeFeedback?.code == "video-timeout")
+        precondition(client.activeFeedback?.primaryAction == .fallbackH264)
+        client.ip.stringValue = ""
+        client.fallbackToH264()
+        precondition(client.sessionEnvironment()["STREAM_CLIENT_CODEC"] == "h264")
+        precondition(client.yuv444Option.state == .off && client.hdrOption.state == .off)
+
+        // Never drop lastErrorLine when failing after "connected"!
+        client.ip.stringValue = "100.64.10.42"
+        client.unsaved = false
+        client.nearbyEndpoint = "100.64.10.42:4343"
+        client.update("peer-cert " + certificate)
+        client.update("connected")
+        client.detail.stringValue = ""
+        client.lastErrorLine = "Error: VideoToolbox decode session invalidated (-12909)"
+        client.finish(false)
+        precondition(client.activeFeedback?.technicalDetail == "Error: VideoToolbox decode session invalidated (-12909)")
+        precondition(client.detail.stringValue == "Error: VideoToolbox decode session invalidated (-12909)")
+        client.forgetDevice(endpoint: "100.64.10.42:4343", purgeKeychain: false)
+
+        // rebuildClientHome() MUST NOT steal focus while typing in IP or password fields.
+        client.mountHomeUIForTesting()
+        let ipSuperviewBefore = client.ip.superview
+        precondition(ipSuperviewBefore != nil)
+        precondition(client.window.makeFirstResponder(client.ip))
+        let responderBefore = client.window.firstResponder
+        client.rebuildClientHome()
+        precondition(client.ip.superview === ipSuperviewBefore)
+        precondition(client.window.firstResponder === responderBefore)
+
+        // Session log redaction check.
+        let redacted = StreamLogStore.redact("pin 4829 password=supersecret")
+        precondition(!redacted.contains("4829") && !redacted.contains("supersecret"))
+
+        print("OK ResolutionCatalog, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, saved devices, structured errors, focus preservation, and log redaction")
     }
 }
