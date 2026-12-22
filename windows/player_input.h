@@ -1,10 +1,17 @@
 #pragma once
 // Keyboard/mouse input handler for the Windows native player.
-// Supports Artemis/Moonlight-style system shortcut passthrough via a dedicated
-// WH_KEYBOARD_LL thread when active (never / fullscreen / always + live toggle).
+// Supports Artemis/Moonlight-style mouse confinement, single remote cursor,
+// Ctrl+Alt+Shift+Z release/capture, click-to-recapture, and system shortcut
+// passthrough via a dedicated WH_KEYBOARD_LL thread.
 #include "extra_input.h"
+#pragma comment(lib, "gdi32.lib")
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -137,21 +144,46 @@ struct PlayerInput {
         const char* value = getenv(k);
         return value && !strcmp(value, "1");
     }
-    bool desktop = flag("STREAM_DESKTOP_INPUT"), ready = false, grabbed = false;
+
+    bool desktop = flag("STREAM_DESKTOP_INPUT");
+    bool ready = false;
+    bool mouseCaptured = false;
+    bool grabbed = false; // kept synced with mouseCaptured for compatibility
+    bool rawInputActive = false;
+    bool cursorHidden = false;
+    bool inSizeMove = false;
+    bool pendingNcActivate = false;
+    bool installOsHook = true;
+
     bool touch = flag("STREAM_TOUCH") && !desktop;
     bool microphone = getenv("STREAM_MIC_GRANTED") != nullptr;
     bool muted = false, focused = false, positioned = false;
     const char* mode = getenv("STREAM_MOUSE");
-    bool absolute = mode && !strcmp(mode, "absolute");
-    bool enabled = absolute || (mode && !strcmp(mode, "relative"));
+    bool relativeMode = mode && !strcmp(mode, "relative");
+    bool enabled = relativeMode || (mode && !strcmp(mode, "absolute"));
+    bool absolute = !relativeMode;
+
     unsigned seq = 0, x = 0, y = 0;
     unsigned char pen[6]{};
     bool ink = getenv("STREAM_PEN") && atoi(getenv("STREAM_PEN")) == 1;
     unsigned char keys = 0, buttons = 0;
+    unsigned swallowUpMask = 0;
     RECT videoArea{0, 0, 0, 0};
+    RECT lastClipRect{0, 0, 0, 0};
+    bool hasLastClip = false;
     Clock::time_point last{};
     Clock::time_point lastKeyHeartbeat{};
+    Clock::time_point lastClipCheck{};
     bool lastKeyActive = false;
+
+    // Non-interactive HUD toast overlay (visible in both windowed and fullscreen).
+    HWND toastHwnd = nullptr;
+    HFONT toastFont = nullptr;
+    HBRUSH toastBrush = nullptr;
+    bool toastVisible = false;
+    bool toastPersistent = false;
+    std::wstring toastText;
+    Clock::time_point toastExpires{};
 
     SysShortcutMode sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
     std::atomic<bool> fullscreenState{false};
@@ -167,6 +199,17 @@ struct PlayerInput {
     bool (*asyncKeyDownFn)(int) = nullptr;
     void (*packetSinkFn)(const unsigned char[24]) = nullptr;
     void (*actionSinkFn)(WPARAM) = nullptr;
+    bool (*minimizedCheckFn)(HWND) = nullptr;
+    bool (*clientRectFn)(HWND, RECT*) = nullptr;
+    bool (*clientToScreenFn)(HWND, POINT*) = nullptr;
+    RECT (*virtualScreenFn)() = nullptr;
+    bool (*clipCursorFn)(const RECT*) = nullptr;
+    bool (*getClipCursorFn)(RECT*) = nullptr;
+    void (*cursorVisibleFn)(bool) = nullptr;
+    bool (*rawInputFn)(HWND, bool) = nullptr;
+    void (*releaseCaptureFn)() = nullptr;
+    void (*titleSinkFn)(HWND, const wchar_t*) = nullptr;
+    void (*toastSinkFn)(HWND, const wchar_t*, bool) = nullptr;
 
     std::mutex llMutex;
     bool llIntercepted[256]{};
@@ -179,12 +222,111 @@ struct PlayerInput {
     HANDLE hookReadyEvent = nullptr;
 
     ~PlayerInput() {
+        if (mouseCaptured || hasLastClip || cursorHidden || rawInputActive) {
+            releaseMouse(targetHwnd.load(std::memory_order_acquire));
+        }
         shutdownHook();
+        destroyToast();
     }
 
     bool isForeground(HWND h) const {
         if (foregroundCheckFn) return foregroundCheckFn(h);
         return h && GetForegroundWindow() == h;
+    }
+
+    bool isMinimized(HWND h) const {
+        if (minimizedCheckFn) return minimizedCheckFn(h);
+        return h && IsIconic(h) != FALSE;
+    }
+
+    bool queryClientRect(HWND h, RECT& out) const {
+        if (clientRectFn) return clientRectFn(h, &out);
+        return h && GetClientRect(h, &out) != FALSE;
+    }
+
+    bool mapClientToScreen(HWND h, POINT& pt) const {
+        if (clientToScreenFn) return clientToScreenFn(h, &pt);
+        return h && ClientToScreen(h, &pt) != FALSE;
+    }
+
+    RECT queryVirtualScreen() const {
+        if (virtualScreenFn) return virtualScreenFn();
+        LONG vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        LONG vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        LONG vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        LONG vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0) {
+            vx = 0;
+            vy = 0;
+            vw = GetSystemMetrics(SM_CXSCREEN);
+            vh = GetSystemMetrics(SM_CYSCREEN);
+        }
+        return RECT{vx, vy, vx + vw, vy + vh};
+    }
+
+    bool applyClipRect(const RECT* r) {
+        if (clipCursorFn) return clipCursorFn(r);
+        return ClipCursor(r) != FALSE;
+    }
+
+    bool queryClipRect(RECT& out) const {
+        if (getClipCursorFn) return getClipCursorFn(&out);
+        return GetClipCursor(&out) != FALSE;
+    }
+
+    void setLocalCursorVisible(bool visible) {
+        if (visible) {
+            if (cursorHidden) {
+                if (cursorVisibleFn) {
+                    cursorVisibleFn(true);
+                } else {
+                    for (int i = 0; i < 16 && ShowCursor(TRUE) < 0; ++i) {}
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                }
+                cursorHidden = false;
+            }
+        } else {
+            if (!cursorHidden) {
+                if (cursorVisibleFn) {
+                    cursorVisibleFn(false);
+                } else {
+                    for (int i = 0; i < 16 && ShowCursor(FALSE) >= 0; ++i) {}
+                    SetCursor(nullptr);
+                }
+                cursorHidden = true;
+            }
+        }
+    }
+
+    bool setRawInput(HWND h, bool on) {
+        if (on == rawInputActive) return true;
+        bool ok = false;
+        if (rawInputFn) {
+            ok = rawInputFn(h, on);
+        } else {
+            RAWINPUTDEVICE dev{1, 2, on ? 0u : DWORD(RIDEV_REMOVE), on ? h : nullptr};
+            ok = RegisterRawInputDevices(&dev, 1, sizeof(dev)) != FALSE;
+        }
+        if (ok || !on) {
+            rawInputActive = on && ok;
+        }
+        return ok;
+    }
+
+    void doReleaseCapture() {
+        if (releaseCaptureFn) {
+            releaseCaptureFn();
+            return;
+        }
+        ReleaseCapture();
+    }
+
+    void setWindowTitle(HWND h, const wchar_t* text) {
+        if (titleSinkFn) {
+            titleSinkFn(h, text);
+            return;
+        }
+        if (h) SetWindowTextW(h, text);
     }
 
     bool asyncDown(int vk) const {
@@ -218,23 +360,314 @@ struct PlayerInput {
         return false;
     }
 
+    bool computeScreenClipRect(HWND h, RECT& out) const {
+        if (!h) return false;
+        RECT client{};
+        if (!queryClientRect(h, client)) return false;
+        if (client.right <= client.left || client.bottom <= client.top) return false;
+
+        RECT local = client;
+        if (videoArea.right > videoArea.left && videoArea.bottom > videoArea.top) {
+            RECT inter{};
+            inter.left = std::max(client.left, videoArea.left);
+            inter.top = std::max(client.top, videoArea.top);
+            inter.right = std::min(client.right, videoArea.right);
+            inter.bottom = std::min(client.bottom, videoArea.bottom);
+            if (inter.right > inter.left && inter.bottom > inter.top) {
+                local = inter;
+            }
+        }
+
+        POINT tl{local.left, local.top};
+        POINT br{local.right, local.bottom};
+        if (!mapClientToScreen(h, tl) || !mapClientToScreen(h, br)) return false;
+
+        RECT screen{tl.x, tl.y, br.x, br.y};
+        RECT virt = queryVirtualScreen();
+        if (virt.right > virt.left && virt.bottom > virt.top) {
+            screen.left = std::max(screen.left, virt.left);
+            screen.top = std::max(screen.top, virt.top);
+            screen.right = std::min(screen.right, virt.right);
+            screen.bottom = std::min(screen.bottom, virt.bottom);
+        }
+        if (screen.right <= screen.left || screen.bottom <= screen.top) return false;
+        out = screen;
+        return true;
+    }
+
+    bool shouldCaptureMouse(HWND h) const {
+        return enabled && ready && h &&
+               !pausedState.load(std::memory_order_acquire) &&
+               focused &&
+               !inSizeMove &&
+               !pendingNcActivate &&
+               isForeground(h) &&
+               !isMinimized(h);
+    }
+
+    bool shouldHideCursor(UINT hitTest) const {
+        return mouseCaptured && hitTest == HTCLIENT;
+    }
+
+    void applyMouseCapture(HWND h, bool on) {
+        if (on) {
+            RECT clip{};
+            if (!computeScreenClipRect(h, clip)) {
+                if (mouseCaptured) applyMouseCapture(h, false);
+                return;
+            }
+            if (!applyClipRect(&clip)) {
+                if (mouseCaptured) applyMouseCapture(h, false);
+                return;
+            }
+            lastClipRect = clip;
+            hasLastClip = true;
+            lastClipCheck = Clock::now();
+            setLocalCursorVisible(false);
+            setRawInput(h, relativeMode);
+            mouseCaptured = true;
+            grabbed = true;
+        } else {
+            bool wasActive = mouseCaptured || hasLastClip || cursorHidden || rawInputActive;
+            if (hasLastClip || mouseCaptured) {
+                applyClipRect(nullptr);
+            }
+            hasLastClip = false;
+            lastClipRect = RECT{0, 0, 0, 0};
+            setLocalCursorVisible(true);
+            setRawInput(h, false);
+            if (buttons != 0 || wasActive) {
+                doReleaseCapture();
+            }
+            mouseCaptured = false;
+            grabbed = false;
+            positioned = false;
+        }
+    }
+
+    void syncMouseCapture(HWND h) {
+        if (shouldCaptureMouse(h)) {
+            if (!mouseCaptured) {
+                applyMouseCapture(h, true);
+            } else {
+                refreshMouseClip(h);
+            }
+        } else {
+            if (mouseCaptured || hasLastClip || cursorHidden || rawInputActive) {
+                applyMouseCapture(h, false);
+            }
+        }
+    }
+
+    void refreshMouseClip(HWND h) {
+        if (!mouseCaptured) return;
+        if (!shouldCaptureMouse(h)) {
+            applyMouseCapture(h, false);
+            return;
+        }
+        RECT clip{};
+        if (!computeScreenClipRect(h, clip)) {
+            applyMouseCapture(h, false);
+            return;
+        }
+        if (!hasLastClip ||
+            clip.left != lastClipRect.left || clip.top != lastClipRect.top ||
+            clip.right != lastClipRect.right || clip.bottom != lastClipRect.bottom) {
+            if (applyClipRect(&clip)) {
+                lastClipRect = clip;
+                hasLastClip = true;
+                lastClipCheck = Clock::now();
+            }
+        }
+    }
+
+    void ensureClipIntact(HWND h, bool force = true) {
+        if (!mouseCaptured || !hasLastClip) return;
+        if (!shouldCaptureMouse(h)) {
+            applyMouseCapture(h, false);
+            return;
+        }
+        auto now = Clock::now();
+        if (!force && now - lastClipCheck < std::chrono::milliseconds(100)) return;
+        lastClipCheck = now;
+        RECT cur{};
+        if (!queryClipRect(cur) ||
+            cur.left != lastClipRect.left || cur.top != lastClipRect.top ||
+            cur.right != lastClipRect.right || cur.bottom != lastClipRect.bottom) {
+            RECT expected{};
+            if (computeScreenClipRect(h, expected) && applyClipRect(&expected)) {
+                lastClipRect = expected;
+                hasLastClip = true;
+            }
+        }
+    }
+
+    void releaseMouse(HWND h) {
+        applyClipRect(nullptr);
+        hasLastClip = false;
+        lastClipRect = RECT{0, 0, 0, 0};
+        setLocalCursorVisible(true);
+        setRawInput(h, false);
+        doReleaseCapture();
+        mouseCaptured = false;
+        grabbed = false;
+        buttons = 0;
+        swallowUpMask = 0;
+        positioned = false;
+    }
+
+    void ensureToastWindow(HWND parent) {
+        if ((toastHwnd && IsWindow(toastHwnd)) || !parent) return;
+        toastHwnd = nullptr;
+        if (!toastBrush) toastBrush = CreateSolidBrush(RGB(17, 24, 39));
+        if (!toastFont) {
+            toastFont = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        }
+        toastHwnd = CreateWindowExW(
+            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            L"STATIC",
+            L"",
+            WS_CHILD | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+            0, 14, 520, 34,
+            parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (toastHwnd && toastFont) {
+            SendMessageW(toastHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(toastFont), TRUE);
+        }
+    }
+
+    void showToast(HWND parent, const wchar_t* text, bool persistent, unsigned durationMs = 2500) {
+        if (!text) return;
+        toastText = text;
+        toastVisible = true;
+        toastPersistent = persistent;
+        toastExpires = persistent ? Clock::time_point{} : (Clock::now() + std::chrono::milliseconds(durationMs));
+        if (toastSinkFn) {
+            toastSinkFn(parent, text, persistent);
+            return;
+        }
+        if (!parent) return;
+        ensureToastWindow(parent);
+        if (!toastHwnd) return;
+        SetWindowTextW(toastHwnd, text);
+        layoutToast(parent);
+        ShowWindow(toastHwnd, SW_SHOWNA);
+        SetWindowPos(toastHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        InvalidateRect(toastHwnd, nullptr, TRUE);
+    }
+
+    void hideToast() {
+        toastVisible = false;
+        toastPersistent = false;
+        toastText.clear();
+        if (toastHwnd && IsWindow(toastHwnd)) {
+            ShowWindow(toastHwnd, SW_HIDE);
+        }
+    }
+
+    void layoutToast(HWND parent) {
+        if (!toastHwnd || !parent || !IsWindow(toastHwnd)) return;
+        RECT rc{};
+        if (!GetClientRect(parent, &rc)) return;
+        LONG cw = rc.right - rc.left;
+        if (cw < 40) return;
+        LONG w = std::min<LONG>(std::max<LONG>(320, LONG(toastText.size()) * 9 + 44), cw - 24);
+        LONG h = 34;
+        LONG tx = (cw - w) / 2;
+        LONG ty = 14;
+        SetWindowPos(toastHwnd, HWND_TOP, tx, ty, w, h, SWP_NOACTIVATE);
+    }
+
+    void tickToast() {
+        if (toastVisible && !toastPersistent && Clock::now() >= toastExpires) {
+            hideToast();
+        }
+    }
+
+    LRESULT colorStatic(HDC hdc, HWND ctl) {
+        if (!toastHwnd || ctl != toastHwnd || !toastBrush) return 0;
+        SetTextColor(hdc, RGB(248, 250, 252));
+        SetBkColor(hdc, RGB(17, 24, 39));
+        return reinterpret_cast<LRESULT>(toastBrush);
+    }
+
+    void destroyToast() {
+        toastHwnd = nullptr;
+        toastVisible = false;
+        toastPersistent = false;
+        toastText.clear();
+        if (toastFont) {
+            DeleteObject(toastFont);
+            toastFont = nullptr;
+        }
+        if (toastBrush) {
+            DeleteObject(toastBrush);
+            toastBrush = nullptr;
+        }
+    }
+
+    void tick(HWND h) {
+        tickToast();
+        if (!h || !ready || !enabled) return;
+        if (mouseCaptured) {
+            if (!shouldCaptureMouse(h)) {
+                applyMouseCapture(h, false);
+            } else {
+                ensureClipIntact(h, false);
+            }
+        } else if (shouldCaptureMouse(h)) {
+            applyMouseCapture(h, true);
+        }
+    }
+
     void setFullscreen(HWND h, bool fs) {
         fullscreenState.store(fs, std::memory_order_release);
-        if (h) title(h);
+        if (h) {
+            title(h);
+            layoutToast(h);
+            if (mouseCaptured) {
+                refreshMouseClip(h);
+            }
+        }
     }
 
     void setVideoArea(RECT r) { videoArea = r; }
+
+    void setVideoArea(HWND h, RECT r) {
+        videoArea = r;
+        if (h && mouseCaptured) {
+            refreshMouseClip(h);
+        }
+    }
+
+    void setRelativeMode(HWND h, bool rel) {
+        if (rel == relativeMode) return;
+        relativeMode = rel;
+        absolute = !relativeMode;
+        positioned = false;
+        x = y = 0;
+        if (mouseCaptured) {
+            // Keep ClipCursor active and local cursor hidden; only toggle RAWINPUTDEVICE.
+            setRawInput(h, relativeMode);
+        }
+        showToast(h, relativeMode ? L"Mouse: Jogo (Relativo)" : L"Mouse: Desktop (Absoluto)", false, 2500);
+        if (h) title(h);
+    }
+
+    void emitPacket(const unsigned char packet[24]) {
+        if (packetSinkFn) {
+            packetSinkFn(packet);
+            return;
+        }
+        if (_write(1, packet, 24) != 24) PostQuitMessage(1);
+    }
 
     void key(unsigned char kind, unsigned char code = 0) {
         unsigned char packet[24]{};
         packet[4] = 16;
         packet[5] = kind;
         packet[6] = code;
-        if (packetSinkFn) {
-            packetSinkFn(packet);
-            return;
-        }
-        if (_write(1, packet, 24) != 24) PostQuitMessage(1);
+        emitPacket(packet);
     }
 
     void clearHookState() {
@@ -243,6 +676,19 @@ struct PlayerInput {
         memset(llSwallowUp, 0, sizeof(llSwallowUp));
         llMods = 0;
         llKeyQueue.clear();
+    }
+
+    void markLocalHotkeyFromWm(unsigned char scan, WPARAM act) {
+        std::lock_guard<std::mutex> lock(llMutex);
+        if (scan != 0) {
+            llIntercepted[scan] = true;
+            llSwallowUp[scan] = true;
+        }
+        if (act == ActTogglePause || act == ActToggleSysShortcuts) {
+            for (size_t i = 0; i < 256; ++i) {
+                if (llIntercepted[i]) llSwallowUp[i] = true;
+            }
+        }
     }
 
     void drainHookKeys() {
@@ -258,7 +704,7 @@ struct PlayerInput {
     }
 
     void startHook() {
-        if (!desktop || hookThread.joinable()) return;
+        if (!desktop || !installOsHook || hookThread.joinable()) return;
         gHookOwner.store(this, std::memory_order_release);
         hookReadyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         hookThread = std::thread([this]() {
@@ -415,32 +861,34 @@ struct PlayerInput {
             {0xdb}, {0x38, 0x0f}, {0xdb, 0x0f}, {0xdb, 0x20}, {0xdb, 0x13}, {0x1d, 0x2a, 0x01}
         };
         if (act >= ActChord1 && act <= ActChord6) {
-            if (!pausedState.load(std::memory_order_acquire)) {
+            if (desktop && !pausedState.load(std::memory_order_acquire)) {
                 sendChord(chords[act - ActChord1]);
             }
             return;
         }
         switch (act) {
             case ActQuit:
-                key(2);
+                if (desktop) key(2);
+                releaseMouse(h);
                 PostQuitMessage(0);
                 return;
             case ActMouseGrab:
-                if (!pausedState.load(std::memory_order_acquire)) {
-                    key(2);
-                    grab(h, !grabbed);
+                if (!pausedState.load(std::memory_order_acquire) && enabled) {
+                    if (desktop) key(2);
+                    setRelativeMode(h, !relativeMode);
                 }
-                break;
+                return;
             case ActMinimize:
-                key(2);
-                ShowWindow(h, SW_MINIMIZE);
+                if (desktop) key(2);
+                applyMouseCapture(h, false);
+                if (h) ShowWindow(h, SW_MINIMIZE);
                 break;
             case ActOverlay:
-                key(2);
+                if (desktop) key(2);
                 metrics.toggle(h);
                 break;
             case ActFullscreen:
-                key(2);
+                if (desktop) key(2);
                 if (onFullscreenToggle) onFullscreenToggle(h);
                 break;
             case ActMicMute:
@@ -449,11 +897,17 @@ struct PlayerInput {
             case ActTogglePause: {
                 bool next = !pausedState.load(std::memory_order_acquire);
                 pausedState.store(next, std::memory_order_release);
-                key(2);
+                if (desktop) key(2);
                 if (next) {
-                    grab(h, false);
                     buttons = 0;
+                    swallowUpMask = 0;
                     lastKeyActive = false;
+                    applyMouseCapture(h, false);
+                    showToast(h, L"Mouse liberado — clique na janela ou pressione Ctrl+Alt+Shift+Z para capturar", true);
+                } else {
+                    pendingNcActivate = false;
+                    syncMouseCapture(h);
+                    showToast(h, L"Mouse capturado — Ctrl+Alt+Shift+Z para liberar", false, 2500);
                 }
                 break;
             }
@@ -461,7 +915,7 @@ struct PlayerInput {
                 bool next = !shouldCaptureSysShortcuts();
                 overrideActive.store(true, std::memory_order_release);
                 overrideValue.store(next, std::memory_order_release);
-                key(2);
+                if (desktop) key(2);
                 break;
             }
             default:
@@ -470,122 +924,307 @@ struct PlayerInput {
         if (h) title(h);
     }
 
-    void grab(HWND h, bool on) {
-        if (on == grabbed) return;
-        RAWINPUTDEVICE dev{1, 2, on ? 0u : DWORD(RIDEV_REMOVE), on ? h : nullptr};
-        if (!RegisterRawInputDevices(&dev, 1, sizeof(dev)) && on) return;
-        if (on) {
-            RECT r{};
-            GetClientRect(h, &r);
-            MapWindowPoints(h, nullptr, reinterpret_cast<POINT*>(&r), 2);
-            ClipCursor(&r);
-            ShowCursor(FALSE);
-        } else {
-            ClipCursor(nullptr);
-            ShowCursor(TRUE);
-        }
-        grabbed = on;
-        absolute = !on;
-        positioned = false;
-        x = y = 0;
-    }
-
     void title(HWND h) {
         if (desktop) {
             if (pausedState.load(std::memory_order_acquire)) {
-                SetWindowTextW(h, L"Stream  |  Controle pausado  |  Ctrl+Alt+Shift+Z para retomar  |  Ctrl+Alt+Shift+Q: sair");
+                setWindowTitle(h, L"Stream  |  Mouse liberado  |  Clique ou Ctrl+Alt+Shift+Z para capturar  |  Q: sair");
                 return;
             }
             bool cap = shouldCaptureSysShortcuts();
-            SetWindowTextW(
+            setWindowTitle(
                 h,
                 cap
-                    ? L"Stream  |  Atalhos: Host (Ctrl+Alt+Shift+K)  |  Z: pausar  |  X: tela cheia  |  M: mouse  |  Q: sair"
-                    : L"Stream  |  Atalhos: Local (Ctrl+Alt+Shift+K)  |  Z: pausar  |  X: tela cheia  |  M: mouse  |  Q: sair");
+                    ? L"Stream  |  Atalhos: Host (Ctrl+Alt+Shift+K)  |  Z: liberar mouse  |  X: tela cheia  |  M: modo mouse  |  Q: sair"
+                    : L"Stream  |  Atalhos: Local (Ctrl+Alt+Shift+K)  |  Z: liberar mouse  |  X: tela cheia  |  M: modo mouse  |  Q: sair");
+            return;
+        }
+        if (enabled && pausedState.load(std::memory_order_acquire)) {
+            setWindowTitle(h, L"Stream  |  Mouse liberado  |  Clique ou Ctrl+Alt+Shift+Z para capturar");
             return;
         }
         if (microphone) {
-            SetWindowTextW(h, muted ? L"Stream  |  Mic desligado  |  F8" : L"Stream  |  MIC ATIVO  |  F8 silenciar");
+            setWindowTitle(h, muted ? L"Stream  |  Mic desligado  |  F8" : L"Stream  |  MIC ATIVO  |  F8 silenciar");
+        } else if (enabled) {
+            setWindowTitle(
+                h,
+                relativeMode
+                    ? L"Stream  |  Mouse: Jogo (Ctrl+Alt+Shift+M)  |  Z: liberar mouse"
+                    : L"Stream  |  Mouse: Desktop (Ctrl+Alt+Shift+M)  |  Z: liberar mouse");
         }
     }
 
     void init(HWND h) {
         if (!enabled && !microphone) return;
-        _setmode(_fileno(stdout), _O_BINARY);
+        if (!packetSinkFn) _setmode(_fileno(stdout), _O_BINARY);
+        if (const char* envMode = getenv("STREAM_MOUSE")) {
+            if (!strcmp(envMode, "relative")) relativeMode = true;
+            else if (!strcmp(envMode, "absolute")) relativeMode = false;
+        }
+        absolute = !relativeMode;
         ready = true;
+        inSizeMove = false;
+        pendingNcActivate = false;
         focused = isForeground(h);
         targetHwnd.store(h, std::memory_order_release);
         focusedState.store(focused, std::memory_order_release);
         readyState.store(true, std::memory_order_release);
         title(h);
-        if (desktop) startHook();
-        if (enabled) sensors.start(!absolute && flag("STREAM_GYRO"), touch && flag("STREAM_TOUCHPAD"));
-        if (enabled && !absolute) {
-            RAWINPUTDEVICE d{1, 2, 0, h};
-            if (!RegisterRawInputDevices(&d, 1, sizeof(d))) throw std::runtime_error("mouse");
+        if (desktop && installOsHook) startHook();
+        if (enabled && installOsHook) sensors.start(relativeMode && flag("STREAM_GYRO"), touch && flag("STREAM_TOUCHPAD"));
+        if (enabled) syncMouseCapture(h);
+    }
+
+    void onFocusLost(HWND h) {
+        focused = false;
+        focusedState.store(false, std::memory_order_release);
+        inSizeMove = false;
+        pendingNcActivate = false;
+        if (desktop) {
+            clearHookState();
+            key(2);
+            lastKeyActive = false;
+        }
+        applyMouseCapture(h, false);
+        contacts.clear();
+        pen[0] = 0;
+        positioned = false;
+        keys = 0;
+        buttons = 0;
+        swallowUpMask = 0;
+        last = {};
+    }
+
+    static unsigned mouseButtonBit(UINT msg, WPARAM w) {
+        switch (msg) {
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP: return 1u;
+            case WM_RBUTTONDOWN:
+            case WM_RBUTTONUP: return 2u;
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONUP: return 4u;
+            case WM_XBUTTONDOWN:
+            case WM_XBUTTONUP: return (HIWORD(w) == XBUTTON1) ? 8u : 16u;
+            default: return 0u;
         }
     }
 
     void event(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (!enabled && !microphone) return;
-        if (desktop && !ready) return;
-        if (desktop && msg == WM_SETFOCUS) {
-            focused = true;
-            focusedState.store(true, std::memory_order_release);
-        }
-        if (desktop && (msg == WM_KILLFOCUS || msg == WM_DESTROY)) {
+        if (!ready && msg != WM_DESTROY) return;
+
+        if (msg == WM_DESTROY) {
             focused = false;
             focusedState.store(false, std::memory_order_release);
-            clearHookState();
-            key(2);
-            lastKeyActive = false;
-            grab(h, false);
-            buttons = 0;
-        }
-        if (msg == WM_DESTROY) {
+            ready = false;
             readyState.store(false, std::memory_order_release);
             targetHwnd.store(nullptr, std::memory_order_release);
+            inSizeMove = false;
+            pendingNcActivate = false;
+            if (desktop) {
+                clearHookState();
+                key(2);
+                lastKeyActive = false;
+            }
+            releaseMouse(h);
             shutdownHook();
             sensors.stop();
             contacts.clear();
+            toastHwnd = nullptr;
+            toastVisible = false;
+            toastPersistent = false;
             return;
         }
-        if (msg == WM_POINTERCAPTURECHANGED) contacts.clear();
+
+        if (msg == WM_ENTERSIZEMOVE) {
+            inSizeMove = true;
+            applyMouseCapture(h, false);
+            return;
+        }
+        if (msg == WM_EXITSIZEMOVE) {
+            inSizeMove = false;
+            pendingNcActivate = true;
+            return;
+        }
+        if (msg == WM_MOUSEACTIVATE) {
+            UINT hitTest = LOWORD(l);
+            if (hitTest != HTCLIENT) {
+                pendingNcActivate = true;
+                applyMouseCapture(h, false);
+            } else {
+                pendingNcActivate = false;
+            }
+            return;
+        }
+        if (msg == WM_ACTIVATE) {
+            if (LOWORD(w) == WA_INACTIVE || HIWORD(w) != 0) {
+                onFocusLost(h);
+            } else {
+                focused = true;
+                focusedState.store(true, std::memory_order_release);
+                syncMouseCapture(h);
+            }
+            return;
+        }
+        if (msg == WM_ACTIVATEAPP) {
+            if (w == FALSE) {
+                onFocusLost(h);
+            } else if (isForeground(h)) {
+                focused = true;
+                focusedState.store(true, std::memory_order_release);
+                syncMouseCapture(h);
+            }
+            return;
+        }
         if (msg == WM_KILLFOCUS) {
-            contacts.clear();
-            focused = false;
-            pen[0] = 0;
-            positioned = false;
-            keys = buttons = 0;
-            last = {};
+            onFocusLost(h);
             return;
         }
+        if (msg == WM_SETFOCUS) {
+            focused = true;
+            focusedState.store(true, std::memory_order_release);
+            syncMouseCapture(h);
+            return;
+        }
+        if (msg == WM_SIZE) {
+            if (w == SIZE_MINIMIZED) {
+                applyMouseCapture(h, false);
+            } else {
+                layoutToast(h);
+                syncMouseCapture(h);
+            }
+            return;
+        }
+        if (msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED || msg == WM_DISPLAYCHANGE) {
+            if (msg == WM_WINDOWPOSCHANGED) layoutToast(h);
+            if (mouseCaptured) {
+                refreshMouseClip(h);
+            } else if (msg == WM_DISPLAYCHANGE) {
+                syncMouseCapture(h);
+            }
+            return;
+        }
+        if (msg == WM_POINTERCAPTURECHANGED) {
+            contacts.clear();
+            return;
+        }
+        if (msg == WM_CAPTURECHANGED) {
+            buttons = 0;
+            swallowUpMask = 0;
+            return;
+        }
+
         if (!isForeground(h)) return;
         focused = true;
         focusedState.store(true, std::memory_order_release);
-        if (desktop && (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) {
+
+        if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
+            auto held = [this](int vk) {
+                if (asyncKeyDownFn) return asyncKeyDownFn(vk);
+                return (GetKeyState(vk) & 0x8000) != 0;
+            };
             bool local = held(VK_CONTROL) && held(VK_SHIFT) && held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);
             if (down && local) {
                 WPARAM act = localActionForKey(w);
-                if (act != ActNone) {
+                bool allowedInMode = desktop || (enabled && (act == ActTogglePause || act == ActMouseGrab ||
+                                                             act == ActQuit || act == ActOverlay ||
+                                                             act == ActFullscreen || act == ActMinimize ||
+                                                             act == ActMicMute));
+                if (act != ActNone && allowedInMode) {
                     if (l & (1L << 30)) return;
                     if (pausedState.load(std::memory_order_acquire) && act != ActTogglePause &&
                         act != ActToggleSysShortcuts && act != ActQuit && act != ActMinimize &&
                         act != ActOverlay && act != ActFullscreen && act != ActMicMute) {
                         return;
                     }
+                    if (desktop) {
+                        unsigned char scan = resolveWmKeyScanCode(w, l);
+                        markLocalHotkeyFromWm(scan, act);
+                    }
                     handleLocalAction(h, act);
                     return;
                 }
             }
+            if (!down && desktop) {
+                unsigned char scan = resolveWmKeyScanCode(w, l);
+                if (scan != 0) {
+                    std::lock_guard<std::mutex> lock(llMutex);
+                    if (llSwallowUp[scan]) {
+                        llIntercepted[scan] = false;
+                        llSwallowUp[scan] = false;
+                        return;
+                    }
+                }
+            }
+            if (desktop) {
+                if (pausedState.load(std::memory_order_acquire)) return;
+                unsigned char scan = resolveWmKeyScanCode(w, l);
+                if (scan) key(down, scan);
+                return;
+            }
             if (pausedState.load(std::memory_order_acquire)) return;
-            unsigned char scan = resolveWmKeyScanCode(w, l);
-            if (scan) key(down, scan);
+            if (msg == WM_KEYDOWN && w == VK_F8 && !(l & (1L << 30)) && microphone) {
+                muted = !muted;
+                title(h);
+                last = {};
+                return;
+            }
+            if (enabled && (msg == WM_KEYDOWN || msg == WM_KEYUP)) {
+                const unsigned char gameKeys[] = {'W', 'A', 'S', 'D', VK_SPACE, 'E', 'F'};
+                for (unsigned i = 0; i < 7; i++) {
+                    if (w == gameKeys[i]) {
+                        if (msg == WM_KEYDOWN) keys |= 1u << i;
+                        else keys &= ~(1u << i);
+                    }
+                }
+            }
             return;
         }
-        if (desktop && pausedState.load(std::memory_order_acquire)) return;
+
+        const bool isAnyBtnDown = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN ||
+                                  msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+        const bool isAnyBtnUp = msg == WM_LBUTTONUP || msg == WM_RBUTTONUP ||
+                                msg == WM_MBUTTONUP || msg == WM_XBUTTONUP;
+
+        // While paused/released, clicking inside HTCLIENT immediately re-captures
+        // the mouse and swallows both that click and its matching *BUTTONUP.
+        if (pausedState.load(std::memory_order_acquire)) {
+            if (enabled && isAnyBtnDown) {
+                swallowUpMask |= mouseButtonBit(msg, w);
+                handleLocalAction(h, ActTogglePause);
+            }
+            return;
+        }
+
+        if (isAnyBtnUp) {
+            unsigned bit = mouseButtonBit(msg, w);
+            if (bit && (swallowUpMask & bit)) {
+                swallowUpMask &= ~bit;
+                return;
+            }
+        }
+
+        if (enabled && pendingNcActivate) {
+            if (msg == WM_MOUSEMOVE) {
+                bool anyHeld = (w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) != 0;
+                if (!anyHeld) {
+                    pendingNcActivate = false;
+                    syncMouseCapture(h);
+                }
+            } else if (isAnyBtnDown) {
+                pendingNcActivate = false;
+                syncMouseCapture(h);
+            }
+        }
+
+        if (enabled && (msg == WM_MOUSEMOVE || isAnyBtnDown || msg == WM_INPUT)) {
+            if (mouseCaptured) {
+                ensureClipIntact(h, false);
+            } else if (shouldCaptureMouse(h)) {
+                syncMouseCapture(h);
+            }
+        }
+
         if (desktop && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
             unsigned char p[24]{};
             p[4] = 17;
@@ -593,16 +1232,11 @@ struct PlayerInput {
             unsigned short delta = HIWORD(w);
             p[offset] = static_cast<unsigned char>(delta >> 8);
             p[offset + 1] = static_cast<unsigned char>(delta);
-            if (_write(1, p, 24) != 24) PostQuitMessage(1);
-            return;
-        }
-        if (msg == WM_KEYDOWN && w == VK_F8 && !(l & (1L << 30)) && microphone) {
-            muted = !muted;
-            title(h);
-            last = {};
+            emitPacket(p);
             return;
         }
         if (!enabled) return;
+
         if (touch && !sensors.touch && (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP)) {
             contacts.touch(h, w, msg);
             last = {};
@@ -610,11 +1244,12 @@ struct PlayerInput {
         // Do not turn the primary touch into an extra left click.
         if (touch && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST &&
             (GetMessageExtraInfo() & 0xffffff80) == 0xff515780) return;
+
         if (absolute && ink && (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP)) {
             POINTER_PEN_INFO info{};
             if (GetPointerPenInfo(GET_POINTERID_WPARAM(w), &info)) {
                 RECT client{};
-                GetClientRect(h, &client);
+                queryClientRect(h, client);
                 RECT r = (videoArea.right > videoArea.left && videoArea.bottom > videoArea.top) ? videoArea : client;
                 POINT pt = info.pointerInfo.ptPixelLocation;
                 if (!ScreenToClient(h, &pt)) return;
@@ -631,40 +1266,31 @@ struct PlayerInput {
                 last = {};
             }
         }
-        if (msg == WM_KEYDOWN || msg == WM_KEYUP) {
-            const unsigned char controls[] = {'W', 'A', 'S', 'D', VK_SPACE, 'E', 'F'};
-            for (unsigned i = 0; i < 7; i++) {
-                if (w == controls[i]) {
-                    if (msg == WM_KEYDOWN) keys |= 1u << i;
-                    else keys &= ~(1u << i);
-                }
-            }
-        }
+
         bool click = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP;
         if (desktop && (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP)) {
             click = true;
-            unsigned bit = (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) ? 4 : (HIWORD(w) == XBUTTON1 ? 8 : 16);
+            unsigned bit = mouseButtonBit(msg, w);
             if (msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN) {
-                buttons |= bit;
-                SetCapture(h);
+                buttons |= static_cast<unsigned char>(bit);
+                if (!releaseCaptureFn) SetCapture(h);
             } else {
-                buttons &= ~bit;
-                if (!buttons) ReleaseCapture();
+                buttons &= static_cast<unsigned char>(~bit);
+                if (!buttons) doReleaseCapture();
             }
         }
         if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
             buttons |= msg == WM_LBUTTONDOWN ? 1 : 2;
-            SetCapture(h);
+            if (!releaseCaptureFn) SetCapture(h);
         }
         if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) {
             buttons &= msg == WM_LBUTTONUP ? ~1u : ~2u;
-            if (!buttons) ReleaseCapture();
+            if (!buttons) doReleaseCapture();
         }
-        if (msg == WM_CAPTURECHANGED) buttons = 0;
         if ((msg == WM_MOUSEMOVE || click) && absolute) {
             positioned = true;
             RECT client{};
-            GetClientRect(h, &client);
+            queryClientRect(h, client);
             RECT r = (videoArea.right > videoArea.left && videoArea.bottom > videoArea.top) ? videoArea : client;
             auto norm = [](long p, long lo, long hi) {
                 return unsigned(std::clamp((p - lo) * 65535LL / std::max(1L, hi - lo - 1), 0LL, 65535LL));
@@ -726,6 +1352,10 @@ struct PlayerInput {
         if (desktop) packet[18] = buttons & 28;
         packet[16] = absolute;
         packet[17] = muted;
+        if (packetSinkFn) {
+            packetSinkFn(packet);
+            return;
+        }
         if (_write(1, packet, sizeof(packet)) != sizeof(packet)) throw std::runtime_error("local input channel");
     }
 };

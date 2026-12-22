@@ -24,6 +24,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext_d3d11va.h>
+#include <libavutil/pixdesc.h>
 }
 using Microsoft::WRL::ComPtr;
 using Clock=std::chrono::steady_clock;
@@ -40,10 +41,29 @@ static void check(HRESULT hr,const char *where){
 static void avcheck(int rc,const char* where){
     if(rc<0){char msg[160]{};av_strerror(rc,msg,sizeof(msg));fprintf(stderr,"%s: %s\n",where,msg);throw std::runtime_error(where);}
 }
-static AVPixelFormat format(AVCodecContext*,const AVPixelFormat *p){
-    for(;*p!=AV_PIX_FMT_NONE;p++) if(*p==AV_PIX_FMT_D3D11)return *p;
-    return AV_PIX_FMT_NONE;
+static bool isSupportedSwPixFmt(AVPixelFormat fmt){
+    switch(fmt){
+        case AV_PIX_FMT_NV12:
+        case AV_PIX_FMT_P010LE:
+        case AV_PIX_FMT_YUV420P:
+        case AV_PIX_FMT_YUVJ420P:
+        case AV_PIX_FMT_YUV422P:
+        case AV_PIX_FMT_YUVJ422P:
+        case AV_PIX_FMT_YUV444P:
+        case AV_PIX_FMT_YUVJ444P:
+        case AV_PIX_FMT_YUV420P10LE:
+        case AV_PIX_FMT_YUV422P10LE:
+        case AV_PIX_FMT_YUV444P10LE:
+        case AV_PIX_FMT_BGRA:
+        case AV_PIX_FMT_RGBA:
+            return true;
+        default:
+            return false;
+    }
 }
+struct Input;
+static AVPixelFormat selectFormat(AVCodecContext* ctx,const AVPixelFormat *p);
+
 struct Input {
     AVFormatContext* file=nullptr;
     AVBufferRef *device=nullptr;
@@ -51,6 +71,8 @@ struct Input {
     AVPacket *packet=av_packet_alloc();
     int video=-1;
     std::atomic<int> codecId{0};
+    std::atomic<bool> deviceReady{false};
+    std::atomic<bool> softwareFallback{false};
     bool raw=false;
     int64_t sequence=0;
     bool trace=getenv("STREAM_TRACE")!=nullptr;
@@ -76,12 +98,48 @@ struct Input {
         if(trace)fprintf(stderr,"RX %lld %.7f\n",(long long)sequence,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
         return 0;
     }
+    bool reopenSoftware(const char* reason){
+        int cid=codecId.load(std::memory_order_relaxed);
+        if(!cid)return false;
+        const AVCodec* swDec=nullptr;
+        if(cid==AV_CODEC_ID_AV1){
+            swDec=avcodec_find_decoder_by_name("libdav1d");
+            if(!swDec)swDec=avcodec_find_decoder(AV_CODEC_ID_AV1);
+        }else{
+            swDec=avcodec_find_decoder(static_cast<AVCodecID>(cid));
+        }
+        if(!swDec)return false;
+        AVCodecContext* next=avcodec_alloc_context3(swDec);
+        if(!next)return false;
+        if(!raw&&file&&video>=0){
+            if(avcodec_parameters_to_context(next,file->streams[video]->codecpar)<0){
+                avcodec_free_context(&next);
+                return false;
+            }
+        }
+        next->opaque=this;
+        next->thread_count=4;
+        next->max_pixels=8192LL*4320;
+        next->flags|=AV_CODEC_FLAG_LOW_DELAY;
+        if(avcodec_open2(next,swDec,nullptr)<0){
+            avcodec_free_context(&next);
+            return false;
+        }
+        avcodec_free_context(&codec);
+        codec=next;
+        softwareFallback.store(true,std::memory_order_release);
+        fprintf(stderr,"decoder_fallback=software codec=%s reason=%s\n",
+            avcodec_get_name(static_cast<AVCodecID>(cid)),reason?reason:"unknown");
+        fflush(stderr);
+        return true;
+    }
     void open(bool mkv){
         if(!packet)throw std::bad_alloc();
         const AVCodec* decoder=nullptr;
         raw=getenv("STREAM_RAW_INPUT")!=nullptr;
         // Initialize the GPU while the sender is still preparing the stream.
         avcheck(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_D3D11VA,nullptr,nullptr,0),"D3D11VA");
+        deviceReady.store(true,std::memory_order_release);
         if(getenv("STREAM_READY_PIPE") && _write(1,"R",1)!=1)
             throw std::runtime_error("video readiness");
         if(raw){
@@ -89,52 +147,89 @@ struct Input {
             if(!exact(&id,1)||id<1||id>3)throw std::runtime_error("RAW1 codec");
             video=0;
             decoder=id==3?avcodec_find_decoder_by_name("av1"):avcodec_find_decoder(id==1?AV_CODEC_ID_H264:AV_CODEC_ID_HEVC);
+            if(!decoder&&id==3)decoder=avcodec_find_decoder(AV_CODEC_ID_AV1);
             if(!decoder)throw std::runtime_error("RAW1 decoder");
             codecId.store(id==3?AV_CODEC_ID_AV1:(id==1?AV_CODEC_ID_H264:AV_CODEC_ID_HEVC),std::memory_order_relaxed);
             codec=avcodec_alloc_context3(decoder);
             if(!codec)throw std::bad_alloc();
         }else{
-        AVDictionary* opts=nullptr;
-        av_dict_set(&opts,"protocol_whitelist","pipe",0);
-        const char* directEnv=getenv("STREAM_DIRECT_TS");
-        const bool direct=!mkv && directEnv && !std::strcmp(directEnv,"1");
-        if(direct)fprintf(stderr,"direct_ts=1\n");
-        av_dict_set(&opts,"probesize",direct?"4096":"65536",0);
-        const bool quick=!mkv&&!getenv("STREAM_FULL_PROBE");
-        av_dict_set(&opts,"analyzeduration",direct||quick?"1":"100000",0);
-        if(quick)av_dict_set(&opts,"fpsprobesize","0",0);
-        int result=avformat_open_input(&file,"pipe:0",av_find_input_format(mkv?"matroska":"mpegts"),&opts);
-        av_dict_free(&opts);avcheck(result,"open");
-        // RAU1 carries one complete H.264 access unit per PES on an ordered stream.
-        if(direct)file->flags|=AVFMT_FLAG_NOPARSE|AVFMT_FLAG_NOFILLIN;
-        avcheck(avformat_find_stream_info(file,nullptr),"stream info");
-        video=av_find_best_stream(file,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
-        avcheck(video,"find video");
-        auto params=file->streams[video]->codecpar;
-        if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)
-            throw std::runtime_error("unsupported codec");
-        codecId.store(params->codec_id,std::memory_order_relaxed);
-        if(params->codec_id==AV_CODEC_ID_AV1)decoder=avcodec_find_decoder_by_name("av1");
-        if(!decoder)throw std::runtime_error("decoder missing");
-        codec=avcodec_alloc_context3(decoder);
-        if(!codec)throw std::bad_alloc();
-        avcheck(avcodec_parameters_to_context(codec,params),"params");
+            AVDictionary* opts=nullptr;
+            av_dict_set(&opts,"protocol_whitelist","pipe",0);
+            const char* directEnv=getenv("STREAM_DIRECT_TS");
+            const bool direct=!mkv && directEnv && !std::strcmp(directEnv,"1");
+            if(direct)fprintf(stderr,"direct_ts=1\n");
+            av_dict_set(&opts,"probesize",direct?"4096":"65536",0);
+            const bool quick=!mkv&&!getenv("STREAM_FULL_PROBE");
+            av_dict_set(&opts,"analyzeduration",direct||quick?"1":"100000",0);
+            if(quick)av_dict_set(&opts,"fpsprobesize","0",0);
+            int result=avformat_open_input(&file,"pipe:0",av_find_input_format(mkv?"matroska":"mpegts"),&opts);
+            av_dict_free(&opts);avcheck(result,"open");
+            // RAU1 carries one complete H.264 access unit per PES on an ordered stream.
+            if(direct)file->flags|=AVFMT_FLAG_NOPARSE|AVFMT_FLAG_NOFILLIN;
+            avcheck(avformat_find_stream_info(file,nullptr),"stream info");
+            video=av_find_best_stream(file,AVMEDIA_TYPE_VIDEO,-1,-1,&decoder,0);
+            avcheck(video,"find video");
+            auto params=file->streams[video]->codecpar;
+            if(params->codec_id!=AV_CODEC_ID_H264&&params->codec_id!=AV_CODEC_ID_HEVC&&params->codec_id!=AV_CODEC_ID_AV1)
+                throw std::runtime_error("unsupported codec");
+            codecId.store(params->codec_id,std::memory_order_relaxed);
+            if(params->codec_id==AV_CODEC_ID_AV1){
+                const AVCodec* av1Hw=avcodec_find_decoder_by_name("av1");
+                if(av1Hw)decoder=av1Hw;
+            }
+            if(!decoder)throw std::runtime_error("decoder missing");
+            codec=avcodec_alloc_context3(decoder);
+            if(!codec)throw std::bad_alloc();
+            avcheck(avcodec_parameters_to_context(codec,params),"params");
         }
 
+        codec->opaque=this;
         codec->hw_device_ctx=av_buffer_ref(device);
         if(!codec->hw_device_ctx)throw std::bad_alloc();
-        codec->get_format=format;
+        codec->get_format=selectFormat;
         codec->thread_count=1;
         codec->max_pixels=8192LL*4320;
         codec->flags|=AV_CODEC_FLAG_LOW_DELAY;
         codec->extra_hw_frames=3;
-        avcheck(avcodec_open2(codec,decoder,nullptr),"decoder");
+        int openRc=avcodec_open2(codec,decoder,nullptr);
+        if(openRc<0){
+            if(!reopenSoftware("hw_open_failed")){
+                avcheck(openRc,"decoder");
+            }
+        }
     }
     ~Input(){
         av_packet_free(&packet);avcodec_free_context(&codec);
         avformat_close_input(&file);av_buffer_unref(&device);
     }
 };
+
+static AVPixelFormat selectFormat(AVCodecContext* ctx,const AVPixelFormat *p){
+    Input* in=ctx?reinterpret_cast<Input*>(ctx->opaque):nullptr;
+    bool forceSw=in&&in->softwareFallback.load(std::memory_order_acquire);
+    if(!forceSw){
+        for(const AVPixelFormat* q=p;*q!=AV_PIX_FMT_NONE;++q){
+            if(*q==AV_PIX_FMT_D3D11)return *q;
+        }
+    }
+    for(const AVPixelFormat* q=p;*q!=AV_PIX_FMT_NONE;++q){
+        if(isSupportedSwPixFmt(*q)){
+            if(in&&!in->softwareFallback.exchange(true,std::memory_order_acq_rel)){
+                const char* fmtName=av_get_pix_fmt_name(*q);
+                fprintf(stderr,"decoder_fallback=software codec=%s pix_fmt=%s\n",
+                    avcodec_get_name(ctx?ctx->codec_id:AV_CODEC_ID_NONE),
+                    fmtName?fmtName:"unknown");
+                fflush(stderr);
+            }
+            return *q;
+        }
+    }
+    for(const AVPixelFormat* q=p;*q!=AV_PIX_FMT_NONE;++q){
+        const AVPixFmtDescriptor* d=av_pix_fmt_desc_get(*q);
+        if(d&&!(d->flags&AV_PIX_FMT_FLAG_HWACCEL))return *q;
+    }
+    return AV_PIX_FMT_NONE;
+}
 
 struct Mailbox {
     std::mutex lock;
@@ -145,6 +240,9 @@ struct Mailbox {
     AVFrame* latest=nullptr;
     Clock::time_point ready;
     std::atomic_bool done=false,failed=false;
+    std::atomic_bool softwareDecode=false;
+    std::atomic<unsigned> decodeErrors{0};
+    std::atomic<unsigned> consecutiveErrors{0};
     unsigned decoded=0;
     std::atomic<unsigned> drops{0};
     void put(AVFrame* f){
@@ -176,7 +274,10 @@ struct Mailbox {
 static void decode(Input& input,Mailbox& box){
     try{
         input.open(getenv("STREAM_CONTAINER_MKV")!=nullptr);
-        int sendErrs=0,recvErrs=0;
+        if(input.softwareFallback.load(std::memory_order_acquire)){
+            box.softwareDecode.store(true,std::memory_order_relaxed);
+        }
+        int sendErrs=0,recvErrs=0,consecutiveErrs=0;
         for(;;){
             int rc=input.readPacket();
             bool eof=rc==AVERROR_EOF;
@@ -188,9 +289,20 @@ static void decode(Input& input,Mailbox& box){
             rc=avcodec_send_packet(input.codec,eof?nullptr:input.packet);
             av_packet_unref(input.packet);
             if(rc<0&&rc!=AVERROR_EOF){
+                ++consecutiveErrs;
+                box.decodeErrors.fetch_add(1,std::memory_order_relaxed);
+                box.consecutiveErrors.store(unsigned(consecutiveErrs),std::memory_order_relaxed);
                 if(++sendErrs<=5){
                     char msg[160]{};av_strerror(rc,msg,sizeof(msg));
                     fprintf(stderr,"decode transient submit: %s\n",msg);
+                }
+                if(!input.softwareFallback.load(std::memory_order_acquire)&&
+                   ((box.decoded==0&&consecutiveErrs>=6)||consecutiveErrs>=12)){
+                    if(input.reopenSoftware("d3d11va_submit_error")){
+                        box.softwareDecode.store(true,std::memory_order_relaxed);
+                        sendErrs=recvErrs=consecutiveErrs=0;
+                        box.consecutiveErrors.store(0,std::memory_order_relaxed);
+                    }
                 }
                 continue;
             }
@@ -202,15 +314,32 @@ static void decode(Input& input,Mailbox& box){
                 if(rc<0){
                     av_frame_free(&f);
                     if(rc==AVERROR(EAGAIN)||rc==AVERROR_EOF)break;
+                    ++consecutiveErrs;
+                    box.decodeErrors.fetch_add(1,std::memory_order_relaxed);
+                    box.consecutiveErrors.store(unsigned(consecutiveErrs),std::memory_order_relaxed);
                     if(++recvErrs<=5){
                         char msg[160]{};av_strerror(rc,msg,sizeof(msg));
                         fprintf(stderr,"decode transient receive: %s\n",msg);
                     }
+                    if(!input.softwareFallback.load(std::memory_order_acquire)&&
+                       ((box.decoded==0&&consecutiveErrs>=6)||consecutiveErrs>=12)){
+                        if(input.reopenSoftware("d3d11va_receive_error")){
+                            box.softwareDecode.store(true,std::memory_order_relaxed);
+                            sendErrs=recvErrs=consecutiveErrs=0;
+                            box.consecutiveErrors.store(0,std::memory_order_relaxed);
+                        }
+                    }
                     break;
                 }
                 recvErrs=0;
-                if(f->format!=AV_PIX_FMT_D3D11||f->width<=0||f->height<=0){
+                if(f->width<=0||f->height<=0||
+                   (f->format!=AV_PIX_FMT_D3D11&&!isSupportedSwPixFmt(static_cast<AVPixelFormat>(f->format)))){
                     av_frame_free(&f);continue;
+                }
+                consecutiveErrs=0;
+                box.consecutiveErrors.store(0,std::memory_order_relaxed);
+                if(f->format!=AV_PIX_FMT_D3D11){
+                    box.softwareDecode.store(true,std::memory_order_relaxed);
                 }
                 if(input.trace)fprintf(stderr,"DEC %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
                 if(metrics.enabled||metrics.visible)metrics.recordDecode(start);
@@ -221,21 +350,156 @@ static void decode(Input& input,Mailbox& box){
     }catch(const std::exception& ex){fprintf(stderr,"decode: %s\n",ex.what());box.failed=true;}
     box.finish();
 }
+
+static inline uint8_t clampByte(int v){
+    return static_cast<uint8_t>(v<0?0:(v>255?255:v));
+}
+
+static bool convertFrameToBgra(const AVFrame* f,std::vector<uint8_t>& out){
+    if(!f||f->width<=0||f->height<=0)return false;
+    const int w=f->width,h=f->height;
+    out.resize(size_t(w)*size_t(h)*4);
+    const auto fmt=static_cast<AVPixelFormat>(f->format);
+    if(fmt==AV_PIX_FMT_BGRA){
+        for(int y=0;y<h;++y){
+            std::memcpy(out.data()+size_t(y)*size_t(w)*4,f->data[0]+size_t(y)*f->linesize[0],size_t(w)*4);
+        }
+        return true;
+    }
+    if(fmt==AV_PIX_FMT_RGBA){
+        for(int y=0;y<h;++y){
+            const uint8_t* src=f->data[0]+size_t(y)*f->linesize[0];
+            uint8_t* dst=out.data()+size_t(y)*size_t(w)*4;
+            for(int x=0;x<w;++x){
+                dst[x*4+0]=src[x*4+2];
+                dst[x*4+1]=src[x*4+1];
+                dst[x*4+2]=src[x*4+0];
+                dst[x*4+3]=255;
+            }
+        }
+        return true;
+    }
+    const bool bt709=(f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&h>=720));
+    const bool fullRange=(f->color_range==AVCOL_RANGE_JPEG||
+                          fmt==AV_PIX_FMT_YUVJ420P||fmt==AV_PIX_FMT_YUVJ422P||fmt==AV_PIX_FMT_YUVJ444P);
+    auto writeYuv=[bt709,fullRange](uint8_t* dst,int yv,int uv,int vv){
+        int r,g,b;
+        int d=uv-128,e=vv-128;
+        if(fullRange){
+            if(bt709){
+                r=(256*yv+403*e+128)>>8;
+                g=(256*yv-48*d-120*e+128)>>8;
+                b=(256*yv+475*d+128)>>8;
+            }else{
+                r=(256*yv+359*e+128)>>8;
+                g=(256*yv-88*d-183*e+128)>>8;
+                b=(256*yv+454*d+128)>>8;
+            }
+        }else{
+            int c=yv-16;
+            if(bt709){
+                r=(298*c+459*e+128)>>8;
+                g=(298*c-55*d-136*e+128)>>8;
+                b=(298*c+541*d+128)>>8;
+            }else{
+                r=(298*c+409*e+128)>>8;
+                g=(298*c-100*d-208*e+128)>>8;
+                b=(298*c+516*d+128)>>8;
+            }
+        }
+        dst[0]=clampByte(b);
+        dst[1]=clampByte(g);
+        dst[2]=clampByte(r);
+        dst[3]=255;
+    };
+
+    if(fmt==AV_PIX_FMT_NV12){
+        for(int y=0;y<h;++y){
+            const uint8_t* py=f->data[0]+size_t(y)*f->linesize[0];
+            const uint8_t* puv=f->data[1]+size_t(y>>1)*f->linesize[1];
+            uint8_t* dst=out.data()+size_t(y)*size_t(w)*4;
+            for(int x=0;x<w;++x){
+                int ci=(x>>1)*2;
+                writeYuv(dst+x*4,py[x],puv[ci],puv[ci+1]);
+            }
+        }
+        return true;
+    }
+    if(fmt==AV_PIX_FMT_P010LE){
+        for(int y=0;y<h;++y){
+            const auto* py=reinterpret_cast<const uint16_t*>(f->data[0]+size_t(y)*f->linesize[0]);
+            const auto* puv=reinterpret_cast<const uint16_t*>(f->data[1]+size_t(y>>1)*f->linesize[1]);
+            uint8_t* dst=out.data()+size_t(y)*size_t(w)*4;
+            for(int x=0;x<w;++x){
+                int ci=(x>>1)*2;
+                writeYuv(dst+x*4,py[x]>>8,puv[ci]>>8,puv[ci+1]>>8);
+            }
+        }
+        return true;
+    }
+    if(fmt==AV_PIX_FMT_YUV420P||fmt==AV_PIX_FMT_YUVJ420P||
+       fmt==AV_PIX_FMT_YUV422P||fmt==AV_PIX_FMT_YUVJ422P||
+       fmt==AV_PIX_FMT_YUV444P||fmt==AV_PIX_FMT_YUVJ444P){
+        const int sx=(fmt==AV_PIX_FMT_YUV444P||fmt==AV_PIX_FMT_YUVJ444P)?0:1;
+        const int sy=(fmt==AV_PIX_FMT_YUV420P||fmt==AV_PIX_FMT_YUVJ420P)?1:0;
+        for(int y=0;y<h;++y){
+            const uint8_t* py=f->data[0]+size_t(y)*f->linesize[0];
+            const uint8_t* pu=f->data[1]+size_t(y>>sy)*f->linesize[1];
+            const uint8_t* pv=f->data[2]+size_t(y>>sy)*f->linesize[2];
+            uint8_t* dst=out.data()+size_t(y)*size_t(w)*4;
+            for(int x=0;x<w;++x){
+                writeYuv(dst+x*4,py[x],pu[x>>sx],pv[x>>sx]);
+            }
+        }
+        return true;
+    }
+    if(fmt==AV_PIX_FMT_YUV420P10LE||fmt==AV_PIX_FMT_YUV422P10LE||fmt==AV_PIX_FMT_YUV444P10LE){
+        const int sx=(fmt==AV_PIX_FMT_YUV444P10LE)?0:1;
+        const int sy=(fmt==AV_PIX_FMT_YUV420P10LE)?1:0;
+        for(int y=0;y<h;++y){
+            const auto* py=reinterpret_cast<const uint16_t*>(f->data[0]+size_t(y)*f->linesize[0]);
+            const auto* pu=reinterpret_cast<const uint16_t*>(f->data[1]+size_t(y>>sy)*f->linesize[1]);
+            const auto* pv=reinterpret_cast<const uint16_t*>(f->data[2]+size_t(y>>sy)*f->linesize[2]);
+            uint8_t* dst=out.data()+size_t(y)*size_t(w)*4;
+            for(int x=0;x<w;++x){
+                writeYuv(dst+x*4,py[x]>>2,pu[x>>sx]>>2,pv[x>>sx]>>2);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 static void resizeActiveOutput();
 static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
 #ifdef STREAM_DXGI_LAB
     if(m2::lab.key(h,msg,w,l))return 0;
 #endif
-    if(msg==WM_SIZE&&w!=SIZE_MINIMIZED){
+    if(msg==WM_SIZE){
+        if(w==SIZE_MINIMIZED){
+            controls.event(h,msg,w,l);
+            return 0;
+        }
         resizeActiveOutput();
+        controls.event(h,msg,w,l);
+        controls.layoutToast(h);
         return 0;
     }
-    if(msg==WM_SETCURSOR && LOWORD(l)==HTCLIENT && controls.enabled && controls.focused){
+    if(msg==WM_DPICHANGED){
+        if(const RECT* suggested=reinterpret_cast<const RECT*>(l)){
+            SetWindowPos(h,nullptr,suggested->left,suggested->top,
+                suggested->right-suggested->left,suggested->bottom-suggested->top,
+                SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+    if(msg==WM_SETCURSOR && controls.shouldHideCursor(LOWORD(l))){
         SetCursor(nullptr);
         return TRUE;
     }
     if(msg==WM_CTLCOLORSTATIC){
         if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
+        if(auto br=controls.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
     }
     if(msg==WM_APP_DRAIN_KEYS){
         controls.drainHookKeys();
@@ -247,13 +511,23 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
         return 0;
     }
     if(!controls.desktop&&(msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&!(l&(1L<<30))&&
-       (GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&(GetKeyState(VK_MENU)&0x8000)){
+       (GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&(GetKeyState(VK_MENU)&0x8000)&&
+       !(GetKeyState(VK_LWIN)&0x8000)&&!(GetKeyState(VK_RWIN)&0x8000)){
         if(w=='O'){metrics.toggle(h);return 0;}
         if(w=='X'||w=='F'){if(onFullscreenToggle)onFullscreenToggle(h);return 0;}
+        if(controls.enabled&&(w=='Z'||w=='M'||w=='Q')){
+            controls.event(h,msg,w,l);
+            return 0;
+        }
     }
     controls.event(h,msg,w,l);
-    if(controls.desktop&&(msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP||msg==WM_SYSCHAR))return 0;
-    if(msg==WM_CLOSE||(!controls.desktop&&msg==WM_KEYDOWN&&w==VK_ESCAPE)){PostQuitMessage(0);return 0;}
+    if(controls.desktop&&!controls.pausedState.load(std::memory_order_acquire)&&
+       (msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP||msg==WM_SYSCHAR))return 0;
+    if(msg==WM_CLOSE||(!controls.desktop&&msg==WM_KEYDOWN&&w==VK_ESCAPE)){
+        controls.releaseMouse(h);
+        PostQuitMessage(0);
+        return 0;
+    }
     return DefWindowProcW(h,msg,w,l);
 }
 struct Output;
@@ -279,9 +553,13 @@ struct Output{
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11VideoProcessorOutputView> view;
+    ComPtr<ID3D11Texture2D> swTexture;
+    unsigned swTexW=0,swTexH=0;
+    std::vector<uint8_t> swBgra;
     AVD3D11VADeviceContext *gpu=nullptr;
     int lastYuvMatrix=-1;
     int lastNominalRange=-1;
+    int lastInputRgb=-1;
     static RECT computeVideoRect(unsigned viewW,unsigned viewH,unsigned vidW,unsigned vidH){
         if(!viewW||!viewH||!vidW||!vidH)return RECT{0,0,LONG(viewW),LONG(viewH)};
         double scale=std::min(double(viewW)/double(vidW),double(viewH)/double(vidH));
@@ -315,25 +593,26 @@ struct Output{
         gpu->video_context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&srcArea);
         gpu->video_context->VideoProcessorSetStreamDestRect(processor.Get(),0,TRUE,&dstRect);
         gpu->video_context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
-        lastYuvMatrix=-1;lastNominalRange=-1;
-        controls.setVideoArea(dstRect);
+        lastYuvMatrix=-1;lastNominalRange=-1;lastInputRgb=-1;
+        controls.setVideoArea(hwnd,dstRect);
+        controls.syncMouseCapture(hwnd);
+        controls.layoutToast(hwnd);
     }
     void resizeToClient(){
         if(!hwnd||!swap||!gpu)return;
         RECT rc{};GetClientRect(hwnd,&rc);
         unsigned nw=rc.right>0?unsigned(rc.right):0;
         unsigned nh=rc.bottom>0?unsigned(rc.bottom):0;
-        if(nw<2||nh<2||(nw==clientW&&nh==clientH))return;
-        {
+        if(nw<2||nh<2)return;
+        if(nw!=clientW||nh!=clientH){
             DeviceLock guard(gpu);
             view.Reset();
             DX(swap->ResizeBuffers(2,nw,nh,DXGI_FORMAT_B8G8R8A8_UNORM,swapFlags));
             rebuildProcessorAndView(nw,nh);
-        }
-        if(controls.grabbed){
-            RECT clip{};GetClientRect(hwnd,&clip);
-            MapWindowPoints(hwnd,nullptr,reinterpret_cast<POINT*>(&clip),2);
-            ClipCursor(&clip);
+        }else{
+            controls.setVideoArea(hwnd,dstRect);
+            controls.syncMouseCapture(hwnd);
+            controls.layoutToast(hwnd);
         }
     }
     void setFullscreen(bool on){
@@ -358,8 +637,25 @@ struct Output{
         controls.setFullscreen(hwnd,fullscreen);
         resizeToClient();
     }
+    void presentBlank(){
+        if(!swap||!gpu)return;
+        {
+            DeviceLock guard(gpu);
+            ComPtr<ID3D11Texture2D> back;
+            if(SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back)))){
+                ComPtr<ID3D11RenderTargetView> rtv;
+                if(SUCCEEDED(gpu->device->CreateRenderTargetView(back.Get(),nullptr,&rtv))){
+                    const float clearColor[4]={0.04f,0.06f,0.09f,1.0f};
+                    gpu->device_context->ClearRenderTargetView(rtv.Get(),clearColor);
+                }
+            }
+        }
+        swap->Present(1,0);
+    }
     void init(AVBufferRef *device,AVFrame* frame,int codecId){
-        width=frame->width;height=frame->height;this->codecId=codecId;
+        width=frame&&frame->width>0?unsigned(frame->width):1280u;
+        height=frame&&frame->height>0?unsigned(frame->height):720u;
+        this->codecId=codecId;
         gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
         if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
         WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
@@ -380,7 +676,7 @@ struct Output{
         savedStyle=style;
         GetWindowPlacement(hwnd,&savedPlacement);
         bool wantFs=(getenv("STREAM_FULLSCREEN")&&!strcmp(getenv("STREAM_FULLSCREEN"),"1"))||
-                    (width==unsigned(GetSystemMetrics(SM_CXSCREEN))&&height==unsigned(GetSystemMetrics(SM_CYSCREEN)));
+                    (frame&&width==unsigned(GetSystemMetrics(SM_CXSCREEN))&&height==unsigned(GetSystemMetrics(SM_CYSCREEN)));
         if(wantFs){
             MONITORINFO mi{sizeof(mi)};
             GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);
@@ -421,17 +717,30 @@ struct Output{
         }
         gOutput=this;
         onFullscreenToggle=[](HWND){if(gOutput)gOutput->setFullscreen(!gOutput->fullscreen);};
-        ShowWindow(hwnd,metrics.enabled?SW_SHOWNOACTIVATE:SW_SHOW);
+        const bool metricsBenchmark=getenv("STREAM_METRICS")&&atoi(getenv("STREAM_METRICS"))==1;
         metrics.setVideo(codecId,width,height);
         metrics.init(hwnd,adapter.Get());
         controls.setFullscreen(hwnd,fullscreen);
         controls.init(hwnd);
-        D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
+        ShowWindow(hwnd,metricsBenchmark?SW_SHOWNOACTIVATE:SW_SHOW);
+        if(!metricsBenchmark){
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+        }
+        controls.syncMouseCapture(hwnd);
         RECT client{};GetClientRect(hwnd,&client);
         DEVMODEW display{};display.dmSize=sizeof(display);
         if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&display))
             fprintf(stderr,"display=%lux%lu refresh_hz=%lu\n",display.dmPelsWidth,display.dmPelsHeight,display.dmDisplayFrequency);
-        fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",td.Format,width,height,client.right,client.bottom,int(fullscreen));
+        if(frame&&frame->format==AV_PIX_FMT_D3D11&&frame->data[0]){
+            D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
+            fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",
+                td.Format,width,height,client.right,client.bottom,int(fullscreen));
+        }else{
+            const char* fmtName=frame?av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame->format)):"pending";
+            fprintf(stderr,"surface=software pix_fmt=%s video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",
+                fmtName?fmtName:"unknown",width,height,client.right,client.bottom,int(fullscreen));
+        }
     }
     void show(AVFrame* f,bool vsync){
         auto start=Clock::now();
@@ -442,7 +751,7 @@ struct Output{
             metrics.setVideo(codecId,width,height);
         }
         if(f->color_trc==AVCOL_TRC_SMPTE2084||f->color_trc==AVCOL_TRC_ARIB_STD_B67)throw std::runtime_error("HDR requires tone mapping");
-        {
+        if(f->format==AV_PIX_FMT_D3D11){
             DeviceLock guard(gpu);
             D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};iv.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
             iv.Texture2D.ArraySlice=(UINT)(uintptr_t)f->data[1];
@@ -450,19 +759,54 @@ struct Output{
             DX(gpu->video_device->CreateVideoProcessorInputView((ID3D11Texture2D*)f->data[0],enumerator.Get(),&iv,&input));
             int yuvMatrix=(f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&height>=720))?1:0;
             int nominalRange=(f->color_range==AVCOL_RANGE_JPEG)?2:1;
-            if(yuvMatrix!=lastYuvMatrix||nominalRange!=lastNominalRange){
+            if(lastInputRgb!=0||yuvMatrix!=lastYuvMatrix||nominalRange!=lastNominalRange){
                 D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
                 color.YCbCr_Matrix=yuvMatrix;
                 color.Nominal_Range=nominalRange;
                 gpu->video_context->VideoProcessorSetStreamColorSpace(processor.Get(),0,&color);
                 lastYuvMatrix=yuvMatrix;
                 lastNominalRange=nominalRange;
+                lastInputRgb=0;
             }
             D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
             DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
 #ifdef STREAM_DXGI_LAB
             m2::lab.sample(hwnd,gpu,swap.Get(),width,height,f->pts);
 #endif
+        }else{
+            if(!convertFrameToBgra(f,swBgra))throw std::runtime_error("unsupported software frame format");
+            DeviceLock guard(gpu);
+            if(!swTexture||swTexW!=width||swTexH!=height){
+                swTexture.Reset();
+                D3D11_TEXTURE2D_DESC td{};
+                td.Width=width;td.Height=height;td.MipLevels=1;td.ArraySize=1;
+                td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;td.SampleDesc.Count=1;
+                td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=0;
+                DX(gpu->device->CreateTexture2D(&td,nullptr,&swTexture));
+                swTexW=width;swTexH=height;
+            }
+            gpu->device_context->UpdateSubresource(swTexture.Get(),0,nullptr,swBgra.data(),width*4,0);
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};iv.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
+            ComPtr<ID3D11VideoProcessorInputView> input;
+            if(SUCCEEDED(gpu->video_device->CreateVideoProcessorInputView(swTexture.Get(),enumerator.Get(),&iv,&input))){
+                if(lastInputRgb!=1){
+                    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
+                    color.RGB_Range=0;
+                    gpu->video_context->VideoProcessorSetStreamColorSpace(processor.Get(),0,&color);
+                    lastInputRgb=1;
+                }
+                D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
+                DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
+            }else{
+                ComPtr<ID3D11Texture2D> target;
+                DX(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+                UINT copyW=std::min(width,clientW);
+                UINT copyH=std::min(height,clientH);
+                D3D11_BOX srcBox{0,0,0,copyW,copyH,1};
+                UINT dstX=(clientW>copyW)?(clientW-copyW)/2:0;
+                UINT dstY=(clientH>copyH)?(clientH-copyH)/2:0;
+                gpu->device_context->CopySubresourceRegion(target.Get(),0,dstX,dstY,0,swTexture.Get(),0,&srcBox);
+            }
         }
         if(metrics.enabled)metrics.blit.add(start);
         auto before=Clock::now();
@@ -495,16 +839,47 @@ extern "C" __declspec(dllexport) int stream_play(){
     const bool waitForSlot=!getenv("STREAM_DXGI_WAIT")||atoi(getenv("STREAM_DXGI_WAIT"))!=0;
     bool ownsSlot=false;
     unsigned shown=0;
+    const auto playStart=Clock::now();
+    bool warnedNoFrames=false;
+    bool diagToastActive=false;
+    bool shownDecodeErrToast=false;
     std::vector<double> durations;
     try{
         for(;;){
             MSG msg{};
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
-                if(msg.message==WM_QUIT){controls.shutdownHook();ExitProcess(0);}
+                if(msg.message==WM_QUIT){
+                    controls.releaseMouse(output.hwnd);
+                    controls.shutdownHook();
+                    ExitProcess(0);
+                }
                 TranslateMessage(&msg);DispatchMessageW(&msg);
             }
             controls.drainHookKeys();
+            controls.tick(output.hwnd);
             controls.send(output.hwnd);
+            if(shown==0&&!warnedNoFrames&&!box.done&&Clock::now()-playStart>=std::chrono::seconds(4)){
+                warnedNoFrames=true;
+                fprintf(stderr,"player_no_video_frames=1\n");
+                fflush(stderr);
+                if(!output.hwnd&&input.deviceReady.load(std::memory_order_acquire)&&input.device){
+                    output.init(input.device,nullptr,input.codecId.load(std::memory_order_relaxed));
+                    output.presentBlank();
+                }
+                if(output.hwnd){
+                    const bool hasErr=box.decodeErrors.load(std::memory_order_relaxed)>0;
+                    controls.showToast(output.hwnd,
+                        hasErr?L"Erro ao decodificar vídeo — verifique codec/4:4:4":L"Aguardando vídeo do host…",
+                        true);
+                    diagToastActive=true;
+                    if(hasErr)shownDecodeErrToast=true;
+                }
+            }
+            if(output.hwnd&&!shownDecodeErrToast&&box.consecutiveErrors.load(std::memory_order_relaxed)>=6){
+                shownDecodeErrToast=true;
+                diagToastActive=true;
+                controls.showToast(output.hwnd,L"Erro ao decodificar vídeo — verifique codec/4:4:4",true);
+            }
             if(output.wait&&waitForSlot&&!ownsSlot){
                 auto start=Clock::now();
                 DWORD rc=MsgWaitForMultipleObjects(1,&output.wait,FALSE,50,QS_ALLINPUT);
@@ -528,10 +903,22 @@ extern "C" __declspec(dllexport) int stream_play(){
             }
             if(metrics.enabled)metrics.queue.add(t);
             if(!output.hwnd)output.init(input.device,f,input.codecId.load(std::memory_order_relaxed));
+            int curCodec=input.codecId.load(std::memory_order_relaxed);
+            if(curCodec&&output.codecId!=curCodec){
+                output.codecId=curCodec;
+                metrics.setVideo(curCodec,output.width,output.height);
+            }
 #ifdef STREAM_DXGI_LAB
             if(!shown)m2::lab.start(input.raw);
 #endif
             output.show(f,vsync);
+            if(diagToastActive){
+                diagToastActive=false;
+                shownDecodeErrToast=false;
+                if(!controls.pausedState.load(std::memory_order_acquire)){
+                    controls.hideToast();
+                }
+            }
             if(input.trace)fprintf(stderr,"PRES %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
             ownsSlot=false;av_frame_free(&f);++shown;
             auto duration=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
@@ -540,8 +927,16 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(metrics.enabled||metrics.visible)metrics.tick(shown,box.drops.load(),duration);
             if(delay)Sleep(delay);
         }
-    }catch(const std::exception& e){fprintf(stderr,"present: %s\n",e.what());fflush(stderr);ExitProcess(2);}
+    }catch(const std::exception& e){
+        fprintf(stderr,"present: %s\n",e.what());
+        fflush(stderr);
+        controls.releaseMouse(output.hwnd);
+        controls.shutdownHook();
+        ExitProcess(2);
+    }
     worker.join();
+    controls.releaseMouse(output.hwnd);
+    controls.shutdownHook();
     metrics.report();
     std::sort(durations.begin(),durations.end());
     auto pct=[&](double quantile){return durations.empty()?0.0:durations[size_t((durations.size()-1)*quantile)];};
@@ -549,7 +944,3 @@ extern "C" __declspec(dllexport) int stream_play(){
     fprintf(stderr,"decoded=%u presented=%u superseded=%u ready_to_present_ms p50=%.3f p95=%.3f p99=%.3f\n",box.decoded,shown,box.drops.load(),pct(.5),pct(.95),pct(.99));
     return box.failed||!shown||box.decoded!=shown+box.drops?1:0;
 }
-
-
-
-
