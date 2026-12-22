@@ -12,7 +12,7 @@
 :root{--f-sf:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--f-inter:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--f-mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;}
 :root{--sc-bg:#e9eaef;--sc-panel:#fbfbfd;--sc-ink:#1a1b21;--sc-mut:#5f616d;--sc-line:#dbdce3;--sc-acc:#c2410c;--sc-acc-ink:#fff;--hud-bg:rgba(10,11,15,.76);--hud-ink:#f0f0f4;--hud-mut:#9b9da9;color-scheme:light}
 :root[data-theme=dark]{--sc-bg:#101116;--sc-panel:#17181d;--sc-ink:#f0f0f4;--sc-mut:#9b9da9;--sc-line:#2f3139;--sc-acc:#ff6a3d;--sc-acc-ink:#1e0a02;color-scheme:dark}
-html{background:var(--sc-bg)}
+html{background:var(--sc-bg);scrollbar-gutter:stable}
 body{background:var(--sc-bg);color:var(--sc-ink);font:13px/1.45 var(--f-sf);-webkit-font-smoothing:antialiased;overflow-x:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -27,15 +27,15 @@ button:disabled{cursor:not-allowed;opacity:.45}
 .sc-row{display:flex;align-items:center;flex-wrap:wrap;gap:7px 10px}
 .sc-brand{font-weight:700;font-size:13px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
 .sc-brand i{width:16px;height:16px;border-radius:5px;background:var(--sc-acc)}
-.sc-btn{border:1px solid var(--sc-line);background:transparent;border-radius:7px;height:27px;padding:0 8px;font-size:12px;color:var(--sc-ink);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.sc-btn{font-weight:500;border:1px solid var(--sc-line);background:transparent;border-radius:7px;height:27px;padding:0 8px;font-size:12px;color:var(--sc-ink);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .sc-btn:hover{border-color:var(--sc-mut)}
-.sc-btn.on{background:var(--sc-acc);border-color:var(--sc-acc);color:var(--sc-acc-ink);font-weight:600}
+.sc-btn.on{background:var(--sc-acc);border-color:var(--sc-acc);color:var(--sc-acc-ink)}
 .sc-group{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .sc-label{color:var(--sc-mut);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;margin-right:2px}
 .sc-seg{display:inline-flex;border:1px solid var(--sc-line);border-radius:8px;padding:2px;gap:2px}
 .sc-seg .sc-btn{border:0;height:23px;border-radius:6px}
 .sc-spacer{flex:1}
-@media (max-width:760px){.sc-label{display:none}}
+@media (max-width:860px){.sc-label{display:none}.sc-row{column-gap:5px}.sc-btn{padding:0 6px;font-size:11.5px}}
 
 #stage{padding:18px 20px 26px;display:flex;justify-content:center}
 /* Janela do app */
@@ -50,7 +50,13 @@ button:disabled{cursor:not-allowed;opacity:.45}
 .col{display:flex;flex-direction:column;gap:10px;min-width:0}
 .grow{flex:1;min-width:0}
 .nowrap{white-space:nowrap}
-.scroll{overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.scroll{scrollbar-gutter:stable;overflow-anchor:none;overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.scroll[style*="--hold"]::after{content:"";display:block;flex:none;height:var(--hold)}
+/* Nada anda ao clicar: rótulos que trocam ocupam sempre a largura do maior, e o que some deixa o lugar */
+.swap{display:inline-grid;justify-items:center;align-items:center}
+.swap>span{grid-area:1/1;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.swap>[aria-hidden]{visibility:hidden}
+.kept{visibility:hidden}
 .tl{display:flex;gap:8px;flex:none}
 .tl i{width:12px;height:12px;border-radius:50%;background:#ff5f57;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25)}
 .tl i:nth-child(2){background:#febc2e}
@@ -63,6 +69,7 @@ button:disabled{cursor:not-allowed;opacity:.45}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:var(--panel2);border-radius:var(--rs);min-height:30px;padding:3px 12px;color:var(--text);font-weight:500;white-space:nowrap;transition:filter .15s,transform .1s,background .15s}
 .btn:hover:not(:disabled){filter:brightness(1.08)}
 .btn:active:not(:disabled){transform:scale(.97)}
+.btn.w6{font-weight:600}
 .btn.pri{background:var(--accent);border-color:transparent;color:var(--on-accent);font-weight:600}
 .btn.ghost{background:transparent;border-color:transparent}
 .btn.ghost:hover{background:color-mix(in srgb,var(--text) 8%,transparent)}
@@ -85,12 +92,13 @@ button:disabled{cursor:not-allowed;opacity:.45}
 .sw[aria-checked=true]::after{transform:translateX(15px)}
 .seg{display:inline-flex;flex-wrap:wrap;background:color-mix(in srgb,var(--text) 7%,transparent);border-radius:calc(var(--rs) + 2px);padding:2px;gap:2px}
 .seg button{border:0;background:transparent;border-radius:var(--rs);padding:3px 11px;min-height:25px;color:var(--muted);font-weight:500;white-space:nowrap}
-.seg button[aria-pressed=true]{background:var(--seg-on,var(--panel));color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.2);font-weight:600}
+.seg button[aria-pressed=true]{background:var(--seg-on,var(--panel));color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.2)}
 .inp,.sel{background:var(--field,var(--panel2));border:1px solid var(--line);border-radius:var(--rs);min-height:31px;padding:3px 10px;min-width:0;width:100%;color:var(--text)}
 .sel{width:auto;max-width:100%;padding-right:6px}
 .inp:focus,.sel:focus{border-color:var(--accent);outline:2px solid color-mix(in srgb,var(--accent) 35%,transparent);outline-offset:0}
 .inp.bad{border-color:var(--err)}
 .err-text{color:color-mix(in srgb,var(--err) 80%,var(--text));font-size:12px}
+.err-text.slot{min-height:1.45em}
 .check{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
 .check input{accent-color:var(--accent);width:15px;height:15px}
 input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
@@ -101,9 +109,10 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .ipc:hover{border-color:var(--accent)}
 .ipc em{font-style:normal;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
 .ipc code{white-space:nowrap}
-.ipc span{display:inline-flex;color:var(--muted);font-size:11px;font-weight:700;min-width:12px}
+.ipc>span{display:inline-flex;color:var(--muted);font-size:11px;font-weight:700;min-width:12px}
+.ipc .swap{justify-items:end}
 .ipc.ok{border-color:var(--ok)}
-.ipc.ok span{color:color-mix(in srgb,var(--ok) 75%,var(--text))}
+.ipc.ok>span{color:color-mix(in srgb,var(--ok) 75%,var(--text))}
 
 /* Permissões */
 .perm{display:flex;align-items:center;gap:12px;padding:9px 0}
@@ -164,7 +173,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 @keyframes spin{to{transform:rotate(360deg)}}
 
 /* Status único do Host */
-.hpill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:99px;border:1px solid var(--line);background:color-mix(in srgb,var(--tone) 14%,transparent);color:color-mix(in srgb,var(--tone) 70%,var(--text));font-size:11.5px;font-weight:600;white-space:nowrap;flex:none}
+.hpill{width:200px;justify-content:center;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:99px;border:1px solid var(--line);background:color-mix(in srgb,var(--tone) 14%,transparent);color:color-mix(in srgb,var(--tone) 70%,var(--text));font-size:11.5px;font-weight:600;white-space:nowrap;flex:none}
 .hpill i{font-style:normal;font-size:9px;opacity:.75}
 .hpill[aria-expanded=true]{border-color:color-mix(in srgb,var(--tone) 60%,var(--line))}
 .hpill:hover{filter:brightness(1.08)}
@@ -180,7 +189,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .alrt-step b{color:var(--text);font-weight:600}
 .alrt-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
 .alrt-more{border:0;background:transparent;color:var(--muted);font-size:12px;padding:3px 4px;border-radius:5px;white-space:nowrap}
-.alrt-more i{font-style:normal}
+.alrt-more i{font-style:normal;display:inline-block;width:1em}
 .alrt-more:hover,.alrt-more[aria-expanded=true]{color:var(--text)}
 .alrt-detail{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:7px}
 .alrt-detail pre{white-space:pre-wrap;word-break:break-word;background:var(--field);border:1px solid var(--line);border-radius:var(--rs);padding:7px 9px;max-height:110px;overflow:auto;font-size:11px;color:var(--muted)}
@@ -204,7 +213,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .num::-webkit-inner-spin-button{display:none}
 .numw em{font-style:normal;font-size:11px;color:var(--muted);white-space:nowrap}
 .rst{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--panel2);border-radius:var(--rs);height:28px;padding:0 8px;font-size:11.5px;color:var(--text);white-space:nowrap;flex:none}
-.rst.dim{opacity:.45}
+.rst.dim{visibility:hidden;opacity:0;pointer-events:none}
 .rst:hover{opacity:1;border-color:var(--accent)}
 .opt.off{opacity:.5}
 .apps-check{display:flex;flex-wrap:wrap;gap:6px 14px}
@@ -229,7 +238,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .tbl{width:100%;border-collapse:collapse;table-layout:auto}
 .tbl th{text-align:left;font-weight:600;font-size:11px;color:var(--muted);border-bottom:1px solid var(--line);padding:0 8px;white-space:nowrap}
 .tbl th button{background:transparent;border:0;padding:6px 0;color:inherit;font-weight:inherit;display:inline-flex;gap:4px;align-items:center}
-.tbl th button i{font-style:normal;opacity:.5}
+.tbl th button i{font-style:normal;opacity:.5;display:inline-block;width:1em;text-align:center}
 .tbl th[aria-sort] button{color:var(--text)}
 .tbl th[aria-sort] button i{opacity:1;color:var(--accent)}
 .tbl td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle;overflow-wrap:anywhere}
@@ -249,7 +258,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .chip-lock{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);background:var(--hud-bg);color:var(--hud-ink);border-radius:99px;padding:6px 14px;font-size:12px;width:max-content;max-width:calc(100% - 24px);text-align:center;pointer-events:none}
 .chip-lock.fade{animation:fade 4s forwards}
 @keyframes fade{0%,70%{opacity:1}100%{opacity:0}}
-.wd{position:absolute;inset:0;display:grid;place-items:center;color:var(--text);padding:12px;overflow:auto;background:rgba(0,0,0,.35)}
+.wd{position:absolute;inset:0;display:grid;justify-items:center;align-items:start;color:var(--text);padding:clamp(12px,7%,56px) 12px 12px;overflow:auto;scrollbar-gutter:stable both-edges;background:rgba(0,0,0,.35)}
 .wdbox{background:var(--panel2);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;max-width:420px;text-align:center;display:flex;flex-direction:column;gap:8px}
 .wd .alrt{width:min(460px,100%);box-shadow:0 20px 60px #000a}
 .wd dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font:11px/1.6 var(--f-mono)}
@@ -263,10 +272,10 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .app.fs .stage{border-radius:0}
 .fsbar{position:absolute;top:10px;right:12px;z-index:25;display:flex;gap:6px}
 .fsbar .btn{background:var(--hud-bg);color:var(--hud-ink);border-color:#fff3}
-.empty{display:grid;place-items:center;text-align:center;gap:10px;align-content:center;height:100%;padding:30px}
+.empty{display:grid;justify-items:center;text-align:center;gap:10px;align-content:start;height:100%;padding:clamp(30px,14%,120px) 30px 30px}
 
 /* Modais, toasts, paleta */
-.scrim{position:absolute;inset:0;z-index:30;background:rgba(6,8,12,.5);display:grid;place-items:center;padding:20px;backdrop-filter:blur(3px);animation:in .15s}
+.scrim{position:absolute;inset:0;z-index:30;background:rgba(6,8,12,.5);display:grid;justify-items:center;align-items:start;padding:clamp(20px,9%,72px) 20px 20px;backdrop-filter:blur(3px);animation:in .15s}
 .modal{width:min(480px,100%);max-height:100%;overflow:auto;background:var(--modal,var(--panel));color:var(--text);border:1px solid var(--line);border-radius:calc(var(--r) + 4px);padding:20px;display:flex;flex-direction:column;gap:12px;box-shadow:0 30px 80px rgba(0,0,0,.45);animation:pop .22s cubic-bezier(.3,1.3,.6,1)}
 .modal.wide{width:min(620px,100%)}
 .modal h3{font-size:16px}
@@ -298,6 +307,11 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .app .modal>h3{font-family:var(--f-sf);font-style:normal;font-weight:700;font-size:15px;line-height:1.3;text-transform:none;letter-spacing:0;color:var(--text);margin:0}
 .found-acts{display:inline-flex;align-items:center;gap:5px;margin-left:auto;flex:none}
 .monbar{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;color:var(--muted)}
+.sesshead{flex-wrap:nowrap;min-width:0}
+.sesshead>*{flex:none}
+.sesshead>.trunc{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stagew{position:relative;flex:1;display:flex;min-height:0}
+.appsp{position:absolute;left:10px;right:10px;bottom:10px;z-index:3;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px;max-height:calc(100% - 20px);overflow:auto;box-shadow:0 12px 30px rgba(0,0,0,.35)}
 .sep{width:1px;height:18px;background:var(--line);flex:none}
 .hl{animation:hl 2.4s ease-out;outline:2px solid color-mix(in srgb,var(--accent) 75%,transparent);outline-offset:-2px;border-radius:var(--rs)}
 @keyframes hl{0%,55%{background-color:color-mix(in srgb,var(--accent) 20%,transparent)}}
@@ -345,7 +359,11 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .o1-cats .seg{margin-bottom:8px}
 .o1-cats .seg button{flex:1}
 .o1-cats>button{border:0;background:transparent;text-align:left;padding:6px 10px;border-radius:7px}
-.o1-cats>button[aria-current=true]{background:color-mix(in srgb,var(--accent) 20%,transparent);font-weight:600}
+.o1-cats>button[aria-current=true]{background:color-mix(in srgb,var(--accent) 20%,transparent)}
+.app.v1[data-plat=win] .o1-side{padding-top:9px}
+.o1-stage .appsp{right:58px}
+.o1-group.o1-logs{height:300px;overflow-y:auto;padding-top:0}
+.o1-logs th{position:sticky;top:0;background:var(--panel);z-index:1}
 .o1-group .opt+.opt{border-top:1px solid var(--line)}
 
 /* ===== 9 · Compact Popover ===== */
@@ -359,10 +377,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .c9-tray{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;background:color-mix(in srgb,var(--text) 14%,transparent)}
 .c9-desk{flex:1;min-height:0;display:flex;justify-content:center;align-items:flex-start;padding:10px}
 .c9.win .c9-desk{justify-content:flex-end;align-items:flex-end;padding-right:14px}
-.c9-pop{width:468px;max-width:100%;max-height:100%;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 30px 70px -14px rgba(0,0,10,.55);transition:width .35s cubic-bezier(.3,1,.4,1)}
-.c9-pop.v-sessao{width:920px;height:100%}
-.c9-pop.v-config{width:660px}
-.c9-pop.v-logs{width:680px}
+.c9-pop{width:660px;max-width:100%;height:100%;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 30px 70px -14px rgba(0,0,10,.55)}
 .c9-pop>header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);flex:none}
 .c9-pop>header .ib{width:26px;height:26px}
 .c9-logo{width:16px;height:16px;border-radius:5px;background:var(--accent);flex:none}
@@ -386,7 +401,7 @@ input[type=range]{accent-color:var(--accent);width:100%;min-width:80px}
 .c9-os .dot{position:absolute;right:-1px;bottom:-1px;width:7px;height:7px}
 .c9-box{border:1px solid var(--line);border-radius:var(--r);padding:9px 11px;display:flex;flex-direction:column;gap:6px}
 .c9-devs{padding:0 2px;gap:0}
-.c9-logs{max-height:240px}
+.c9-logs{height:240px}
 .c9-logs .line{grid-template-columns:72px 40px minmax(0,1fr)}
 .c9-logs .line em{display:none}
 .c9-sess{display:flex;flex-direction:column;gap:8px;min-height:0}
@@ -464,7 +479,7 @@ function freshData(){
    {id:'dell',name:'Notebook Dell',os:'Windows',ip:'192.168.1.71',online:false,last:'há 9 dias',lastN:12960,grants:{control:false,mic:false,webcam:false,clipboard:false,vdisplay:false,apps:false}}],
   perm:{screen:true,access:true},paused:false,password:'casa-2026',pairing:null,clientPin:null,hostSession:null,
   conn:null,session:null,err:null,modal:null,cmdk:null,copied:null,recheck:false,
-  ip:{addr:'',usePass:false,pass:'',show:false,error:''},errMenu:false,profile:'work',permOpen:null,permDetail:false,devOpen:null,errOpen:false,wdOpen:false,hl:null,
+  ip:{addr:'',usePass:false,pass:'',show:false,error:''},errMenu:false,profile:'work',permOpen:null,permDetail:false,devOpen:{},order:null,errOpen:false,wdOpen:false,hl:null,
   diag:{running:false,res:[]}
  };
 }
@@ -524,7 +539,12 @@ function compState(c){
 }
 const compMeta=c=>`${c.osName} · ${c.net}${c.online?' · '+c.ping+' ms':''}${c.vd?' · Monitor Virtual':''}${c.auth==='password'?' · Senha':''}`;
 const findComp=id=>S.computers.find(c=>c.id===id)||S.found.find(c=>c.id===id)||(S.tmpComp&&S.tmpComp.id===id?S.tmpComp:null);
-const orderedComputers=()=>[...S.computers].sort((a,b)=>(b.fav-a.fav));
+// Favoritos no topo, mas a ordem só é refeita ao trocar de aba: a estrela clicada não pula de linha.
+const orderedComputers=()=>{
+ S.order??=[...S.computers].sort((a,b)=>b.fav-a.fav).map(c=>c.id);
+ const at=c=>{const i=S.order.indexOf(c.id);return i<0?S.order.length:i};
+ return[...S.computers].sort((a,b)=>at(a)-at(b));
+};
 const profileSummary=()=>{const c=S.cfg.client;return`${c.yuv444?'YUV 4:4:4':'4:2:0'} · Mouse ${c.mouse==='abs'?'absoluto':'relativo'} · FEC de áudio ${c.fec?'ligado':'desligado'} · ${c.fps} fps · ${c.brAuto?'bitrate automático':br(c.bitrate)+' Mbps'}`};
 /* ===== Domínio: conexão, pareamento, sessão, host, erros ===== */
 const A={},C={},I={};
@@ -554,7 +574,7 @@ function cancelConn(){S.conn=null}
 function startConnect(comp,opts={}){
  if(!comp)return;
  if(!comp.online){toast(comp.name+' está offline. Use “Acordar” para enviar Wake-on-LAN.');log('warn','Cliente',comp.name+' offline: conexão não iniciada');return}
- S.err=null;S.errOpen=false;S.modal=null;S.errMenu=false;
+ S.modal=null;S.errMenu=false;
  const c=S.conn={id:comp.id,name:comp.name,stage:1,opts};
  log('info','Cliente',`Conectando a ${comp.name} (${comp.ip}) na porta 4343…`);
  stepConn(c);
@@ -590,7 +610,7 @@ function openSession(comp,opts={}){
 A.connect=id=>startConnect(findComp(id));
 A.monitor=(id,v)=>{const s=S.session;if(!s||s.monitor===v)return;s.monitor=v;s.res=monRes(v);s.cx=.5;s.cy=.5;log('info','Sessão',`Monitor alterado: ${monName(v)} · ${s.res}`);toast(`Exibindo ${monName(v)} · ${s.res}`)};
 A.cancel=()=>{if(S.conn){log('info','Cliente','Conexão cancelada pelo usuário');toast('Conexão cancelada')}S.conn=null};
-A.retry=id=>{const c=findComp(id)||S.computers[0];if(c.id==='studio'&&c.permPending&&!missing().length)c.permPending=false;S.view='cliente';startConnect(c)};
+A.retry=id=>{S.err=null;const c=findComp(id)||S.computers[0];if(c.id==='studio'&&c.permPending&&!missing().length)c.permPending=false;S.view='cliente';startConnect(c)};
 A.viewOnly=id=>{const c=findComp(id)||S.computers[1];S.err=null;openSession(c,{viewOnly:true});toast('Somente visualização: mouse e teclado não são enviados')};
 A.retryMode=(id,v)=>{openSession(S.computers[0]||findComp('gamer'),{app:'Desktop'});const s=S.session;if(v==='h264'){s.codec=s.codecPref='H.264';s.chroma='4:2:0'}else{s.transport='RAW1 (confiável)';s.chroma='4:2:0'}toast('Reconectado · '+(v==='h264'?'H.264 4:2:0':'transporte RAW1'))};
 A.copyRule=()=>{copyText('netsh advfirewall firewall add rule name="Stream" dir=in action=allow protocol=UDP localport=4343,4344 profile=private');toast('Regra de firewall copiada')};
@@ -599,15 +619,15 @@ A.wake=id=>{const c=findComp(id);toast('Pacote Wake-on-LAN enviado para '+c.name
 A.fav=id=>{const c=findComp(id);c.fav=!c.fav;log('debug','Cliente',(c.fav?'Favoritado: ':'Removido dos favoritos: ')+c.name)};
 A.rename=id=>{S.modal={type:'rename',id,value:findComp(id).name}};
 A.renameSave=()=>{const m=S.modal,v=m.value.trim();if(!v){m.error='Digite um nome.';return}const t=m.type==='rename'?findComp(m.id):S.devices.find(d=>d.id===m.id);log('info',m.type==='rename'?'Cliente':'Host',`Renomeado: ${t.name} → ${v}`);t.name=v;S.modal=null;toast('Nome salvo')};
-A.forget=id=>{S.err=null;S.modal={type:'forget',id}};
-A.forgetYes=id=>{const c=findComp(id);S.computers=S.computers.filter(x=>x.id!==id);S.modal=null;log('info','Cliente','Computador esquecido: '+c.name);toast(c.name+' removido')};
+A.forget=id=>{S.modal={type:'forget',id}};
+A.forgetYes=id=>{const c=findComp(id);S.computers=S.computers.filter(x=>x.id!==id);S.modal=null;S.err=null;log('info','Cliente','Computador esquecido: '+c.name);toast(c.name+' removido')};
 
 /* Pareamento */
 const newGrants=()=>({control:true,mic:false,webcam:false,clipboard:true,vdisplay:true,apps:true});
 A.pairStart=id=>{
  const comp=findComp(id)||S.found[0]||S.computers[0];
  const code=String(1000+Math.floor(Math.random()*9000)),exp=Date.now()+90000;
- S.err=null;S.clientPin={id:comp.id,name:comp.name,code};
+ S.clientPin={id:comp.id,name:comp.name,code};
  S.pairing={source:'client',id:comp.id,from:'MacBook Air (este cliente)',code,exp,entered:['','','',''],grants:newGrants()};
  S.modal={type:'pin'};
  log('info','Cliente',`Pareamento iniciado com ${comp.name} (PIN1/SPAKE2, 90 s)`);
@@ -641,7 +661,7 @@ A.pairGrant=(id,v)=>{const p=S.pairing;if(p)p.grants[v]=!p.grants[v]};
 function expirePairing(){const p=S.pairing;S.pairing=null;if(p.source==='client'){S.clientPin=null;S.modal=null;S.err={key:'PINX'}}log('warn','Host','Pedido de pareamento expirou (90 s)');toast('O PIN expirou')}
 
 /* Senha no cliente */
-A.pwOpen=id=>{S.err=null;S.modal={type:'pw',id,value:'',show:false,error:''}};
+A.pwOpen=id=>{S.modal={type:'pw',id,value:'',show:false,error:''}};
 A.pwShow=()=>{S.modal.show=!S.modal.show};
 A.pwSubmit=()=>{
  const m=S.modal,v=m.value;
@@ -670,13 +690,13 @@ A.ipConnect=()=>{
  const f=S.ip,a=f.addr.trim(),e=validIP(a);
  if(e){f.error=e;log('warn','Cliente','Endereço recusado: '+(a||'(vazio)'));return}
  f.error='';
- const known=S.computers.find(c=>c.ip===a);if(known){startConnect(known);return}
+ const known=S.computers.find(c=>c.ip===a);if(known){startConnect(known,{from:'ip'});return}
  let comp=S.found.find(c=>c.ip===a);
  if(!comp){comp=S.tmpComp={id:'ip'+a.replace(/\W/g,''),name:'PC '+a,os:'win',osName:'Windows 11',net:/^100\./.test(a)||/^fd7a/i.test(a)?'Tailscale':'LAN',ip:a,online:true,ping:7,password:true,vd:true};S.found.push(comp)}
  if(f.usePass){
   if(f.pass.length<4){f.error='A senha deve ter de 4 a 128 caracteres.';return}
-  if(f.pass==='erro'){S.err={key:'PWDX'};log('warn','Cliente','Senha permanente recusada');return}
-  comp={...comp,auth:'password',fav:false,last:'agora',lastN:0};S.found=S.found.filter(c=>c.id!==comp.id);S.computers.push(comp);startConnect(comp);
+  if(f.pass==='erro'){f.error='Senha permanente incorreta.';log('warn','Cliente','Senha permanente recusada');return}
+  comp={...comp,auth:'password',fav:false,last:'agora',lastN:0};S.found=S.found.filter(c=>c.id!==comp.id);S.computers.push(comp);startConnect(comp,{from:'ip'});
  }else A.pairStart(comp.id);
 };
 A.profile=(id,v)=>{S.profile=v;const p=PROFILES[v],c=S.cfg.client;Object.assign(c,{yuv444:p.yuv444,mouse:p.mouse,fec:p.fec,fps:p.fps,bitrate:p.br,brAuto:true});log('info','Cliente','Perfil: '+p.t+' · '+profileSummary());toast('Perfil '+p.t+' aplicado')};
@@ -687,20 +707,23 @@ A.errClose=()=>{S.err=null};
 A.report=(id,v)=>{copyText(reportText(v));markCopied('rep-'+v);toast('Relatório copiado (sem senhas, PINs ou clipboard)');log('info','App','Relatório de erro copiado: '+v)};
 A.openLogs=()=>{S.err=null;S.modal=null;S.view='logs'};
 A.goHost=()=>{S.err=null;S.modal=null;S.view='host'};
-A.permToggle=()=>{const open=S.view==='host'&&permOpen();S.view='host';S.modal=null;S.permOpen=!open;S.permDetail=false};
+A.permToggle=()=>{const open=S.view==='host'&&permOpen();if(S.view==='cliente')S.err=null;S.view='host';S.modal=null;S.permOpen=!open;S.permDetail=false};
 A.permDetail=()=>{S.permDetail=!S.permDetail};
 
 /* Host */
 A.perm=(id,v)=>{
+ const wasOpen=permOpen();
  if(S.perm[v]&&!missing().length&&S.permOpen===false)S.permOpen=null;
  S.perm[v]=!S.perm[v];const on=S.perm[v],name=PERM_META().find(p=>p[0]===v)[1];
+ // o painel em uso fica aberto: a chave que acabou de ser clicada não some ao chegar em 2/2
+ if(wasOpen)S.permOpen=true;
  log(on?'info':'warn','Host',`${name}: ${on?'autorizada':'sem autorização'}`);
  if(!missing().length){const s=S.computers.find(c=>c.id==='studio');if(s)s.permPending=false}
  if(v==='screen'&&!on){
   if(S.hostSession){S.hostSession=null;log('error','Host','Compartilhamento interrompido: Gravação de Tela removida');toast('Compartilhamento interrompido')}
  }
 };
-A.sysOpen=(id,v)=>{S.err=null;S.modal={type:'sys',v};log('info','Host','Abrindo Ajustes do Sistema (simulado)')};
+A.sysOpen=(id,v)=>{S.modal={type:'sys',v};log('info','Host','Abrindo Ajustes do Sistema (simulado)')};
 A.netToggle=()=>{S.modal.net=!S.modal.net};
 A.recheck=()=>{S.recheck=true;later(900,()=>{S.recheck=false;const m=missing();toast(m.length?'Ainda falta: '+m.map(p=>p[1]).join(' e '):'Tudo autorizado ✓');log(m.length?'warn':'info','Host',m.length?'Reverificação: permissões pendentes':'Reverificação: permissões ok')})};
 A.reopen=()=>{S.modal=null;toast('Reabrindo o Stream…');log('info','App','Reabrindo o Stream para reler permissões');later(1100,()=>toast('Stream reaberto · permissões relidas'))};
@@ -708,11 +731,11 @@ A.copy=(id,v)=>{copyText(v);markCopied(v);log('debug','Host','Endereço copiado:
 A.passOpen=()=>{S.modal={type:'setpw',value:'',show:false,error:''}};
 A.passSave=()=>{const m=S.modal,v=m.value;if(v.length<4||v.length>128||v!==v.trim()){m.error='Use de 4 a 128 caracteres sem espaços nas pontas.';return}S.password=v;S.modal=null;log('info','Host','Senha permanente salva nas Chaves');toast('Senha permanente salva. Já ativa para novas conexões.')};
 A.passRemove=()=>{S.password='';log('warn','Host','Senha permanente removida');toast('Senha permanente removida.')};
-A.selDev=id=>{S.devOpen=S.devOpen===id?null:id};
+A.selDev=id=>{S.devOpen[id]=!S.devOpen[id]};
 A.grant=(id,v)=>{const d=S.devices.find(x=>x.id===id);d.grants[v]=!d.grants[v];log('info','Host',`${d.name}: ${GRANTS.find(g=>g[0]===v)[1]} ${d.grants[v]?'liberado':'bloqueado'}`)};
 A.renameDev=id=>{S.modal={type:'renameDev',id,value:S.devices.find(d=>d.id===id).name}};
 A.revoke=id=>{S.modal={type:'revoke',id}};
-A.revokeYes=id=>{const d=S.devices.find(x=>x.id===id);S.devices=S.devices.filter(x=>x.id!==id);S.devOpen=null;S.modal=null;if(S.hostSession?.dev===id)S.hostSession=null;log('warn','Host',`Vínculo revogado: ${d.name} (REV0)`);toast('Acesso revogado: '+d.name)};
+A.revokeYes=id=>{const d=S.devices.find(x=>x.id===id);S.devices=S.devices.filter(x=>x.id!==id);delete S.devOpen[id];S.modal=null;if(S.hostSession?.dev===id)S.hostSession=null;log('warn','Host',`Vínculo revogado: ${d.name} (REV0)`);toast('Acesso revogado: '+d.name)};
 A.pause=()=>{S.paused=!S.paused;if(S.paused)S.hostSession=null;log('info','Host',S.paused?'Host pausado':'Host retomado')};
 A.interrupt=()=>{if(!S.hostSession)return;log('warn','Host','Sessão interrompida pelo host: '+S.hostSession.name);S.hostSession=null;toast('Sessão interrompida')};
 
@@ -777,7 +800,7 @@ function commands(){
  const l=[],add=(g,t,i,run,kw='',sub='')=>l.push({g,t,i,run,kw,sub});
  S.computers.forEach(c=>add('Computadores',c.name,'pc',()=>{S.view='cliente';c.online?startConnect(c):A.wake(c.id)},`conectar computador ${c.osName} ${c.net} ${c.ip}`,(c.online?'Conectar':'Acordar')+' · '+c.net));
  S.found.forEach(c=>add('Computadores',c.name,'wifi',()=>{S.view='cliente';A.pairStart(c.id)},`encontrado rede parear pin senha ${c.osName} ${c.net} ${c.ip}`,'Parear com PIN · '+c.net));
- S.devices.forEach(d=>add('Aparelhos pareados',d.name,'phone',()=>{S.devOpen=d.id;jump('host','dev-'+d.id)},`aparelho dispositivo pareado ${d.os} ${d.ip} revogar renomear`,hostLabel()));
+ S.devices.forEach(d=>add('Aparelhos pareados',d.name,'phone',()=>{S.devOpen[d.id]=true;jump('host','dev-'+d.id)},`aparelho dispositivo pareado ${d.os} ${d.ip} revogar renomear`,hostLabel()));
  for(const[sc,gs]of Object.entries(SETTINGS))for(const[g,os]of Object.entries(gs))for(const o of os){
   if((o.win&&isMac())||(o.show&&!o.show(S.cfg[sc])))continue;
   add('Ajustes',o.l,'gear',()=>{S.settingsScope=sc;S.cat=g;jump('config',`o-${sc}-${o.k}`)},`ajuste configuração ${KW[o.k]||''} ${g}`,sc==='client'?'Cliente · '+g:'Host')}
@@ -820,13 +843,13 @@ I.cmdq=(_,v)=>{S.cmdk.q=v;S.cmdk.i=0};
 A.cmdRun=id=>{const c=grouped(S.cmdk?.q||'')[+id];S.cmdk=null;if(c)c.run()};
 
 /* Navegação, cenários e vitrine */
-A.nav=(id,v)=>{S.view=v;S.modal=null;S.cmdk=null;S.errMenu=false;if(v!=='cliente')S.err=null;if(v!=='sessao'&&S.session)S.session.full=false};
+A.nav=(id,v)=>{if(v!==S.view)S.order=null;S.view=v;S.modal=null;S.cmdk=null;S.errMenu=false;if(v!=='cliente')S.err=null;if(v!=='sessao'&&S.session)S.session.full=false};
 function setVersion(n){S.version=n===9?9:1;S.cmdk=null;S.errMenu=false;if(S.session)S.session.full=false;try{history.replaceState(null,'','#v'+S.version)}catch{}}
 A.ver=(id,v)=>setVersion(+v);
 A.other=()=>setVersion(S.version===1?9:1);
 A.scenario=(id,v)=>applyScenario(v);
 function applyScenario(v){
- clearTimers();Object.assign(S,freshData());S.scenario=v;S.toasts=[];S.cfg=DEFAULT_CFG();S.debug=false;S.logFilter='all';S.settingsScope='client';S.cat='Tela';seedLogs();
+ clearTimers();shownView=null;Object.assign(S,freshData());S.scenario=v;S.toasts=[];S.cfg=DEFAULT_CFG();S.debug=false;S.logFilter='all';S.settingsScope='client';S.cat='Tela';seedLogs();
  S.view='cliente';
  if(v==='perm'){S.platform='mac';S.perm={screen:false,access:false};S.computers.find(c=>c.id==='studio').permPending=true;S.view='host';log('warn','Host','Gravação de Tela e Acessibilidade sem autorização')}
  if(v==='black'){openSession(S.computers[0],{app:'Desktop'});S.session.chroma='4:4:4';S.session.codec='HEVC';S.cfg.client.yuv444=true;A.blackScreen()}
@@ -843,13 +866,16 @@ A.sort=(id,v)=>{const cur=S.sort[id];S.sort[id]=!cur||cur.k!==v?{k:v,d:1}:cur.d=
 /* ===== Componentes compartilhados (a anatomia de cada versão vive no próprio arquivo) ===== */
 const btn=(label,a,o={})=>`<button class="btn ${o.cls||''}" data-a="${a}"${o.id!=null?` data-id="${o.id}"`:''}${o.v!=null?` data-v="${o.v}"`:''}${o.dis?' disabled':''}${o.title?` title="${o.title}"`:''}>${o.icon?ic(o.icon,o.s||14):''}${label}</button>`;
 const ibtn=(icon,a,label,o={})=>`<button class="ib ${o.cls||''}" data-a="${a}"${o.id!=null?` data-id="${o.id}"`:''}${o.v!=null?` data-v="${o.v}"`:''} aria-label="${label}" title="${label}">${ic(icon,o.s||16)}</button>`;
-const sw=(on,a,o={})=>`<button class="sw" role="switch" aria-checked="${!!on}" data-a="${a}"${o.id!=null?` data-id="${o.id}"`:''}${o.v!=null?` data-v="${o.v}"`:''} aria-label="${o.label||'alternar'}"></button>`;
+const sw=(on,a,o={})=>`<button class="sw" role="switch" aria-checked="${!!on}" data-a="${a}"${o.id!=null?` data-id="${o.id}"`:''}${o.v!=null?` data-v="${o.v}"`:''} aria-label="${o.label||'alternar'}"${o.dis?' disabled':''}></button>`;
 const seg=(opts,cur,a,o={})=>`<div class="seg ${o.cls||''}" role="group">${opts.map(x=>{const[v,l]=Array.isArray(x)?x:[x,x];return`<button data-a="${a}"${o.id!=null?` data-id="${o.id}"`:''} data-v="${v}" aria-pressed="${v===cur}">${l}</button>`}).join('')}</div>`;
+// Rótulos que trocam (Copiar/Copiado, Mostrar/Ocultar…) reservam a largura do maior.
+const swap=(cur,...others)=>`<span class="swap"><span>${cur}</span>${others.map(o=>`<span aria-hidden="true">${o}</span>`).join('')}</span>`;
+const either=(on,a,b)=>on?swap(a,b):swap(b,a);
 const badge=(t,tone,cls='')=>`<span class="badge tone-${tone} ${cls}">${t}</span>`;
 const star=c=>ibtn('star','fav',c.fav?'Remover dos favoritos':'Favoritar',{id:c.id,cls:c.fav?'on':''});
 const tags=c=>`<span class="tag">${c.net}</span>${c.password||c.auth==='password'?'<span class="tag">Senha disponível</span>':''}${c.vd?'<span class="tag">Monitor Virtual</span>':''}`;
-function ipChips(cls=''){return`<div class="ips ${cls} ${S.hl==='ips'?'hl':''}" data-k="ips">${HOST_IPS.map(([l,v])=>`<button class="ipc ${S.copied===v?'ok':''}" data-a="copy" data-v="${v}" title="Copiar ${v}"><em>${l}</em><code data-crit>${v}</code><span>${S.copied===v?'Copiado!':ic('copy',12)}</span></button>`).join('')}</div>`}
-function permRows(cls=''){return`<div class="perms ${cls}">${PERM_META().map(([k,n,d])=>{const on=S.perm[k];return`<div class="perm ${S.hl==='perm-'+k?'hl':''}" data-k="perm-${k}"><div><b data-crit>${n}</b><small>${d}</small></div>${badge(on?'✓ Autorizada':'⚠ Pendente',on?'ok':k==='screen'?'err':'warn')}${sw(on,'perm',{v:k,label:n})}</div>`}).join('')}</div>`}
+function ipChips(cls=''){return`<div class="ips ${cls} ${S.hl==='ips'?'hl':''}" data-k="ips">${HOST_IPS.map(([l,v])=>`<button class="ipc ${S.copied===v?'ok':''}" data-a="copy" data-v="${v}" title="Copiar ${v}"><em>${l}</em><code data-crit>${v}</code><span>${either(S.copied===v,'Copiado!',ic('copy',12))}</span></button>`).join('')}</div>`}
+function permRows(cls=''){return`<div class="perms ${cls}">${PERM_META().map(([k,n,d])=>{const on=S.perm[k];return`<div class="perm ${S.hl==='perm-'+k?'hl':''}" data-k="perm-${k}"><div><b data-crit>${n}</b><small>${d}</small></div>${badge(either(on,'✓ Autorizada','⚠ Pendente'),on?'ok':k==='screen'?'err':'warn')}${sw(on,'perm',{v:k,label:n})}</div>`}).join('')}</div>`}
 /* Status do Host: uma única pílula + pausar, na barra fixa de cada interface */
 const hostControls=()=>{const st=hostStatus(),open=S.view==='host'&&permOpen();return`<button class="hpill tone-${st.tone}" data-a="permToggle" data-host-status aria-expanded="${open}" title="${esc(statusSentence())}"><span data-crit>${st.t}</span><i>▾</i></button>${ibtn(S.paused?'play':'pause','pause',S.paused?'Retomar Host':'Pausar Host')}`};
 const chromeTools=()=>`${ibtn('search','cmdk','Buscar em tudo (⌘K ou /)',{cls:'b-search'})}${ibtn(S.theme==='dark'?'sun':'moon','themeToggle',S.theme==='dark'?'Mudar para tema claro':'Mudar para tema escuro',{cls:'b-theme'})}`;
@@ -861,7 +887,7 @@ function alertCard({id,tone,title,code,body,extra='',actions,open,toggle,detail,
  ${open&&detail?`<div class="alrt-detail">${detail}</div>`:''}
  </section>`;
 }
-const reportBtns=key=>`${btn(S.copied==='rep-'+key?'Copiado':'Copiar relatório','report',{v:key,cls:'sm ghost',icon:'copy'})}${btn('Abrir logs','openLogs',{cls:'sm ghost',icon:'term'})}`;
+const reportBtns=key=>`${btn(either(S.copied==='rep-'+key,ic('check',14)+'Copiado',ic('copy',14)+'Copiar relatório'),'report',{v:key,cls:'sm ghost'})}${btn('Abrir logs','openLogs',{cls:'sm ghost',icon:'term'})}`;
 function permPanel(){
  if(!permOpen())return'';
  const m=missing(),screen=!S.perm.screen,key=screen?'CAP0':'ACC0',mac=isMac();
@@ -869,14 +895,13 @@ function permPanel(){
  if(!m.length)return alertCard({id:'permpanel',tone:'ok',title:`Permissões ${mac?'deste Mac':'deste PC'}`,code:'2/2',extra:rows,close:'permToggle',actions:null,cls:'permp '+(S.hl==='permpanel'?'hl':'')});
  const where=mac?`<b>Ajustes → Privacidade e Segurança → ${m.map(p=>p[1]).join(' e ')}</b>`:'<b>Configurações → Privacidade e Firewall</b>';
  return alertCard({id:'permpanel',tone:screen?'err':'warn',title:'Falta liberar '+m.map(p=>p[1]).join(' e '),code:key,close:'permToggle',cls:'permp',
-  body:screen?'Clientes conectam, mas veem tela preta.':'Clientes veem a tela, mas mouse e teclado não funcionam.',
-  extra:`${rows}<p class="alrt-step">Em ${where}, ative o <b>Stream</b> e toque em Reverificar.</p>`,
-  actions:[[mac?'Abrir Ajustes':'Abrir Configurações','sysOpen',m[0][0]],[S.recheck?'Verificando…':'Reverificar','recheck','']],
+  extra:`${rows}<p class="alrt-what" data-crit>${screen?'Clientes conectam, mas veem tela preta.':'Clientes veem a tela, mas mouse e teclado não funcionam.'}</p><p class="alrt-step">Em ${where}, ative o <b>Stream</b> e toque em Reverificar.</p>`,
+  actions:[[mac?'Abrir Ajustes':'Abrir Configurações','sysOpen',m[0][0]],[either(S.recheck,'Verificando…','Reverificar'),'recheck','']],
   toggle:'permDetail',open:S.permDetail,
   detail:`<pre>${ERRORS[key].tech}</pre><p class="muted">Se o ${mac?'macOS':'Windows'} pedir, reabra o Stream para reler as permissões.</p><div class="row">${btn('Reabrir Stream','reopen',{cls:'sm'})}${btn('Ver o que o Cliente recebe','permSide',{cls:'sm ghost',v:'client'})}${reportBtns(key)}</div>`});
 }
 const PASS_TEXT='Permite que novos clientes pareiem sozinhos na primeira conexão, sem digitar PIN.';
-function passBlock(cls=''){const on=!!S.password;return`<div class="passblk ${cls} ${S.hl==='pass'?'hl':''}" data-k="pass"><div class="row"><b>Senha permanente do host</b>${badge(on?'Ativa':'Desativada',on?'ok':'mute')}</div><p class="muted" data-crit>${PASS_TEXT}</p><div class="row">${btn(on?'Alterar senha…':'Definir senha…','passOpen',{cls:'sm'+(on?'':' pri'),icon:'lock'})}${on?btn('Remover','passRemove',{cls:'sm danger'}):''}</div></div>`}
+function passBlock(cls=''){const on=!!S.password;return`<div class="passblk ${cls} ${S.hl==='pass'?'hl':''}" data-k="pass"><div class="row"><b>Senha permanente do host</b>${badge(on?'Ativa':'Desativada',on?'ok':'mute')}</div><p class="muted" data-crit>${PASS_TEXT}</p><div class="row">${btn(either(on,'Alterar senha…','Definir senha…'),'passOpen',{cls:'sm w6'+(on?'':' pri'),icon:'lock'})}${btn('Remover','passRemove',{cls:'sm danger'+(on?'':' kept')})}</div></div>`}
 function pairingCard(cls=''){
  const p=S.pairing;if(!p)return'';
  const left=Math.max(0,Math.ceil((p.exp-Date.now())/1000));
@@ -884,14 +909,14 @@ function pairingCard(cls=''){
  <header><b data-crit>Pedido de pareamento · ${esc(p.from)}</b><span class="badge tone-warn">expira em <span data-live="pairLeft">${left}</span> s</span></header>
  <p class="muted">Digite o PIN de 4 dígitos exibido na tela do cliente.</p>
  <div class="pinrow">${[0,1,2,3].map(i=>`<input class="pinbox" inputmode="numeric" autocomplete="off" data-i="pinDigit" data-id="${i}" value="${p.entered[i]||''}" aria-label="Dígito ${i+1} do PIN">`).join('')}${btn('Preencher '+p.code,'pinFill',{cls:'sm ghost'})}</div>
- ${p.error?`<p class="err-text" role="alert">${p.error}</p>`:''}
+ <p class="err-text slot" role="alert">${p.error||''}</p>
  <div class="grants">${GRANTS.map(([k,l])=>`<div class="grant"><span>${l}</span>${sw(p.grants[k],'pairGrant',{v:k,label:l})}</div>`).join('')}</div>
  <div class="row">${btn('Autorizar e Conectar','approve',{cls:'pri',dis:p.entered.join('').length<4})}${btn('Recusar','reject')}</div></section>`;
 }
 const devStatus=d=>d.online?(S.hostSession?.dev===d.id?'Conectado agora':'Online'):'Visto '+d.last;
 const GICON={control:'mouse',mic:'mic',webcam:'cam',clipboard:'clip',vdisplay:'pc',apps:'grid'};
 const permIcons=d=>`<div class="pis" role="group" aria-label="Permissões de ${esc(d.name)}">${GRANTS.map(([k,l])=>{const on=d.grants[k],t=`${l}: ${on?'permitido':'bloqueado'}`;return`<button class="pi ${on?'on':'off'}" data-a="grant" data-id="${d.id}" data-v="${k}" aria-pressed="${on}" aria-label="${t}" title="${t} · clique para ${on?'bloquear':'permitir'}">${ic(GICON[k],14)}</button>`}).join('')}</div>`;
-function devList(cls=''){return`<div class="devlist ${cls}" aria-label="Dispositivos pareados">${S.devices.map(d=>{const open=S.devOpen===d.id;return`<div class="dev ${S.hl==='dev-'+d.id?'hl':''}" data-k="dev-${d.id}">
+function devList(cls=''){return`<div class="devlist ${cls}" aria-label="Dispositivos pareados">${S.devices.map(d=>{const open=!!S.devOpen[d.id];return`<div class="dev ${S.hl==='dev-'+d.id?'hl':''}" data-k="dev-${d.id}">
  <div class="dev-row"><button class="dev-main" data-a="selDev" data-id="${d.id}" aria-expanded="${open}">${ic(d.os==='Windows'?'win':'phone',17)}<span><b data-crit>${esc(d.name)}</b><small><i class="dot tone-${d.online?'ok':'mute'}"></i> ${devStatus(d)}</small></span></button>${permIcons(d)}</div>
  ${open?`<div class="dev-more"><small class="muted">${d.os} · ${d.ip}</small><div class="pills">${GRANTS.map(([k,l])=>`<button class="pill ${d.grants[k]?'on':''}" data-a="grant" data-id="${d.id}" data-v="${k}" aria-pressed="${d.grants[k]}">${ic(GICON[k],12)}${l}</button>`).join('')}</div><div class="row">${btn('Renomear','renameDev',{id:d.id,cls:'sm',icon:'edit'})}${btn('Revogar acesso…','revoke',{id:d.id,cls:'sm danger',icon:'trash'})}</div></div>`:''}</div>`}).join('')||'<p class="muted">Nenhum aparelho pareado.</p>'}</div>`}
 function activity(cls=''){const h=S.hostSession;
@@ -905,18 +930,19 @@ function stepper(cls=''){const c=S.conn;if(!c)return'';return`<div class="stp ${
  <div class="stp-head"><b data-crit>Conectando a ${esc(c.name)}</b>${btn('Cancelar','cancel',{cls:'sm'})}</div>
  <ol>${STAGES.map((s,i)=>`<li class="${i+1<c.stage?'done':i+1===c.stage?'now':''}"><i>${i+1<c.stage?'✓':i+1}</i><span>${i+1}. ${s}</span></li>`).join('')}</ol>
  <div class="stp-bar"><i style="width:${(c.stage-1)*20+12}%"></i></div></div>`}
-function ipForm(cls=''){const f=S.ip;return`<div class="ipform col ${cls} ${S.hl==='ipform'?'hl':''}" data-k="ipform">
- <div class="row"><input class="inp grow ${f.error?'bad':''}" data-i="ipAddr" data-enter="ipConnect" value="${esc(f.addr)}" placeholder="Ex.: 192.168.1.50 ou 100.x.y.z" aria-label="Endereço IP do host" spellcheck="false" style="min-width:140px">${btn('Conectar','ipConnect',{cls:'pri'})}</div>
+function ipForm(cls=''){const f=S.ip,viaIp=S.conn?.opts.from==='ip';return`<div class="ipform col ${cls} ${S.hl==='ipform'?'hl':''}" data-k="ipform">
+ <div class="row"><input class="inp grow ${f.error?'bad':''}" data-i="ipAddr" data-enter="ipConnect" value="${esc(f.addr)}" placeholder="Ex.: 192.168.1.50 ou 100.x.y.z" aria-label="Endereço IP do host" spellcheck="false" style="min-width:140px">${btn('Conectar','ipConnect',{cls:'pri',dis:!!S.conn})}</div>
  <div class="row"><small class="muted">Recentes</small>${['192.168.1.42','100.88.12.7'].map(v=>btn(v,'ipFill',{v,cls:'sm ghost'})).join('')}</div>
  <label class="check"><input type="checkbox" data-c="ipUsePass" ${f.usePass?'checked':''}>Usar senha permanente</label>
- ${f.usePass?`<div class="row"><input class="inp grow" type="${f.show?'text':'password'}" data-i="ipPass" data-enter="ipConnect" value="${esc(f.pass)}" placeholder="Senha permanente do host" aria-label="Senha permanente do host">${btn(f.show?'Ocultar':'Mostrar','ipShow',{cls:'sm'})}</div>`:''}
- ${f.error?`<p class="err-text" role="alert">${f.error}</p>`:''}</div>`}
+ ${f.usePass?`<div class="row"><input class="inp grow" type="${f.show?'text':'password'}" data-i="ipPass" data-enter="ipConnect" value="${esc(f.pass)}" placeholder="Senha permanente do host" aria-label="Senha permanente do host">${btn(either(f.show,'Ocultar','Mostrar'),'ipShow',{cls:'sm'})}</div>`:''}
+ ${f.error?`<p class="err-text" role="alert">${f.error}</p>`:''}${viaIp?stepper('h'):''}</div>`}
 const profileSeg=(cls='')=>seg([['work','🖥 Trabalho / Desktop'],['game','🎮 Jogos']],S.profile,'profile',{cls});
-const profileBlock=()=>`<div class="col" style="gap:6px">${profileSeg()}<small class="muted">${profileSummary()}</small></div>`;
+const profileBlock=()=>`<div class="col" style="gap:6px">${profileSeg()}<small class="muted" style="min-height:2.9em">${profileSummary()}</small></div>`;
 function errDrawer(cls=''){return`<div class="col ${cls}" style="gap:6px">${btn('Simular erro '+(S.errMenu?'▴':'▾'),'errMenu',{cls:'sm',icon:'warn'})}${S.errMenu?`<div class="drawer">${ERR_MENU.map(([k,l])=>btn(l,'simErr',{v:k,cls:'sm ghost'})).join('')}</div>`:''}</div>`}
-const compActions=c=>c.online?btn('Conectar','connect',{id:c.id,cls:'pri sm'}):btn('Acordar','wake',{id:c.id,cls:'sm',icon:'power'});
+// Durante uma conexão os outros botões ficam desligados: o passo a passo não muda de linha.
+const compActions=c=>{const wake=ic('power',14)+'Acordar';return c.online?btn(swap('Conectar',wake),'connect',{id:c.id,cls:'pri sm',dis:!!S.conn&&S.conn.id!==c.id}):btn(swap(wake,'Conectar'),'wake',{id:c.id,cls:'sm'})};
 const manageBtns=c=>`${ibtn('edit','rename','Renomear',{id:c.id})}${ibtn('trash','forget','Esquecer',{id:c.id})}`;
-const foundActions=c=>`<span class="found-acts">${c.password?btn('Entrar com senha','pwOpen',{id:c.id,cls:'sm'}):''}${btn('Parear com PIN','pairStart',{id:c.id,cls:'sm pri b-pin'})}</span>`;
+const foundActions=c=>`<span class="found-acts">${c.password?btn('Entrar com senha','pwOpen',{id:c.id,cls:'sm',dis:!!S.conn}):''}${btn('Parear com PIN','pairStart',{id:c.id,cls:'sm pri b-pin',dis:!!S.conn})}</span>`;
 
 /* Tabela ordenável */
 function sortTable(tid,cols,rows,o={}){
@@ -929,7 +955,7 @@ function sortTable(tid,cols,rows,o={}){
 const O=(k,l,t,x={})=>({k,l,t,...x});
 const SETTINGS={
  client:{
-  'Tela':[O('monitor','Monitor do Host','seg',{opts:MON.map(m=>m[3]),h:'Qual tela do Host aparece ao conectar. Dá para trocar durante a sessão.'}),O('adjust','Ajustar o monitor físico à minha resolução','sw',{show:c=>c.monitor!=='Monitor Virtual',h:'Restaura a resolução original ao sair.'}),O('res','Resolução','sel',{opts:['Tela do Cliente','Sem notch','1080p','1440p','Ultrawide','4K','Personalizada']}),O('w','Largura personalizada','num',{min:640,max:7680,show:c=>c.res==='Personalizada'}),O('h','Altura personalizada','num',{min:360,max:4320,show:c=>c.res==='Personalizada'}),O('scale','Escala de resolução','range',{min:50,max:200,step:1,u:'%'})],
+  'Tela':[O('monitor','Monitor do Host','seg',{opts:MON.map(m=>m[3]),h:'Qual tela do Host aparece ao conectar. Dá para trocar durante a sessão.'}),O('adjust','Ajustar o monitor físico à minha resolução','sw',{off:c=>c.monitor==='Monitor Virtual'&&'Não se aplica ao Monitor Virtual.',h:'Restaura a resolução original ao sair.'}),O('res','Resolução','sel',{opts:['Tela do Cliente','Sem notch','1080p','1440p','Ultrawide','4K','Personalizada']}),O('w','Largura personalizada','num',{min:640,max:7680,show:c=>c.res==='Personalizada'}),O('h','Altura personalizada','num',{min:360,max:4320,show:c=>c.res==='Personalizada'}),O('scale','Escala de resolução','range',{min:50,max:200,step:1,u:'%'})],
   'Vídeo':[O('fps','Taxa de quadros (FPS)','range',{min:30,max:500,step:1,u:' fps'}),O('brAuto','Bitrate automático','sw'),O('bitrate','Bitrate','range',{min:.5,max:500,step:.5,u:' Mbps',h:'Digitar ou arrastar desliga o automático.'}),O('codec','Codec','seg',{opts:['Auto','H.264','HEVC','AV1']}),O('yuv444','Texto nítido (YUV 4:4:4)','sw'),O('hdr','HDR / 10 bits','sw'),O('vsync','V-Sync (evita tearing)','sw'),O('pacing','Frame Pacing (suavização)','sw'),O('hud','Overlay HUD de estatísticas','sw')],
   'Áudio':[O('audio','Canais','seg',{opts:['Estéreo','5.1 Surround']}),O('fec','Proteção de áudio (Opus FEC)','sw'),O('mic','Enviar microfone (F8)','sw')],
   'Entrada':[O('mouse','Modo do mouse','seg',{opts:[['abs','Desktop (Absoluto)'],['rel','Jogo (Relativo)']],h:'Alterne durante a sessão com Ctrl+Alt+Shift+M.'}),O('sysKeys','Atalhos do sistema no Host','seg',{opts:['Nunca','Tela cheia','Sempre']}),O('pads','Controles Xbox (até 4)','sw'),O('rumble','Vibração','sw')],
@@ -938,18 +964,18 @@ const SETTINGS={
   'Host':[O('vd','Monitor Virtual','vd'),O('monitor','Monitor físico padrão','sel',{opts:['Monitor 1 · 2560×1440','Monitor 2 · 1920×1080'],h:'Usado quando o cliente escolhe o monitor físico do Host'}),O('curtain','Cortina de privacidade','sw',{win:1,h:'Escurece a tela física durante a sessão (Ctrl+Alt+Shift+F10).'}),O('ceiling','Teto de bitrate','sel',{opts:['Sem limite (até 500 Mbps)','150 Mbps','50 Mbps','25 Mbps','12 Mbps']}),O('encoder','Encoder de hardware','sel',{opts:()=>isMac()?['Auto','VideoToolbox','CPU']:['Auto','NVENC','AMF','QSV','CPU']}),O('audio','Enviar áudio do sistema','sw'),O('voice','Saída da voz do cliente','sel',{opts:['Alto-falantes (padrão)','VB-Audio Virtual Cable','Fones USB']}),O('autoListen','Receber conexões ao abrir o app','sw'),O('grant','Permissão padrão ao parear','seg',{opts:['Controle completo','Somente visualizar']}),O('apps','Aplicativos autorizados','apps'),O('debug','Modo Debug & Logs de Sessão','sw')]}};
 function control(sc,o){
  const v=S.cfg[sc][o.k],p=sc+'.'+o.k,lab=o.l;
- if(o.t==='sw')return sw(v,'cfgSw',{id:p,label:lab});
+ if(o.t==='sw')return sw(v,'cfgSw',{id:p,label:lab,dis:!!o.off?.(S.cfg[sc])});
  if(o.t==='seg')return seg(o.opts,v,'cfgSeg',{id:p});
  if(o.t==='sel'){const l=typeof o.opts==='function'?o.opts():o.opts;return`<select class="sel" data-c="cfg" data-id="${p}" aria-label="${lab}">${l.map(x=>`<option ${x===v?'selected':''}>${x}</option>`).join('')}</select>`}
  if(o.t==='num')return`<input class="inp" type="number" min="${o.min}" max="${o.max}" data-c="cfg" data-id="${p}" value="${v}" aria-label="${lab}" style="width:100px">`;
  if(o.t==='range'){const d=DEFAULT_CFG()[sc][o.k],auto=o.k==='bitrate'&&S.cfg[sc].brAuto,changed=v!==d||(o.k==='bitrate'&&!auto),dl=o.k==='bitrate'?'Automático':d+o.u;
-  return`<input class="range" type="range" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-i="cfgLive" data-id="${p}" aria-label="${lab}"><span class="numw ${auto?'auto':''}"><input class="num" type="number" inputmode="decimal" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-i="cfgNum" data-c="cfgNum" data-id="${p}" aria-label="${lab}: valor exato"><em>${o.u.trim()}${auto?' · auto':''}</em></span><button class="rst ${changed?'':'dim'}" data-a="cfgReset" data-id="${p}" title="Voltar ao padrão (${dl})" aria-label="Voltar ${lab} ao padrão (${dl})">${ic('reset',13)}<span>Padrão</span></button>`}
+  return`<input class="range" type="range" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-i="cfgLive" data-id="${p}" aria-label="${lab}"><span class="numw ${auto?'auto':''}"><input class="num" type="number" inputmode="decimal" min="${o.min}" max="${o.max}" step="${o.step}" value="${v}" data-i="cfgNum" data-c="cfgNum" data-id="${p}" aria-label="${lab}: valor exato"><em>${o.u.trim()}</em></span><button class="rst ${changed?'':'dim'}" data-a="cfgReset" data-id="${p}" title="Voltar ao padrão (${dl})" aria-label="Voltar ${lab} ao padrão (${dl})">${ic('reset',13)}<span>Padrão</span></button>`}
  if(o.t==='vd')return badge(isMac()?'● Nativo do macOS disponível (CGVirtualDisplay)':'● SudoVDA instalado','ok');
  if(o.t==='apps')return`<div class="apps-check">${Object.entries(S.cfg.host.apps).map(([n,on])=>`<label class="check"><input type="checkbox" data-c="cfgApp" data-id="${n}" ${on?'checked':''}>${n}</label>`).join('')}</div>`;
  return'';
 }
 const rangeOpt=path=>{const[sc,k]=path.split('.');return Object.values(SETTINGS[sc]).flat().find(o=>o.k===k)};
-const optRow=(sc,o)=>{if(o.show&&!o.show(S.cfg[sc]))return'';if(o.win&&isMac())return'';return`<div class="opt t-${o.t} ${S.hl===`o-${sc}-${o.k}`?'hl':''}" data-k="o-${sc}-${o.k}"><div><b>${o.l}</b>${o.h?`<small>${o.h}</small>`:''}</div><div class="ctl">${control(sc,o)}</div></div>`};
+const optRow=(sc,o)=>{if(o.show&&!o.show(S.cfg[sc]))return'';if(o.win&&isMac())return'';const off=o.off?.(S.cfg[sc]),h=off||o.h;return`<div class="opt t-${o.t} ${off?'off':''} ${S.hl===`o-${sc}-${o.k}`?'hl':''}" data-k="o-${sc}-${o.k}"><div><b>${o.l}</b>${h?`<small>${h}</small>`:''}</div><div class="ctl">${control(sc,o)}</div></div>`};
 const groupRows=(sc,g)=>SETTINGS[sc][g].map(o=>optRow(sc,o)).join('');
 const groups=sc=>Object.keys(SETTINGS[sc]);
 const scopeSeg=()=>seg([['client','Cliente'],['host','Host']],S.settingsScope,'scope');
@@ -961,8 +987,8 @@ const logTone=l=>l==='error'?'err':l==='warn'?'warn':l==='info'?'info':'mute';
 const logBar=()=>`<div class="filters">${seg(FILTERS,S.logFilter,'logFilter')}<span class="grow"></span><label class="check"><span>Modo Debug</span></label>${sw(S.debug,'debug',{label:'Modo Debug'})}${btn('Exportar .log','exportLog',{cls:'sm',icon:'copy'})}</div>`;
 const privacy='<p class="privacy" data-crit>🔒 Senhas, PINs e clipboard redigidos automaticamente</p>';
 const lines=(n=80,rev=true)=>{const l=visibleLogs().slice(-n);if(rev)l.reverse();return`<div class="lines">${l.map(x=>`<div class="line tone-${logTone(x.lvl)}" data-k="l${x.n}"><time>${hhmmss(x.t)}</time><span class="lvl">${x.lvl==='error'?'erro':x.lvl==='warn'?'aviso':x.lvl}</span><em>${x.src}</em><span>${esc(x.msg)}</span></div>`).join('')||'<p class="muted">Nenhum evento neste filtro.</p>'}</div>`};
-function diagPanel(cls=''){const d=S.diag,n=d.res.length;return`<section class="diag col ${cls}">
- <div class="row"><b class="grow">Diagnóstico Sintético (20 cenários)</b>${d.running?btn('Parar','diagStop',{cls:'sm'}):btn(n?'Rodar de novo':'Rodar diagnóstico','diagRun',{cls:'sm pri',icon:'chart'})}</div>
+function diagPanel(cls=''){const d=S.diag,n=d.res.length,first=ic('chart',14)+'Rodar diagnóstico',again=ic('chart',14)+'Rodar de novo';return`<section class="diag col ${cls}">
+ <div class="row"><b class="grow">Diagnóstico Sintético (20 cenários)</b>${d.running?btn(swap('Parar',first,again),'diagStop',{cls:'sm w6'}):btn(swap(n?again:first,n?first:again,'Parar'),'diagRun',{cls:'sm pri'})}</div>
  <div class="diag-grid">${DIAG_NAMES.map((t,i)=>`<i title="${t}" class="${i<n?diagOk(d.res[i])?'ok':'warn':i===n&&d.running?'now':''}"></i>`).join('')}</div>
  <small class="muted">${d.running?`Cenário ${n+1}/20: ${DIAG_NAMES[n]}…`:n?`${d.res.filter(diagOk).length}/${n} dentro da meta · verde = ok, âmbar = degradado`:'Simula 20 condições de rede e monta um relatório local, sem enviar nada.'}</small>
  ${n?`<pre class="json">${diagJSON()}</pre>`:''}</section>`}
@@ -983,7 +1009,7 @@ function ctrls(){const s=S.session;return[
 const ctrlBtn=(c,mode='full')=>`<button class="btn ${c.on?'on':''} ${c.danger?'danger':''} c-${c.a}" data-a="${c.a}" title="${c.t}${c.k?' · '+c.k:''}" aria-pressed="${!!c.on}">${ic(c.i,15)}${mode==='icon'?`<span class="sr">${c.t}</span>`:`<span>${c.a==='lockToggle'&&mode==='key'?c.t+' (Ctrl+Alt+Shift+Z)':c.t}</span>`}${mode==='key'&&c.k&&c.a!=='lockToggle'?`<kbd>${c.k.replace('Ctrl+Alt+Shift+','⌃⌥⇧')}</kbd>`:''}</button>`;
 const codecSeg=()=>seg(['Auto','H.264','HEVC','AV1'],S.session.codecPref,'codec');
 const slot=()=>'<div class="player-slot" data-player data-keep data-k="player"></div>';
-const sessHead=()=>{const s=S.session;return`<div class="row"><i class="dot tone-${s.wd?'err':'ok'}"></i><b data-crit>${esc(s.name)}</b><span class="tag">${s.app}</span>${s.viewOnly?badge('Somente visualização','warn'):''}<span class="muted">${s.codec} · ${s.res} · ${s.fps} fps</span></div>`};
+const sessHead=()=>{const s=S.session;return`<div class="row sesshead"><i class="dot tone-${s.wd?'err':'ok'}"></i><b data-crit>${esc(s.name)}</b><span class="tag">${s.app}</span>${s.viewOnly?badge('Somente visualização','warn'):''}<span class="muted trunc">${s.codec} · ${s.res} · ${s.fps} fps</span></div>`};
 function appsPanel(){const s=S.session;if(!s||!s.apps)return'';return`<div class="appsp col" data-k="apps"><b>Biblioteca de Apps do Host</b><div class="applist">${APPS.map(([n,a,b])=>`<button class="appt" data-a="app" data-v="${n}" aria-pressed="${s.app===n}" style="--a:${a};--b:${b}"><i></i><b>${n}</b></button>`).join('')}</div></div>`}
 const noSession=()=>`<div class="empty">${ic('play',34)}<h2>Nenhuma sessão ativa</h2><p class="muted">Conecte a um computador salvo para ver o player ao vivo, com mouse capturado e telemetria.</p><div class="row" style="justify-content:center">${btn('Conectar ao PC Gamer do Irmão','startDemo',{cls:'pri lg',icon:'play'})}${btn('Ver computadores','nav',{v:'cliente',cls:'lg'})}</div>${S.conn?stepper('h'):''}</div>`;
 
@@ -998,14 +1024,14 @@ function modalHTML(){
  const m=S.modal;if(!m)return'';
  let body='',wide=false;
  const acts=(a)=>`<div class="acts">${a}</div>`;
- if(m.type==='rename'||m.type==='renameDev')body=`<h3>Renomear ${m.type==='rename'?'computador':'aparelho'}</h3><p class="muted">O nome aparece só neste computador.</p><input class="inp" data-i="modal" data-id="value" data-enter="renameSave" value="${esc(m.value)}" aria-label="Nome" autofocus>${m.error?`<p class="err-text">${m.error}</p>`:''}${acts(btn('Cancelar','closeModal')+btn('Salvar','renameSave',{cls:'pri'}))}`;
+ if(m.type==='rename'||m.type==='renameDev')body=`<h3>Renomear ${m.type==='rename'?'computador':'aparelho'}</h3><p class="muted">O nome aparece só neste computador.</p><input class="inp" data-i="modal" data-id="value" data-enter="renameSave" value="${esc(m.value)}" aria-label="Nome" autofocus><p class="err-text slot">${m.error||''}</p>${acts(btn('Cancelar','closeModal')+btn('Salvar','renameSave',{cls:'pri'}))}`;
  else if(m.type==='forget'){const c=findComp(m.id);body=`<h3>Esquecer ${esc(c?.name)}?</h3><p>O dispositivo e o vínculo salvo neste computador serão removidos.</p>${acts(btn('Cancelar','closeModal')+btn('Esquecer','forgetYes',{id:m.id,cls:'pri'}))}`}
  else if(m.type==='revoke'){const d=S.devices.find(x=>x.id===m.id);body=`<h3>Revogar ${esc(d?.name)}?</h3><p>O aparelho perde o acesso imediatamente e precisa parear de novo (REV0).</p>${acts(btn('Cancelar','closeModal')+btn('Revogar','revokeYes',{id:m.id,cls:'pri'}))}`}
- else if(m.type==='pw'){const c=findComp(m.id);body=`<h3>Entrar com senha em ${esc(c?.name)}</h3><p class="muted">Digite a senha permanente cadastrada no host para parear e conectar sem precisar do PIN. Dica da demonstração: “erro” simula senha errada.</p><div class="row"><input class="inp grow" type="${m.show?'text':'password'}" data-i="modal" data-id="value" data-enter="pwSubmit" value="${esc(m.value)}" aria-label="Senha permanente" autofocus>${btn(m.show?'Ocultar':'Mostrar','pwShow',{cls:'sm'})}</div>${m.error?`<p class="err-text" role="alert">${m.error}</p>`:''}${acts(btn('Cancelar','closeModal')+btn('Conectar','pwSubmit',{cls:'pri'}))}`}
- else if(m.type==='setpw')body=`<h3>Senha permanente do host</h3><p class="muted">Use de 4 a 128 caracteres sem espaços nas pontas. ${PASS_TEXT}</p><input class="inp" type="password" data-i="modal" data-id="value" data-enter="passSave" value="${esc(m.value)}" aria-label="Nova senha" autofocus>${m.error?`<p class="err-text" role="alert">${m.error}</p>`:''}${acts(btn('Cancelar','closeModal')+btn('Salvar','passSave',{cls:'pri'}))}`;
- else if(m.type==='pin'){const p=S.pairing;if(!p)return'';body=`<h3>Digite este PIN no aplicativo do Host para parear</h3><p class="muted">${esc(S.clientPin?.name)} · pedido expira em <b data-live="pairLeft">${Math.max(0,Math.ceil((p.exp-Date.now())/1000))}</b> s</p><div class="bigpin" data-crit>${p.code.split('').map(d=>`<b>${d}</b>`).join('')}${btn(S.copied==='pin-'+p.code?'Copiado':'Copiar','copyPin',{cls:'sm b-copypin',icon:S.copied==='pin-'+p.code?'check':'copy'})}</div>${acts(btn('Cancelar','pairCancel')+btn('Ver pedido no Host','goHost')+btn('Simular aprovação no Host','pairSim',{cls:'pri'}))}`}
+ else if(m.type==='pw'){const c=findComp(m.id);body=`<h3>Entrar com senha em ${esc(c?.name)}</h3><p class="muted">Digite a senha permanente cadastrada no host para parear e conectar sem precisar do PIN. Dica da demonstração: “erro” simula senha errada.</p><div class="row"><input class="inp grow" type="${m.show?'text':'password'}" data-i="modal" data-id="value" data-enter="pwSubmit" value="${esc(m.value)}" aria-label="Senha permanente" autofocus>${btn(either(m.show,'Ocultar','Mostrar'),'pwShow',{cls:'sm'})}</div><p class="err-text slot" role="alert">${m.error||''}</p>${acts(btn('Cancelar','closeModal')+btn('Conectar','pwSubmit',{cls:'pri'}))}`}
+ else if(m.type==='setpw')body=`<h3>Senha permanente do host</h3><p class="muted">Use de 4 a 128 caracteres sem espaços nas pontas. ${PASS_TEXT}</p><input class="inp" type="password" data-i="modal" data-id="value" data-enter="passSave" value="${esc(m.value)}" aria-label="Nova senha" autofocus><p class="err-text slot" role="alert">${m.error||''}</p>${acts(btn('Cancelar','closeModal')+btn('Salvar','passSave',{cls:'pri'}))}`;
+ else if(m.type==='pin'){const p=S.pairing;if(!p)return'';body=`<h3>Digite este PIN no aplicativo do Host para parear</h3><p class="muted">${esc(S.clientPin?.name)} · pedido expira em <b data-live="pairLeft">${Math.max(0,Math.ceil((p.exp-Date.now())/1000))}</b> s</p><div class="bigpin" data-crit>${p.code.split('').map(d=>`<b>${d}</b>`).join('')}${btn(either(S.copied==='pin-'+p.code,ic('check',14)+'Copiado',ic('copy',14)+'Copiar'),'copyPin',{cls:'sm b-copypin'})}</div>${acts(btn('Cancelar','pairCancel')+btn('Ver pedido no Host','goHost')+btn('Simular aprovação no Host','pairSim',{cls:'pri'}))}`}
  else if(m.type==='sys'){wide=true;const rows=m.v==='net'?`<div class="perm"><div><b>Stream</b><small>Rede Local</small></div>${sw(m.net,'netToggle',{label:'Rede Local'})}</div>`:permRows();body=`<h3>${isMac()?'Ajustes do Sistema (simulado)':'Configurações do Windows (simulado)'}</h3><p class="muted">${isMac()?'Privacidade e Segurança → '+(m.v==='access'?'Acessibilidade':m.v==='net'?'Rede Local':'Gravação de Tela e Áudio do Sistema'):'Privacidade e Firewall'}</p><div class="sys">${rows}</div><small class="muted">Após alterar uma permissão, reabra o Stream se o sistema pedir.</small>${acts(btn('Reverificar','recheck',{icon:'refresh'})+btn('Reabrir Stream','reopen')+btn('Fechar','closeModal',{cls:'pri'}))}`}
- else if(m.type==='clip')body=`<h3>Enviar texto ao host</h3><p class="muted">Cole ou digite até 16 KiB. O envio pode substituir o texto copiado no outro aparelho.</p><textarea class="inp" rows="4" data-i="modal" data-id="value" aria-label="Texto">${esc(m.value)}</textarea>${m.error?`<p class="err-text">${m.error}</p>`:''}${acts(btn('Cancelar','closeModal')+btn('Enviar','clipSend',{cls:'pri'}))}`;
+ else if(m.type==='clip')body=`<h3>Enviar texto ao host</h3><p class="muted">Cole ou digite até 16 KiB. O envio pode substituir o texto copiado no outro aparelho.</p><textarea class="inp" rows="4" data-i="modal" data-id="value" aria-label="Texto">${esc(m.value)}</textarea><p class="err-text slot">${m.error||''}</p>${acts(btn('Cancelar','closeModal')+btn('Enviar','clipSend',{cls:'pri'}))}`;
  else if(m.type==='export'){wide=true;body=`<h3>Exportar .log</h3>${privacy}<pre class="json" style="max-height:300px">${esc(logText())}</pre>${acts(btn('Fechar','closeModal')+btn('Copiar','copyLog',{cls:'pri',icon:'copy'}))}`}
  return`<div class="scrim" data-k="m-${m.type}" data-scrim><div class="modal ${wide?'wide':''}" role="dialog" aria-modal="true">${body}</div></div>`;
 }
@@ -1016,13 +1042,14 @@ function overlays(V){
  h+=modalHTML();
  if(S.cmdk){const l=grouped(S.cmdk.q);let g='';h+=`<div class="pal" data-k="pal" data-scrim><div role="dialog" aria-label="Busca global"><label class="pal-q">${ic('search',15)}<input data-i="cmdq" value="${esc(S.cmdk.q)}" placeholder="Buscar computadores, ajustes, ações…" aria-label="Buscar em tudo" autocomplete="off"><kbd>esc</kbd></label><ul>${l.map((c,i)=>{const head=c.g!==g?`<li class="pal-g">${g=c.g}</li>`:'';return`${head}<li><button data-a="cmdRun" data-id="${i}" aria-selected="${i===S.cmdk.i}">${ic(c.i,15)}<span>${esc(c.t)}</span><small>${esc(c.sub||'')}</small></button></li>`}).join('')||'<li class="muted" style="padding:10px">Nada encontrado.</li>'}</ul></div></div>`}
  if(S.toasts.length)h+=`<div class="toasts" data-k="toasts" aria-live="polite">${S.toasts.map(t=>`<div class="toast" data-k="t${t.id}">${esc(t.msg)}</div>`).join('')}</div>`;
- if(S.session?.full&&S.view==='sessao')h+=`<div class="fsbar" data-k="fsbar">${btn(S.session.locked?'Liberar Mouse (Ctrl+Alt+Shift+Z)':'Capturar Mouse','lockToggle',{cls:'sm'})}${btn('Sair da tela cheia','full',{cls:'sm',icon:'expand'})}</div>`;
+ if(S.session?.full&&S.view==='sessao')h+=`<div class="fsbar" data-k="fsbar">${btn(either(S.session.locked,'Liberar Mouse (Ctrl+Alt+Shift+Z)','Capturar Mouse'),'lockToggle',{cls:'sm'})}${btn('Sair da tela cheia','full',{cls:'sm',icon:'expand'})}</div>`;
  return h;
 }
 /* ===== As duas interfaces: 1 · Obsidian Native e 9 · Compact Popover ===== */
-const stepFor=(id,cls='h')=>S.conn?.id===id?stepper(cls):'';
-const stepRest=(cls='h')=>S.conn&&!S.computers.some(c=>c.id===S.conn.id)?stepper(cls):'';
-const lockBtn=(cls='sm')=>{const s=S.session;return`<button class="btn ${cls} ${s.locked?'on':''}" data-a="lockToggle" data-lock aria-pressed="${s.locked}">${ic('mouse',14)}${s.locked?'Liberar Mouse (Ctrl+Alt+Shift+Z)':'Capturar Mouse (Ctrl+Alt+Shift+Z)'}</button>`};
+// Conexão iniciada pelo formulário de IP mostra o passo a passo lá, abaixo do botão clicado.
+const stepFor=(id,cls='h')=>S.conn?.id===id&&S.conn.opts.from!=='ip'?stepper(cls):'';
+const stepRest=(cls='h')=>S.conn&&S.conn.opts.from!=='ip'&&!S.computers.some(c=>c.id===S.conn.id)?stepper(cls):'';
+const lockBtn=(cls='sm')=>{const s=S.session;return`<button class="btn ${cls} ${s.locked?'on':''}" data-a="lockToggle" data-lock aria-pressed="${s.locked}">${ic('mouse',14)}${either(s.locked,'Liberar Mouse (Ctrl+Alt+Shift+Z)','Capturar Mouse (Ctrl+Alt+Shift+Z)')}</button>`};
 const blackBtn=(cls='sm')=>`<button class="btn ${cls}" data-a="blackScreen" data-black>${ic('warn',14)}Simular Tela Preta (Watchdog)</button>`;
 const byeBtn=(cls='sm')=>`<button class="btn danger ${cls}" data-a="disconnect">${ic('power',14)}Desconectar</button>`;
 const tools=()=>ctrls().filter(c=>!['lockToggle','blackScreen','disconnect'].includes(c.a));
@@ -1039,7 +1066,7 @@ const VERSIONS={};
 /* 01 · Obsidian Native: janela com barra lateral */
 VERSIONS[1]={name:'Obsidian Native',short:'Obsidian',
  render(){const v=S.view;return`<div class="o1">
-  <aside class="o1-side"><div class="o1-top">${lights()}</div>
+  <aside class="o1-side">${isMac()?`<div class="o1-top">${lights()}</div>`:''}
    <div class="o1-brand"><i></i><div><b>Stream</b><small>${hostLabel()} · 0.2.1</small></div></div>
    <nav aria-label="Seções">${navBtns(v,{label:(k,l)=>k==='host'?hostLabel():l,extra:k=>k==='sessao'&&S.session?'<i class="dot tone-info"></i>':''})}</nav></aside>
   <main class="o1-main"><header class="o1-bar chrome"><h1>${viewTitle(v)}</h1><span class="grow"></span>${hostControls()}<span class="sep"></span>${chromeTools()}${winctl()}</header>
@@ -1050,24 +1077,24 @@ VERSIONS[1]={name:'Obsidian Native',short:'Obsidian',
    ${inlineErr()}${stepRest()}<h2 class="o1-h">Meus Computadores</h2><div class="o1-group">${orderedComputers().map(row).join('')||'<p class="o1-row muted">Nenhum computador salvo ainda.</p>'}</div>
    <h2 class="o1-h">Encontrados na rede / Tailscale</h2><div class="o1-group">${S.found.map(c=>`<div class="o1-row" data-found data-k="f-${c.id}"><span class="o1-os dim">${osIc(c.os,20)}</span><div class="grow"><b data-crit>${esc(c.name)}</b><small>${c.osName} · ${c.ip}</small><span class="row" style="gap:5px">${tags(c)}</span></div>${foundActions(c)}</div>`).join('')||'<p class="o1-row muted">Nada novo na rede.</p>'}</div></div>
    <aside class="o1-insp col"><div class="o1-card col"><b>Perfil rápido</b>${profileBlock()}</div><div class="o1-card col"><b>Conectar por IP</b>${ipForm()}</div><div class="o1-card">${errDrawer()}</div></aside></div>`},
- host(){const live=!!S.hostSession;return`<div class="col" style="gap:14px">
-  ${permPanel()}${pairingCard()}${live?activity():''}
-  <div class="o1-cols even"><div class="col"><h2 class="o1-h">Endereços ${isMac()?'deste Mac':'deste PC'} · aceita qualquer IP</h2><div class="o1-group pad">${ipChips()}</div><div class="o1-group pad">${passBlock()}</div>${live?'':activity()}</div>
+ host(){return`<div class="col" style="gap:14px">
+  ${permPanel()}${pairingCard()||activity()}
+  <div class="o1-cols even"><div class="col"><h2 class="o1-h">Endereços ${isMac()?'deste Mac':'deste PC'} · aceita qualquer IP</h2><div class="o1-group pad">${ipChips()}</div><div class="o1-group pad">${passBlock()}</div></div>
    <div class="col"><h2 class="o1-h">Dispositivos pareados</h2><div class="o1-group">${devList()}</div></div></div></div>`},
  sessao(){if(!S.session)return noSession();return`<div class="o1-sess">${sessHead()}
-  <div class="o1-stage">${slot()}<div class="o1-float">${tools().map(c=>ctrlBtn(c,'icon')).join('')}</div></div>
-  ${appsPanel()}<div class="row">${monSeg()}<span class="grow"></span>${codecSeg()}</div><div class="row">${lockBtn()}<span class="grow"></span>${blackBtn()}${byeBtn()}</div></div>`},
+  <div class="o1-stage">${slot()}<div class="o1-float">${tools().map(c=>ctrlBtn(c,'icon')).join('')}</div>${appsPanel()}</div>
+  <div class="row">${monSeg()}<span class="grow"></span>${codecSeg()}</div><div class="row">${lockBtn()}<span class="grow"></span>${blackBtn()}${byeBtn()}</div></div>`},
  config(){const[gs,cat]=cfgCat();return`<div class="o1-cfg">
   <nav class="o1-cats" aria-label="Categorias">${scopeSeg()}${gs.map(g=>`<button data-a="cat" data-v="${g}" aria-current="${g===cat}">${g}</button>`).join('')}</nav>
   <div class="col"><div class="o1-group pad">${groupRows(S.settingsScope,cat)}</div>${savedNote}</div></div>`},
- logs(){return`<div class="col">${logBar()}${privacy}<div class="o1-group pad">${sortTable('o1log',LOG_COLS,logRows())}</div><div class="o1-group pad">${diagPanel()}</div></div>`}};
+ logs(){return`<div class="col">${logBar()}${privacy}<div class="o1-group pad o1-logs scroll">${sortTable('o1log',LOG_COLS,logRows())}</div><div class="o1-group pad">${diagPanel()}</div></div>`}};
 
 /* 09 · Compact Popover: utilitário de barra de menus */
 VERSIONS[9]={name:'Compact Popover',short:'Compact Popover',
  render(){const v=S.view,t=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),tray=`<span class="c9-tray">${ic('play',13)}</span>`;
   return`<div class="c9 ${isMac()?'mac':'win'}">${isMac()?`<div class="c9-menubar">${lights()}<b>Stream</b><span>Arquivo</span><span>Editar</span><span>Janela</span><span class="grow"></span>${tray}${ic('wifi',13)}<span>${t}</span></div>`:''}
   <div class="c9-desk"><div class="c9-pop v-${v}" role="group" aria-label="Stream">
-   <header class="chrome"><i class="c9-logo"></i><b class="c9-brand">Stream</b>${hostControls()}<span class="grow"></span>${chromeTools()}</header>
+   <header class="chrome"><i class="c9-logo"></i><b class="c9-brand">Stream</b><span class="grow"></span>${hostControls()}<span class="sep"></span>${chromeTools()}</header>
    <div class="c9-body ${v==='sessao'?'sess':'scroll'}">${this[v]()}</div>
    <nav aria-label="Seções">${navBtns(v,{s:17,label:k=>k==='host'?hostLabel():NAV_LABEL[k]})}</nav></div></div>
   ${isMac()?'':`<div class="c9-taskbar">${ic('win',16)}<span class="c9-search">Pesquisar</span><span class="grow"></span>${tray}${ic('wifi',14)}<span>${t}</span>${winctl()}</div>`}</div>`},
@@ -1075,9 +1102,9 @@ VERSIONS[9]={name:'Compact Popover',short:'Compact Popover',
   return`${inlineErr()}${stepRest()}<div class="c9-list">${orderedComputers().map(c=>{const st=compState(c);return`<div data-k="c-${c.id}"><div class="c9-item"><span class="c9-os">${osIc(c.os,18)}<i class="dot tone-${st.tone}"></i></span><div class="grow"><b data-crit>${esc(c.name)}</b><small>${st.t} · ${c.net}${c.online?' · '+c.ping+' ms':''}</small></div><span class="found-acts">${star(c)}${manageBtns(c)}${compActions(c)}</span></div>${stepFor(c.id)}</div>`}).join('')}</div>
   <h3>Encontrados na rede / Tailscale</h3><div class="c9-list">${S.found.map(c=>`<div class="c9-item" data-found data-k="f-${c.id}"><span class="c9-os">${osIc(c.os,18)}</span><div class="grow"><b data-crit>${esc(c.name)}</b><small>${c.net}${c.password?' · Senha disponível':''}${c.vd?' · Monitor Virtual':''}</small></div>${foundActions(c)}</div>`).join('')}</div>
   <h3>Conectar por IP</h3>${ipForm()}<h3>Perfil rápido</h3>${profileBlock()}${errDrawer()}`},
- host(){const live=!!S.hostSession;return`${permPanel()}${pairingCard()}${live?activity():''}
-  <h3>Endereços</h3>${ipChips()}<div class="c9-box">${passBlock()}</div><h3>Dispositivos pareados</h3><div class="c9-box c9-devs">${devList()}</div>${live?'':activity()}`},
- sessao(){if(!S.session)return noSession();return`<div class="c9-sess">${sessHead()}${slot()}${appsPanel()}<div class="row c9-icons">${tools().map(c=>ctrlBtn(c,'icon')).join('')}<span class="grow"></span>${codecSeg()}</div><div class="row">${monSeg()}</div><div class="row">${lockBtn()}<span class="grow"></span>${blackBtn()}${byeBtn()}</div></div>`},
+ host(){return`${permPanel()}${pairingCard()||activity()}
+  <h3>Endereços</h3>${ipChips()}<div class="c9-box">${passBlock()}</div><h3>Dispositivos pareados</h3><div class="c9-box c9-devs">${devList()}</div>`},
+ sessao(){if(!S.session)return noSession();return`<div class="c9-sess">${sessHead()}<div class="stagew">${slot()}${appsPanel()}</div><div class="row c9-icons">${tools().map(c=>ctrlBtn(c,'icon')).join('')}<span class="grow"></span>${codecSeg()}</div><div class="row">${monSeg()}</div><div class="row">${lockBtn()}<span class="grow"></span>${blackBtn()}${byeBtn()}</div></div>`},
  config(){const[gs,cat]=cfgCat();return`<div class="row">${scopeSeg()}</div>${gs.length>1?seg(gs,cat,'cat'):''}<div class="c9-box">${groupRows(S.settingsScope,cat)}</div>${savedNote}`},
  logs(){return`${logBar()}${privacy}<div class="c9-box c9-logs scroll">${lines(40)}</div><div class="c9-box">${diagPanel()}</div>`}};
 /* ===== Renderização: morph, player em canvas, vitrine e eventos ===== */
@@ -1102,7 +1129,7 @@ function morphNode(a,b){
  if(a.nodeType!==1){if(a.nodeValue!==b.nodeValue)a.nodeValue=b.nodeValue;return}
  if(a.hasAttribute('data-keep'))return;
  const tag=a.nodeName;
- for(const at of [...a.attributes])if(!b.hasAttribute(at.name)&&!(tag==='DETAILS'&&at.name==='open'))a.removeAttribute(at.name);
+ for(const at of [...a.attributes])if(!b.hasAttribute(at.name)&&!(tag==='DETAILS'&&at.name==='open')&&!(at.name==='style'&&a.classList.contains('scroll')))a.removeAttribute(at.name);
  for(const at of [...b.attributes])if(a.getAttribute(at.name)!==at.value)a.setAttribute(at.name,at.value);
  let sel=-1;
  if(tag==='SELECT')sel=[...b.querySelectorAll('option')].findIndex(o=>o.hasAttribute('selected'));
@@ -1237,7 +1264,7 @@ function barHTML(){
  <div class="sc-group"><span class="sc-label">Moldura</span>${scSeg([['mac','macOS'],['win','Windows']],S.platform,'plat','Plataforma')}</div>
  <div class="sc-group"><span class="sc-label">Tema</span>${scSeg([['system','Sistema'],['light','Claro'],['dark','Escuro']],S.themePref,'theme','Tema')}</div></div>
  <div class="sc-row"><div class="sc-group"><span class="sc-label">Cenário</span>${SCENARIOS.map(([k,l])=>`<button class="sc-btn ${S.scenario===k?'on':''}" data-a="scenario" data-v="${k}">${l}</button>`).join('')}</div>
- ${S.scenario==='perm'?`<div class="sc-group"><span class="sc-label">Ver</span>${scSeg([['host','Lado Host'],['client','Lado Cliente']],S.view==='host'?'host':'client','permSide','Lado')}</div>`:''}</div>`;
+ <div class="sc-group ${S.scenario==='perm'?'':'kept'}"><span class="sc-label">Ver</span>${scSeg([['host','Host'],['client','Cliente']],S.view==='host'?'host':'client','permSide','Lado')}</div></div>`;
 }
 function appHTML(){
  const V=VERSIONS[S.version],fs=S.session?.full&&S.view==='sessao';
@@ -1247,9 +1274,18 @@ const top_=(()=>{try{return window.self===window.top}catch{return false}})();
 function fit(){
  if(top_)$('#stage').style.setProperty('--app-h',Math.max(720,Math.min(940,window.innerHeight-$('#bar').offsetHeight-40))+'px');
 }
+let shownView=null,painting=false,repaint=false;
 function render(){
+ // tirar um campo com foco dispara "change" no meio da atualização: a nova pintura espera esta terminar
+ if(painting){repaint=true;return}
+ painting=true;
+ try{paint()}finally{painting=false}
+ if(repaint){repaint=false;render()}
+}
+function paint(){
  morphInto($('#bar'),barHTML());
  morphInto($('#stage'),appHTML());mountPlayer();fit();
+ if(S.view!==shownView){shownView=S.view;document.querySelectorAll('#stage [style*="--hold"]').forEach(b=>b.style.removeProperty('--hold'))}
  if(S.cmdk?.focus){S.cmdk.focus=false;$('#stage .pal input')?.focus()}
  const af=$('#stage .modal [autofocus]');if(af&&!af.closest('.modal').contains(document.activeElement))af.focus();
  if(S.hlScroll){S.hlScroll=false;const el=$('#stage .hl');const box=el?.closest('.scroll');if(box){const a=el.getBoundingClientRect(),b=box.getBoundingClientRect();box.scrollTop+=a.top-b.top-Math.max(8,(b.height-a.height)/2)}}
@@ -1259,15 +1295,30 @@ function applyTheme(){
  document.documentElement.dataset.theme=S.theme;
 }
 
+/* O que foi clicado não sai do lugar: se o conteúdo acima muda, ou o fim encolhe, a rolagem compensa. */
+function held(el,act){
+ const box=el.closest?.('.scroll'),view=S.view,sig=()=>[el.dataset.a,el.dataset.c,el.dataset.id,el.dataset.v].join('|');
+ const was=box&&{k:sig(),y:el.getBoundingClientRect().top,top:box.scrollTop};
+ act();render();
+ if(!box||S.view!==view||!box.isConnected)return;
+ const same=el.isConnected&&sig()===was.k,want=Math.max(0,same?box.scrollTop+el.getBoundingClientRect().top-was.y:was.top);
+ if(want>box.scrollHeight-box.clientHeight){
+  // falta rolagem: mede o conteúdo de verdade e completa o fim só com o necessário
+  box.style.setProperty('--hold','9999px');
+  box.style.setProperty('--hold',Math.max(0,want+box.clientHeight-(box.scrollHeight-9999))+'px');
+ }
+ box.scrollTop=want;
+}
+
 /* Eventos */
 document.addEventListener('click',e=>{
  if(e.target.matches?.('[data-scrim]')){if(S.cmdk)S.cmdk=null;else if(S.modal)A.closeModal();else if(S.err)S.err=null;else if(S.conn)A.cancel();render();return}
  const el=e.target.closest?.('[data-a]');if(!el||el.disabled||!A[el.dataset.a])return;
- A[el.dataset.a](el.dataset.id,el.dataset.v,el,e);render();
+ held(el,()=>A[el.dataset.a](el.dataset.id,el.dataset.v,el,e));
 });
 document.addEventListener('change',e=>{
  const t=e.target;
- if(t.dataset.c){C[t.dataset.c](t.dataset.id,t.type==='checkbox'?t.checked:t.value,t);render()}
+ if(t.dataset.c)held(t,()=>C[t.dataset.c](t.dataset.id,t.type==='checkbox'?t.checked:t.value,t));
  else if(t.dataset.i==='cfgLive'){log('info','Cliente',`Ajuste ${t.dataset.id.split('.')[1]} = ${t.value}`);render()}
 });
 document.addEventListener('input',e=>{const t=e.target;if(t.dataset.i){I[t.dataset.i](t.dataset.id,t.value,t);render()}});
