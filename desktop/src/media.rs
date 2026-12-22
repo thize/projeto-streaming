@@ -143,7 +143,7 @@ fn probe_ffmpeg_encoder(ffmpeg: &std::path::Path, encoder: &str) -> bool {
 #[cfg(windows)]
 fn detect_windows_backend() -> &'static str {
     static DETECTED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    *DETECTED.get_or_init(|| {
+    DETECTED.get_or_init(|| {
         let ffmpeg = resolve_ffmpeg_bin();
         for (backend, enc) in [
             ("nvenc", "h264_nvenc"),
