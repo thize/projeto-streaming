@@ -220,6 +220,69 @@ int main(){
         [hud applySnapshot:snap];
         assert([hud hitTest:NSMakePoint(10,10)]==nil);
 
+        // Verify StatusBannerView is click-through and updates text cleanly.
+        StatusBannerView *banner=[[StatusBannerView alloc] initWithFrame:NSMakeRect(0,0,360,90)];
+        [banner setMessage:@"Sem vídeo" detail:@"Teste" isError:YES];
+        assert([banner hitTest:NSMakePoint(10,10)]==nil);
+
+        // Verify software AVFrame -> CVPixelBuffer conversion (YUV420P & YUV444P) + Metal direct render.
+        for (AVPixelFormat fmt : {AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV444P}) {
+            AVFrame *sw = av_frame_alloc();
+            sw->format = fmt;
+            sw->width = 64;
+            sw->height = 32;
+            sw->colorspace = AVCOL_SPC_BT709;
+            assert(av_frame_get_buffer(sw, 32) == 0);
+            for (int y = 0; y < 32; ++y) memset(sw->data[0] + y * sw->linesize[0], 235, 64);
+            int ch = (fmt == AV_PIX_FMT_YUV420P) ? 16 : 32;
+            int cw = (fmt == AV_PIX_FMT_YUV420P) ? 32 : 64;
+            for (int y = 0; y < ch; ++y) {
+                memset(sw->data[1] + y * sw->linesize[1], 128, size_t(cw));
+                memset(sw->data[2] + y * sw->linesize[2], 128, size_t(cw));
+            }
+            CVPixelBufferRef swPix = cvPixelBufferFromAvFrame(sw);
+            assert(swPix != nullptr);
+            auto descSw = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
+            descSw.storageMode = MTLStorageModeShared;
+            descSw.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            id<MTLTexture> tgtSw = [gpu newTextureWithDescriptor:descSw];
+            id<MTLCommandBuffer> cmdSw = [renderer.queue commandBuffer];
+            assert([renderer renderDirect:swPix toTexture:tgtSw commands:cmdSw]);
+            [cmdSw commit]; [cmdSw waitUntilCompleted];
+            unsigned char pxSw[4] = {};
+            [tgtSw getBytes:pxSw bytesPerRow:4 fromRegion:MTLRegionMake2D(32,16,1,1) mipmapLevel:0];
+            assert(pxSw[0] > 230 && pxSw[1] > 230 && pxSw[2] > 230 && pxSw[3] == 255);
+            CVPixelBufferRelease(swPix);
+            av_frame_free(&sw);
+        }
+
+        // Verify tri-planar 'y420' CVPixelBuffer renders directly via fragPlanar3.
+        CVPixelBufferRef pY420 = nullptr;
+        if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 32, kCVPixelFormatType_420YpCbCr8Planar,
+                                (__bridge CFDictionaryRef)attrs, &pY420) == kCVReturnSuccess && pY420) {
+            CVPixelBufferLockBaseAddress(pY420, 0);
+            uint8_t *yP = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pY420, 0);
+            uint8_t *uP = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pY420, 1);
+            uint8_t *vP = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pY420, 2);
+            size_t yS = CVPixelBufferGetBytesPerRowOfPlane(pY420, 0);
+            size_t uS = CVPixelBufferGetBytesPerRowOfPlane(pY420, 1);
+            size_t vS = CVPixelBufferGetBytesPerRowOfPlane(pY420, 2);
+            for (size_t y = 0; y < 32; ++y) memset(yP + y * yS, 235, 64);
+            for (size_t y = 0; y < 16; ++y) { memset(uP + y * uS, 128, 32); memset(vP + y * vS, 128, 32); }
+            CVPixelBufferUnlockBaseAddress(pY420, 0);
+            auto descY420 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
+            descY420.storageMode = MTLStorageModeShared;
+            descY420.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            id<MTLTexture> tgtY420 = [gpu newTextureWithDescriptor:descY420];
+            id<MTLCommandBuffer> cmdY420 = [renderer.queue commandBuffer];
+            assert([renderer renderDirect:pY420 toTexture:tgtY420 commands:cmdY420]);
+            [cmdY420 commit]; [cmdY420 waitUntilCompleted];
+            unsigned char pxY[4] = {};
+            [tgtY420 getBytes:pxY bytesPerRow:4 fromRegion:MTLRegionMake2D(32,16,1,1) mipmapLevel:0];
+            assert(pxY[0] > 230 && pxY[1] > 230 && pxY[2] > 230 && pxY[3] == 255);
+            CVPixelBufferRelease(pY420);
+        }
+
         // Verify AppKit presentation options for borderless/Spaces fullscreen and system shortcut capture.
         assert(resolvePresentationOptions(false,true,false,false)==NSApplicationPresentationDefault);
         assert(resolvePresentationOptions(false,true,true,false)==NSApplicationPresentationDefault);

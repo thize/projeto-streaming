@@ -1,6 +1,39 @@
 use anyhow::{Result, bail, ensure};
-use std::{env, process::Stdio};
-use tokio::process::{Child, Command};
+use std::{env, process::Stdio, sync::Mutex};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, ChildStderr, Command},
+};
+
+static LAST_CAPTURE_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn clear_last_capture_error() {
+    if let Ok(mut slot) = LAST_CAPTURE_ERROR.lock() {
+        *slot = None;
+    }
+}
+
+pub fn last_capture_error() -> Option<String> {
+    LAST_CAPTURE_ERROR.lock().ok().and_then(|g| g.clone())
+}
+
+pub fn spawn_stderr_drain(
+    stderr: Option<ChildStderr>,
+    source: &'static str,
+    mut on_line: impl FnMut(&str) + Send + 'static,
+) {
+    let Some(stderr) = stderr else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            crate::session_log::record_stderr_line(source, &line);
+            on_line(&line);
+            eprintln!("{line}");
+        }
+    });
+}
 
 fn number(key: &str, default: u32, min: u32, max: u32) -> Result<u32> {
     let value = env::var(key).map_or(Ok(default), |s| s.parse::<u32>())?;
@@ -68,16 +101,89 @@ pub struct VideoRequest {
     pub target_display_key: Option<String>,
 }
 
+#[cfg(windows)]
+fn resolve_ffmpeg_bin() -> std::path::PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        let bundled = exe.with_file_name("native").join("ffmpeg.exe");
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
+    std::path::PathBuf::from("ffmpeg")
+}
+
+#[cfg(windows)]
+fn probe_ffmpeg_encoder(ffmpeg: &std::path::Path, encoder: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.creation_flags(0x08000000)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=640x360:rate=30",
+            "-frames:v",
+            "1",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn detect_windows_backend() -> &'static str {
+    static DETECTED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| {
+        let ffmpeg = resolve_ffmpeg_bin();
+        for (backend, enc) in [
+            ("nvenc", "h264_nvenc"),
+            ("amf", "h264_amf"),
+            ("qsv", "h264_qsv"),
+        ] {
+            if probe_ffmpeg_encoder(&ffmpeg, enc) {
+                eprintln!("detected_encoder_backend={backend}");
+                crate::session_log::info("media", &format!("detected_encoder_backend={backend}"));
+                return backend;
+            }
+        }
+        eprintln!("detected_encoder_backend=cpu");
+        crate::session_log::warn(
+            "media",
+            "detected_encoder_backend=cpu (nenhum encoder GPU NVENC/AMF/QSV disponivel)",
+        );
+        "cpu"
+    })
+}
+
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
     let enc = env::var("STREAM_ENCODER").unwrap_or_else(|_| {
         if mode == "demo" || cfg!(target_os = "linux") {
-            "libx264"
+            "libx264".into()
         } else if cfg!(target_os = "macos") {
-            "h264_videotoolbox"
+            "h264_videotoolbox".into()
         } else {
-            "h264_nvenc"
+            #[cfg(windows)]
+            {
+                match detect_windows_backend() {
+                    "cpu" => "libx264".into(),
+                    b => format!("h264_{b}"),
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                "h264_nvenc".into()
+            }
         }
-        .into()
     });
     select(enc, accept, env::var("STREAM_10BIT").as_deref() == Ok("1"))
 }
@@ -128,7 +234,14 @@ fn select_with_backend(
             } else if cfg!(target_os = "macos") {
                 "videotoolbox"
             } else {
-                "nvenc"
+                #[cfg(windows)]
+                {
+                    detect_windows_backend()
+                }
+                #[cfg(not(windows))]
+                {
+                    "nvenc"
+                }
             }
         }
     };
@@ -285,6 +398,7 @@ pub fn source(
         MacSource::Shared => (None, None, None),
         MacSource::Isolated(selector) => (Some(selector), None, None),
     };
+    clear_last_capture_error();
     let fps = video_req.fps.map_or_else(
         || number("STREAM_FPS", 60, 10, 500),
         |v| Ok(v.clamp(10, 500)),
@@ -358,7 +472,11 @@ pub fn source(
         if video_req.cursor_sync && mode == "desktop" {
             capture.env("STREAM_CURSOR_SYNC", "1");
         }
-        if video_req.yuv444 && !enc.starts_with("av1_") {
+        let allow_yuv444 = video_req.yuv444
+            && !enc.starts_with("av1_")
+            && (!enc.starts_with("h264_")
+                || env::var("STREAM_FORCE_H264_444").as_deref() == Ok("1"));
+        if allow_yuv444 {
             capture.env("STREAM_YUV444", "1");
         }
         if video_req.game_mode {
@@ -380,7 +498,7 @@ pub fn source(
         if ten {
             capture.env("STREAM_TEN", "1");
         }
-        let child = capture
+        let mut child = capture
             .args([
                 filter,
                 &selector,
@@ -391,10 +509,21 @@ pub fn source(
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        spawn_stderr_drain(child.stderr.take(), "capture", |line| {
+            if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
+                && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
+            {
+                *slot = Some(line.to_owned());
+            }
+        });
         return Ok((child, None));
     }
+    #[cfg(windows)]
+    let mut c = Command::new(resolve_ffmpeg_bin());
+    #[cfg(not(windows))]
     let mut c = Command::new("ffmpeg");
     c.kill_on_drop(true)
         .stdout(Stdio::piped())
@@ -601,7 +730,15 @@ pub fn source(
                 ])
                 .kill_on_drop(true)
                 .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()?;
+            spawn_stderr_drain(capture.stderr.take(), "screen-host", |line| {
+                if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
+                    && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
+                {
+                    *slot = Some(line.to_owned());
+                }
+            });
             if raw {
                 return Ok((capture, None));
             }
@@ -763,6 +900,7 @@ pub fn sink(
         proc.arg("native-sink")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
             .env_remove("STREAM_CONTAINER_MKV")
             .env_remove("STREAM_DIRECT_TS");
         proc.env_remove("STREAM_RAW_INPUT");
@@ -855,6 +993,7 @@ pub fn sink(
         }
         proc.kill_on_drop(true)
             .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
             .env_remove("STREAM_CONTAINER_MKV")
             .env_remove("STREAM_RAW_INPUT");
         if raw {

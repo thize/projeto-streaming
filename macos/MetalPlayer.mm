@@ -819,6 +819,9 @@ static std::atomic_uint unavailable{0};
 static std::thread gRenderThread;
 static std::atomic_uint completed{0}, gpuErrors{0};
 static std::atomic<uint64_t> streamBytes{0};
+static std::atomic<uint64_t> rxPacketCount{0};
+static std::atomic<uint64_t> decodeErrorCount{0};
+static std::atomic<bool> emittedFirstFrame{false};
 static std::atomic<uint32_t> decodeUsEma{0};
 static std::atomic<int> activeCodecId{0};
 static std::atomic<bool> activeHdr{false};
@@ -1109,8 +1112,266 @@ static void readCursorStream(int fd) {
 }
 
 static AVPixelFormat selectFormat(AVCodecContext *, const AVPixelFormat *list) {
-    for (; *list != AV_PIX_FMT_NONE; ++list) if (*list == AV_PIX_FMT_VIDEOTOOLBOX) return *list;
-    return AV_PIX_FMT_NONE;
+    for (const AVPixelFormat *p = list; *p != AV_PIX_FMT_NONE; ++p) {
+        if (*p == AV_PIX_FMT_VIDEOTOOLBOX) return *p;
+    }
+    for (const AVPixelFormat *p = list; *p != AV_PIX_FMT_NONE; ++p) {
+        switch (*p) {
+            case AV_PIX_FMT_NV12:
+            case AV_PIX_FMT_YUV420P:
+            case AV_PIX_FMT_YUVJ420P:
+            case AV_PIX_FMT_YUV420P10LE:
+            case AV_PIX_FMT_P010LE:
+            case AV_PIX_FMT_YUV444P:
+            case AV_PIX_FMT_YUVJ444P:
+            case AV_PIX_FMT_YUV444P10LE:
+            case AV_PIX_FMT_BGRA:
+                return *p;
+            default:
+                break;
+        }
+    }
+    return list[0];
+}
+
+static CVPixelBufferRef cvPixelBufferFromAvFrame(AVFrame *frame) {
+    if (!frame || frame->width <= 0 || frame->height <= 0) return nullptr;
+    if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX && frame->data[3]) {
+        return CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
+    }
+    const int w = frame->width;
+    const int h = frame->height;
+    const bool fullRange = (frame->color_range == AVCOL_RANGE_JPEG ||
+                            frame->format == AV_PIX_FMT_YUVJ420P ||
+                            frame->format == AV_PIX_FMT_YUVJ444P);
+    OSType cvFmt = 0;
+    bool is420Planar8 = false, isNV12 = false, is420Planar10 = false, isP010 = false;
+    bool is444Planar8 = false, is444Planar10 = false, isBGRA = false;
+    switch (frame->format) {
+        case AV_PIX_FMT_NV12:
+            cvFmt = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                              : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+            isNV12 = true;
+            break;
+        case AV_PIX_FMT_YUV420P:
+        case AV_PIX_FMT_YUVJ420P:
+            cvFmt = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                              : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+            is420Planar8 = true;
+            break;
+        case AV_PIX_FMT_P010LE:
+            cvFmt = fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                              : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+            isP010 = true;
+            break;
+        case AV_PIX_FMT_YUV420P10LE:
+            cvFmt = fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                              : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+            is420Planar10 = true;
+            break;
+        case AV_PIX_FMT_YUV444P:
+        case AV_PIX_FMT_YUVJ444P:
+            cvFmt = fullRange ? (OSType)'444f' : (OSType)'444v';
+            is444Planar8 = true;
+            break;
+        case AV_PIX_FMT_YUV444P10LE:
+            cvFmt = fullRange ? (OSType)'xf44' : (OSType)'x444';
+            is444Planar10 = true;
+            break;
+        case AV_PIX_FMT_BGRA:
+            cvFmt = kCVPixelFormatType_32BGRA;
+            isBGRA = true;
+            break;
+        default:
+            return nullptr;
+    }
+
+    NSDictionary *attrs = @{
+        (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
+    };
+    CVPixelBufferRef pixel = nullptr;
+    if (CVPixelBufferCreate(kCFAllocatorDefault, size_t(w), size_t(h), cvFmt,
+                            (__bridge CFDictionaryRef)attrs, &pixel) != kCVReturnSuccess || !pixel) {
+        if (is444Planar8 || is444Planar10) {
+            // Fallback to BGRA if the GPU/OS refuses '444v'/'x444'.
+            cvFmt = kCVPixelFormatType_32BGRA;
+            if (CVPixelBufferCreate(kCFAllocatorDefault, size_t(w), size_t(h), cvFmt,
+                                    (__bridge CFDictionaryRef)attrs, &pixel) != kCVReturnSuccess || !pixel) {
+                return nullptr;
+            }
+            CVPixelBufferLockBaseAddress(pixel, 0);
+            uint8_t *dst = (uint8_t *)CVPixelBufferGetBaseAddress(pixel);
+            const size_t dstStride = CVPixelBufferGetBytesPerRow(pixel);
+            for (int y = 0; y < h; ++y) {
+                uint8_t *row = dst + size_t(y) * dstStride;
+                for (int x = 0; x < w; ++x) {
+                    float fy, fu, fv;
+                    if (is444Planar10) {
+                        const uint16_t *yp = (const uint16_t *)(frame->data[0] + size_t(y) * frame->linesize[0]);
+                        const uint16_t *up = (const uint16_t *)(frame->data[1] + size_t(y) * frame->linesize[1]);
+                        const uint16_t *vp = (const uint16_t *)(frame->data[2] + size_t(y) * frame->linesize[2]);
+                        fy = float(yp[x]) / 1023.0f;
+                        fu = float(up[x]) / 1023.0f;
+                        fv = float(vp[x]) / 1023.0f;
+                    } else {
+                        fy = float(frame->data[0][size_t(y) * frame->linesize[0] + x]) / 255.0f;
+                        fu = float(frame->data[1][size_t(y) * frame->linesize[1] + x]) / 255.0f;
+                        fv = float(frame->data[2][size_t(y) * frame->linesize[2] + x]) / 255.0f;
+                    }
+                    if (!fullRange) {
+                        fy = (fy - 16.0f / 255.0f) * (255.0f / 219.0f);
+                        fu = (fu - 128.0f / 255.0f) * (255.0f / 224.0f);
+                        fv = (fv - 128.0f / 255.0f) * (255.0f / 224.0f);
+                    } else {
+                        fu -= 0.5f;
+                        fv -= 0.5f;
+                    }
+                    float r = fminf(1.0f, fmaxf(0.0f, fy + 1.5748f * fv));
+                    float g = fminf(1.0f, fmaxf(0.0f, fy - 0.187324f * fu - 0.468124f * fv));
+                    float b = fminf(1.0f, fmaxf(0.0f, fy + 1.8556f * fu));
+                    row[x * 4 + 0] = uint8_t(b * 255.0f + 0.5f);
+                    row[x * 4 + 1] = uint8_t(g * 255.0f + 0.5f);
+                    row[x * 4 + 2] = uint8_t(r * 255.0f + 0.5f);
+                    row[x * 4 + 3] = 255;
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixel, 0);
+            return pixel;
+        }
+        return nullptr;
+    }
+
+    CVPixelBufferLockBaseAddress(pixel, 0);
+    if (isBGRA) {
+        uint8_t *dst = (uint8_t *)CVPixelBufferGetBaseAddress(pixel);
+        const size_t dstStride = CVPixelBufferGetBytesPerRow(pixel);
+        const size_t rowBytes = size_t(w) * 4;
+        for (int y = 0; y < h; ++y) {
+            memcpy(dst + size_t(y) * dstStride, frame->data[0] + size_t(y) * frame->linesize[0], rowBytes);
+        }
+    } else if (isNV12) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            memcpy(dstY + size_t(y) * yStride, frame->data[0] + size_t(y) * frame->linesize[0], size_t(w));
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        const int ch = (h + 1) / 2;
+        const size_t cwBytes = size_t(((w + 1) / 2) * 2);
+        for (int y = 0; y < ch; ++y) {
+            memcpy(dstUV + size_t(y) * uvStride, frame->data[1] + size_t(y) * frame->linesize[1], cwBytes);
+        }
+    } else if (is420Planar8) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            memcpy(dstY + size_t(y) * yStride, frame->data[0] + size_t(y) * frame->linesize[0], size_t(w));
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        const int cw = (w + 1) / 2;
+        const int ch = (h + 1) / 2;
+        for (int y = 0; y < ch; ++y) {
+            const uint8_t *srcU = frame->data[1] + size_t(y) * frame->linesize[1];
+            const uint8_t *srcV = frame->data[2] + size_t(y) * frame->linesize[2];
+            uint8_t *row = dstUV + size_t(y) * uvStride;
+            for (int x = 0; x < cw; ++x) {
+                row[x * 2 + 0] = srcU[x];
+                row[x * 2 + 1] = srcV[x];
+            }
+        }
+    } else if (isP010) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            memcpy(dstY + size_t(y) * yStride, frame->data[0] + size_t(y) * frame->linesize[0], size_t(w) * 2);
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        const int ch = (h + 1) / 2;
+        const size_t cwBytes = size_t(((w + 1) / 2) * 4);
+        for (int y = 0; y < ch; ++y) {
+            memcpy(dstUV + size_t(y) * uvStride, frame->data[1] + size_t(y) * frame->linesize[1], cwBytes);
+        }
+    } else if (is420Planar10) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            const uint16_t *srcY = (const uint16_t *)(frame->data[0] + size_t(y) * frame->linesize[0]);
+            uint16_t *row = (uint16_t *)(dstY + size_t(y) * yStride);
+            for (int x = 0; x < w; ++x) row[x] = uint16_t(srcY[x] << 6);
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        const int cw = (w + 1) / 2;
+        const int ch = (h + 1) / 2;
+        for (int y = 0; y < ch; ++y) {
+            const uint16_t *srcU = (const uint16_t *)(frame->data[1] + size_t(y) * frame->linesize[1]);
+            const uint16_t *srcV = (const uint16_t *)(frame->data[2] + size_t(y) * frame->linesize[2]);
+            uint16_t *row = (uint16_t *)(dstUV + size_t(y) * uvStride);
+            for (int x = 0; x < cw; ++x) {
+                row[x * 2 + 0] = uint16_t(srcU[x] << 6);
+                row[x * 2 + 1] = uint16_t(srcV[x] << 6);
+            }
+        }
+    } else if (is444Planar8) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            memcpy(dstY + size_t(y) * yStride, frame->data[0] + size_t(y) * frame->linesize[0], size_t(w));
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *srcU = frame->data[1] + size_t(y) * frame->linesize[1];
+            const uint8_t *srcV = frame->data[2] + size_t(y) * frame->linesize[2];
+            uint8_t *row = dstUV + size_t(y) * uvStride;
+            for (int x = 0; x < w; ++x) {
+                row[x * 2 + 0] = srcU[x];
+                row[x * 2 + 1] = srcV[x];
+            }
+        }
+    } else if (is444Planar10) {
+        uint8_t *dstY = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+        const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+        for (int y = 0; y < h; ++y) {
+            const uint16_t *srcY = (const uint16_t *)(frame->data[0] + size_t(y) * frame->linesize[0]);
+            uint16_t *row = (uint16_t *)(dstY + size_t(y) * yStride);
+            for (int x = 0; x < w; ++x) row[x] = uint16_t(srcY[x] << 6);
+        }
+        uint8_t *dstUV = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+        const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+        for (int y = 0; y < h; ++y) {
+            const uint16_t *srcU = (const uint16_t *)(frame->data[1] + size_t(y) * frame->linesize[1]);
+            const uint16_t *srcV = (const uint16_t *)(frame->data[2] + size_t(y) * frame->linesize[2]);
+            uint16_t *row = (uint16_t *)(dstUV + size_t(y) * uvStride);
+            for (int x = 0; x < w; ++x) {
+                row[x * 2 + 0] = uint16_t(srcU[x] << 6);
+                row[x * 2 + 1] = uint16_t(srcV[x] << 6);
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, 0);
+
+    if (!isBGRA) {
+        CFStringRef matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+        if (frame->colorspace == AVCOL_SPC_BT2020_NCL || frame->colorspace == AVCOL_SPC_BT2020_CL) {
+            matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020;
+        } else if (frame->colorspace == AVCOL_SPC_BT470BG || frame->colorspace == AVCOL_SPC_SMPTE170M) {
+            matrix = kCVImageBufferYCbCrMatrix_ITU_R_601_4;
+        }
+        CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey, matrix, kCVAttachmentMode_ShouldPropagate);
+    }
+    if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
+        CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
+    } else if (frame->color_trc == AVCOL_TRC_ARIB_STD_B67) {
+        CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_ITU_R_2100_HLG, kCVAttachmentMode_ShouldPropagate);
+    }
+    return pixel;
 }
 
 static void decodeRawAv1(MTKView *view) {
@@ -1120,18 +1381,43 @@ static void decodeRawAv1(MTKView *view) {
     AVFrame *frame = av_frame_alloc();
     AVPacket *packet = av_packet_alloc();
     activeCodecId.store(AV_CODEC_ID_AV1, std::memory_order_relaxed);
+    bool loggedSwAv1 = false;
     int result = [&]() -> int {
         if (!decoder || !frame || !packet) return 1;
-        if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) return 6;
-        codec = avcodec_alloc_context3(decoder);
-        if (!codec) return 7;
-        codec->get_format = selectFormat;
-        codec->hw_device_ctx = av_buffer_ref(device);
-        codec->thread_count = 1;
-        codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        codec->max_pixels = 8192LL * 4320;
-        if (!codec->hw_device_ctx || avcodec_open2(codec, decoder, nullptr) < 0) return 8;
+        auto openCodec = [&](bool allowHw) -> bool {
+            avcodec_free_context(&codec);
+            av_buffer_unref(&device);
+            codec = avcodec_alloc_context3(decoder);
+            if (!codec) return false;
+            codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            codec->max_pixels = 8192LL * 4320;
+            if (allowHw && av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) >= 0) {
+                codec->get_format = selectFormat;
+                codec->hw_device_ctx = av_buffer_ref(device);
+                codec->thread_count = 1;
+                if (codec->hw_device_ctx && avcodec_open2(codec, decoder, nullptr) >= 0) {
+                    return true;
+                }
+                avcodec_free_context(&codec);
+                av_buffer_unref(&device);
+                codec = avcodec_alloc_context3(decoder);
+                if (!codec) return false;
+                codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                codec->max_pixels = 8192LL * 4320;
+            }
+            codec->thread_count = 4;
+            if (avcodec_open2(codec, decoder, nullptr) < 0) return false;
+            if (!loggedSwAv1) {
+                loggedSwAv1 = true;
+                fprintf(stderr, "av1_decode=software\n");
+                fflush(stderr);
+            }
+            return true;
+        };
+        if (!openCodec(true)) return 8;
         int64_t seq = 0;
+        int consecutiveErrs = 0;
+        bool usingSw = loggedSwAv1;
         for (;;) {
             uint32_t frameLen = 0;
             if (!readExactFd(STDIN_FILENO, &frameLen, 4)) return 0;
@@ -1139,13 +1425,36 @@ static void decodeRawAv1(MTKView *view) {
             if (av_new_packet(packet, (int)frameLen) < 0) return 10;
             if (!readExactFd(STDIN_FILENO, packet->data, frameLen)) { av_packet_unref(packet); return 0; }
             streamBytes.fetch_add(frameLen, std::memory_order_relaxed);
+            rxPacketCount.fetch_add(1, std::memory_order_relaxed);
             packet->pts = ++seq;
             const CFTimeInterval decStart = CACurrentMediaTime();
             int rc = avcodec_send_packet(codec, packet);
-            av_packet_unref(packet);
-            if (rc < 0) continue;
+            if (rc < 0) {
+                decodeErrorCount.fetch_add(1, std::memory_order_relaxed);
+                ++consecutiveErrs;
+                if (!usingSw && consecutiveErrs >= 2) {
+                    usingSw = true;
+                    if (openCodec(false)) {
+                        consecutiveErrs = 0;
+                        requestIdrFromHost();
+                        rc = avcodec_send_packet(codec, packet);
+                    }
+                }
+                av_packet_unref(packet);
+                if (rc < 0) continue;
+            } else {
+                av_packet_unref(packet);
+            }
             while ((rc = avcodec_receive_frame(codec, frame)) >= 0) {
-                if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !frame->data[3]) continue;
+                consecutiveErrs = 0;
+                if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX && !loggedSwAv1) {
+                    loggedSwAv1 = true;
+                    usingSw = true;
+                    fprintf(stderr, "av1_decode=software\n");
+                    fflush(stderr);
+                }
+                CVPixelBufferRef pixel = cvPixelBufferFromAvFrame(frame);
+                if (!pixel) { av_frame_unref(frame); continue; }
                 const CFTimeInterval decEnd = CACurrentMediaTime();
                 const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
                 const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
@@ -1153,7 +1462,6 @@ static void decodeRawAv1(MTKView *view) {
                 gStageStats.recordDecode(double(us) / 1000.0, decEnd);
                 const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
                 activeHdr.store(hdr, std::memory_order_relaxed);
-                CVPixelBufferRef pixel = CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
                 av_frame_unref(frame);
                 if (!enqueueFrame(pixel)) return 0;
                 requestDraw(view);
@@ -1172,10 +1480,17 @@ static void decodeRaw(MTKView *view) {
         failure = 5; done = true; requestDraw(view); return;
     }
     if (codecId == 3) { decodeRawAv1(view); return; }
+    const char *codecLabel = (codecId == 2) ? "HEVC" : "H264";
     activeCodecId.store(codecId == 2 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264, std::memory_order_relaxed);
 
     CMVideoFormatDescriptionRef formatDesc = nullptr;
     VTDecompressionSessionRef session = nullptr;
+    AVCodecContext *swCodec = nullptr;
+    AVFrame *swFrame = nullptr;
+    AVPacket *swPacket = nullptr;
+    bool useSoftware = false;
+    bool swSeededPs = false;
+    int vtSessionFailures = 0;
     std::vector<std::vector<uint8_t>> paramSets;
     std::vector<uint8_t> frameBuf;
     std::vector<AnnexBNal> nalusBuf;
@@ -1184,7 +1499,7 @@ static void decodeRaw(MTKView *view) {
     std::atomic_int consecutiveErrs{0};
     __block bool loggedErr = false;
 
-    auto tearDown = [&]() {
+    auto tearDownVt = [&]() {
         if (session) {
             VTDecompressionSessionWaitForAsynchronousFrames(session);
             VTDecompressionSessionInvalidate(session);
@@ -1194,11 +1509,85 @@ static void decodeRaw(MTKView *view) {
         if (formatDesc) { CFRelease(formatDesc); formatDesc = nullptr; }
     };
 
+    auto tearDownSw = [&]() {
+        av_packet_free(&swPacket);
+        av_frame_free(&swFrame);
+        avcodec_free_context(&swCodec);
+    };
+
+    auto activateSoftwareFallback = [&](const char *reason) -> bool {
+        if (useSoftware && swCodec) return true;
+        tearDownVt();
+        const AVCodec *dec = avcodec_find_decoder(codecId == 2 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+        if (!dec) return false;
+        swCodec = avcodec_alloc_context3(dec);
+        swFrame = av_frame_alloc();
+        swPacket = av_packet_alloc();
+        if (!swCodec || !swFrame || !swPacket) { tearDownSw(); return false; }
+        swCodec->thread_count = 4;
+        swCodec->flags |= AV_CODEC_FLAG_LOW_DELAY;
+        swCodec->max_pixels = 8192LL * 4320;
+        if (avcodec_open2(swCodec, dec, nullptr) < 0) { tearDownSw(); return false; }
+        useSoftware = true;
+        swSeededPs = false;
+        fprintf(stderr, "vt_fallback=software codec=%s reason=%s\n", codecLabel, reason);
+        fflush(stderr);
+        requestIdrFromHost();
+        return true;
+    };
+
+    auto decodeSoftwareFrame = [&](const uint8_t *data, size_t len, int64_t pts) -> bool {
+        if (!swCodec || !swFrame || !swPacket) return false;
+        std::vector<uint8_t> combined;
+        const uint8_t *sendPtr = data;
+        size_t sendLen = len;
+        if (!swSeededPs && !paramSets.empty()) {
+            static const uint8_t sc[4] = {0, 0, 0, 1};
+            for (const auto &ps : paramSets) {
+                if (!ps.empty()) {
+                    combined.insert(combined.end(), sc, sc + 4);
+                    combined.insert(combined.end(), ps.begin(), ps.end());
+                }
+            }
+            if (!combined.empty()) {
+                combined.insert(combined.end(), data, data + len);
+                sendPtr = combined.data();
+                sendLen = combined.size();
+            }
+            swSeededPs = true;
+        }
+        if (av_new_packet(swPacket, (int)sendLen) < 0) return false;
+        memcpy(swPacket->data, sendPtr, sendLen);
+        swPacket->pts = pts;
+        const CFTimeInterval decStart = CACurrentMediaTime();
+        int rc = avcodec_send_packet(swCodec, swPacket);
+        av_packet_unref(swPacket);
+        if (rc < 0) {
+            decodeErrorCount.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        while ((rc = avcodec_receive_frame(swCodec, swFrame)) >= 0) {
+            CVPixelBufferRef pixel = cvPixelBufferFromAvFrame(swFrame);
+            if (!pixel) { av_frame_unref(swFrame); continue; }
+            const CFTimeInterval decEnd = CACurrentMediaTime();
+            const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
+            const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
+            decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
+            gStageStats.recordDecode(double(us) / 1000.0, decEnd);
+            const bool hdr = swFrame->color_trc == AVCOL_TRC_SMPTE2084 || swFrame->color_trc == AVCOL_TRC_ARIB_STD_B67;
+            activeHdr.store(hdr, std::memory_order_relaxed);
+            av_frame_unref(swFrame);
+            if (!enqueueFrame(pixel)) return false;
+            requestDraw(view);
+        }
+        return true;
+    };
+
     auto rebuildSession = [&]() -> bool {
         size_t needed = (codecId == 2) ? 3 : 2;
         if (paramSets.size() < needed) return false;
         for (size_t i = 0; i < needed; ++i) if (paramSets[i].empty()) return false;
-        tearDown();
+        tearDownVt();
         std::vector<const uint8_t *> ptrs(needed);
         std::vector<size_t> sizes(needed);
         for (size_t i = 0; i < needed; ++i) {
@@ -1212,6 +1601,8 @@ static void decodeRaw(MTKView *view) {
                 kCFAllocatorDefault, needed, ptrs.data(), sizes.data(), 4, &formatDesc);
         if (st != noErr || !formatDesc) {
             fprintf(stderr, "VT formatDesc failed status=%d\n", (int)st);
+            fflush(stderr);
+            ++vtSessionFailures;
             return false;
         }
         NSDictionary *decoderSpec = @{
@@ -1225,12 +1616,27 @@ static void decodeRaw(MTKView *view) {
             (__bridge CFDictionaryRef)decoderSpec, (__bridge CFDictionaryRef)imageAttrs,
             nullptr, &session);
         if (st != noErr || !session) {
+            // Retry requesting explicit BGRA output in case native YUV pixel format is unsupported (e.g. 4:4:4).
+            NSDictionary *bgraAttrs = @{
+                (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+                (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
+                (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
+            };
+            st = VTDecompressionSessionCreate(kCFAllocatorDefault, formatDesc,
+                nullptr, (__bridge CFDictionaryRef)bgraAttrs,
+                nullptr, &session);
+        }
+        if (st != noErr || !session) {
             fprintf(stderr, "VTDecompressionSessionCreate failed status=%d\n", (int)st);
+            fflush(stderr);
+            ++vtSessionFailures;
             return false;
         }
+        vtSessionFailures = 0;
         VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session, kVTDecompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse);
-        fprintf(stderr, "direct_vt=1 codec=%s\n", codecId == 2 ? "HEVC" : "H264");
+        fprintf(stderr, "direct_vt=1 codec=%s\n", codecLabel);
+        fflush(stderr);
         return true;
     };
 
@@ -1242,8 +1648,22 @@ static void decodeRaw(MTKView *view) {
         frameBuf.resize(frameLen);
         if (!readExactFd(STDIN_FILENO, frameBuf.data(), frameLen)) break;
         streamBytes.fetch_add(frameLen, std::memory_order_relaxed);
+        rxPacketCount.fetch_add(1, std::memory_order_relaxed);
+
+        if (useSoftware) {
+            if (!decodeSoftwareFrame(frameBuf.data(), frameLen, ++ptsSeq)) break;
+            continue;
+        }
+
         if (needRebuild.exchange(false, std::memory_order_acq_rel)) {
+            if (consecutiveErrs.load(std::memory_order_relaxed) >= 3) {
+                if (activateSoftwareFallback("decode_errors")) {
+                    if (!decodeSoftwareFrame(frameBuf.data(), frameLen, ++ptsSeq)) break;
+                    continue;
+                }
+            }
             fprintf(stderr, "VT session rebuild requested\n");
+            fflush(stderr);
             rebuildSession();
             requestIdrFromHost();
         }
@@ -1255,7 +1675,13 @@ static void decodeRaw(MTKView *view) {
             continue;
         }
         if (psChanged || !session) {
-            if (!rebuildSession()) { gAvccPool.release(avccPtr); continue; }
+            if (!rebuildSession()) {
+                gAvccPool.release(avccPtr);
+                if (vtSessionFailures >= 1 && activateSoftwareFallback("session_create_failed")) {
+                    if (!decodeSoftwareFrame(frameBuf.data(), frameLen, ++ptsSeq)) break;
+                }
+                continue;
+            }
         }
         if (avccPtr->empty() || !session) { gAvccPool.release(avccPtr); continue; }
 
@@ -1289,9 +1715,11 @@ static void decodeRaw(MTKView *view) {
             kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags,
             ^(OSStatus status, VTDecodeInfoFlags, CVImageBufferRef img, CMTime, CMTime) {
                 if (status != noErr || !img) {
+                    decodeErrorCount.fetch_add(1, std::memory_order_relaxed);
                     const int errs = errsPtr->fetch_add(1, std::memory_order_relaxed) + 1;
                     if (!loggedErr) {
                         fprintf(stderr, "VT decode transient status=%d errs=%d\n", (int)status, errs);
+                        fflush(stderr);
                         loggedErr = true;
                     }
                     if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr || errs >= 3) {
@@ -1321,9 +1749,11 @@ static void decodeRaw(MTKView *view) {
             });
         CFRelease(sampleBuf);
         if (st != noErr) {
+            decodeErrorCount.fetch_add(1, std::memory_order_relaxed);
             const int errs = consecutiveErrs.fetch_add(1, std::memory_order_relaxed) + 1;
             if (!loggedErr) {
                 fprintf(stderr, "VT submit transient status=%d errs=%d\n", (int)st, errs);
+                fflush(stderr);
                 loggedErr = true;
             }
             if (st == kVTInvalidSessionErr || st == kVTVideoDecoderMalfunctionErr || errs >= 3) {
@@ -1333,10 +1763,13 @@ static void decodeRaw(MTKView *view) {
         }
         if (stopLoop.load(std::memory_order_acquire)) break;
     }
-    tearDown();
+    tearDownVt();
+    tearDownSw();
     done = true;
     requestDraw(view);
 }
+
+static const char *overlayCodecName(int id);
 
 static void decode(bool mkv, MTKView *view) {
     const bool reportFormat = enabledFlag("STREAM_VIDEO_FORMATS");
@@ -1364,26 +1797,44 @@ static void decode(bool mkv, MTKView *view) {
         auto params = container->streams[video]->codecpar;
         if (params->codec_id != AV_CODEC_ID_H264 && params->codec_id != AV_CODEC_ID_HEVC && params->codec_id != AV_CODEC_ID_AV1) return 5;
         activeCodecId.store(params->codec_id, std::memory_order_relaxed);
-        if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) return 6;
+        if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) {
+            device = nullptr;
+        }
         codec = avcodec_alloc_context3(decoder);
         if (!codec || avcodec_parameters_to_context(codec, params) < 0) return 7;
-        codec->get_format = selectFormat;
-        codec->hw_device_ctx = av_buffer_ref(device);
-        codec->thread_count = 1;
+        if (device) {
+            codec->get_format = selectFormat;
+            codec->hw_device_ctx = av_buffer_ref(device);
+            codec->thread_count = 1;
+        } else {
+            codec->thread_count = 4;
+            fprintf(stderr, "vt_fallback=software codec=%s\n", overlayCodecName(params->codec_id));
+            fflush(stderr);
+        }
         codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
         codec->max_pixels = 8192LL * 4320;
-        if (!codec->hw_device_ctx || avcodec_open2(codec, decoder, nullptr) < 0) return 8;
+        if (avcodec_open2(codec, decoder, nullptr) < 0) return 8;
+        bool loggedSw = (device == nullptr);
         for (;;) {
             const int status = av_read_frame(container, packet);
             if (status < 0 && status != AVERROR_EOF) return 9;
             if (status >= 0 && packet->stream_index != video) { av_packet_unref(packet); continue; }
-            if (status >= 0 && packet->size > 0) streamBytes.fetch_add(uint64_t(packet->size), std::memory_order_relaxed);
+            if (status >= 0 && packet->size > 0) {
+                streamBytes.fetch_add(uint64_t(packet->size), std::memory_order_relaxed);
+                rxPacketCount.fetch_add(1, std::memory_order_relaxed);
+            }
             const CFTimeInterval decStart = CACurrentMediaTime();
             int rc = avcodec_send_packet(codec, status < 0 ? nullptr : packet);
             av_packet_unref(packet);
             if (rc < 0) return 10;
             while ((rc = avcodec_receive_frame(codec, frame)) >= 0) {
-                if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !frame->data[3]) return 11;
+                if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX && !loggedSw) {
+                    loggedSw = true;
+                    fprintf(stderr, "vt_fallback=software codec=%s\n", overlayCodecName(params->codec_id));
+                    fflush(stderr);
+                }
+                CVPixelBufferRef pixel = cvPixelBufferFromAvFrame(frame);
+                if (!pixel) return 11;
                 const CFTimeInterval decEnd = CACurrentMediaTime();
                 const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
                 const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
@@ -1391,11 +1842,10 @@ static void decode(bool mkv, MTKView *view) {
                 gStageStats.recordDecode(double(us) / 1000.0, decEnd);
                 const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
                 activeHdr.store(hdr, std::memory_order_relaxed);
-                if (hdr && !CVBufferHasAttachment((CVPixelBufferRef)frame->data[3], kCVImageBufferTransferFunctionKey)) {
-                    CVBufferSetAttachment((CVPixelBufferRef)frame->data[3], kCVImageBufferTransferFunctionKey,
+                if (hdr && !CVBufferHasAttachment(pixel, kCVImageBufferTransferFunctionKey)) {
+                    CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey,
                         frame->color_trc == AVCOL_TRC_SMPTE2084 ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG, kCVAttachmentMode_ShouldPropagate);
                 }
-                CVPixelBufferRef pixel = CVPixelBufferRetain((CVPixelBufferRef)frame->data[3]);
                 if (reportFormat) {
                     const OSType format = CVPixelBufferGetPixelFormatType(pixel);
                     const size_t width = CVPixelBufferGetWidth(pixel), height = CVPixelBufferGetHeight(pixel);
@@ -1556,6 +2006,18 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     float2 uv = uvTex.sample(s, in.uv).rg;
     return float4(yuvToRgb(y, uv.r, uv.g, uni), 1.0);
 }
+
+fragment float4 fragPlanar3(VertexOut in [[stage_in]],
+                            texture2d<float> yTex [[texture(0)]],
+                            texture2d<float> uTex [[texture(1)]],
+                            texture2d<float> vTex [[texture(2)]],
+                            constant Uniforms &uni [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float y = yTex.sample(s, in.uv).r;
+    float u = uTex.sample(s, in.uv).r;
+    float v = vTex.sample(s, in.uv).r;
+    return float4(yuvToRgb(y, u, v, uni), 1.0);
+}
 )MSL";
 
 @interface Renderer : NSObject<MTKViewDelegate, NSWindowDelegate>
@@ -1566,6 +2028,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 @property(strong) id<MTLRenderPipelineState> pipeBGRA;
 @property(strong) id<MTLRenderPipelineState> pipeNV12;
 @property(strong) id<MTLRenderPipelineState> pipeP010;
+@property(strong) id<MTLRenderPipelineState> pipePlanar3;
 @property(assign) CVMetalTextureCacheRef texCache;
 @property(assign) CVPixelBufferRef lastPixel;
 @property(assign) MTLPixelFormat pipeFormat;
@@ -1606,6 +2069,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     _pipeBGRA = makePipe(@"fragBGRA");
     _pipeNV12 = makePipe(@"fragNV12");
     _pipeP010 = makePipe(@"fragP010");
+    _pipePlanar3 = makePipe(@"fragPlanar3");
     _pipeFormat = fmt;
 }
 -(NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposedOptions {
@@ -1679,7 +2143,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 }
 -(BOOL)renderDirect:(CVPixelBufferRef)pixel toTexture:(id<MTLTexture>)texture commands:(id<MTLCommandBuffer>)commands {
     [self ensurePipelines:texture.pixelFormat];
-    if (!_texCache || !_pipeBGRA || !_pipeNV12 || !_pipeP010) return NO;
+    if (!_texCache || !_pipeBGRA || !_pipeNV12 || !_pipeP010 || !_pipePlanar3) return NO;
     static constexpr OSType kPF_444v = '444v';
     static constexpr OSType kPF_444f = '444f';
     static constexpr OSType kPF_x444 = 'x444';
@@ -1692,14 +2156,16 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
                    pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
     bool isNV24 = (pf == kPF_444v || pf == kPF_444f);
     bool isP410 = (pf == kPF_x444 || pf == kPF_xf44);
-    if (!isBGRA && !isNV12 && !isP010 && !isNV24 && !isP410) return NO;
+    bool isPlanar3_8 = (pf == kCVPixelFormatType_420YpCbCr8Planar ||
+                        pf == kCVPixelFormatType_420YpCbCr8PlanarFullRange);
+    if (!isBGRA && !isNV12 && !isP010 && !isNV24 && !isP410 && !isPlanar3_8) return NO;
     if (isNV24 || isP410) {
         activeYuv444.store(true, std::memory_order_relaxed);
         if (!loggedYuv444.exchange(true, std::memory_order_relaxed)) {
             fprintf(stderr, "yuv444=1\n");
             fflush(stderr);
         }
-    } else if (isNV12 || isP010) {
+    } else if (isNV12 || isP010 || isPlanar3_8) {
         activeYuv444.store(false, std::memory_order_relaxed);
     }
 
@@ -1709,12 +2175,31 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
 
     size_t w = CVPixelBufferGetWidth(pixel);
     size_t h = CVPixelBufferGetHeight(pixel);
-    CVMetalTextureRef mt0 = nullptr, mt1 = nullptr;
-    id<MTLTexture> tex0 = nil, tex1 = nil;
+    CVMetalTextureRef mt0 = nullptr, mt1 = nullptr, mt2 = nullptr;
+    id<MTLTexture> tex0 = nil, tex1 = nil, tex2 = nil;
     if (isBGRA) {
         if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
                 MTLPixelFormatBGRA8Unorm, w, h, 0, &mt0) != kCVReturnSuccess) return NO;
         tex0 = CVMetalTextureGetTexture(mt0);
+    } else if (isPlanar3_8) {
+        size_t uw = CVPixelBufferGetWidthOfPlane(pixel, 1);
+        size_t uh = CVPixelBufferGetHeightOfPlane(pixel, 1);
+        size_t vw = CVPixelBufferGetWidthOfPlane(pixel, 2);
+        size_t vh = CVPixelBufferGetHeightOfPlane(pixel, 2);
+        if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
+                MTLPixelFormatR8Unorm, w, h, 0, &mt0) != kCVReturnSuccess ||
+            CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
+                MTLPixelFormatR8Unorm, uw, uh, 1, &mt1) != kCVReturnSuccess ||
+            CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, pixel, nullptr,
+                MTLPixelFormatR8Unorm, vw, vh, 2, &mt2) != kCVReturnSuccess) {
+            if (mt0) CFRelease(mt0);
+            if (mt1) CFRelease(mt1);
+            if (mt2) CFRelease(mt2);
+            return NO;
+        }
+        tex0 = CVMetalTextureGetTexture(mt0);
+        tex1 = CVMetalTextureGetTexture(mt1);
+        tex2 = CVMetalTextureGetTexture(mt2);
     } else {
         size_t cw = CVPixelBufferGetWidthOfPlane(pixel, 1);
         size_t ch = CVPixelBufferGetHeightOfPlane(pixel, 1);
@@ -1754,6 +2239,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     uni.uvSize[1] = float(clean.size.height / double(h));
     uni.fullRange = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
                      pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+                     pf == kCVPixelFormatType_420YpCbCr8PlanarFullRange ||
                      pf == kPF_444f || pf == kPF_xf44) ? 1 : 0;
     CFTypeRef mat = CVBufferCopyAttachment(pixel, kCVImageBufferYCbCrMatrixKey, nullptr);
     if (mat) {
@@ -1778,11 +2264,15 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:rpd];
     bool use10 = isP010 || isP410;
-    [enc setRenderPipelineState:(isBGRA ? _pipeBGRA : (use10 ? _pipeP010 : _pipeNV12))];
+    id<MTLRenderPipelineState> pipe = isBGRA ? _pipeBGRA : (isPlanar3_8 ? _pipePlanar3 : (use10 ? _pipeP010 : _pipeNV12));
+    [enc setRenderPipelineState:pipe];
     [enc setVertexBytes:&uni length:sizeof(uni) atIndex:0];
     [enc setFragmentTexture:tex0 atIndex:0];
     if (!isBGRA) {
         [enc setFragmentTexture:tex1 atIndex:1];
+        if (isPlanar3_8) {
+            [enc setFragmentTexture:tex2 atIndex:2];
+        }
     }
     [enc setFragmentBytes:&uni length:sizeof(uni) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -1791,6 +2281,7 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
     [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
         if (mt0) CFRelease(mt0);
         if (mt1) CFRelease(mt1);
+        if (mt2) CFRelease(mt2);
     }];
     return YES;
 }
@@ -1923,6 +2414,12 @@ fragment float4 fragP010(VertexOut in [[stage_in]],
         if (frame) {
             const CFTimeInterval renDone = CACurrentMediaTime();
             gStageStats.recordQueueAndRender(qMs, fmax(0.0, (renDone - renStart) * 1000.0), renDone);
+            if (buffer.status == MTLCommandBufferStatusCompleted &&
+                !emittedFirstFrame.exchange(true, std::memory_order_relaxed)) {
+                fprintf(stderr, "first_frame_rendered=1 size=%dx%d codec=%s\n",
+                        vw, vh, overlayCodecName(activeCodecId.load(std::memory_order_relaxed)));
+                fflush(stderr);
+            }
         }
         CVPixelBufferRelease(sourcePixel);
         if (frame) { CVPixelBufferRelease(frame); ++completed; }
@@ -2200,8 +2697,72 @@ static void minimizePlayerWindow(NSWindow *window) {
     [window miniaturize:nil];
 }
 
+@interface StatusBannerView : NSView
+@property(strong) NSTextField *titleLabel;
+@property(strong) NSTextField *detailLabel;
+-(void)setMessage:(NSString *)title detail:(NSString *)detail isError:(BOOL)isError;
+@end
+
+@implementation StatusBannerView
+-(instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.06 green:0.08 blue:0.12 alpha:0.88] CGColor];
+    self.layer.cornerRadius = 12;
+    self.layer.borderWidth = 1;
+    self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.18] CGColor];
+
+    _titleLabel = [NSTextField wrappingLabelWithString:@"Aguardando primeiro quadro de vídeo…"];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.editable = NO;
+    _titleLabel.selectable = NO;
+    _titleLabel.bezeled = NO;
+    _titleLabel.drawsBackground = NO;
+    _titleLabel.alignment = NSTextAlignmentCenter;
+    _titleLabel.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    _titleLabel.textColor = [NSColor colorWithWhite:0.97 alpha:0.98];
+    [self addSubview:_titleLabel];
+
+    _detailLabel = [NSTextField wrappingLabelWithString:@"Conectado ao Host · inicializando decodificador Metal"];
+    _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailLabel.editable = NO;
+    _detailLabel.selectable = NO;
+    _detailLabel.bezeled = NO;
+    _detailLabel.drawsBackground = NO;
+    _detailLabel.alignment = NSTextAlignmentCenter;
+    _detailLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+    _detailLabel.textColor = [NSColor colorWithWhite:0.78 alpha:0.95];
+    [self addSubview:_detailLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.widthAnchor constraintLessThanOrEqualToConstant:480],
+        [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20],
+        [_titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-20],
+        [_detailLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:6],
+        [_detailLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20],
+        [_detailLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-20],
+        [_detailLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-16]
+    ]];
+    return self;
+}
+-(NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+-(void)setMessage:(NSString *)title detail:(NSString *)detail isError:(BOOL)isError {
+    _titleLabel.stringValue = title;
+    _detailLabel.stringValue = detail;
+    self.layer.borderColor = (isError
+        ? [NSColor colorWithSRGBRed:1.0 green:0.42 blue:0.42 alpha:0.65]
+        : [NSColor colorWithWhite:1.0 alpha:0.18]).CGColor;
+}
+@end
+
 #ifndef STREAM_METAL_TEST
 static OverlayHUDView *overlayHud = nil;
+static StatusBannerView *statusBanner = nil;
 static NetTelemetry latestNet{};
 static void drainStatsSocket() {
     static const char *value = getenv("STREAM_STATS_FD");
@@ -2229,7 +2790,7 @@ int main() {
         window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         StreamMetalView *view = [[StreamMetalView alloc] initWithFrame:rect device:gpu];
         gStreamView = view;
-        view.framebufferOnly = YES;
+        view.framebufferOnly = NO;
         view.autoResizeDrawable = YES;
         view.paused = YES;
         view.enableSetNeedsDisplay = NO;
@@ -2280,11 +2841,21 @@ int main() {
         ]];
         onOverlayToggle = syncOverlayVisibility;
 
+        statusBanner = [[StatusBannerView alloc] initWithFrame:NSZeroRect];
+        [view addSubview:statusBanner];
+        [NSLayoutConstraint activateConstraints:@[
+            [statusBanner.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
+            [statusBanner.centerYAnchor constraintEqualToAnchor:view.centerYAnchor]
+        ]];
+
         // Lightweight heartbeat keeps key watchdog & gamepad polling alive without a 60 Hz display link.
         [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull) {
             if (emitInput) sendInput(view, nil, true);
         }];
 
+        const CFTimeInterval playerStartTime = CACurrentMediaTime();
+        __block bool emittedVideoTimeout = false;
+        __block bool emittedDecoderFail = false;
         __block CFTimeInterval prevTick = CACurrentMediaTime();
         __block unsigned prevDecoded = 0, prevCompleted = 0, prevSuperseded = 0;
         __block uint64_t prevBytes = 0;
@@ -2335,6 +2906,56 @@ int main() {
             prevCompleted = curCompleted;
             prevSuperseded = curSuperseded;
             prevBytes = curBytes;
+            if (statusBanner) {
+                const unsigned curGpuErrors = gpuErrors.load(std::memory_order_relaxed);
+                if (curCompleted > 0) {
+                    statusBanner.hidden = YES;
+                } else if (curGpuErrors >= 5) {
+                    statusBanner.hidden = NO;
+                    [statusBanner setMessage:@"Falha na renderização GPU Metal"
+                                      detail:@"Erros repetidos ao desenhar o quadro na GPU. Pressione Ctrl+Alt+Shift+Q para sair."
+                                     isError:YES];
+                    if (!emittedVideoTimeout) {
+                        emittedVideoTimeout = true;
+                        fprintf(stderr, "player_video_timeout=1 reason=gpu_errors count=%u\n", curGpuErrors);
+                        fflush(stderr);
+                    }
+                } else if (now - playerStartTime >= 5.0) {
+                    const uint64_t pkts = rxPacketCount.load(std::memory_order_relaxed);
+                    statusBanner.hidden = NO;
+                    if (pkts == 0) {
+                        [statusBanner setMessage:@"Nenhum quadro de vídeo recebido (5s)"
+                                          detail:@"A conexão está ativa, mas 0 pacotes de vídeo chegaram do Host. Aguardando recuperação ou pressione Ctrl+Alt+Shift+Q para sair."
+                                         isError:YES];
+                        if (!emittedVideoTimeout) {
+                            emittedVideoTimeout = true;
+                            fprintf(stderr, "player_video_timeout=1 reason=no_packets\n");
+                            fflush(stderr);
+                        }
+                    } else if (curDecoded == 0) {
+                        [statusBanner setMessage:@"Decodificador sem quadros válidos"
+                                          detail:@"Pacotes recebidos, mas o decodificador falhou. Solicitando recuperação automática… (Ctrl+Alt+Shift+Q para sair)"
+                                         isError:YES];
+                        requestIdrFromHost();
+                        if (!emittedDecoderFail) {
+                            emittedDecoderFail = true;
+                            fprintf(stderr, "player_decoder_failed=1 packets=%llu errs=%llu\n",
+                                    (unsigned long long)pkts,
+                                    (unsigned long long)decodeErrorCount.load(std::memory_order_relaxed));
+                            fflush(stderr);
+                        }
+                    } else {
+                        [statusBanner setMessage:@"Quadros decodificados aguardando GPU"
+                                          detail:@"Tentando exibir o primeiro quadro… Pressione Ctrl+Alt+Shift+Q para sair."
+                                         isError:YES];
+                        if (!emittedVideoTimeout) {
+                            emittedVideoTimeout = true;
+                            fprintf(stderr, "player_video_timeout=1 reason=render_stalled decoded=%u\n", curDecoded);
+                            fflush(stderr);
+                        }
+                    }
+                }
+            }
             if (overlayVisible && overlayHud) [overlayHud applySnapshot:snap];
         }];
 

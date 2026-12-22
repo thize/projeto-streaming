@@ -9,5 +9,21 @@ if not exist "native\ffmpeg.exe" (
 set "PATH=%~dp0native;%PATH%"
 set "STREAM_CPU_FALLBACK=0"
 "native\ffmpeg.exe" -nostdin -v error -f lavfi -i "color=size=640x360:rate=30" -frames:v 1 -c:v h264_nvenc -f null - >nul 2>&1
-if errorlevel 1 set "STREAM_CPU_FALLBACK=1"
+if not errorlevel 1 (
+ set "STREAM_ENCODER_BACKEND=nvenc"
+ goto launch
+)
+"native\ffmpeg.exe" -nostdin -v error -f lavfi -i "color=size=640x360:rate=30" -frames:v 1 -c:v h264_amf -f null - >nul 2>&1
+if not errorlevel 1 (
+ set "STREAM_ENCODER_BACKEND=amf"
+ goto launch
+)
+"native\ffmpeg.exe" -nostdin -v error -f lavfi -i "color=size=640x360:rate=30" -frames:v 1 -c:v h264_qsv -f null - >nul 2>&1
+if not errorlevel 1 (
+ set "STREAM_ENCODER_BACKEND=qsv"
+ goto launch
+)
+set "STREAM_ENCODER_BACKEND=cpu"
+set "STREAM_CPU_FALLBACK=1"
+:launch
 start "" "%~dp0launcher.exe"

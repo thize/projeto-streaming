@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <vector>
 #include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <libavutil/pixfmt.h>
@@ -72,23 +73,69 @@ static int adapterLuid(){
     return 0;
 }
 
-// DDA uses the default D3D11 adapter. Never assume GDI display order is DXGI order.
+struct ResolvedDxgiOutput {
+    UINT adapterIdx=0;
+    UINT localOutputIdx=0;
+    DXGI_OUTPUT_DESC desc{};
+};
+
+static bool findGlobalOutput(UINT targetGlobalIdx,ResolvedDxgiOutput& out){
+    ComPtr<IDXGIFactory1> factory;
+    if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return false;
+    UINT globalIdx=0;
+    for(UINT ai=0;ai<16;++ai){
+        ComPtr<IDXGIAdapter1> adapter;
+        HRESULT ahr=factory->EnumAdapters1(ai,&adapter);
+        if(ahr==DXGI_ERROR_NOT_FOUND)break;
+        if(FAILED(ahr))continue;
+        DXGI_ADAPTER_DESC1 adesc{};
+        if(SUCCEEDED(adapter->GetDesc1(&adesc))&&(adesc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))continue;
+        for(UINT oi=0;oi<32;++oi){
+            ComPtr<IDXGIOutput> output;
+            HRESULT ohr=adapter->EnumOutputs(oi,&output);
+            if(ohr==DXGI_ERROR_NOT_FOUND)break;
+            if(FAILED(ohr))continue;
+            DXGI_OUTPUT_DESC odesc{};
+            if(FAILED(output->GetDesc(&odesc))||!odesc.AttachedToDesktop)continue;
+            if(globalIdx==targetGlobalIdx){
+                out.adapterIdx=ai;
+                out.localOutputIdx=oi;
+                out.desc=odesc;
+                return true;
+            }
+            ++globalIdx;
+            if(globalIdx>=32)return false;
+        }
+    }
+    return false;
+}
+
+// Enumerate outputs across all hardware DXGI adapters (supports Optimus/iGPU+dGPU).
+// Never assume GDI display order is DXGI order.
 static int outputs(CaptureRoute* route=nullptr,const wchar_t* name=nullptr,const wchar_t* identity=nullptr){
     ComPtr<IDXGIFactory1> factory;
-    ComPtr<IDXGIAdapter1> adapter;
-    if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))||
-       FAILED(factory->EnumAdapters1(0,&adapter)))return 9;
-    for(UINT i=0;i<32;++i){
-        ComPtr<IDXGIOutput> output;
-        HRESULT hr=adapter->EnumOutputs(i,&output);
-        if(hr==DXGI_ERROR_NOT_FOUND)break;
-        DXGI_OUTPUT_DESC desc{};
-        if(FAILED(hr)||FAILED(output->GetDesc(&desc)))return 9;
-        if(!desc.AttachedToDesktop)continue;
-        if(!route){printf("%u %ls\n",i,desc.DeviceName);continue;}
-        if(_wcsicmp(desc.DeviceName,name))continue;
-        bool same=matchesMonitorIdentity(name,identity);
-        route->consider(i,true,true,same);
+    if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return 9;
+    UINT globalIdx=0;
+    for(UINT ai=0;ai<16&&globalIdx<32;++ai){
+        ComPtr<IDXGIAdapter1> adapter;
+        HRESULT ahr=factory->EnumAdapters1(ai,&adapter);
+        if(ahr==DXGI_ERROR_NOT_FOUND)break;
+        if(FAILED(ahr))continue;
+        DXGI_ADAPTER_DESC1 adesc{};
+        if(SUCCEEDED(adapter->GetDesc1(&adesc))&&(adesc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))continue;
+        for(UINT oi=0;oi<32&&globalIdx<32;++oi){
+            ComPtr<IDXGIOutput> output;
+            HRESULT hr=adapter->EnumOutputs(oi,&output);
+            if(hr==DXGI_ERROR_NOT_FOUND)break;
+            DXGI_OUTPUT_DESC desc{};
+            if(FAILED(hr)||FAILED(output->GetDesc(&desc)))continue;
+            if(!desc.AttachedToDesktop)continue;
+            const UINT slot=globalIdx++;
+            if(!route){printf("%u %ls\n",slot,desc.DeviceName);continue;}
+            if(_wcsicmp(desc.DeviceName,name))continue;
+            bool same=matchesMonitorIdentity(name,identity);
+            route->consider(slot,true,true,same);
+        }
     }
     return 0;
 }
@@ -661,10 +708,16 @@ static void enablePerMonitorDpiAwareness(){
 
 static void wakeDisplayPower(){
     SetThreadExecutionState(ES_CONTINUOUS|ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED);
-    INPUT in{};
-    in.type=INPUT_MOUSE;
-    in.mi.dwFlags=MOUSEEVENTF_MOVE;
-    SendInput(1,&in,sizeof(in));
+    INPUT in[2]{};
+    in[0].type=INPUT_MOUSE;
+    in[0].mi.dwFlags=MOUSEEVENTF_MOVE;
+    in[0].mi.dx=1;
+    in[0].mi.dy=0;
+    in[1].type=INPUT_MOUSE;
+    in[1].mi.dwFlags=MOUSEEVENTF_MOVE;
+    in[1].mi.dx=-1;
+    in[1].mi.dy=0;
+    SendInput(2,in,sizeof(INPUT));
 }
 
 struct DisplayAwakeGuard {
@@ -725,19 +778,31 @@ static unsigned parseOutputIdx(const char* selector){
 // Returns 0 on clean exit, 100 to request fallback to legacy ddagrab filter, or exits on fatal error.
 static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCodec* encoder,int fps,int& rate,int limit,bool tenBit,
                          const wchar_t* expected,const wchar_t* identity,HANDLE control,bool commands){
+    UINT currentAdapterIdx=0;
+    auto openHwDeviceForAdapter=[](UINT adapterIdx,AVBufferRef*& outHwDev,AVD3D11VADeviceContext*& outD3dCtx)->bool{
+        av_buffer_unref(&outHwDev);
+        outD3dCtx=nullptr;
+        char adapterStr[16]{};
+        snprintf(adapterStr,sizeof(adapterStr),"%u",adapterIdx);
+        const char* devArg=(adapterIdx==0)?nullptr:adapterStr;
+        if(av_hwdevice_ctx_create(&outHwDev,AV_HWDEVICE_TYPE_D3D11VA,devArg,nullptr,0)<0)return false;
+        auto devCtx=(AVHWDeviceContext*)outHwDev->data;
+        auto ctx=(AVD3D11VADeviceContext*)devCtx->hwctx;
+        if(!ctx||!ctx->device||!ctx->device_context||!ctx->video_device||!ctx->video_context){
+            av_buffer_unref(&outHwDev);
+            return false;
+        }
+        ComPtr<ID3D10Multithread> mt;
+        if(SUCCEEDED(ctx->device->QueryInterface(IID_PPV_ARGS(&mt)))){
+            mt->SetMultithreadProtected(TRUE);
+        }
+        setGpuRealtimePriority(ctx->device);
+        outD3dCtx=ctx;
+        return true;
+    };
     AVBufferRef* hwDev=nullptr;
-    if(av_hwdevice_ctx_create(&hwDev,AV_HWDEVICE_TYPE_D3D11VA,nullptr,nullptr,0)<0)return 100;
-    auto devCtx=(AVHWDeviceContext*)hwDev->data;
-    auto d3dCtx=(AVD3D11VADeviceContext*)devCtx->hwctx;
-    if(!d3dCtx||!d3dCtx->device||!d3dCtx->device_context||!d3dCtx->video_device||!d3dCtx->video_context){
-        av_buffer_unref(&hwDev);
-        return 100;
-    }
-    ComPtr<ID3D10Multithread> mt;
-    if(SUCCEEDED(d3dCtx->device->QueryInterface(IID_PPV_ARGS(&mt)))){
-        mt->SetMultithreadProtected(TRUE);
-    }
-    setGpuRealtimePriority(d3dCtx->device);
+    AVD3D11VADeviceContext* d3dCtx=nullptr;
+    if(!openHwDeviceForAdapter(0,hwDev,d3dCtx))return 100;
 
     const bool dynamicOptionOff=getenv("STREAM_DYNAMIC_NVENC")&&atoi(getenv("STREAM_DYNAMIC_NVENC"))==0;
     bool dynamic=!dynamicOptionOff;
@@ -763,6 +828,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     bool recover=false;
     bool forceNextIdr=false;
     bool accessWaitLogged=false;
+    double sessionBegin=now();
+    double accessDeniedSince=0.0;
+    bool emittedAccessDenied=false;
+    bool emittedNoFrames=false;
+    bool emittedFirstFrame=false;
+    bool zeroCopyDisabled=false;
     AVFrame* packetFrame=av_frame_alloc();
     AVPacket* packet=av_packet_alloc();
     if(!packetFrame||!packet)exit(2);
@@ -780,15 +851,29 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             selected=*route.resolve();
             fprintf(stderr,"capture_output_index=%u\n",selected);
         }
+        ResolvedDxgiOutput resolved{};
+        UINT localOutputIdx=selected;
+        if(findGlobalOutput(selected,resolved)){
+            localOutputIdx=resolved.localOutputIdx;
+            if(resolved.adapterIdx!=currentAdapterIdx){
+                if(!openHwDeviceForAdapter(resolved.adapterIdx,hwDev,d3dCtx)){
+                    av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
+                    fprintf(stderr,"direct_dxgi=fallback reason=adapter_%u\n",resolved.adapterIdx);
+                    return 100;
+                }
+                currentAdapterIdx=resolved.adapterIdx;
+            }
+        }
         ComPtr<IDXGIDevice> dxgiDev;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIOutput> output;
         ComPtr<IDXGIOutput1> output1;
+        ComPtr<IDXGIOutput5> output5;
         ComPtr<IDXGIOutputDuplication> dupl;
         DXGI_OUTPUT_DESC outDesc{};
         if(FAILED(d3dCtx->device->QueryInterface(IID_PPV_ARGS(&dxgiDev)))||
            FAILED(dxgiDev->GetAdapter(&adapter))||
-           FAILED(adapter->EnumOutputs(selected,&output))||
+           FAILED(adapter->EnumOutputs(localOutputIdx,&output))||
            FAILED(output->GetDesc(&outDesc))||
            outDesc.Rotation!=DXGI_MODE_ROTATION_IDENTITY||
            FAILED(output.As(&output1))){
@@ -796,13 +881,40 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             fprintf(stderr,"direct_dxgi=fallback reason=output_or_rotation\n");
             return 100;
         }
-        HRESULT dupHr=output1->DuplicateOutput(d3dCtx->device,&dupl);
+        HRESULT dupHr=E_NOINTERFACE;
+        if(SUCCEEDED(output.As(&output5))){
+            static const DXGI_FORMAT kDupFormats[]={
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R10G10B10A2_UNORM
+            };
+            dupHr=output5->DuplicateOutput1(
+                d3dCtx->device,0,
+                UINT(sizeof(kDupFormats)/sizeof(kDupFormats[0])),
+                kDupFormats,&dupl);
+        }
+        if(FAILED(dupHr)&&(dupHr==E_NOINTERFACE||dupHr==E_NOTIMPL||dupHr==DXGI_ERROR_UNSUPPORTED)){
+            dupHr=output1->DuplicateOutput(d3dCtx->device,&dupl);
+        }
         if(dupHr==DXGI_ERROR_UNSUPPORTED){
             av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
             fprintf(stderr,"direct_dxgi=fallback reason=dup_%08lx\n",dupHr);
             return 100;
         }
         if(dupHr==E_ACCESSDENIED||dupHr==DXGI_ERROR_ACCESS_LOST){
+            if(accessDeniedSince<=0.0)accessDeniedSince=now();
+            const double deniedElapsed=now()-accessDeniedSince;
+            if(deniedElapsed>=2.0&&!emittedAccessDenied){
+                fprintf(stderr,"capture_status=waiting_access_denied hr=%08lx\n",dupHr);
+                fflush(stderr);
+                emittedAccessDenied=true;
+            }
+            if(count==0&&deniedElapsed>=4.0){
+                fprintf(stderr,"capture_status=no_frames_timeout reason=access_denied hr=%08lx\n",dupHr);
+                fflush(stderr);
+                av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
+                return 100;
+            }
             if(count>0){
                 if(!accessWaitLogged){
                     fprintf(stderr,"capture_access_wait=1 hr=%08lx\n",dupHr);
@@ -824,7 +936,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             recovery.retry();Sleep(150);recover=true;continue;
         }
         accessWaitLogged=false;
-        if(expected&&!correctDisplayDevice(d3dCtx->device,selected,expected,identity)){
+        accessDeniedSince=0.0;
+        emittedAccessDenied=false;
+        if(expected&&!correctDisplayDevice(d3dCtx->device,localOutputIdx,expected,identity)){
             if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
             recovery.retry();Sleep(150);recover=true;continue;
         }
@@ -919,7 +1033,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             ComPtr<ID3D11Texture2D> heldFrameTex;
             const bool zeroCopyOpt=!getenv("STREAM_ZERO_COPY_DXGI")||strcmp(getenv("STREAM_ZERO_COPY_DXGI"),"0")!=0;
             if(hr==S_OK){
-                recovery.received(now());
+                if(hasDesktop||fi.LastPresentTime.QuadPart!=0){
+                    recovery.received(now());
+                }
                 if(fi.LastPresentTime.QuadPart!=0){
                     ComPtr<ID3D11Texture2D> frameTex;
                     if(SUCCEEDED(res.As(&frameTex))){
@@ -934,7 +1050,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             }
                             formatChecked=true;
                         }
-                        if(zeroCopyOpt&&nativeActive&&(localCursorActive||!compositor.visible||compositor.shapeBytes.empty())&&hasDesktop&&fi.LastMouseUpdateTime.QuadPart==0){
+                        if(!zeroCopyDisabled&&zeroCopyOpt&&nativeActive&&(localCursorActive||!compositor.visible||compositor.shapeBytes.empty())&&hasDesktop&&fi.LastMouseUpdateTime.QuadPart==0){
                             // Zero-copy direct pass: encode straight from DXGI acquired surface, no CopyResource.
                             heldFrameTex=frameTex;
                             directTex=heldFrameTex.Get();
@@ -979,22 +1095,6 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 else if(!localCursorActive&&cursorChanged){pendingDirty=true;}
             }else if(hr==DXGI_ERROR_WAIT_TIMEOUT){
                 ++waitTimeouts;
-                if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.25)){
-                    wakeDisplayPower();
-                    if(seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
-                        hasDesktop=true;
-                        gdiSeeded=true;
-                        pendingDirty=true;
-                        pendingDesktopDirty=true;
-                        recovery.received(now());
-                        fprintf(stderr,"capture_seed=gdi %dx%d\n",srcW,srcH);
-                    }
-                }
-                if(!hasDesktop&&recovery.stalled(now())){
-                    fprintf(stderr,"AcquireNextFrame wait_timeout stalled\n");
-                    if(!recovery.available())exit(5);
-                    recover=true;break;
-                }
             }else if(hr==DXGI_ERROR_ACCESS_LOST||hr==E_ACCESSDENIED){
                 fprintf(stderr,"AcquireNextFrame %08lx\n",hr);
                 if(count>0){forceNextIdr=true;recover=true;break;}
@@ -1008,6 +1108,40 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }else{
                 fprintf(stderr,"AcquireNextFrame unexpected %08lx\n",hr);
                 if(count>0){forceNextIdr=true;recover=true;break;}
+                if(!recovery.available())exit(5);
+                recover=true;break;
+            }
+
+            // Always allow GDI seed fallback even when mouse-move events return S_OK with LastPresentTime == 0.
+            if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.25)){
+                wakeDisplayPower();
+                if(seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
+                    hasDesktop=true;
+                    gdiSeeded=true;
+                    pendingDirty=true;
+                    pendingDesktopDirty=true;
+                    recovery.received(now());
+                    fprintf(stderr,"capture_seed=gdi %dx%d\n",srcW,srcH);
+                    fflush(stderr);
+                }
+            }
+            if(count==0&&!emittedNoFrames&&(now()-sessionBegin>=4.0)){
+                emittedNoFrames=true;
+                fprintf(stderr,"capture_status=no_frames_timeout\n");
+                fflush(stderr);
+                if(!hasDesktop&&seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
+                    hasDesktop=true;
+                    gdiSeeded=true;
+                    pendingDirty=true;
+                    pendingDesktopDirty=true;
+                    recovery.received(now());
+                    fprintf(stderr,"capture_seed=gdi_timeout %dx%d\n",srcW,srcH);
+                    fflush(stderr);
+                }
+            }
+            if(!hasDesktop&&recovery.stalled(now())){
+                fprintf(stderr,"AcquireNextFrame wait_timeout stalled\n");
+                fflush(stderr);
                 if(!recovery.available())exit(5);
                 recover=true;break;
             }
@@ -1034,7 +1168,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
             if(isIdleFire)++idleHits;
 
-            if(expected&&(count==0||recovery.recheck(fps))&&!correctDisplayDevice(d3dCtx->device,selected,expected,identity)){
+            if(expected&&(count==0||recovery.recheck(fps))&&!correctDisplayDevice(d3dCtx->device,localOutputIdx,expected,identity)){
                 if(zeroCopyHeld){heldFrameTex.Reset();dupl->ReleaseFrame();}
                 if(!recovery.available()){fprintf(stderr,"capture_output_changed=1\n");exit(9);}
                 recover=true;break;
@@ -1071,12 +1205,23 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 }
                 if(nativeActive){
                     bool nativeKey=false;
+                    const bool wasZeroCopy=zeroCopyHeld;
                     bool reuseLast=isIdleFire&&!zeroCopyHeld&&localCursorActive&&nativeNvenc.hasValidInput&&!force&&!change&&!cursorModeChanged;
                     d3dCtx->lock(d3dCtx->lock_ctx);
                     bool encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
                         srcForNv12,uint64_t(count),force||forceNextIdr||count==0,nativeOut,nativeKey,
                         /*cacheInputView=*/!zeroCopyHeld,/*reuseLastInput=*/reuseLast);
-                    if(zeroCopyHeld&&(!localCursorActive||!nativeActive||count==0||(count%12)==0)){
+                    if(!encOk&&wasZeroCopy){
+                        // Zero-copy DXGI surface SRV can fail on some drivers; disable zero-copy permanently and retry via desktopTex.
+                        zeroCopyDisabled=true;
+                        d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
+                        fprintf(stderr,"zero_copy_dxgi=disabled reason=encode_failed\n");
+                        fflush(stderr);
+                        srcForNv12=compositor.desktopTex.Get();
+                        encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
+                            srcForNv12,uint64_t(count),force||forceNextIdr||count==0,nativeOut,nativeKey,
+                            /*cacheInputView=*/true,/*reuseLastInput=*/false);
+                    }else if(zeroCopyHeld&&(!localCursorActive||!nativeActive||count==0||(count%12)==0)){
                         d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
                     }
                     d3dCtx->unlock(d3dCtx->lock_ctx);
@@ -1097,6 +1242,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                                 nativeNvenc.yuv444?0:1,rate,epoch++,count);
                             fprintf(stderr,"capture_ready=%d frame=%d gap_ms=%.3f input=%dx%d output=%dx%d\n",
                                 epoch-1,count,lastPacket?(encDone-lastPacket)*1000:0,srcW,srcH,outW,outH);
+                        }
+                        if(!emittedFirstFrame){
+                            emittedFirstFrame=true;
+                            fprintf(stderr,"first_frame_encoded=1 codec=%s size=%dx%d\n",encName,outW,outH);
+                            fflush(stderr);
                         }
                         lastPacket=encDone;
                         sumMs+=ms;maxMs=std::max(maxMs,ms);
@@ -1205,6 +1355,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 unsigned char id=!strcmp(encName,"h264_nvenc")?1:!strcmp(encName,"hevc_nvenc")?2:3;
                 if(fwrite(&id,1,1,stdout)!=1)exit(7);
                 start=now();
+                if(!emittedFirstFrame){
+                    emittedFirstFrame=true;
+                    fprintf(stderr,"first_frame_encoded=1 codec=%s size=%dx%d\n",encName,outW,outH);
+                    fflush(stderr);
+                }
             }
             if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))exit(7);
             if(!codecHeaderWritten){

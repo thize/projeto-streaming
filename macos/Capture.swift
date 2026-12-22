@@ -41,7 +41,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard code == noErr else { throw CaptureError.encoder(code) }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        FileHandle.standardError.write(Data("Captura interrompida.\n".utf8))
+        let desc = "\(error)"
+        let token = desc.localizedCaseInsensitiveContains("permission") || desc.localizedCaseInsensitiveContains("declined")
+            ? "permission_denied"
+            : "stream_stopped"
+        FileHandle.standardError.write(Data("CAPTURE_ERROR=\(token)\nCaptura interrompida: \(error)\n".utf8))
         exit(1)
     }
     private let audioPipe = FileHandle(fileDescriptor: 0, closeOnDealloc: false)
@@ -180,17 +184,42 @@ extension Capture {
 #if !STREAM_ENCODER_TEST
 @main struct ScreenHost {
     static func main() async {
+        if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--check-permissions" {
+            let granted = CGPreflightScreenCaptureAccess()
+            print("screen_recording=\(granted ? 1 : 0)")
+            exit(granted ? 0 : 2)
+        }
         do { try await run() }
+        catch let capErr as CaptureError {
+            let token: String
+            switch capErr {
+            case .permission: token = "permission_denied"
+            case .display: token = "display_unavailable"
+            case .application: token = "application_unavailable"
+            case .encoder(let st): token = "encoder_failed status=\(st)"
+            }
+            FileHandle.standardError.write(Data("CAPTURE_ERROR=\(token)\nCaptura indisponível: \(capErr)\n".utf8))
+            exit(1)
+        }
         catch {
-            FileHandle.standardError.write(Data("Captura indisponível: \(error)\n".utf8))
+            let desc = "\(error)"
+            let token = desc.localizedCaseInsensitiveContains("permission") || desc.localizedCaseInsensitiveContains("declined") || desc.localizedCaseInsensitiveContains("TCC")
+                ? "permission_denied"
+                : "capture_failed"
+            FileHandle.standardError.write(Data("CAPTURE_ERROR=\(token)\nCaptura indisponível: \(error)\n".utf8))
             exit(1)
         }
     }
 
     static func run() async throws {
         guard CommandLine.arguments.count == 4, let id = Int(CommandLine.arguments[1]),
-              let fps = Int(CommandLine.arguments[2]), let rate = Int(CommandLine.arguments[3]),
-              (15...144).contains(fps), (500...100000).contains(rate) else { throw CaptureError.display }
+              let rawFps = Int(CommandLine.arguments[2]), let rawRate = Int(CommandLine.arguments[3]),
+              rawFps > 0, rawRate > 0 else { throw CaptureError.display }
+        let fps = min(max(rawFps, 10), 240)
+        let rate = min(max(rawRate, 500), 500_000)
+        if fps != rawFps || rate != rawRate {
+            FileHandle.standardError.write(Data("capture_clamped fps=\(fps) rate=\(rate) requested_fps=\(rawFps) requested_rate=\(rawRate)\n".utf8))
+        }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { throw CaptureError.permission }
         let environment = ProcessInfo.processInfo.environment
         let wantVirtual = environment["STREAM_VIRTUAL_DISPLAY"] == "1" && environment["STREAM_MAC_APP"] == nil
