@@ -3168,7 +3168,6 @@ fn launch(
             cmd.arg("connect-artemis")
                 .arg(host.address.to_string())
                 .arg(client_name)
-                .env("STREAM_NATIVE", "1")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped());
         }
@@ -3179,7 +3178,6 @@ fn launch(
             cmd.arg("connect-password")
                 .arg(host.address.to_string())
                 .arg(client_name)
-                .env("STREAM_NATIVE", "1")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped());
             initial_stdin = Some(password);

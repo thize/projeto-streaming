@@ -2211,7 +2211,7 @@ pub(crate) async fn client_with_status(
     let mut input = player.stdin.take().unwrap();
     // O player pode bloquear o pipe durante a abertura da janela e a sincronização.
     // Não suspender a leitura dos datagramas nem o relógio de reparos nesse período.
-    let (frames, mut pending) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    let (frames, mut pending) = tokio::sync::mpsc::channel::<Vec<u8>>(if rfd { 64 } else { 1024 });
     let writer = tokio::spawn(async move {
         while let Some(block) = pending.recv().await {
             timeout(Duration::from_secs(10), input.write_all(&block)).await??;

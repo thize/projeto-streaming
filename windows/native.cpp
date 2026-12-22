@@ -5,6 +5,7 @@
 #include <mmsystem.h>
 #include <dxgi1_5.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 #pragma comment(lib,"winmm.lib")
 #include <atomic>
@@ -59,6 +60,21 @@ static bool isSupportedSwPixFmt(AVPixelFormat fmt){
             return true;
         default:
             return false;
+    }
+}
+static bool isSwYuvFormat(int fmt){
+    return fmt==AV_PIX_FMT_YUV444P||fmt==AV_PIX_FMT_YUVJ444P||
+           fmt==AV_PIX_FMT_YUV420P||fmt==AV_PIX_FMT_YUVJ420P||
+           fmt==AV_PIX_FMT_NV12;
+}
+static const char* swYuvName(int fmt){
+    switch(fmt){
+        case AV_PIX_FMT_YUV444P:
+        case AV_PIX_FMT_YUVJ444P: return "yuv444p";
+        case AV_PIX_FMT_YUV420P:
+        case AV_PIX_FMT_YUVJ420P: return "yuv420p";
+        case AV_PIX_FMT_NV12: return "nv12";
+        default: return "unknown";
     }
 }
 struct Input;
@@ -493,7 +509,8 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
         }
         return 0;
     }
-    if(msg==WM_SETCURSOR && controls.shouldHideCursor(LOWORD(l))){
+    if(msg==WM_SETCURSOR && controls.shouldHideCursor(LOWORD(l)) &&
+       !controls.pausedState.load(std::memory_order_acquire)){
         SetCursor(nullptr);
         return TRUE;
     }
@@ -537,6 +554,184 @@ struct DeviceLock{
     explicit DeviceLock(AVD3D11VADeviceContext* p):d(p){d->lock(d->lock_ctx);}
     ~DeviceLock(){d->unlock(d->lock_ctx);}
 };
+struct SwYuvRenderer {
+    struct alignas(16) Params {
+        float fullRange;
+        float bt709;
+        float pad0;
+        float pad1;
+    };
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> psPlanar;
+    ComPtr<ID3D11PixelShader> psNv12;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11Buffer> cbuf;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11Texture2D> texY,texU,texV;
+    ComPtr<ID3D11ShaderResourceView> srvY,srvU,srvV;
+    unsigned texW=0,texH=0;
+    int texFmt=AV_PIX_FMT_NONE;
+    bool shadersReady=false;
+
+    void releaseTarget(){ rtv.Reset(); }
+
+    void ensureShaders(ID3D11Device* dev){
+        if(shadersReady)return;
+        static const char* hlsl=
+            "cbuffer Params : register(b0) { float fullRange; float bt709; float2 pad; };\n"
+            "Texture2D<float> texY : register(t0);\n"
+            "Texture2D<float> texU : register(t1);\n"
+            "Texture2D<float> texV : register(t2);\n"
+            "Texture2D<float2> texUV : register(t1);\n"
+            "SamplerState smp : register(s0);\n"
+            "struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+            "VSOut VSMain(uint id : SV_VertexID) {\n"
+            "  VSOut o;\n"
+            "  o.uv = float2((id << 1) & 2, id & 2);\n"
+            "  o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);\n"
+            "  return o;\n"
+            "}\n"
+            "float4 yuvToRgba(float y, float u, float v) {\n"
+            "  float yy = lerp((y - 16.0/255.0) * (255.0/219.0), y, fullRange);\n"
+            "  float cb = lerp((u - 128.0/255.0) * (255.0/224.0), u - 128.0/255.0, fullRange);\n"
+            "  float cr = lerp((v - 128.0/255.0) * (255.0/224.0), v - 128.0/255.0, fullRange);\n"
+            "  float3 rgb709 = float3(yy + 1.5748 * cr, yy - 0.187324 * cb - 0.468124 * cr, yy + 1.8556 * cb);\n"
+            "  float3 rgb601 = float3(yy + 1.402 * cr, yy - 0.344136 * cb - 0.714136 * cr, yy + 1.772 * cb);\n"
+            "  return float4(saturate(lerp(rgb601, rgb709, bt709)), 1.0);\n"
+            "}\n"
+            "float4 PSPlanar(VSOut i) : SV_Target {\n"
+            "  return yuvToRgba(texY.Sample(smp, i.uv), texU.Sample(smp, i.uv), texV.Sample(smp, i.uv));\n"
+            "}\n"
+            "float4 PSNv12(VSOut i) : SV_Target {\n"
+            "  float2 uv = texUV.Sample(smp, i.uv);\n"
+            "  return yuvToRgba(texY.Sample(smp, i.uv), uv.x, uv.y);\n"
+            "}\n";
+        ComPtr<ID3DBlob> vsB,psPlanarB,psNv12B,err;
+        DX(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"VSMain","vs_5_0",0,0,&vsB,&err));
+        DX(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSPlanar","ps_5_0",0,0,&psPlanarB,&err));
+        DX(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSNv12","ps_5_0",0,0,&psNv12B,&err));
+        DX(dev->CreateVertexShader(vsB->GetBufferPointer(),vsB->GetBufferSize(),nullptr,&vs));
+        DX(dev->CreatePixelShader(psPlanarB->GetBufferPointer(),psPlanarB->GetBufferSize(),nullptr,&psPlanar));
+        DX(dev->CreatePixelShader(psNv12B->GetBufferPointer(),psNv12B->GetBufferSize(),nullptr,&psNv12));
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD=D3D11_FLOAT32_MAX;
+        DX(dev->CreateSamplerState(&sd,&sampler));
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth=sizeof(Params);
+        bd.Usage=D3D11_USAGE_DYNAMIC;
+        bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        DX(dev->CreateBuffer(&bd,nullptr,&cbuf));
+        shadersReady=true;
+    }
+
+    static void makePlane(ID3D11Device* dev,unsigned w,unsigned h,DXGI_FORMAT fmt,
+                          ComPtr<ID3D11Texture2D>& tex,ComPtr<ID3D11ShaderResourceView>& srv){
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width=w;td.Height=h;td.MipLevels=1;td.ArraySize=1;
+        td.Format=fmt;td.SampleDesc.Count=1;
+        td.Usage=D3D11_USAGE_DYNAMIC;
+        td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        DX(dev->CreateTexture2D(&td,nullptr,&tex));
+        DX(dev->CreateShaderResourceView(tex.Get(),nullptr,&srv));
+    }
+
+    void ensureTextures(ID3D11Device* dev,unsigned w,unsigned h,int fmt){
+        const bool is444=(fmt==AV_PIX_FMT_YUV444P||fmt==AV_PIX_FMT_YUVJ444P);
+        const bool isNv12=(fmt==AV_PIX_FMT_NV12);
+        const int normFmt=is444?AV_PIX_FMT_YUV444P:(isNv12?AV_PIX_FMT_NV12:AV_PIX_FMT_YUV420P);
+        if(texW==w&&texH==h&&texFmt==normFmt&&texY&&srvY)return;
+        srvY.Reset();srvU.Reset();srvV.Reset();
+        texY.Reset();texU.Reset();texV.Reset();
+        makePlane(dev,w,h,DXGI_FORMAT_R8_UNORM,texY,srvY);
+        if(is444){
+            makePlane(dev,w,h,DXGI_FORMAT_R8_UNORM,texU,srvU);
+            makePlane(dev,w,h,DXGI_FORMAT_R8_UNORM,texV,srvV);
+        }else if(isNv12){
+            makePlane(dev,(w+1)/2,(h+1)/2,DXGI_FORMAT_R8G8_UNORM,texU,srvU);
+        }else{
+            makePlane(dev,(w+1)/2,(h+1)/2,DXGI_FORMAT_R8_UNORM,texU,srvU);
+            makePlane(dev,(w+1)/2,(h+1)/2,DXGI_FORMAT_R8_UNORM,texV,srvV);
+        }
+        texW=w;texH=h;texFmt=normFmt;
+    }
+
+    static void uploadPlane(ID3D11DeviceContext* ctx,ID3D11Texture2D* tex,
+                            const uint8_t* src,int stride,unsigned rowBytes,unsigned rows){
+        D3D11_MAPPED_SUBRESOURCE map{};
+        DX(ctx->Map(tex,0,D3D11_MAP_WRITE_DISCARD,0,&map));
+        auto* dst=static_cast<uint8_t*>(map.pData);
+        if(stride>=0&&unsigned(stride)==map.RowPitch&&rowBytes==map.RowPitch){
+            memcpy(dst,src,size_t(rows)*rowBytes);
+        }else{
+            for(unsigned y=0;y<rows;++y){
+                memcpy(dst+size_t(y)*map.RowPitch,src+intptr_t(y)*stride,rowBytes);
+            }
+        }
+        ctx->Unmap(tex,0);
+    }
+
+    void render(ID3D11Device* dev,ID3D11DeviceContext* ctx,IDXGISwapChain2* swap,
+                AVFrame* f,const RECT& dstRect){
+        ensureShaders(dev);
+        ensureTextures(dev,unsigned(f->width),unsigned(f->height),f->format);
+        if(!rtv){
+            ComPtr<ID3D11Texture2D> target;
+            DX(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+            DX(dev->CreateRenderTargetView(target.Get(),nullptr,&rtv));
+        }
+        const unsigned w=unsigned(f->width),h=unsigned(f->height);
+        uploadPlane(ctx,texY.Get(),f->data[0],f->linesize[0],w,h);
+        if(texFmt==AV_PIX_FMT_YUV444P){
+            uploadPlane(ctx,texU.Get(),f->data[1],f->linesize[1],w,h);
+            uploadPlane(ctx,texV.Get(),f->data[2],f->linesize[2],w,h);
+        }else if(texFmt==AV_PIX_FMT_NV12){
+            uploadPlane(ctx,texU.Get(),f->data[1],f->linesize[1],((w+1)/2)*2,(h+1)/2);
+        }else{
+            uploadPlane(ctx,texU.Get(),f->data[1],f->linesize[1],(w+1)/2,(h+1)/2);
+            uploadPlane(ctx,texV.Get(),f->data[2],f->linesize[2],(w+1)/2,(h+1)/2);
+        }
+        const bool full=(f->color_range==AVCOL_RANGE_JPEG||f->format==AV_PIX_FMT_YUVJ444P||f->format==AV_PIX_FMT_YUVJ420P);
+        const bool bt709=(f->colorspace==AVCOL_SPC_BT709||(f->colorspace==AVCOL_SPC_UNSPECIFIED&&h>=720));
+        D3D11_MAPPED_SUBRESOURCE cmap{};
+        DX(ctx->Map(cbuf.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&cmap));
+        Params p{full?1.f:0.f,bt709?1.f:0.f,0.f,0.f};
+        memcpy(cmap.pData,&p,sizeof(p));
+        ctx->Unmap(cbuf.Get(),0);
+
+        const float black[4]={0.f,0.f,0.f,1.f};
+        ID3D11RenderTargetView* outRtv=rtv.Get();
+        ctx->ClearRenderTargetView(outRtv,black);
+        ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
+        ctx->OMSetRenderTargets(1,&outRtv,nullptr);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D11_VIEWPORT vp{};
+        vp.TopLeftX=float(dstRect.left);
+        vp.TopLeftY=float(dstRect.top);
+        vp.Width=float(std::max<LONG>(1,dstRect.right-dstRect.left));
+        vp.Height=float(std::max<LONG>(1,dstRect.bottom-dstRect.top));
+        vp.MinDepth=0.f;vp.MaxDepth=1.f;
+        ctx->RSSetViewports(1,&vp);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+        ctx->PSSetShader(texFmt==AV_PIX_FMT_NV12?psNv12.Get():psPlanar.Get(),nullptr,0);
+        ID3D11Buffer* cbs[1]={cbuf.Get()};
+        ctx->PSSetConstantBuffers(0,1,cbs);
+        ID3D11SamplerState* smps[1]={sampler.Get()};
+        ctx->PSSetSamplers(0,1,smps);
+        ID3D11ShaderResourceView* srvs[3]={srvY.Get(),srvU.Get(),srvV.Get()};
+        ctx->PSSetShaderResources(0,3,srvs);
+        ctx->Draw(3,0);
+        ID3D11ShaderResourceView* nullSrvs[3]={nullptr,nullptr,nullptr};
+        ctx->PSSetShaderResources(0,3,nullSrvs);
+        ID3D11RenderTargetView* nullRtv=nullptr;
+        ctx->OMSetRenderTargets(1,&nullRtv,nullptr);
+    }
+};
+
 struct Output{
     bool tearing=false;
     bool fullscreen=false;
@@ -556,6 +751,7 @@ struct Output{
     ComPtr<ID3D11Texture2D> swTexture;
     unsigned swTexW=0,swTexH=0;
     std::vector<uint8_t> swBgra;
+    SwYuvRenderer swYuv;
     AVD3D11VADeviceContext *gpu=nullptr;
     int lastYuvMatrix=-1;
     int lastNominalRange=-1;
@@ -607,6 +803,7 @@ struct Output{
         if(nw!=clientW||nh!=clientH){
             DeviceLock guard(gpu);
             view.Reset();
+            swYuv.releaseTarget();
             DX(swap->ResizeBuffers(2,nw,nh,DXGI_FORMAT_B8G8R8A8_UNORM,swapFlags));
             rebuildProcessorAndView(nw,nh);
         }else{
@@ -736,6 +933,8 @@ struct Output{
             D3D11_TEXTURE2D_DESC td{};((ID3D11Texture2D*)frame->data[0])->GetDesc(&td);
             fprintf(stderr,"surface=d3d11va texture=%u video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",
                 td.Format,width,height,client.right,client.bottom,int(fullscreen));
+        }else if(frame&&isSwYuvFormat(frame->format)){
+            fprintf(stderr,"surface=sw_%s video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",swYuvName(frame->format),width,height,client.right,client.bottom,int(fullscreen));
         }else{
             const char* fmtName=frame?av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame->format)):"pending";
             fprintf(stderr,"surface=software pix_fmt=%s video=%ux%u client=%ldx%ld fullscreen=%d flip=discard queue=1\n",
@@ -770,6 +969,12 @@ struct Output{
             }
             D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=input.Get();
             DX(gpu->video_context->VideoProcessorBlt(processor.Get(),view.Get(),0,1,&stream));
+#ifdef STREAM_DXGI_LAB
+            m2::lab.sample(hwnd,gpu,swap.Get(),width,height,f->pts);
+#endif
+        }else if(isSwYuvFormat(f->format)){
+            DeviceLock guard(gpu);
+            swYuv.render(gpu->device,gpu->device_context,swap.Get(),f,dstRect);
 #ifdef STREAM_DXGI_LAB
             m2::lab.sample(hwnd,gpu,swap.Get(),width,height,f->pts);
 #endif

@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(dir='target') as home:
         agent.stdin.write(b'pair test view\n');agent.stdin.flush()
         assert agent.stdout.readline().startswith(b'pairing ')
         saved=peers()
-        assert len(saved)==1 and set(saved[0])=={'id','profile','revision'} and saved[0]['profile']=='View'
+        assert len(saved)==1 and {'id','profile','revision','perms'} <= set(saved[0]) <= {'id','profile','revision','perms','name'} and saved[0]['profile']=='View'
         app=sp.Popen([base/'launcher.exe'],env=env)
         hwnd=wt.HWND(window(app))
         def key(k):
