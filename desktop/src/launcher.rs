@@ -1,6 +1,4 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-// quick.rs privately loads session_log.rs via #[path = "session_log.rs"].
-#![allow(clippy::duplicate_mod)]
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use gpui::{
     App, Bounds, Context, FontWeight, Window, WindowAppearance, WindowBounds, WindowOptions, div,

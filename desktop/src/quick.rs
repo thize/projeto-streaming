@@ -5,8 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 
-#[path = "session_log.rs"]
-mod session_log;
+use crate::session_log;
 
 fn private(ip: Ipv4Addr) -> bool {
     ip.is_private()
