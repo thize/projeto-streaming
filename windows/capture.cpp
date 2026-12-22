@@ -580,11 +580,8 @@ struct CursorCompositor {
                 "    return float4(float3(res) / 255.0, 1.0);"
                 "  }"
                 "}";
-            ComPtr<ID3DBlob> vsBlob,psBlob,err;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"VSMain","vs_5_0",0,0,&vsBlob,&err)))return false;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSMain","ps_5_0",0,0,&psBlob,&err)))return false;
-            if(FAILED(dev->CreateVertexShader(vsBlob->GetBufferPointer(),vsBlob->GetBufferSize(),nullptr,&vs)))return false;
-            if(FAILED(dev->CreatePixelShader(psBlob->GetBufferPointer(),psBlob->GetBufferSize(),nullptr,&ps)))return false;
+            if(!hlsl_cache::createVertexShader(dev,hlsl,"VSMain",vs.ReleaseAndGetAddressOf()))return false;
+            if(!hlsl_cache::createPixelShader(dev,hlsl,"PSMain",ps.ReleaseAndGetAddressOf()))return false;
             D3D11_BUFFER_DESC bd{};
             bd.ByteWidth=sizeof(Params);
             bd.Usage=D3D11_USAGE_DEFAULT;
@@ -975,7 +972,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         bool seenMouseUpdate=false;
         bool formatChecked=false;
         double lastCapStart=0;
-        const double desktopMinInterval=0.65/double(fps);
+        const double desktopMinInterval=0.90/double(fps);
         const double cursorMinInterval=0.95/double(fps);
         const double idleInterval=1.0/6.0;
         cursorEmitter.resetCache();
@@ -1113,7 +1110,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
 
             // Always allow GDI seed fallback even when mouse-move events return S_OK with LastPresentTime == 0.
-            if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.25)){
+            if(!hasDesktop&&!gdiSeeded&&(now()-duplStart>=0.06)){
                 wakeDisplayPower();
                 if(seedDesktopFromGdi(d3dCtx,compositor.desktopTex.Get(),outDesc.DesktopCoordinates,srcW,srcH)){
                     hasDesktop=true;

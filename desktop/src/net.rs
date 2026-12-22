@@ -86,6 +86,143 @@ fn bind_udp_socket(addr: SocketAddr, v6_only: bool) -> Result<std::net::UdpSocke
     Ok(socket.into())
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DesktopRoute {
+    Dispatch {
+        datagram_len: Option<usize>,
+        ordered: bool,
+        droppable_ordered: bool,
+    },
+    Ignore,
+    Unknown(u8),
+}
+
+#[derive(Default)]
+struct DesktopInputRouter {
+    last_reliable_mouse: Option<(u8, u8, u8, u8)>,
+    held_scans: u128,
+    last_reliable_kb_at: Option<Instant>,
+}
+
+impl DesktopInputRouter {
+    fn route(&mut self, state: &[u8; 24], now: Instant) -> DesktopRoute {
+        match state[4] {
+            7 => DesktopRoute::Dispatch {
+                datagram_len: Some(19),
+                ordered: false,
+                droppable_ordered: false,
+            },
+            10 => {
+                let sig = (state[14], state[15], state[16], state[18]);
+                let ordered = self.last_reliable_mouse != Some(sig);
+                if ordered {
+                    self.last_reliable_mouse = Some(sig);
+                }
+                DesktopRoute::Dispatch {
+                    datagram_len: Some(24),
+                    ordered,
+                    droppable_ordered: false,
+                }
+            }
+            16 => match state[5] {
+                0 => {
+                    self.held_scans &= !(1u128 << (state[6] & 127));
+                    self.last_reliable_kb_at = Some(now);
+                    DesktopRoute::Dispatch {
+                        datagram_len: None,
+                        ordered: true,
+                        droppable_ordered: false,
+                    }
+                }
+                1 => {
+                    self.held_scans |= 1u128 << (state[6] & 127);
+                    self.last_reliable_kb_at = Some(now);
+                    DesktopRoute::Dispatch {
+                        datagram_len: None,
+                        ordered: true,
+                        droppable_ordered: false,
+                    }
+                }
+                2 => {
+                    self.held_scans = 0;
+                    self.last_reliable_kb_at = Some(now);
+                    DesktopRoute::Dispatch {
+                        datagram_len: None,
+                        ordered: true,
+                        droppable_ordered: false,
+                    }
+                }
+                3 => {
+                    if self.held_scans == 0 {
+                        return DesktopRoute::Ignore;
+                    }
+                    let need_reliable = self.last_reliable_kb_at.is_none_or(|t| {
+                        now.saturating_duration_since(t) >= Duration::from_millis(180)
+                    });
+                    if need_reliable {
+                        self.last_reliable_kb_at = Some(now);
+                    }
+                    DesktopRoute::Dispatch {
+                        datagram_len: Some(24),
+                        ordered: need_reliable,
+                        droppable_ordered: true,
+                    }
+                }
+                _ => DesktopRoute::Dispatch {
+                    datagram_len: None,
+                    ordered: true,
+                    droppable_ordered: false,
+                },
+            },
+            17 => {
+                if state[5..9] != [0, 0, 0, 0] {
+                    DesktopRoute::Dispatch {
+                        datagram_len: None,
+                        ordered: true,
+                        droppable_ordered: false,
+                    }
+                } else {
+                    DesktopRoute::Ignore
+                }
+            }
+            15 => DesktopRoute::Ignore,
+            other => DesktopRoute::Unknown(other),
+        }
+    }
+}
+
+/// Reference Frame Invalidation (RFI) avoids full IDR bandwidth spikes on isolated
+/// frame loss by telling NVENC to predict from an earlier intact DPB reference frame
+/// (standard H.264/HEVC/AV1 bitstream compatible with VideoToolbox and D3D11; hosts
+/// without NVENC RFI automatically fall back to clean IDR). Enabled by default for
+/// RFD1 Game mode and controllable via `STREAM_RFI=1|0`.
+fn should_enable_rfi(rfd: bool, env_override: Option<&str>, game_mode: bool) -> bool {
+    rfd && match env_override {
+        Some("1") => true,
+        Some("0") => false,
+        _ => game_mode,
+    }
+}
+
+fn try_read_ready_datagram(c: &Connection) -> Option<Result<bytes::Bytes, quinn::ConnectionError>> {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+    let fut = pin!(c.read_datagram());
+    let mut cx = Context::from_waker(Waker::noop());
+    match fut.poll(&mut cx) {
+        Poll::Ready(res) => Some(res),
+        Poll::Pending => None,
+    }
+}
+
 fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool) {
     let mut bbr = quinn::congestion::BbrConfig::default();
     bbr.initial_window(512 * 1024);
@@ -98,8 +235,8 @@ fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool)
     transport.mtu_discovery_config(Some(mtu));
     transport.send_fairness(false);
     let mut ack = quinn::AckFrequencyConfig::default();
-    ack.max_ack_delay(Some(Duration::from_millis(5)));
-    ack.ack_eliciting_threshold(4u32.into());
+    ack.max_ack_delay(Some(Duration::from_millis(2)));
+    ack.ack_eliciting_threshold(2u32.into());
     transport.ack_frequency_config(Some(ack));
     transport.datagram_send_buffer_size(1024 * 1024);
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
@@ -966,21 +1103,14 @@ pub(crate) async fn send_session_with_hello(
     if grants == crate::pair::Grants::Mouse {
         println!("streaming {}", c.remote_address().ip());
     }
-    let mut audio = crate::audio::Audio::start(
-        crate::audio::Route::Direct(c.clone()),
-        true,
-        mode != "demo" && !(cfg!(target_os = "linux") && mode == "portal"),
-        microphone,
-        caps && hello[3] & 16 != 0,
-    )
-    .inspect_err(|_| {
-        if commands.is_some() {
-            println!("audio-unavailable");
-        }
-    })?;
-    if commands.is_some() && microphone {
-        println!("voice-ready");
-    }
+    let audio_allow = mode != "demo" && !(cfg!(target_os = "linux") && mode == "portal");
+    let audio_surround = caps && hello[3] & 16 != 0;
+    let audio_route = crate::audio::Route::Direct(c.clone());
+    let audio_started_at = Instant::now();
+    // Start audio capture/playback concurrently with display setup and encoder spawn.
+    let audio_task = tokio::task::spawn_blocking(move || {
+        crate::audio::Audio::start(audio_route, true, audio_allow, microphone, audio_surround)
+    });
     let cursor_sync =
         rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
     let allow_display = perms & crate::pair::PERM_DISPLAY != 0;
@@ -1046,7 +1176,9 @@ pub(crate) async fn send_session_with_hello(
             .filter(|&v| v > 0)
             .unwrap_or(500_000)
             .clamp(500, 500_000);
-        p.effective_kbps().min(host_max_kbps).clamp(500, 500_000)
+        p.effective_kbps_for(yuv444)
+            .min(host_max_kbps)
+            .clamp(500, 500_000)
     } else {
         std::env::var("STREAM_KBPS").map_or(Ok(6000), |v| v.parse::<u32>())?
     };
@@ -1117,7 +1249,20 @@ pub(crate) async fn send_session_with_hello(
             return Err(err);
         }
     };
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let audio = audio_task
+        .await
+        .context("falha ao inicializar áudio")?
+        .inspect_err(|_| {
+            if commands.is_some() {
+                println!("audio-unavailable");
+            }
+        })?;
+    if commands.is_some() && microphone {
+        println!("voice-ready");
+    }
+    if let Some(rem) = Duration::from_millis(20).checked_sub(audio_started_at.elapsed()) {
+        tokio::time::sleep(rem).await;
+    }
     if let Ok(Some(early_exit)) = child.try_wait()
         && !early_exit.success()
     {
@@ -1184,7 +1329,6 @@ pub(crate) async fn send_session_with_hello(
     let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
     let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
     let frames_delivered_confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let target_fps_rfd = video_req.fps.unwrap_or(60).clamp(10, 500) as usize;
     fn desired_base_fec(is_yuv444: bool, rtt_ms: u64) -> u8 {
         match (is_yuv444, rtt_ms >= 30) {
             (true, true) => 12,
@@ -1227,7 +1371,6 @@ pub(crate) async fn send_session_with_hello(
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
-            let frame_period_ms = (1000 / target_fps_rfd.max(10)).max(4);
             loop {
                 tokio::select! {
                     Some(req_at) = idr_rx.recv() => {
@@ -1339,25 +1482,24 @@ pub(crate) async fn send_session_with_hello(
                                 }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
                                 let total_pkts = pkts.len();
-                                let pace_large = total_pkts >= 20;
-                                // Pace bursts evenly across the frame budget (~10 pkts/ms, bounded to frame budget)
-                                // so large keyframes never dump 100+ shards into Wi-Fi/Tailscale NIC queues at once.
-                                let max_pace_ms = if keyframe {
-                                    frame_period_ms.clamp(10, 33)
+                                // Rely on Quinn's BBR pacer for P-frames (zero artificial sleep latency).
+                                // Only apply at most two 1 ms cushions for massive keyframes (>= 120 shards)
+                                // so NIC/VPN TX rings absorb huge IDRs without stalling the pipe or triggering client timeouts.
+                                let kf_sleep_stride = if keyframe && total_pkts >= 120 {
+                                    (total_pkts / 3).max(40)
                                 } else {
-                                    (frame_period_ms / 2).max(4)
+                                    usize::MAX
                                 };
-                                let pkts_per_ms = (total_pkts / max_pace_ms).max(10);
                                 let mut sleeps_done: usize = 0;
                                 let mut request_recovery_idr = false;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
-                                    if pace_large
-                                        && idx > 0
-                                        && idx % pkts_per_ms == 0
-                                        && sleeps_done < max_pace_ms
-                                    {
-                                        tokio::time::sleep(Duration::from_millis(1)).await;
-                                        sleeps_done += 1;
+                                    if idx > 0 {
+                                        if idx % kf_sleep_stride == 0 && sleeps_done < 2 {
+                                            tokio::time::sleep(Duration::from_millis(1)).await;
+                                            sleeps_done += 1;
+                                        } else if idx % 32 == 0 {
+                                            tokio::task::yield_now().await;
+                                        }
                                     }
                                     let bytes = bytes::Bytes::from(pkt);
                                     match c_media.send_datagram(bytes.clone()) {
@@ -1498,9 +1640,9 @@ pub(crate) async fn send_session_with_hello(
                         continue
                     }
                     if fixture {continue}
-                    if desktop && d.len() == 24 && d[4] == 10 {
+                    if desktop && d.len() == 24 && (d[4] == 10 || (d[4] == 16 && d[5] == 3)) {
                         if let Ok(pkt) = <&[u8; 24]>::try_from(&d[..]) {
-                            if cursor_sync {
+                            if cursor_sync && pkt[4] == 10 {
                                 let seq = u32::from_be_bytes([pkt[0], pkt[1], pkt[2], pkt[3]]);
                                 let newer = last_cursor_mode_seq.is_none_or(|prev| (seq.wrapping_sub(prev) as i32) > 0);
                                 if newer {
@@ -1518,7 +1660,7 @@ pub(crate) async fn send_session_with_hello(
                         }
                         continue;
                     }
-                    audio.receive(&d);
+                    audio.receive_bytes(d.clone());
                     #[cfg(target_os="macos")]
                     if !desktop && let Some(input)=mac_input.as_mut(){input.deliver(&d).await?;}
                     #[cfg(windows)] if !desktop && (d.get(4)!=Some(&15)||touch){game.receive(if d.len()==24 && d[4]==10 && !ink{&d[..18]}else{&d});}
@@ -2071,7 +2213,7 @@ pub(crate) async fn client_with_status(
     }
     let microphone = want_mic && permission == [1];
     health.stage(Stage::Audio);
-    let mut audio = crate::audio::Audio::start(
+    let audio = crate::audio::Audio::start(
         crate::audio::Route::Direct(c.clone()),
         false,
         !headless,
@@ -2264,13 +2406,40 @@ pub(crate) async fn client_with_status(
     let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
     let input_task = controls.map(|mut input_src| {
         let c_in = c.clone();
-        let mut ord = ordered;
+        let ord_tx = ordered.map(|mut channel| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<[u8; 24]>(256);
+            let c_ord = c.clone();
+            let writer = tokio::spawn(async move {
+                while let Some(pkt) = rx.recv().await {
+                    match timeout(Duration::from_millis(4000), channel.write_all(&pkt)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            let tag = match pkt[4] {
+                                16 => "ordered_key_write_timeout=1",
+                                17 => "ordered_scroll_write_timeout=1",
+                                _ => "ordered_input_write_timeout=1",
+                            };
+                            eprintln!("{tag}");
+                            if c_ord.close_reason().is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            (tx, AbortOnDrop(writer))
+        });
         let ticket_watch = ticket_rx;
         let idr_notify = player_idr_tx.clone();
         tokio::spawn(async move {
+            let (ord_sender, _ord_guard) = match ord_tx {
+                Some((tx, g)) => (Some(tx), Some(g)),
+                None => (None, None),
+            };
+            let mut router = DesktopInputRouter::default();
             let mut state = [0u8; 24];
             let mut have = 0usize;
-            let mut last_reliable_mouse: Option<(u8, u8, u8, u8)> = None;
             loop {
                 let n = match input_src.read(&mut state[have..]).await {
                     Ok(0) => break,
@@ -2287,82 +2456,51 @@ pub(crate) async fn client_with_status(
                         have = 0;
                         continue;
                     }
-                    if let Some(channel) = ord.as_mut() {
-                        match state[4] {
-                            7 => {
-                                let _ =
-                                    c_in.send_datagram(bytes::Bytes::copy_from_slice(&state[..19]));
+                    if let Some(ord_tx) = ord_sender.as_ref() {
+                        match router.route(&state, Instant::now()) {
+                            DesktopRoute::Unknown(kind) => {
+                                eprintln!("evento de desktop desconhecido ignorado: {kind}");
                             }
-                            10 => {
-                                let _ = c_in.send_datagram(bytes::Bytes::copy_from_slice(&state));
-                                let sig = (state[14], state[15], state[16], state[18]);
-                                if last_reliable_mouse != Some(sig) {
-                                    last_reliable_mouse = Some(sig);
-                                    match timeout(
-                                        Duration::from_millis(4000),
-                                        channel.write_all(&state),
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(())) => {}
-                                        Ok(Err(_)) => break,
-                                        Err(_) => {
-                                            eprintln!("ordered_input_write_timeout=1");
-                                            if c_in.close_reason().is_some() {
-                                                break;
-                                            }
-                                        }
-                                    }
+                            DesktopRoute::Ignore => {}
+                            DesktopRoute::Dispatch {
+                                datagram_len,
+                                ordered,
+                                droppable_ordered,
+                            } => {
+                                if let Some(len) = datagram_len {
+                                    let _ = c_in.send_datagram(bytes::Bytes::copy_from_slice(
+                                        &state[..len],
+                                    ));
                                 }
-                            }
-                            16 => {
-                                match timeout(
-                                    Duration::from_millis(4000),
-                                    channel.write_all(&state),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(())) => {}
-                                    Ok(Err(_)) => break,
-                                    Err(_) => {
-                                        eprintln!("ordered_key_write_timeout=1");
-                                        if c_in.close_reason().is_some() {
+                                if ordered {
+                                    if droppable_ordered {
+                                        let _ = ord_tx.try_send(state);
+                                    } else if let Err(
+                                        tokio::sync::mpsc::error::TrySendError::Full(pkt),
+                                    ) = ord_tx.try_send(state)
+                                    {
+                                        // Only yield briefly under extreme stream backpressure so mouse datagrams stay responsive.
+                                        if matches!(
+                                            timeout(Duration::from_millis(50), ord_tx.send(pkt))
+                                                .await,
+                                            Ok(Err(_))
+                                        ) {
                                             break;
                                         }
+                                    } else if ord_tx.is_closed() {
+                                        break;
                                     }
                                 }
                             }
-                            17 => {
-                                if state[5..9] != [0, 0, 0, 0] {
-                                    match timeout(
-                                        Duration::from_millis(4000),
-                                        channel.write_all(&state),
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(())) => {}
-                                        Ok(Err(_)) => break,
-                                        Err(_) => {
-                                            eprintln!("ordered_scroll_write_timeout=1");
-                                            if c_in.close_reason().is_some() {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            15 => {}
-                            _ => eprintln!("evento de desktop desconhecido ignorado: {}", state[4]),
                         }
-                    } else {
-                        if matches!(state[4], 10 | 15) {
-                            let ticket = *ticket_watch.borrow();
-                            let _ = crate::room::input(&c_in, ticket, &state);
-                        }
+                    } else if matches!(state[4], 10 | 15) {
+                        let ticket = *ticket_watch.borrow();
+                        let _ = crate::room::input(&c_in, ticket, &state);
                     }
                     have = 0;
                 }
             }
+            let _ = _ord_guard;
             Ok::<(), anyhow::Error>(())
         })
     });
@@ -2391,11 +2529,18 @@ pub(crate) async fn client_with_status(
     let mut video_buf = [0; 16384];
     let mut end = None;
     let mut rfd_rx = engine::fec::FrameReceiver::default();
+    let rfi_override = std::env::var("STREAM_RFI").ok();
+    let rfi_enabled = should_enable_rfi(
+        rfd,
+        rfi_override.as_deref(),
+        client_profile.is_some_and(|p| p.game_mode()),
+    );
     let mut rfd_header_sent = false;
     let mut last_complete_frame_ms = 0u64;
-    let mut last_datagrams_rx = c.stats().udp_rx.datagrams;
     let mut last_datagram_seen_ms = 0u64;
     let mut last_watchdog_idr_ms = 0u64;
+    let mut cached_rtt_ms = c.rtt().as_millis() as u64;
+    let mut next_rtt_refresh_ms = 30u64;
     let waiting_video_since = Instant::now();
     let mut first_video_frame_received = false;
     let mut warned_no_video = false;
@@ -2413,6 +2558,8 @@ pub(crate) async fn client_with_status(
     };
     tokio::pin!(done);
     loop {
+        let mut tick_fired = false;
+        let mut check_rfd_drain = false;
         tokio::select! {
             exit=player.wait()=>{
                 let exit=exit?;
@@ -2453,8 +2600,9 @@ pub(crate) async fn client_with_status(
             }
             Some(()) = player_idr_rx.recv(), if rfd && end.is_none() => {
                 let now_ms = start.elapsed().as_millis() as u64;
-                let rtt_ms = c.rtt().as_millis() as u64;
-                if rfd_rx.force_idr(now_ms, rtt_ms) {
+                cached_rtt_ms = c.rtt().as_millis() as u64;
+                next_rtt_refresh_ms = now_ms + 30;
+                if rfd_rx.force_idr(now_ms, cached_rtt_ms) {
                     let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
                 }
@@ -2476,37 +2624,87 @@ pub(crate) async fn client_with_status(
                 }
             }
             d = c.read_datagram() => {
-                let d = match d {
-                    Ok(d) => d,
-                    Err(quinn::ConnectionError::ApplicationClosed(ref close))
-                        if close.reason.as_ref() == b"ENC0" =>
+                let now_dg = start.elapsed().as_millis() as u64;
+                let mut next = Some(d);
+                for _ in 0..32 {
+                    let Some(res) = next.take() else { break };
+                    let d = match res {
+                        Ok(d) => d,
+                        Err(quinn::ConnectionError::ApplicationClosed(ref close))
+                            if close.reason.as_ref() == b"ENC0" =>
+                        {
+                            let msg = "O Host falhou ao iniciar a captura/codificação de vídeo. Verifique os logs no Host.";
+                            status("host-capture-failed");
+                            status(&format!("error host-capture-failed {msg}"));
+                            crate::session_log::error("client", "host closed with ENC0");
+                            anyhow::bail!("host-capture-failed: {msg}");
+                        }
+                        Err(err) => return Err(err.into()),
+                    };
+                    last_datagram_seen_ms = now_dg;
+                    #[cfg(target_os="macos")]
+                    if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
+                        if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
+                    } else if matches!(d.get(4),Some(2|13|14)) {
+                        if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
+                            status("sound-received");
+                            heard = true;
+                        }
+                        audio.receive_bytes(d);
+                    } else if rfd && d.len() >= engine::fec::HEADER_LEN && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY) {
+                        rfd_rx.push(&d, now_dg);
+                        if rfd_rx.has_deliverable_frame() {
+                            check_rfd_drain = true;
+                            break;
+                        }
+                    } else if rtp_enabled {
+                        if let Some(shard)=rtp.unwrap(&d){r.push(shard)}
+                    } else if !reliable && !rfd {
+                        r.push(&d);
+                    }
+                    #[cfg(not(target_os="macos"))]
                     {
-                        let msg = "O Host falhou ao iniciar a captura/codificação de vídeo. Verifique os logs no Host.";
-                        status("host-capture-failed");
-                        status(&format!("error host-capture-failed {msg}"));
-                        crate::session_log::error("client", "host closed with ENC0");
-                        anyhow::bail!("host-capture-failed: {msg}");
+                        #[cfg(windows)]
+                        if d.get(4)==Some(&8) {
+                            pads.receive(&d)?;
+                        } else if matches!(d.get(4),Some(2|13|14)) {
+                            if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
+                                status("sound-received");
+                                heard = true;
+                            }
+                            audio.receive_bytes(d);
+                        } else if rfd && d.len() >= engine::fec::HEADER_LEN && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY) {
+                            rfd_rx.push(&d, now_dg);
+                            if rfd_rx.has_deliverable_frame() {
+                                check_rfd_drain = true;
+                                break;
+                            }
+                        } else if rtp_enabled {
+                            if let Some(shard)=rtp.unwrap(&d){r.push(shard)}
+                        } else if !reliable && !rfd {
+                            r.push(&d);
+                        }
+                        #[cfg(not(windows))]
+                        if matches!(d.get(4),Some(2|13|14)) {
+                            if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
+                                status("sound-received");
+                                heard = true;
+                            }
+                            audio.receive_bytes(d);
+                        } else if rfd && d.len() >= engine::fec::HEADER_LEN && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY) {
+                            rfd_rx.push(&d, now_dg);
+                            if rfd_rx.has_deliverable_frame() {
+                                check_rfd_drain = true;
+                                break;
+                            }
+                        } else if rtp_enabled {
+                            if let Some(shard)=rtp.unwrap(&d){r.push(shard)}
+                        } else if !reliable && !rfd {
+                            r.push(&d);
+                        }
                     }
-                    Err(err) => return Err(err.into()),
-                };
-                #[cfg(target_os="macos")]
-                if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
-                    if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
-                    continue
+                    next = try_read_ready_datagram(&c);
                 }
-                #[cfg(windows)] if d.get(4)==Some(&8){pads.receive(&d)?;continue}
-                if matches!(d.get(4),Some(2|13|14)) {
-                    if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
-                        status("sound-received");
-                        heard = true;
-                    }
-                    audio.receive(&d)
-                }
-                else if rfd && d.len() >= engine::fec::HEADER_LEN && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY) {
-                    rfd_rx.push(&d, start.elapsed().as_millis() as u64);
-                }
-                else if rtp_enabled {if let Some(shard)=rtp.unwrap(&d){r.push(shard)}}
-                else if !reliable && !rfd {r.push(&d)}
             }
             chunk=async {video.as_mut().unwrap().read(&mut video_buf).await},if video.is_some()=>{
                 if let Some(n)=chunk?{
@@ -2529,6 +2727,7 @@ pub(crate) async fn client_with_status(
                 end = Some(Instant::now());
             }
             _ = tick.tick() => {
+                tick_fired = true;
                 #[cfg(windows)]
                 pads.tick(&c,ticket)?;
                 #[cfg(windows)]
@@ -2536,6 +2735,10 @@ pub(crate) async fn client_with_status(
             }
         }
         let now = start.elapsed().as_millis() as u64;
+        if now >= next_rtt_refresh_ms {
+            cached_rtt_ms = c.rtt().as_millis() as u64;
+            next_rtt_refresh_ms = now + 30;
+        }
         let force = if rfd {
             end.is_some_and(|t| {
                 t.elapsed() >= Duration::from_millis(250)
@@ -2548,54 +2751,58 @@ pub(crate) async fn client_with_status(
             })
         };
         if rfd {
-            let rtt_ms = c.rtt().as_millis() as u64;
-            let dg_rx = c.stats().udp_rx.datagrams;
-            if dg_rx > last_datagrams_rx {
-                last_datagrams_rx = dg_rx;
-                last_datagram_seen_ms = now;
-            }
-            let rec = rfd_rx.drain_with_rfi(now, rtt_ms, false);
-            if rec.request_idr && end.is_none() {
-                let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
-            }
-            if !rec.frames.is_empty() {
-                last_complete_frame_ms = now;
-                if !first_video_frame_received {
-                    first_video_frame_received = true;
-                    status("video-ready");
-                    crate::session_log::info("client", "video-ready (RFD1)");
+            if check_rfd_drain || tick_fired || force {
+                let rec = rfd_rx.drain_with_rfi(now, cached_rtt_ms, rfi_enabled);
+                if let Some((first, last)) = rec.request_rfi
+                    && end.is_none()
+                {
+                    let rfi_pkt = engine::fec::encode_rfi_request(first, last);
+                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&rfi_pkt));
                 }
-            } else if end.is_none()
-                && (rfd_rx.need_idr() || now.saturating_sub(last_complete_frame_ms) > 1500)
-                && now.saturating_sub(last_datagram_seen_ms) < 2000
-                && now.saturating_sub(last_watchdog_idr_ms) >= 500
-            {
-                last_watchdog_idr_ms = now;
-                let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
-            }
-            for f in rec.frames {
-                let extra = usize::from(!rfd_header_sent);
-                let mut block = Vec::with_capacity(extra + 4 + f.data.len());
-                if !rfd_header_sent {
-                    block.push(f.codec_id);
+                if rec.request_idr && end.is_none() {
+                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
                 }
-                block.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
-                block.extend_from_slice(&f.data);
-                match frames.try_send(block) {
-                    Ok(()) => {
-                        rfd_header_sent = true;
+                if !rec.frames.is_empty() {
+                    last_complete_frame_ms = now;
+                    if !first_video_frame_received {
+                        first_video_frame_received = true;
+                        status("video-ready");
+                        crate::session_log::info("client", "video-ready (RFD1)");
                     }
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        if rfd_rx.force_idr(now, rtt_ms) && end.is_none() {
-                            let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                            let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                } else if tick_fired
+                    && end.is_none()
+                    && (rfd_rx.need_idr() || now.saturating_sub(last_complete_frame_ms) > 1500)
+                    && now.saturating_sub(last_datagram_seen_ms) < 2000
+                    && now.saturating_sub(last_watchdog_idr_ms) >= 500
+                {
+                    last_watchdog_idr_ms = now;
+                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                }
+                for f in rec.frames {
+                    let extra = usize::from(!rfd_header_sent);
+                    let mut block = Vec::with_capacity(extra + 4 + f.data.len());
+                    if !rfd_header_sent {
+                        block.push(f.codec_id);
+                    }
+                    block.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
+                    block.extend_from_slice(&f.data);
+                    match frames.try_send(block) {
+                        Ok(()) => {
+                            rfd_header_sent = true;
                         }
-                        break;
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                        anyhow::bail!("Player encerrado durante envio de vídeo");
+                        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                            if rfd_rx.force_idr(now, cached_rtt_ms) && end.is_none() {
+                                let idr_pkt =
+                                    engine::fec::encode_idr_request(rfd_rx.last_delivered());
+                                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                            }
+                            break;
+                        }
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                            anyhow::bail!("Player encerrado durante envio de vídeo");
+                        }
                     }
                 }
             }
@@ -2877,6 +3084,111 @@ async fn idr_failed_pipe_does_not_count_as_written() -> Result<()> {
     assert_eq!(encoder, b"I");
     assert!(!limit.allows(now));
     Ok(())
+}
+
+#[test]
+fn desktop_input_router_decouples_mouse_and_suppresses_idle_heartbeats() {
+    let mut router = DesktopInputRouter::default();
+    let t0 = Instant::now();
+
+    // First mouse move establishes focus signature -> datagram + ordered backup.
+    let mut mouse = [0u8; 24];
+    mouse[4] = 10;
+    mouse[14] = 1;
+    mouse[16] = 1;
+    assert_eq!(
+        router.route(&mouse, t0),
+        DesktopRoute::Dispatch {
+            datagram_len: Some(24),
+            ordered: true,
+            droppable_ordered: false,
+        }
+    );
+    // Subsequent mouse moves with same button/focus signature go strictly via datagram.
+    assert_eq!(
+        router.route(&mouse, t0 + Duration::from_millis(2)),
+        DesktopRoute::Dispatch {
+            datagram_len: Some(24),
+            ordered: false,
+            droppable_ordered: false,
+        }
+    );
+    // Button press triggers reliable backup alongside instant datagram.
+    mouse[15] = 1;
+    assert_eq!(
+        router.route(&mouse, t0 + Duration::from_millis(4)),
+        DesktopRoute::Dispatch {
+            datagram_len: Some(24),
+            ordered: true,
+            droppable_ordered: false,
+        }
+    );
+
+    // Keyboard heartbeat (action=3) with no keys held is suppressed completely.
+    let mut hb = [0u8; 24];
+    hb[4] = 16;
+    hb[5] = 3;
+    assert_eq!(
+        router.route(&hb, t0 + Duration::from_millis(50)),
+        DesktopRoute::Ignore
+    );
+
+    // Key down sets held mask -> reliable stream.
+    let mut kd = [0u8; 24];
+    kd[4] = 16;
+    kd[5] = 1;
+    kd[6] = 0x1e;
+    assert_eq!(
+        router.route(&kd, t0 + Duration::from_millis(60)),
+        DesktopRoute::Dispatch {
+            datagram_len: None,
+            ordered: true,
+            droppable_ordered: false,
+        }
+    );
+    // Heartbeat within 180 ms goes datagram-only (no reliable stream bloat).
+    assert_eq!(
+        router.route(&hb, t0 + Duration::from_millis(110)),
+        DesktopRoute::Dispatch {
+            datagram_len: Some(24),
+            ordered: false,
+            droppable_ordered: true,
+        }
+    );
+    // Heartbeat after >= 180 ms also refreshes reliable fallback for legacy hosts.
+    assert_eq!(
+        router.route(&hb, t0 + Duration::from_millis(250)),
+        DesktopRoute::Dispatch {
+            datagram_len: Some(24),
+            ordered: true,
+            droppable_ordered: true,
+        }
+    );
+    // Key up clears held mask -> heartbeats return to Ignore.
+    let mut ku = kd;
+    ku[5] = 0;
+    assert_eq!(
+        router.route(&ku, t0 + Duration::from_millis(260)),
+        DesktopRoute::Dispatch {
+            datagram_len: None,
+            ordered: true,
+            droppable_ordered: false,
+        }
+    );
+    assert_eq!(
+        router.route(&hb, t0 + Duration::from_millis(500)),
+        DesktopRoute::Ignore
+    );
+}
+
+#[test]
+fn rfi_policy_defaults_to_game_mode_and_respects_override() {
+    assert!(!should_enable_rfi(false, None, true));
+    assert!(!should_enable_rfi(false, Some("1"), true));
+    assert!(should_enable_rfi(true, None, true));
+    assert!(!should_enable_rfi(true, None, false));
+    assert!(should_enable_rfi(true, Some("1"), false));
+    assert!(!should_enable_rfi(true, Some("0"), true));
 }
 
 #[test]

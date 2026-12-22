@@ -12,8 +12,142 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include "sdk/nvEncodeAPI.h"
+
+namespace hlsl_cache {
+inline uint64_t fnv1a64(const void* data,size_t len,uint64_t h=14695981039346656037ull){
+    const auto* p=static_cast<const uint8_t*>(data);
+    for(size_t i=0;i<len;++i){h^=uint64_t(p[i]);h*=1099511628211ull;}
+    return h;
+}
+inline uint64_t shaderKey(const char* src,size_t srcLen,const char* entry,const char* target){
+    uint64_t h=fnv1a64(target,strlen(target));
+    const uint8_t sep=0;
+    h=fnv1a64(&sep,1,h);
+    h=fnv1a64(entry,strlen(entry),h);
+    h=fnv1a64(&sep,1,h);
+    return fnv1a64(src,srcLen,h);
+}
+inline std::string diskPath(uint64_t key,bool createDirs){
+    char base[MAX_PATH]{};
+    DWORD n=GetEnvironmentVariableA("LOCALAPPDATA",base,MAX_PATH);
+    if(n==0||n>=MAX_PATH-64)return {};
+    std::string dir(base,n);
+    dir+="\\Stream";
+    if(createDirs)CreateDirectoryA(dir.c_str(),nullptr);
+    dir+="\\shader_cache";
+    if(createDirs)CreateDirectoryA(dir.c_str(),nullptr);
+    char name[48]{};
+    snprintf(name,sizeof(name),"\\v1_%016llx.dxbc",(unsigned long long)key);
+    return dir+name;
+}
+inline bool readFileBytes(const std::string& path,std::vector<uint8_t>& out){
+    if(path.empty())return false;
+    HANDLE h=CreateFileA(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    LARGE_INTEGER sz{};
+    bool ok=false;
+    if(GetFileSizeEx(h,&sz)&&sz.QuadPart>=32&&sz.QuadPart<=512*1024){
+        out.resize(size_t(sz.QuadPart));
+        DWORD got=0;
+        if(ReadFile(h,out.data(),DWORD(out.size()),&got,nullptr)&&got==DWORD(out.size())&&
+           out[0]=='D'&&out[1]=='X'&&out[2]=='B'&&out[3]=='C'){
+            ok=true;
+        }
+    }
+    CloseHandle(h);
+    if(!ok)out.clear();
+    return ok;
+}
+inline void writeFileBytes(const std::string& path,const void* data,size_t len){
+    if(path.empty()||!data||len<32||len>512*1024)return;
+    char suffix[32]{};
+    snprintf(suffix,sizeof(suffix),".tmp.%lu",(unsigned long)GetCurrentProcessId());
+    std::string tmp=path+suffix;
+    HANDLE h=CreateFileA(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return;
+    DWORD written=0;
+    bool ok=WriteFile(h,data,DWORD(len),&written,nullptr)&&written==DWORD(len);
+    CloseHandle(h);
+    if(ok){
+        if(!MoveFileExA(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)){
+            DeleteFileA(tmp.c_str());
+        }
+    }else{
+        DeleteFileA(tmp.c_str());
+    }
+}
+inline std::mutex& cacheMutex(){
+    static std::mutex m;
+    return m;
+}
+inline std::unordered_map<uint64_t,std::vector<uint8_t>>& memCache(){
+    static std::unordered_map<uint64_t,std::vector<uint8_t>> c;
+    return c;
+}
+inline bool getBytecode(const char* hlsl,const char* entry,const char* target,std::vector<uint8_t>& out,bool skipCache,const char* errTag=nullptr){
+    const size_t srcLen=strlen(hlsl);
+    const uint64_t key=shaderKey(hlsl,srcLen,entry,target);
+    if(!skipCache){
+        {
+            std::lock_guard<std::mutex> lk(cacheMutex());
+            auto it=memCache().find(key);
+            if(it!=memCache().end()){
+                out=it->second;
+                return true;
+            }
+        }
+        std::vector<uint8_t> disk;
+        if(readFileBytes(diskPath(key,false),disk)){
+            {
+                std::lock_guard<std::mutex> lk(cacheMutex());
+                memCache()[key]=disk;
+            }
+            out=std::move(disk);
+            return true;
+        }
+    }else{
+        {
+            std::lock_guard<std::mutex> lk(cacheMutex());
+            memCache().erase(key);
+        }
+        std::string p=diskPath(key,false);
+        if(!p.empty())DeleteFileA(p.c_str());
+    }
+    Microsoft::WRL::ComPtr<ID3DBlob> blob,err;
+    if(FAILED(D3DCompile(hlsl,srcLen,nullptr,nullptr,nullptr,entry,target,0,0,&blob,&err))){
+        if(errTag)fprintf(stderr,"%s=%s\n",errTag,err?(const char*)err->GetBufferPointer():"unknown");
+        return false;
+    }
+    const auto* ptr=static_cast<const uint8_t*>(blob->GetBufferPointer());
+    const size_t len=blob->GetBufferSize();
+    out.assign(ptr,ptr+len);
+    {
+        std::lock_guard<std::mutex> lk(cacheMutex());
+        memCache()[key]=out;
+    }
+    writeFileBytes(diskPath(key,true),ptr,len);
+    return true;
+}
+inline bool createVertexShader(ID3D11Device* dev,const char* hlsl,const char* entry,ID3D11VertexShader** outVs,const char* errTag=nullptr){
+    std::vector<uint8_t> bc;
+    if(!getBytecode(hlsl,entry,"vs_5_0",bc,false,errTag))return false;
+    if(SUCCEEDED(dev->CreateVertexShader(bc.data(),bc.size(),nullptr,outVs)))return true;
+    if(!getBytecode(hlsl,entry,"vs_5_0",bc,true,errTag))return false;
+    return SUCCEEDED(dev->CreateVertexShader(bc.data(),bc.size(),nullptr,outVs));
+}
+inline bool createPixelShader(ID3D11Device* dev,const char* hlsl,const char* entry,ID3D11PixelShader** outPs,const char* errTag=nullptr){
+    std::vector<uint8_t> bc;
+    if(!getBytecode(hlsl,entry,"ps_5_0",bc,false,errTag))return false;
+    if(SUCCEEDED(dev->CreatePixelShader(bc.data(),bc.size(),nullptr,outPs)))return true;
+    if(!getBytecode(hlsl,entry,"ps_5_0",bc,true,errTag))return false;
+    return SUCCEEDED(dev->CreatePixelShader(bc.data(),bc.size(),nullptr,outPs));
+}
+} // namespace hlsl_cache
 
 struct HlslNv12Converter {
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;
@@ -73,13 +207,9 @@ struct HlslNv12Converter {
                 "  float v = (128.0 + (0.500000 * rgb.r - 0.454153 * rgb.g - 0.045847 * rgb.b) * 224.0) / 255.0;"
                 "  return float2(saturate(u), saturate(v));"
                 "}";
-            Microsoft::WRL::ComPtr<ID3DBlob> vsB,pyB,puB,err;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"VSMain","vs_5_0",0,0,&vsB,&err)))return false;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSY","ps_5_0",0,0,&pyB,&err)))return false;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSUV","ps_5_0",0,0,&puB,&err)))return false;
-            if(FAILED(dev->CreateVertexShader(vsB->GetBufferPointer(),vsB->GetBufferSize(),nullptr,&vs)))return false;
-            if(FAILED(dev->CreatePixelShader(pyB->GetBufferPointer(),pyB->GetBufferSize(),nullptr,&psY)))return false;
-            if(FAILED(dev->CreatePixelShader(puB->GetBufferPointer(),puB->GetBufferSize(),nullptr,&psUv)))return false;
+            if(!hlsl_cache::createVertexShader(dev,hlsl,"VSMain",vs.ReleaseAndGetAddressOf()))return false;
+            if(!hlsl_cache::createPixelShader(dev,hlsl,"PSY",psY.ReleaseAndGetAddressOf()))return false;
+            if(!hlsl_cache::createPixelShader(dev,hlsl,"PSUV",psUv.ReleaseAndGetAddressOf()))return false;
             D3D11_SAMPLER_DESC sd{};
             sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -204,17 +334,8 @@ struct AyuvConverter {
                 "  float v = round(clamp(128.0 + (0.500000 * rgb.r - 0.454153 * rgb.g - 0.045847 * rgb.b) * 224.0, 16.0, 240.0));"
                 "  return uint4(uint(v), uint(u), uint(y), 0u);"
                 "}";
-            Microsoft::WRL::ComPtr<ID3DBlob> vsBlob,psBlob,err;
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"VSMain","vs_5_0",0,0,&vsBlob,&err))){
-                fprintf(stderr,"ayuv_vs_fail=%s\n",err?(const char*)err->GetBufferPointer():"unknown");
-                return false;
-            }
-            if(FAILED(D3DCompile(hlsl,strlen(hlsl),nullptr,nullptr,nullptr,"PSMain","ps_5_0",0,0,&psBlob,&err))){
-                fprintf(stderr,"ayuv_ps_fail=%s\n",err?(const char*)err->GetBufferPointer():"unknown");
-                return false;
-            }
-            if(FAILED(dev->CreateVertexShader(vsBlob->GetBufferPointer(),vsBlob->GetBufferSize(),nullptr,&vs)))return false;
-            if(FAILED(dev->CreatePixelShader(psBlob->GetBufferPointer(),psBlob->GetBufferSize(),nullptr,&ps)))return false;
+            if(!hlsl_cache::createVertexShader(dev,hlsl,"VSMain",vs.ReleaseAndGetAddressOf(),"ayuv_vs_fail"))return false;
+            if(!hlsl_cache::createPixelShader(dev,hlsl,"PSMain",ps.ReleaseAndGetAddressOf(),"ayuv_ps_fail"))return false;
             D3D11_SAMPLER_DESC sd{};
             sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;

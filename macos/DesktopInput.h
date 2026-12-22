@@ -1,8 +1,110 @@
 // Window-local input plus optional CGEventTap system shortcut capture.
 // Desktop sessions use an ordered 24-byte record stream.
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <errno.h>
 #include <mutex>
+#include <pthread/qos.h>
+#include <thread>
 static std::mutex gStdoutMu;
+
+struct AsyncInputWriter {
+    static constexpr size_t kCap = 512;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::array<std::array<uint8_t, 24>, kCap> ring{};
+    size_t head = 0;
+    size_t tail = 0;
+    size_t count = 0;
+    bool running = false;
+    bool stopReq = false;
+    std::thread worker;
+
+    void start() {
+        std::lock_guard<std::mutex> lk(mu);
+        if (running) return;
+        head = tail = count = 0;
+        stopReq = false;
+        running = true;
+        worker = std::thread([this]() {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            uint8_t batch[64 * 24];
+            for (;;) {
+                size_t n = 0;
+                {
+                    std::unique_lock<std::mutex> lk(mu);
+                    cv.wait(lk, [&] { return count > 0 || stopReq; });
+                    if (count == 0 && stopReq) break;
+                    while (count > 0 && n < 64) {
+                        memcpy(batch + n * 24, ring[head].data(), 24);
+                        head = (head + 1) % kCap;
+                        --count;
+                        ++n;
+                    }
+                }
+                const size_t total = n * 24;
+                size_t off = 0;
+                while (off < total) {
+                    ssize_t w = write(STDOUT_FILENO, batch + off, total - off);
+                    if (w < 0) {
+                        if (errno == EINTR) continue;
+                        emitInput = false;
+                        return;
+                    }
+                    if (w == 0) {
+                        emitInput = false;
+                        return;
+                    }
+                    off += size_t(w);
+                }
+            }
+        });
+    }
+
+    bool enqueue(const uint8_t *p) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!running) return false;
+        if (count == kCap) {
+            // Drop stale heartbeat or overwrite latest slot for continuous mouse move;
+            // preserve key/button transitions.
+            if (p[4] == 16 && p[5] == 3) return true;
+            if (p[4] == 10 && p[15] == 0 && p[18] == 0) {
+                size_t last = (tail + kCap - 1) % kCap;
+                if (ring[last][4] == 10 && ring[last][15] == 0 && ring[last][18] == 0) {
+                    memcpy(ring[last].data(), p, 24);
+                    return true;
+                }
+            }
+            head = (head + 1) % kCap;
+            --count;
+        }
+        memcpy(ring[tail].data(), p, 24);
+        tail = (tail + 1) % kCap;
+        ++count;
+        cv.notify_one();
+        return true;
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (!running) return;
+            stopReq = true;
+            cv.notify_all();
+        }
+        if (worker.joinable()) worker.join();
+        std::lock_guard<std::mutex> lk(mu);
+        running = false;
+        stopReq = false;
+        head = tail = count = 0;
+    }
+};
+
+static AsyncInputWriter gAsyncInputWriter;
+static void startAsyncInputWriter() { gAsyncInputWriter.start(); }
+static void stopAsyncInputWriter() { gAsyncInputWriter.stop(); }
 
 enum class SysShortcutMode : int {
     Never = 0,
@@ -73,6 +175,7 @@ static __weak GCController *controllers[4];
 static bool attached[4];
 static void report(const uint8_t *p) {
     if(!emitInput)return;
+    if (gAsyncInputWriter.enqueue(p)) return;
     std::lock_guard<std::mutex> guard(gStdoutMu);
     if(write(STDOUT_FILENO,p,24)!=24)emitInput=false;
 }

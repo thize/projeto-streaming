@@ -263,6 +263,22 @@ int main(){
         simple(c,1,1);
         [c.extendedGamepad.buttonY setValue:0];simple(c,1,1);
         [c.extendedGamepad.buttonY setValue:1];simple(c,65,1);
+        // Exercise non-blocking AsyncInputWriter batching & ordered delivery.
+        startAsyncInputWriter();
+        for (int i = 0; i < 8; ++i) {
+            uint8_t pkt[24] = {};
+            pkt[4] = 16;
+            pkt[5] = 1;
+            pkt[6] = uint8_t(0x10 + i);
+            report(pkt);
+        }
+        stopAsyncInputWriter();
+        for (int i = 0; i < 8; ++i) {
+            uint8_t p[24];
+            assert(read(channel[0], p, 24) == 24);
+            assert(p[4] == 16 && p[5] == 1 && p[6] == uint8_t(0x10 + i));
+        }
+
         close(channel[1]);close(STDOUT_FILENO);
         uint8_t leftover;assert(read(channel[0],&leftover,1)==0);
     }

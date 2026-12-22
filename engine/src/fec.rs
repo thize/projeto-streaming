@@ -550,40 +550,113 @@ impl BlockState {
             return (true, 0);
         }
 
-        // Select first k received shards to build the K x K encoding submatrix.
-        let mut chosen = Vec::with_capacity(k);
-        for i in 0..self.shards.len() {
-            if self.shards[i].is_some() {
-                chosen.push(i);
-                if chosen.len() == k {
+        let mut missing_data = Vec::new();
+        for s in 0..k {
+            if self.shards[s].is_none() {
+                missing_data.push(s);
+            }
+        }
+        let m = missing_data.len();
+        if m == 0 {
+            return (false, 0);
+        }
+        let mut parity_rows = Vec::with_capacity(m);
+        for pr in 0..self.p {
+            if self.shards[k + pr].is_some() {
+                parity_rows.push(pr);
+                if parity_rows.len() == m {
                     break;
                 }
             }
         }
-        if chosen.len() < k {
+        if parity_rows.len() < m {
             return (false, 0);
         }
+
         let tables = gf();
-        let mut mat = vec![vec![0u8; k * 2]; k];
-        for (row, &shard_idx) in chosen.iter().enumerate() {
-            if shard_idx < k {
-                mat[row][shard_idx] = 1;
+
+        // Fast path for the overwhelmingly common single-erasure case (m == 1):
+        // zero matrix allocation and zero Gauss-Jordan elimination.
+        if m == 1 {
+            let missing_s = missing_data[0];
+            let pr = parity_rows[0];
+            let miss_len = if missing_s + 1 == k {
+                self.last_shard_len
             } else {
-                let pr = shard_idx - k;
-                for (col, cell) in mat[row].iter_mut().enumerate().take(k) {
-                    *cell = cauchy_entry(k, pr, col);
+                shard_len
+            };
+            let mut syndrome = self.shards[k + pr].as_ref().unwrap()[..miss_len].to_vec();
+            for s in 0..k {
+                if let Some(existing) = self.shards[s].as_ref() {
+                    let coeff = cauchy_entry(k, pr, s);
+                    mul_add_slice(&mut syndrome, &existing[..miss_len], coeff, tables);
                 }
             }
-            mat[row][k + row] = 1;
+            let inv_a = gf_inv(cauchy_entry(k, pr, missing_s));
+            let mut out = Vec::with_capacity(total_len);
+            for s in 0..k {
+                let len = if s + 1 == k {
+                    self.last_shard_len
+                } else {
+                    shard_len
+                };
+                if let Some(existing) = self.shards[s].as_ref() {
+                    out.extend_from_slice(&existing[..len]);
+                } else if inv_a == 1 {
+                    out.extend_from_slice(&syndrome[..len]);
+                } else {
+                    let start = out.len();
+                    out.resize(start + len, 0);
+                    mul_add_slice(
+                        &mut out[start..start + len],
+                        &syndrome[..len],
+                        inv_a,
+                        tables,
+                    );
+                }
+            }
+            self.assembled = Some(out);
+            self.shards.clear();
+            return (true, 1);
         }
-        if !invert_gf256(&mut mat, k, tables) {
+
+        // General erasure-only solver: subtract known data shards from m parity rows,
+        // then invert only the m x m missing-data Cauchy submatrix (m <= 63 << k).
+        let work_len = if missing_data.iter().all(|&s| s + 1 == k) {
+            self.last_shard_len
+        } else {
+            shard_len
+        };
+        let mut syndromes: Vec<Vec<u8>> = parity_rows
+            .iter()
+            .map(|&pr| self.shards[k + pr].as_ref().unwrap()[..work_len].to_vec())
+            .collect();
+        for s in 0..k {
+            if let Some(existing) = self.shards[s].as_ref() {
+                let src = &existing[..work_len];
+                for (row, &pr) in parity_rows.iter().enumerate() {
+                    let coeff = cauchy_entry(k, pr, s);
+                    mul_add_slice(&mut syndromes[row], src, coeff, tables);
+                }
+            }
+        }
+
+        let stride = m * 2;
+        let mut mat = vec![0u8; m * stride];
+        for (row, &pr) in parity_rows.iter().enumerate() {
+            let row_off = row * stride;
+            for (col, &ms) in missing_data.iter().enumerate() {
+                mat[row_off + col] = cauchy_entry(k, pr, ms);
+            }
+            mat[row_off + m + row] = 1;
+        }
+        if !invert_gf256_flat(&mut mat, m, tables) {
             return (false, 0);
         }
 
         let mut out = Vec::with_capacity(total_len);
-        let mut recovered = 0u32;
-        let mut temp = vec![0u8; shard_len];
-        for (s, inv_full) in mat.iter().enumerate().take(k) {
+        let mut miss_pos = 0usize;
+        for s in 0..k {
             let len = if s + 1 == k {
                 self.last_shard_len
             } else {
@@ -592,46 +665,58 @@ impl BlockState {
             if let Some(existing) = self.shards[s].as_ref() {
                 out.extend_from_slice(&existing[..len]);
             } else {
-                recovered += 1;
-                temp.fill(0);
-                let inv_row = &inv_full[k..];
-                for (c, &coeff) in inv_row.iter().enumerate() {
+                debug_assert_eq!(missing_data[miss_pos], s);
+                let inv_row = &mat[miss_pos * stride + m..miss_pos * stride + stride];
+                let start = out.len();
+                out.resize(start + len, 0);
+                let dst = &mut out[start..start + len];
+                for (r, &coeff) in inv_row.iter().enumerate() {
                     if coeff != 0 {
-                        let src = self.shards[chosen[c]].as_ref().unwrap();
-                        mul_add_slice(&mut temp[..len], &src[..len], coeff, tables);
+                        mul_add_slice(dst, &syndromes[r][..len], coeff, tables);
                     }
                 }
-                out.extend_from_slice(&temp[..len]);
+                miss_pos += 1;
             }
         }
         self.assembled = Some(out);
         self.shards.clear();
-        (true, recovered)
+        (true, m as u32)
     }
 }
 
-fn invert_gf256(mat: &mut [Vec<u8>], k: usize, tables: &GfTables) -> bool {
-    for col in 0..k {
-        let Some(pivot_row) = (col..k).find(|&r| mat[r][col] != 0) else {
+fn invert_gf256_flat(mat: &mut [u8], m: usize, tables: &GfTables) -> bool {
+    let stride = m * 2;
+    for col in 0..m {
+        let Some(pivot_row) = (col..m).find(|&r| mat[r * stride + col] != 0) else {
             return false;
         };
         if pivot_row != col {
-            mat.swap(pivot_row, col);
+            let a_start = col * stride;
+            let b_start = pivot_row * stride;
+            let (head, tail) = mat.split_at_mut(b_start);
+            head[a_start..a_start + stride].swap_with_slice(&mut tail[..stride]);
         }
-        let inv_pivot = gf_inv(mat[col][col]);
+        let pivot_start = col * stride;
+        let inv_pivot = gf_inv(mat[pivot_start + col]);
         if inv_pivot != 1 {
             let row_vals = &tables.mul[inv_pivot as usize];
-            for v in &mut mat[col][col..k * 2] {
+            for v in &mut mat[pivot_start + col..pivot_start + stride] {
                 *v = row_vals[*v as usize];
             }
         }
-        let (upper, lower) = mat.split_at_mut(col);
-        let (pivot_slice, below) = lower.split_at_mut(1);
-        let pivot = &pivot_slice[0][col..k * 2];
-        for row in upper.iter_mut().chain(below.iter_mut()) {
+        let (above, from_pivot) = mat.split_at_mut(pivot_start);
+        let (pivot_row_slice, below) = from_pivot.split_at_mut(stride);
+        let pivot = &pivot_row_slice[col..stride];
+        for row in above.chunks_exact_mut(stride) {
             let factor = row[col];
             if factor != 0 {
-                mul_add_slice(&mut row[col..k * 2], pivot, factor, tables);
+                mul_add_slice(&mut row[col..stride], pivot, factor, tables);
+            }
+        }
+        for row in below.chunks_exact_mut(stride) {
+            let factor = row[col];
+            if factor != 0 {
+                mul_add_slice(&mut row[col..stride], pivot, factor, tables);
             }
         }
     }
@@ -817,25 +902,45 @@ impl FrameReceiver {
         true
     }
 
+    pub fn has_deliverable_frame(&self) -> bool {
+        if self.last_delivered.is_none() || self.need_idr {
+            return self.frames.values().any(|f| f.keyframe && f.complete());
+        }
+        let expected = self.last_delivered.unwrap().wrapping_add(1);
+        if self.frames.get(&expected).is_some_and(FrameState::complete) {
+            return true;
+        }
+        self.frames.values().any(|f| f.keyframe && f.complete())
+    }
+
     fn wrap_order(a: u32, b: u32) -> std::cmp::Ordering {
         let d = a.wrapping_sub(b) as i32;
         d.cmp(&0)
     }
 
-    fn sorted_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.frames.keys().copied().collect();
-        ids.sort_by(|a, b| Self::wrap_order(*a, *b));
-        ids
+    fn sorted_ids_stack(&self) -> ([u32; MAX_ACTIVE_FRAMES], usize) {
+        let mut ids = [0u32; MAX_ACTIVE_FRAMES];
+        let mut len = 0usize;
+        for &id in self.frames.keys() {
+            if len < MAX_ACTIVE_FRAMES {
+                ids[len] = id;
+                len += 1;
+            }
+        }
+        ids[..len].sort_by(|a, b| Self::wrap_order(*a, *b));
+        (ids, len)
     }
 
     fn drop_through(&mut self, id: u32, count_lost: bool) {
-        let to_drop: Vec<u32> = self
-            .frames
-            .keys()
-            .copied()
-            .filter(|&k| (k.wrapping_sub(id) as i32) <= 0)
-            .collect();
-        for k in to_drop {
+        let mut to_drop = [0u32; MAX_ACTIVE_FRAMES];
+        let mut len = 0usize;
+        for &k in self.frames.keys() {
+            if (k.wrapping_sub(id) as i32) <= 0 && len < MAX_ACTIVE_FRAMES {
+                to_drop[len] = k;
+                len += 1;
+            }
+        }
+        for &k in &to_drop[..len] {
             if let Some(st) = self.frames.remove(&k)
                 && count_lost
                 && !st.complete()
@@ -889,9 +994,13 @@ impl FrameReceiver {
         let mut request_idr = false;
         let mut request_rfi = None;
         let gap_deadline = (rtt_ms / 4).clamp(8, 25);
+        let shard_quiet = (gap_deadline / 2).clamp(6, 15);
+        let max_wait = (gap_deadline * 2).max(25);
 
         if self.last_delivered.is_none() || self.need_idr {
-            let best_kf = self.sorted_ids().into_iter().rev().find(|id| {
+            let (ids_buf, ids_len) = self.sorted_ids_stack();
+            let ids = &ids_buf[..ids_len];
+            let best_kf = ids.iter().rev().copied().find(|id| {
                 self.frames
                     .get(id)
                     .is_some_and(|f| f.keyframe && f.complete())
@@ -914,14 +1023,30 @@ impl FrameReceiver {
             } else if self.need_idr {
                 request_idr = self.maybe_request_idr(now_ms, rtt_ms);
             } else if !self.frames.is_empty() {
-                let oldest_seen = self
-                    .frames
-                    .values()
-                    .map(|f| f.first_seen_ms)
-                    .min()
-                    .unwrap_or(now_ms);
-                if now_ms.saturating_sub(oldest_seen) >= gap_deadline.max(20) {
-                    request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+                // At startup, do not request a duplicate IDR while shards of the initial keyframe
+                // are still actively arriving; wait for real shard inactivity or a generous startup bound.
+                let newest_kf = ids
+                    .iter()
+                    .rev()
+                    .find_map(|id| self.frames.get(id).filter(|f| f.keyframe));
+                if let Some(kf) = newest_kf {
+                    let kf_age = now_ms.saturating_sub(kf.first_seen_ms);
+                    let kf_idle = now_ms.saturating_sub(kf.last_shard_ms);
+                    let startup_idle = gap_deadline.max(25);
+                    let startup_cap = rtt_ms.max(60);
+                    if kf_idle >= startup_idle || kf_age >= startup_cap {
+                        request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+                    }
+                } else {
+                    let oldest_seen = self
+                        .frames
+                        .values()
+                        .map(|f| f.first_seen_ms)
+                        .min()
+                        .unwrap_or(now_ms);
+                    if now_ms.saturating_sub(oldest_seen) >= gap_deadline.max(20) {
+                        request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+                    }
                 }
             }
             if self.need_idr || self.last_delivered.is_none() {
@@ -950,7 +1075,8 @@ impl FrameReceiver {
                 continue;
             }
 
-            let ids = self.sorted_ids();
+            let (ids_buf, ids_len) = self.sorted_ids_stack();
+            let ids = &ids_buf[..ids_len];
             let Some(&first_id) = ids.first() else {
                 break;
             };
@@ -965,9 +1091,15 @@ impl FrameReceiver {
             let first = self.frames.get(&first_id).unwrap();
             let wait_age = now_ms.saturating_sub(first.first_seen_ms);
             let idle_age = now_ms.saturating_sub(first.last_shard_ms);
+            let expected_missing_entirely = first_id != expected;
+            let timed_out_for_newer = if expected_missing_entirely {
+                wait_age >= gap_deadline
+            } else {
+                (wait_age >= gap_deadline && idle_age >= shard_quiet) || wait_age >= max_wait
+            };
 
             if let Some(kf_id) = newest_complete_kf
-                && (wait_age >= gap_deadline || !self.frames.contains_key(&expected))
+                && (expected_missing_entirely || timed_out_for_newer)
             {
                 let mut st = self.frames.remove(&kf_id).unwrap();
                 let data = st.take_frame();
@@ -984,7 +1116,7 @@ impl FrameReceiver {
                 continue;
             }
 
-            if (has_newer_complete && wait_age >= gap_deadline)
+            if (has_newer_complete && timed_out_for_newer)
                 || (idle_age >= (gap_deadline * 3).max(60))
             {
                 let newest_id = *ids.last().unwrap();
@@ -1436,5 +1568,129 @@ mod tests {
             MAX_BLOCKS * MAX_DATA_SHARDS * 600
         );
         assert!(tx_small.max_frame_bytes() < MAX_FRAME_BYTES);
+    }
+
+    #[test]
+    fn erasure_only_recovery_k192_single_and_multi() {
+        // Exercise k = MAX_DATA_SHARDS (192) with partial final shard for m = 1, 2, 8, 16 erasures.
+        let payload = make_payload(191 * SHARD_PAYLOAD + 777, 13);
+        for missing_count in [1usize, 2, 8, 16] {
+            let mut tx = FrameSender::new(15);
+            let pkts = tx.encode_frame(CODEC_HEVC, true, &payload);
+            let k = usize::from(pkts[0][9]);
+            let p_cnt = usize::from(pkts[0][10]);
+            assert_eq!(k, MAX_DATA_SHARDS);
+            assert!(p_cnt >= missing_count);
+
+            // Drop missing_count data shards including the partial final shard (k - 1),
+            // and drop 1 parity shard so non-zero parity row indices are also exercised.
+            let mut drop_set = std::collections::HashSet::new();
+            drop_set.insert(k - 1);
+            for i in 1..missing_count {
+                drop_set.insert((i * 11) % (k - 1));
+            }
+            if p_cnt > missing_count {
+                drop_set.insert(k); // skip parity row 0
+            }
+
+            let mut rx = FrameReceiver::default();
+            for pkt in &pkts {
+                let idx = usize::from(pkt[8]);
+                if drop_set.contains(&idx) {
+                    continue;
+                }
+                assert!(rx.push(pkt, 0));
+            }
+            assert!(rx.has_deliverable_frame());
+            let (out, idr) = rx.drain(0, 57);
+            assert!(!idr, "m={missing_count} triggered unexpected IDR");
+            assert_eq!(out.len(), 1, "m={missing_count}");
+            assert_eq!(out[0].data, payload, "m={missing_count} payload mismatch");
+            assert_eq!(
+                rx.stats.recovered, missing_count as u32,
+                "m={missing_count} recovered count"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_keyframe_streaming_does_not_trigger_spurious_idr() {
+        let mut tx = FrameSender::new(10);
+        let kf = make_payload(120 * SHARD_PAYLOAD, 71);
+        let pkts = tx.encode_frame(CODEC_H264, true, &kf);
+        let mut rx = FrameReceiver::default();
+
+        // Feed k data shards steadily over 28 ms at 57 ms RTT (simulating a large initial keyframe).
+        let k = usize::from(pkts[0][9]);
+        for (i, pkt) in pkts.iter().take(k).enumerate() {
+            let t_ms = ((i * 28) / k) as u64;
+            assert!(rx.push(pkt, t_ms));
+            if i + 1 < k {
+                assert!(!rx.has_deliverable_frame());
+                let rec = rx.drain_with_rfi(t_ms, 57, false);
+                assert!(
+                    !rec.request_idr,
+                    "spurious startup IDR at shard {i}/{k} t={t_ms}ms"
+                );
+            }
+        }
+        assert!(rx.has_deliverable_frame());
+        let rec = rx.drain_with_rfi(28, 57, false);
+        assert!(!rec.request_idr);
+        assert_eq!(rec.frames.len(), 1);
+        assert_eq!(rec.frames[0].data, kf);
+        assert_eq!(rx.stats.nacks, 0);
+
+        // Conversely, if startup keyframe genuinely stalls (no shards for >= 25 ms), request IDR.
+        let mut rx_stall = FrameReceiver::default();
+        assert!(rx_stall.push(&pkts[0], 0));
+        assert!(!rx_stall.drain_with_rfi(15, 57, false).request_idr);
+        assert!(rx_stall.drain_with_rfi(30, 57, false).request_idr);
+        assert_eq!(rx_stall.stats.nacks, 1);
+    }
+
+    #[test]
+    fn active_frame_with_arriving_shards_not_aborted_prematurely() {
+        let mut tx = FrameSender::new(10);
+        let mut rx = FrameReceiver::default();
+        let f0 = make_payload(1200, 1);
+        let f1 = make_payload(30 * SHARD_PAYLOAD, 2);
+        let f2 = make_payload(1200, 3);
+
+        for p in tx.encode_frame(CODEC_H264, true, &f0) {
+            rx.push(&p, 0);
+        }
+        assert_eq!(rx.drain(0, 57).0.len(), 1);
+
+        let p1 = tx.encode_frame(CODEC_H264, false, &f1);
+        let p2 = tx.encode_frame(CODEC_H264, false, &f2);
+        let k1 = usize::from(p1[0][9]);
+
+        // Shards of f1 arrive over t=0..16 ms; tiny f2 completes at t=14 ms.
+        // At t=14 ms, wait_age == gap_deadline (14 ms) but last_shard_ms == 13 (idle=1 ms < 7 ms),
+        // so f1 must NOT be declared lost prematurely (no lost=1, no late=8).
+        for p in &p1[..k1 - 8] {
+            assert!(rx.push(p, 0));
+        }
+        assert!(rx.push(&p1[k1 - 8], 13));
+        for p in &p2 {
+            assert!(rx.push(p, 14));
+        }
+        assert!(!rx.has_deliverable_frame());
+        let mid = rx.drain_with_rfi(14, 57, false);
+        assert!(mid.frames.is_empty() && !mid.request_idr && !rx.need_idr());
+        assert_eq!(rx.stats.lost, 0);
+
+        // Remaining shards of f1 arrive at t=16 ms -> both f1 and f2 deliver cleanly!
+        for p in &p1[k1 - 7..k1] {
+            assert!(rx.push(p, 16));
+        }
+        assert!(rx.has_deliverable_frame());
+        let done = rx.drain_with_rfi(16, 57, false);
+        assert!(!done.request_idr);
+        assert_eq!(done.frames.len(), 2);
+        assert_eq!(done.frames[0].data, f1);
+        assert_eq!(done.frames[1].data, f2);
+        assert_eq!((rx.stats.lost, rx.stats.late, rx.stats.nacks), (0, 0, 0));
     }
 }

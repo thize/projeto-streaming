@@ -85,6 +85,8 @@ pub struct Game {
     absolute: Option<(i32, i32)>,
     desktop: Option<crate::display::DesktopTarget>,
     cached_bounds: Option<crate::display::Bounds>,
+    #[cfg(not(test))]
+    cached_vscreen: Option<(i32, i32, i32, i32)>,
     bounds_checked_at: Option<Instant>,
     scan_codes: std::collections::BTreeSet<u8>,
     keyboard_at: Option<Instant>,
@@ -168,6 +170,18 @@ impl Game {
         }
         let bounds = target.bounds();
         self.cached_bounds = bounds;
+        #[cfg(not(test))]
+        {
+            // SAFETY: GetSystemMetrics takes integer metric indices with no pointers.
+            self.cached_vscreen = Some(unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            });
+        }
         self.bounds_checked_at = Some(now);
         if bounds.is_none() {
             // Keep the original target and packet sequence. Never fall back to
@@ -278,7 +292,7 @@ impl Game {
         );
         // Avoid fighting the local cursor between movements. Reposition on every press.
         if self.absolute != Some(pt) || buttons & !self.buttons != 0 {
-            if !Self::place(pt) {
+            if !self.place(pt) {
                 self.clear_pointer();
                 return;
             }
@@ -287,13 +301,17 @@ impl Game {
         self.set_buttons(buttons);
     }
     #[cfg(not(test))]
-    fn place((x, y): (i32, i32)) -> bool {
+    fn place(&mut self, (x, y): (i32, i32)) -> bool {
         // SAFETY: normalized coordinates were validated by Sources and mapped to the captured output.
         unsafe {
-            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let (vx, vy, vw, vh) = *self.cached_vscreen.get_or_insert_with(|| {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            });
             if vw > 1 && vh > 1 {
                 let dx = (((i64::from(x) - i64::from(vx)) * 65536 + 32768) / i64::from(vw))
                     .clamp(0, 65535) as i32;
@@ -316,7 +334,7 @@ impl Game {
         }
     }
     #[cfg(test)]
-    fn place(_: (i32, i32)) -> bool {
+    fn place(&mut self, _: (i32, i32)) -> bool {
         true
     }
 
@@ -345,6 +363,8 @@ impl Game {
             absolute: None,
             desktop: None,
             cached_bounds: None,
+            #[cfg(not(test))]
+            cached_vscreen: None,
             bounds_checked_at: None,
             scan_codes: Default::default(),
             keyboard_at: None,

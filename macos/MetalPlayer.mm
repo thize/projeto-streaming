@@ -259,6 +259,36 @@ static void warpCursorToViewPoint(NSWindow *window, NSView *view, CGPoint viewPt
     warpOsCursorToCGPoint(appKitScreenPointToCG(screenPt, primaryH));
 }
 
+static CFTimeInterval gLastCursorWarpAt = 0;
+static BOOL gCursorWarpScheduled = NO;
+static bool gHasPendingCursorWarp = false;
+static CGPoint gPendingCursorWarpPt = CGPointZero;
+static void warpCursorCoalesced(NSWindow *window, NSView *view, CGPoint viewPt) {
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (now - gLastCursorWarpAt >= 0.004) {
+        gHasPendingCursorWarp = false;
+        gLastCursorWarpAt = now;
+        warpCursorToViewPoint(window, view, viewPt);
+        return;
+    }
+    gPendingCursorWarpPt = viewPt;
+    gHasPendingCursorWarp = true;
+    if (gCursorWarpScheduled) return;
+    gCursorWarpScheduled = YES;
+    __weak NSWindow *weakWin = window;
+    __weak NSView *weakView = view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        gCursorWarpScheduled = NO;
+        if (!gHasPendingCursorWarp) return;
+        gHasPendingCursorWarp = false;
+        NSWindow *w = weakWin;
+        NSView *v = weakView;
+        if (!w || !v || !mouseCaptured || relativeMode || !hostCursorSync || !hostCursorVisible) return;
+        gLastCursorWarpAt = CACurrentMediaTime();
+        warpCursorToViewPoint(w, v, gPendingCursorWarpPt);
+    });
+}
+
 static bool handleClickToRecapture(NSWindow *window, NSView *view, NSEvent *e) {
     if (!mouse || !paused || !window || !view || !e) return false;
     NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
@@ -745,6 +775,7 @@ static void installInput(NSWindow *window) {
     [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
         setMouseCapturedState(false);
         teardownSysKeyTap();
+        stopAsyncInputWriter();
     }];
     [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
       handler:^NSEvent *(NSEvent *e) {
@@ -868,13 +899,13 @@ static void installInput(NSWindow *window) {
                         }
                         virtualCursorPt = advanceVirtualCursor(virtualCursorPt, e.deltaX, e.deltaY, bounds, mv.isFlipped);
                         if (hostCursorSync && hostCursorVisible) {
-                            warpCursorToViewPoint(window, mv, virtualCursorPt);
+                            warpCursorCoalesced(window, mv, virtualCursorPt);
                         }
                     }
-                    NSPoint curPt = (mouseCaptured && hasVirtualCursor)
-                        ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
-                        : [mv convertPoint:e.locationInWindow fromView:nil];
-                    [mv enforceCursorForPoint:curPt force:NO];
+                    if (!mouseCaptured) {
+                        NSPoint curPt = [mv convertPoint:e.locationInWindow fromView:nil];
+                        [mv enforceCursorForPoint:curPt force:NO];
+                    }
                 } else if (relativeMode) {
                     posX += (int)round(e.deltaX);
                     posY += (int)round(e.deltaY);
@@ -974,8 +1005,7 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
     }
     uint32_t s = htonl(seqNo++), x = htonl(posX), y = htonl(posY);
     memcpy(packet, &s, 4); memcpy(packet + 6, &x, 4); memcpy(packet + 10, &y, 4);
-    std::lock_guard<std::mutex> guard(gStdoutMu);
-    if (write(STDOUT_FILENO, packet, sizeof packet) != sizeof packet) emitInput = false;
+    report(packet);
 }
 
 static void sendInput(MTKView *view, NSEvent *event, bool heartbeat) {
@@ -2313,6 +2343,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     [self clearLastFrame];
     if (desktopInput) { resetDesktop(); padsInput(false); }
     stopMotion();
+    stopAsyncInputWriter();
     [NSApp terminate:nil];
 }
 -(void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
@@ -2618,6 +2649,19 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     }
 
     if (![self renderDirect:sourcePixel toTexture:texture commands:commands]) {
+        if (!target && (texture.usage & MTLTextureUsageShaderWrite) == 0) {
+            CVPixelBufferRelease(sourcePixel);
+            if (frame) CVPixelBufferRelease(frame);
+            self.needsRedraw = YES;
+            renderNeedsRedraw.store(true, std::memory_order_release);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (view && view.framebufferOnly) {
+                    view.framebufferOnly = NO;
+                    [view draw];
+                }
+            });
+            return;
+        }
         if (!self.lastImage) {
             self.lastImage = [CIImage imageWithCVPixelBuffer:sourcePixel options:@{kCIImageToneMapHDRtoSDR: @YES}];
         }
@@ -2651,7 +2695,20 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
             }
         }
     }];
-    if (surface) [commands presentDrawable:surface];
+    if (surface) {
+        static const bool pacingOn = enabledFlag("STREAM_FRAME_PACING");
+        static const double pacingMinDur = []() -> double {
+            const char *v = getenv("STREAM_CLIENT_FPS");
+            int fps = v ? atoi(v) : 60;
+            if (fps < 10 || fps > 500) fps = 60;
+            return fmin(0.030, fmax(0.002, 0.85 / double(fps)));
+        }();
+        if (pacingOn && frame) {
+            [commands presentDrawable:surface afterMinimumDuration:pacingMinDur];
+        } else {
+            [commands presentDrawable:surface];
+        }
+    }
     if (frame) ++submitted; else ++redraws;
     [commands commit];
 }
@@ -3082,7 +3139,9 @@ int main() {
         window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         StreamMetalView *view = [[StreamMetalView alloc] initWithFrame:rect device:gpu];
         gStreamView = view;
-        view.framebufferOnly = NO;
+        // Keep framebufferOnly=YES for Apple Silicon lossless compression & direct scanout;
+        // drawVideoLayer lazily relaxes it only if the rare CoreImage fallback is ever needed.
+        view.framebufferOnly = YES;
         view.autoResizeDrawable = YES;
         view.paused = YES;
         view.enableSetNeedsDisplay = NO;
@@ -3102,6 +3161,7 @@ int main() {
         window.delegate = renderer;
         window.contentView = view;
         window.title = @"Stream · Metal";
+        startAsyncInputWriter();
         installInput(window);
         if ([ml isKindOfClass:CAMetalLayer.class] && enabledFlag("STREAM_RENDER_THREAD")) {
             useDirectRenderThread.store(true, std::memory_order_release);

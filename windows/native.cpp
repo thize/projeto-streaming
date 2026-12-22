@@ -1037,7 +1037,8 @@ extern "C" __declspec(dllexport) int stream_play(){
         TimerPeriod(){ ok = timeBeginPeriod(1) == TIMERR_NOERROR; }
         ~TimerPeriod(){ if(ok) timeEndPeriod(1); }
     } timer_period;
-    const bool vsync=getenv("STREAM_VSYNC")&&atoi(getenv("STREAM_VSYNC"))==1;
+    const bool framePacing=getenv("STREAM_FRAME_PACING")&&atoi(getenv("STREAM_FRAME_PACING"))==1;
+    const bool vsync=framePacing||(getenv("STREAM_VSYNC")&&atoi(getenv("STREAM_VSYNC"))==1);
     int delay=getenv("STREAM_DELAY_MS")?std::clamp(atoi(getenv("STREAM_DELAY_MS")),0,200):0;
     Input input;Mailbox box;Output output;
     std::thread worker(decode,std::ref(input),std::ref(box));

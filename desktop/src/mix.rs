@@ -15,13 +15,12 @@ pub fn layout(n: usize) -> (u8, u8, &'static [u8]) {
 }
 pub fn encoder(n: usize) -> Result<opus::MSEncoder> {
     let (s, c, m) = layout(n);
-    Ok(opus::MSEncoder::new(
-        48000,
-        s,
-        c,
-        m,
-        opus::Application::LowDelay,
-    )?)
+    let mut enc = opus::MSEncoder::new(48000, s, c, m, opus::Application::LowDelay)?;
+    if std::env::var("STREAM_AUDIO_FEC").as_deref() != Ok("0") {
+        let _ = enc.set_inband_fec(true);
+        let _ = enc.set_packet_loss_perc(10);
+    }
+    Ok(enc)
 }
 pub fn decoder(n: usize) -> Result<opus::MSDecoder> {
     let (s, c, m) = layout(n);

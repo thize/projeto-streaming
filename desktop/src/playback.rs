@@ -15,8 +15,20 @@ use std::{
     time::Duration,
 };
 type Block = [f32; 480];
-const CAPACITY: usize = 6;
-const PRIME: usize = 3;
+/// 100 ms ring capacity (20 × 5 ms blocks) absorbs WAN bursts without hard overflows.
+const CAPACITY: usize = 20;
+/// Minimum prime target (15 ms) preserves ultra-low LAN latency on small callbacks.
+const PRIME_MIN: usize = 3;
+/// Maximum adaptive prime target (40 ms) under sustained jitter or large OS callbacks.
+const PRIME_MAX: usize = 8;
+/// ~1.33 ms micro fade-out/fade-in at 48 kHz eliminates clicks/pops on underruns.
+const FADE_FRAMES: usize = 64;
+/// Step adaptive jitter bonus back down after 4 s of clean playback without underruns.
+const STABLE_DECAY_FRAMES: u64 = 48_000 * 4;
+/// Gently trim 1 excess block when backlog stays above target+4 for 500 ms continuously.
+const HIGH_WATER_TRIM_FRAMES: u64 = 48_000 / 2;
+const TRIM_COOLDOWN_FRAMES: u64 = 48_000 / 10;
+
 #[derive(Default)]
 struct Counters {
     rendered: AtomicU64,
@@ -36,64 +48,256 @@ type Ring = Arc<ConcurrentQueue<Block>>;
 struct Samples {
     ring: Ring,
     counters: Arc<Counters>,
-    current: Block,
-    offset: usize,
+    channels: usize,
+    adaptive: bool,
+    current_stereo: Block,
+    current_wide: ([f32; mix::MAX], usize),
+    current_is_wide: bool,
+    frame_index: usize,
     primed: bool,
+    jitter_bonus: usize,
+    stable_frames: u64,
+    high_water_frames: u64,
+    trim_cooldown_frames: u64,
+    last_frame: [f32; 8],
+    fade_out_rem: usize,
+    fade_in_pos: usize,
+    need_fade_in: bool,
 }
 impl Samples {
-    fn new(ring: Ring, counters: Arc<Counters>) -> Self {
+    fn new(ring: Ring, counters: Arc<Counters>, channels: usize, adaptive: bool) -> Self {
         Self {
             ring,
             counters,
-            current: [0.; 480],
-            offset: 480,
+            channels,
+            adaptive,
+            current_stereo: [0.; 480],
+            current_wide: ([0.; mix::MAX], 2),
+            current_is_wide: false,
+            frame_index: mix::FRAMES,
             primed: false,
+            jitter_bonus: 0,
+            stable_frames: 0,
+            high_water_frames: 0,
+            trim_cooldown_frames: 0,
+            last_frame: [0.; 8],
+            fade_out_rem: 0,
+            fade_in_pos: FADE_FRAMES,
+            need_fade_in: false,
         }
     }
-    fn fill(&mut self, mut out: &mut [f32]) {
-        // Count interleaved stereo frames, including silence, on the device clock.
-        self.counters
-            .rendered
-            .fetch_add((out.len() / 2) as u64, Relaxed);
-        self.counters
-            .longest
-            .fetch_max((out.len() / 2) as u64, Relaxed);
+    fn pending_blocks(&self) -> usize {
+        self.ring.len() + self.counters.wide.as_ref().map_or(0, |w| w.len())
+    }
+    fn target_prime(&self, cb_frames: usize) -> usize {
+        let cb_blocks = cb_frames.div_ceil(mix::FRAMES).max(1);
+        if !self.adaptive {
+            return PRIME_MIN.max(cb_blocks);
+        }
+        // Keep 15 ms on small callbacks (<= 5 ms / LAN), and leave at least one full
+        // block of headroom after a large callback (e.g. 512-frame CoreAudio = 10.67 ms).
+        let base = if cb_frames <= mix::FRAMES {
+            PRIME_MIN
+        } else {
+            (cb_blocks + 1).clamp(PRIME_MIN, PRIME_MAX)
+        };
+        (base + self.jitter_bonus).clamp(PRIME_MIN.max(cb_blocks), PRIME_MAX)
+    }
+    fn pop_next(&mut self) -> bool {
+        // Prefer the queue matching the currently playing layout first so stereo <-> surround
+        // transitions preserve FIFO order without stranding blocks.
+        if self.current_is_wide {
+            if let Some(wide) = &self.counters.wide
+                && let Ok(v) = wide.pop()
+            {
+                self.current_wide = v;
+                self.current_is_wide = true;
+                self.frame_index = 0;
+                return true;
+            }
+            if let Ok(block) = self.ring.pop() {
+                self.current_stereo = block;
+                self.current_is_wide = false;
+                self.frame_index = 0;
+                return true;
+            }
+        } else {
+            if let Ok(block) = self.ring.pop() {
+                self.current_stereo = block;
+                self.current_is_wide = false;
+                self.frame_index = 0;
+                return true;
+            }
+            if let Some(wide) = &self.counters.wide
+                && let Ok(v) = wide.pop()
+            {
+                self.current_wide = v;
+                self.current_is_wide = true;
+                self.frame_index = 0;
+                return true;
+            }
+        }
+        false
+    }
+    fn drop_one_pending(&self) -> bool {
+        if self.current_is_wide {
+            if let Some(wide) = &self.counters.wide
+                && wide.pop().is_ok()
+            {
+                return true;
+            }
+            self.ring.pop().is_ok()
+        } else {
+            if self.ring.pop().is_ok() {
+                return true;
+            }
+            self.counters
+                .wide
+                .as_ref()
+                .is_some_and(|wide| wide.pop().is_ok())
+        }
+    }
+    fn render_silence_or_fade_out(&mut self, out: &mut [f32]) {
+        let ch = self.channels;
+        if self.fade_out_rem == 0 {
+            out.fill(0.);
+            return;
+        }
+        for dst in out.chunks_exact_mut(ch) {
+            if self.fade_out_rem > 0 {
+                self.fade_out_rem -= 1;
+                let gain = self.fade_out_rem as f32 / FADE_FRAMES as f32;
+                for (c, sample) in dst.iter_mut().enumerate() {
+                    *sample = self.last_frame[c] * gain;
+                }
+            } else {
+                dst.fill(0.);
+            }
+        }
+        if self.fade_out_rem == 0 {
+            self.last_frame = [0.; 8];
+        }
+    }
+    fn fill(&mut self, out: &mut [f32]) {
+        let ch = self.channels;
+        let cb_frames = out.len() / ch;
+        // Count interleaved frames, including silence, on the device clock.
+        self.counters.rendered.fetch_add(cb_frames as u64, Relaxed);
+        self.counters.longest.fetch_max(cb_frames as u64, Relaxed);
         if self.counters.muted.load(Relaxed) {
             self.primed = false;
-            self.offset = 480;
+            self.frame_index = mix::FRAMES;
+            self.last_frame = [0.; 8];
+            self.fade_out_rem = 0;
+            self.need_fade_in = false;
+            self.fade_in_pos = FADE_FRAMES;
+            self.high_water_frames = 0;
             for _ in 0..CAPACITY {
                 if self.ring.pop().is_err() {
                     break;
                 }
             }
+            if let Some(wide) = &self.counters.wide {
+                for _ in 0..CAPACITY {
+                    if wide.pop().is_err() {
+                        break;
+                    }
+                }
+            }
             out.fill(0.);
             return;
         }
+        let target = self.target_prime(cb_frames);
         if !self.primed {
-            if self.ring.len() < PRIME.max(out.len().div_ceil(480)) {
-                out.fill(0.);
+            if self.pending_blocks() < target {
+                self.render_silence_or_fade_out(out);
                 return;
             }
             self.primed = true;
+            self.fade_out_rem = 0;
+            self.fade_in_pos = if self.need_fade_in { 0 } else { FADE_FRAMES };
+            self.need_fade_in = false;
+            self.high_water_frames = 0;
         }
-        while !out.is_empty() {
-            if self.offset == 480 {
-                let Ok(block) = self.ring.pop() else {
-                    self.primed = false;
-                    self.counters.underruns.fetch_add(1, Relaxed);
-                    self.counters
-                        .starved
-                        .fetch_add((out.len() / 2) as u64, Relaxed);
-                    out.fill(0.);
-                    return;
-                };
-                self.current = block;
-                self.offset = 0;
+        if self.adaptive {
+            if self.trim_cooldown_frames > 0 {
+                self.trim_cooldown_frames =
+                    self.trim_cooldown_frames.saturating_sub(cb_frames as u64);
             }
-            let n = out.len().min(480 - self.offset);
-            out[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
-            self.offset += n;
-            out = &mut out[n..];
+            if self.pending_blocks() > target + 4 {
+                self.high_water_frames += cb_frames as u64;
+                if self.high_water_frames >= HIGH_WATER_TRIM_FRAMES
+                    && self.trim_cooldown_frames == 0
+                {
+                    let _ = self.drop_one_pending();
+                    self.trim_cooldown_frames = TRIM_COOLDOWN_FRAMES;
+                }
+            } else {
+                self.high_water_frames = 0;
+            }
+        }
+        let mut rendered_ok = true;
+        let mut pos_frames = 0;
+        while pos_frames < cb_frames {
+            if self.frame_index == mix::FRAMES && !self.pop_next() {
+                self.primed = false;
+                rendered_ok = false;
+                self.counters.underruns.fetch_add(1, Relaxed);
+                let rem_frames = cb_frames - pos_frames;
+                self.counters.starved.fetch_add(rem_frames as u64, Relaxed);
+                if self.adaptive {
+                    self.jitter_bonus = (self.jitter_bonus + 1).min(PRIME_MAX - PRIME_MIN);
+                    self.stable_frames = 0;
+                    self.high_water_frames = 0;
+                }
+                let has_signal = self.last_frame[..ch].iter().any(|v| v.abs() > 1e-6);
+                self.fade_out_rem = if has_signal { FADE_FRAMES } else { 0 };
+                self.need_fade_in = true;
+                self.render_silence_or_fade_out(&mut out[pos_frames * ch..]);
+                break;
+            }
+            let avail = (mix::FRAMES - self.frame_index).min(cb_frames - pos_frames);
+            if !self.current_is_wide && ch == 2 && self.fade_in_pos >= FADE_FRAMES {
+                let src_start = self.frame_index * 2;
+                let dst_start = pos_frames * 2;
+                let n_samples = avail * 2;
+                out[dst_start..dst_start + n_samples]
+                    .copy_from_slice(&self.current_stereo[src_start..src_start + n_samples]);
+                let last_src = (self.frame_index + avail - 1) * 2;
+                self.last_frame[0] = self.current_stereo[last_src];
+                self.last_frame[1] = self.current_stereo[last_src + 1];
+                self.frame_index += avail;
+                pos_frames += avail;
+            } else {
+                for _ in 0..avail {
+                    let dst = &mut out[pos_frames * ch..(pos_frames + 1) * ch];
+                    if self.current_is_wide {
+                        let src_ch = self.current_wide.1;
+                        let start = self.frame_index * src_ch;
+                        mix::map(&self.current_wide.0[start..start + src_ch], dst);
+                    } else {
+                        let start = self.frame_index * 2;
+                        mix::map(&self.current_stereo[start..start + 2], dst);
+                    }
+                    if self.fade_in_pos < FADE_FRAMES {
+                        self.fade_in_pos += 1;
+                        let gain = self.fade_in_pos as f32 / FADE_FRAMES as f32;
+                        for sample in dst.iter_mut() {
+                            *sample *= gain;
+                        }
+                    }
+                    self.last_frame[..ch].copy_from_slice(dst);
+                    self.frame_index += 1;
+                    pos_frames += 1;
+                }
+            }
+        }
+        if rendered_ok && self.adaptive && self.jitter_bonus > 0 {
+            self.stable_frames += cb_frames as u64;
+            if self.stable_frames >= STABLE_DECAY_FRAMES {
+                self.jitter_bonus -= 1;
+                self.stable_frames = 0;
+            }
         }
     }
 }
@@ -127,64 +331,17 @@ fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -
         "saída requer Float32 de 16 a 192 kHz com canais compatíveis"
     );
     let channels = usize::from(cfg.channels());
-    let mut samples = Samples::new(ring, counters.clone());
-    let mut block = ([0.; mix::MAX], 2usize);
-    let mut index = mix::FRAMES;
-    let mut ready = false;
+    let source_channels = if counters.wide.is_some() { channels } else { 2 };
+    let mut samples = Samples::new(ring, counters.clone(), source_channels, !diagnostic);
     let failed = Arc::new(AtomicBool::new(false));
     let signal = failed.clone();
     let rate = cfg.sample_rate().0;
     let mut converter = super::rate::Output::default();
-    let source_channels = if counters.wide.is_some() { channels } else { 2 };
     let stream = device.build_output_stream(
         &cfg.config(),
         move |out: &mut [f32], info| {
             converter.render(out, channels, rate, source_channels, |out| {
-                if let Some(wide) = &counters.wide {
-                    counters
-                        .rendered
-                        .fetch_add((out.len() / channels) as u64, Relaxed);
-                    if counters.muted.load(Relaxed) {
-                        ready = false;
-                        index = mix::FRAMES;
-                        for _ in 0..CAPACITY {
-                            if wide.pop().is_err() {
-                                break;
-                            }
-                        }
-                        out.fill(0.);
-                        return;
-                    }
-                    if !ready && wide.len() < PRIME {
-                        out.fill(0.);
-                        return;
-                    }
-                    ready = true;
-                    for dst in out.chunks_exact_mut(channels) {
-                        if index == mix::FRAMES {
-                            match wide.pop() {
-                                Ok(v) => {
-                                    block = v;
-                                    index = 0
-                                }
-                                Err(_) => {
-                                    if ready {
-                                        counters.underruns.fetch_add(1, Relaxed);
-                                        ready = false;
-                                    }
-                                    counters.starved.fetch_add(1, Relaxed);
-                                    dst.fill(0.);
-                                    continue;
-                                }
-                            }
-                        }
-
-                        mix::map(&block.0[index * block.1..(index + 1) * block.1], dst);
-                        index += 1;
-                    }
-                } else {
-                    samples.fill(out);
-                }
+                samples.fill(out);
             });
             #[cfg(windows)]
             if diagnostic && let Some(i) = out.iter().position(|x| x.abs() > 0.002) {
@@ -308,25 +465,28 @@ impl Playback {
         self.counters.muted.store(state, Relaxed)
     }
     pub fn push_wide(&mut self, data: [f32; mix::MAX], n: usize) {
-        if let Some(q) = &self.counters.wide {
+        if self.counters.muted.load(Relaxed) {
+            return;
+        }
+        if n > 2
+            && let Some(q) = &self.counters.wide
+        {
             if let Ok(Some(_)) = q.force_push((data, n)) {
                 self.counters.overflow.fetch_add(1, Relaxed);
             }
+            return;
+        }
+        let mut stereo = [0.; 480];
+        if n == 2 {
+            stereo.copy_from_slice(&data[..480]);
         } else {
-            let mut stereo = [0.; 480];
             for (i, dst) in stereo.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 *dst = mix::stereo(&data[i * n..(i + 1) * n]);
             }
-            self.push(stereo)
         }
+        self.push(stereo);
     }
     pub fn push(&mut self, data: Block) {
-        if self.counters.wide.is_some() {
-            let mut buf = [0.; mix::MAX];
-            buf[..480].copy_from_slice(&data);
-            self.push_wide(buf, 2);
-            return;
-        }
         if self.counters.muted.load(Relaxed) {
             return;
         }
@@ -334,17 +494,49 @@ impl Playback {
             self.counters.overflow.fetch_add(1, Relaxed);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_playback(surround: bool) -> Self {
+        Self::test_parts(surround).0
+    }
+    #[cfg(test)]
+    pub(crate) fn test_playback_with_ring() -> (Self, Ring) {
+        let (p, ring, _) = Self::test_parts(false);
+        (p, ring)
+    }
+    #[cfg(test)]
+    fn test_parts(surround: bool) -> (Self, Ring, Arc<Counters>) {
+        let (control, _) = sync_channel(1);
+        let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
+        let counters = Arc::new(Counters {
+            wide: surround.then(|| Arc::new(ConcurrentQueue::bounded(CAPACITY))),
+            ..Counters::default()
+        });
+        (
+            Self {
+                ring: ring.clone(),
+                counters: counters.clone(),
+                _control: control,
+            },
+            ring,
+            counters,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.ring.len() + self.counters.wide.as_ref().map_or(0, |w| w.len())
+    }
 }
 impl Drop for Playback {
     fn drop(&mut self) {
         let c = &self.counters;
+        let pending = self.ring.len() + c.wide.as_ref().map_or(0, |w| w.len());
         eprintln!(
             "audio_frames={} underruns={} overflow_blocks={} output_changes={} pending_blocks={} longest_callback={} silent_frames={}",
             c.rendered.load(Relaxed),
             c.underruns.load(Relaxed),
             c.overflow.load(Relaxed),
             c.switches.load(Relaxed),
-            self.ring.len(),
+            pending,
             c.longest.load(Relaxed),
             c.starved.load(Relaxed)
         );
@@ -357,29 +549,107 @@ mod audio_probe;
 pub use audio_probe::probe;
 
 #[test]
-fn stereo_across_callbacks_and_underflow() {
+fn stereo_across_callbacks_and_smooth_underflow() {
     let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
     let counters = Arc::new(Counters::default());
-    let mut s = Samples::new(ring.clone(), counters.clone());
+    let mut s = Samples::new(ring.clone(), counters.clone(), 2, true);
     let stereo = std::array::from_fn(|i| if i % 2 == 0 { 1. } else { -1. });
     ring.push(stereo).unwrap();
     let mut buf = [2.; 6];
     s.fill(&mut buf);
     assert_eq!(buf, [0.; 6]);
-    for _ in 1..PRIME {
-        ring.push(stereo).unwrap()
+    for _ in 1..PRIME_MIN {
+        ring.push(stereo).unwrap();
     }
-    s.fill(&mut [0.; 480 * PRIME - 2]);
+    // Consume all but 1 frame across 240-frame callbacks (keeps base prime at PRIME_MIN=3).
+    s.fill(&mut [0.; 480]);
+    s.fill(&mut [0.; 480]);
+    s.fill(&mut [0.; 478]);
+    // Next 3-frame callback renders 1 real frame then smoothly fades out over the 2 starved frames.
     s.fill(&mut buf);
-    assert_eq!(buf, [1., -1., 0., 0., 0., 0.]);
+    assert_eq!((buf[0], buf[1]), (1., -1.));
+    assert!(buf[2] > 0.9 && buf[2] < 1.0);
+    assert!(buf[4] > 0.9 && buf[4] < buf[2]);
+    assert_eq!(buf[3], -buf[2]);
     assert_eq!(counters.underruns.load(Relaxed), 1);
     assert_eq!(counters.rendered.load(Relaxed), 725);
-    for _ in 0..PRIME {
-        ring.push(stereo).unwrap()
+    // Adaptive prime bumped from 3 -> 4 after the underrun, so 3 blocks is not yet enough to re-prime.
+    for _ in 0..PRIME_MIN {
+        ring.push(stereo).unwrap();
     }
-    s.fill(&mut buf);
-    assert_eq!(buf, [1., -1., 1., -1., 1., -1.]);
+    // Drain the rest of the fade-out smoothly to exact zero.
+    let mut tail = [9.; FADE_FRAMES * 2];
+    s.fill(&mut tail);
+    assert_eq!(tail[tail.len() - 2..], [0., 0.]);
+    // Push the 4th block to satisfy adaptive prime=4; re-prime smoothly fades in from near 0 toward 1.
+    ring.push(stereo).unwrap();
+    let mut resume = [0.; FADE_FRAMES * 2];
+    s.fill(&mut resume);
+    assert!(resume[0] > 0. && resume[0] < 0.05);
+    assert!((resume[resume.len() - 2] - 1.).abs() < 1e-5);
+    assert!((resume[resume.len() - 1] + 1.).abs() < 1e-5);
 }
+
+#[test]
+fn adaptive_prime_handles_512_frame_callbacks_and_decays_when_stable() {
+    let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
+    let counters = Arc::new(Counters::default());
+    let mut s = Samples::new(ring.clone(), counters.clone(), 2, true);
+    // 512-frame callback (CoreAudio 10.67 ms): needs 4 blocks (20 ms) before priming so 1 callback leaves headroom.
+    assert_eq!(s.target_prime(512), 4);
+    for _ in 0..3 {
+        ring.push([0.5; 480]).unwrap();
+    }
+    let mut out = [1.; 512 * 2];
+    s.fill(&mut out);
+    assert_eq!(out, [0.; 512 * 2]);
+    assert_eq!(counters.longest.load(Relaxed), 512);
+    ring.push([0.5; 480]).unwrap();
+    s.fill(&mut out);
+    assert_eq!(out[0], 0.5);
+    assert_eq!(counters.underruns.load(Relaxed), 0);
+    // Simulate underrun -> target bumps to 5, then 4s of clean playback decays back to 4.
+    s.jitter_bonus = 1;
+    assert_eq!(s.target_prime(512), 5);
+    let callbacks = (STABLE_DECAY_FRAMES / 240) + 1;
+    for _ in 0..callbacks {
+        ring.push([0.25; 480]).unwrap();
+        s.fill(&mut [0.; 480]);
+    }
+    assert_eq!(s.target_prime(512), 4);
+}
+
+#[test]
+fn wide_path_tracks_longest_prime_and_keeps_stereo_compact() {
+    let (mut p, ring, counters) = Playback::test_parts(true);
+    // Stereo blocks must stay in the compact stereo ring, not inflate into `wide`.
+    p.push([0.25; 480]);
+    assert_eq!(ring.len(), 1);
+    assert_eq!(counters.wide.as_ref().unwrap().len(), 0);
+    assert_eq!(p.pending_len(), 1);
+    let _ = ring.pop();
+
+    // 5.1 surround blocks go into `wide`, update `longest`, and respect callback-aware prime.
+    let mut s = Samples::new(ring, counters.clone(), 6, true);
+    let mut wide_block = [0.; mix::MAX];
+    for i in 0..mix::FRAMES {
+        wide_block[i * 6 + 2] = 0.5;
+    }
+    for _ in 0..3 {
+        p.push_wide(wide_block, 6);
+    }
+    assert_eq!(p.pending_len(), 3);
+    // 512-frame 6-ch callback needs 4 blocks before priming.
+    let mut out = [9.; 512 * 6];
+    s.fill(&mut out);
+    assert_eq!(out[2], 0.);
+    assert_eq!(counters.longest.load(Relaxed), 512);
+    p.push_wide(wide_block, 6);
+    s.fill(&mut out);
+    assert_eq!(out[2], 0.5);
+    assert_eq!(counters.underruns.load(Relaxed), 0);
+}
+
 #[test]
 fn overload_keeps_latest_audio() {
     let (control, _) = sync_channel(1);
@@ -388,7 +658,7 @@ fn overload_keeps_latest_audio() {
         counters: Arc::default(),
         _control: control,
     };
-    for i in 0..10 {
+    for i in 0..(CAPACITY + 4) {
         p.push([i as f32; 480])
     }
     assert_eq!(p.counters.overflow.load(Relaxed), 4);
@@ -399,8 +669,8 @@ fn overload_keeps_latest_audio() {
 fn mute_clears_partial_and_pending_blocks() {
     let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
     let counters = Arc::new(Counters::default());
-    let mut s = Samples::new(ring.clone(), counters.clone());
-    for _ in 0..PRIME {
+    let mut s = Samples::new(ring.clone(), counters.clone(), 2, true);
+    for _ in 0..PRIME_MIN {
         ring.push([0.2; 480]).unwrap()
     }
     s.fill(&mut [0.; 20]);

@@ -154,11 +154,17 @@ impl StreamProfile {
     }
 
     pub fn effective_kbps(self) -> u32 {
+        self.effective_kbps_for(self.yuv444())
+    }
+
+    /// Computes effective bitrate using the actually negotiated `yuv444` flag,
+    /// avoiding an unwanted +50% auto-bitrate bump when 4:4:4 falls back to 4:2:0.
+    pub fn effective_kbps_for(self, negotiated_yuv444: bool) -> u32 {
         if self.kbps > 0 {
             self.kbps
         } else {
             let base = auto_kbps(self.width, self.height, self.fps);
-            if self.yuv444() {
+            if negotiated_yuv444 {
                 ((u64::from(base) * 150) / 100).min(500_000) as u32
             } else {
                 base
@@ -344,10 +350,15 @@ mod tests {
                 && rfd_dec.audio_fec()
                 && rfd_dec.virtual_display()
         );
-        // Auto bitrate gets +50% headroom when YUV 4:4:4 is enabled.
+        // Auto bitrate gets +50% headroom only when YUV 4:4:4 is actually negotiated.
         let base_auto = auto_kbps(1920, 1080, 120);
         assert_eq!(
             rfd_dec.effective_kbps(),
+            ((u64::from(base_auto) * 150) / 100).min(500_000) as u32
+        );
+        assert_eq!(rfd_dec.effective_kbps_for(false), base_auto);
+        assert_eq!(
+            rfd_dec.effective_kbps_for(true),
             ((u64::from(base_auto) * 150) / 100).min(500_000) as u32
         );
         let non_444 = StreamProfile {
