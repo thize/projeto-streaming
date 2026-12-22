@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// quick.rs privately loads session_log.rs via #[path = "session_log.rs"].
+#![allow(clippy::duplicate_mod)]
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use gpui::{
     App, Bounds, Context, FontWeight, Window, WindowAppearance, WindowBounds, WindowOptions, div,
@@ -10,6 +12,7 @@ mod clipboard;
 mod devices;
 mod lobby_profiles;
 mod quick;
+mod session_log;
 mod session_state;
 mod settings;
 #[cfg(windows)]
@@ -188,6 +191,578 @@ fn should_clear_lan_password_prompt(
             .any(|h| h.address == target && !h.has_password)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlertKind {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlertAction {
+    Retry,
+    TryH264,
+    OpenLogs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UiAlert {
+    kind: AlertKind,
+    code: String,
+    title: String,
+    message: String,
+    detail: Option<String>,
+    actions: Vec<AlertAction>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+struct RemoteHostInfo {
+    #[serde(default)]
+    missing_permissions: Vec<String>,
+}
+
+fn connection_stage_for_token(token: &str) -> Option<(u8, &'static str, bool)> {
+    match token {
+        "looking" => Some((1, "Procurando computador na rede…", false)),
+        "trusted" => Some((1, "Dispositivo já pareado. Procurando na rede…", false)),
+        "connecting" => Some((2, "Conectando ao host (UDP 4343)…", false)),
+        "auth" => Some((3, "Autenticando dispositivo…", false)),
+        "authenticated" => Some((3, "Autenticando dispositivo…", false)),
+        "pin" | "compare" => Some((3, "Aguardando confirmação de pareamento…", false)),
+        "paired" => Some((3, "Pareado! Preparando sessão…", false)),
+        "negotiating" | "saving" => Some((4, "Negociando vídeo e captura…", false)),
+        "desktop" => Some((4, "Controle remoto autorizado. Negociando vídeo…", false)),
+        "mouse-only" => Some((4, "Modo visualização autorizado. Negociando vídeo…", false)),
+        "waiting-video" => Some((5, "Aguardando primeiro quadro de vídeo…", false)),
+        "video-ready" | "connected" => Some((5, "Conectado", true)),
+        _ => None,
+    }
+}
+
+fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("error ") {
+        let (code, raw_msg) = rest
+            .split_once(' ')
+            .map(|(c, m)| (c.trim(), m.trim()))
+            .unwrap_or((rest.trim(), ""));
+        let fallback_msg = |default: &str| {
+            if raw_msg.is_empty() {
+                default.to_owned()
+            } else {
+                raw_msg.to_owned()
+            }
+        };
+        let (title, message, actions) = match code {
+            "host-missing-screen-recording" => (
+                "Permissão de Gravação de Tela pendente no Mac Host".to_owned(),
+                fallback_msg(
+                    "No Mac Host, abra Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela, ative o Stream e reabra o aplicativo.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "host-missing-accessibility" => (
+                "Permissão de Acessibilidade pendente no Mac Host".to_owned(),
+                fallback_msg(
+                    "No Mac Host, abra Ajustes do Sistema → Privacidade e Segurança → Acessibilidade, ative o Stream e reconecte.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "local-network-denied" => (
+                "Permissão de Rede Local bloqueada".to_owned(),
+                fallback_msg(
+                    "Permissão de Rede Local negada pelo sistema. Libere o Stream nas configurações de privacidade e rede.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "udp-4343-blocked" => (
+                "Porta UDP 4343 bloqueada (Firewall)".to_owned(),
+                fallback_msg(
+                    "O Host foi encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "video-timeout" | "decoder-failed" => (
+                "Tela preta / falha no vídeo".to_owned(),
+                fallback_msg(
+                    "Conectado ao host, mas nenhum quadro de vídeo foi exibido. Tente em H.264 (4:2:0) ou verifique os logs.",
+                ),
+                vec![
+                    AlertAction::TryH264,
+                    AlertAction::Retry,
+                    AlertAction::OpenLogs,
+                ],
+            ),
+            "host-busy" => (
+                "Host ocupado em outra sessão".to_owned(),
+                fallback_msg("O Host já está em uma sessão ativa com outro dispositivo."),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "host-peer-limit" => (
+                "Limite de dispositivos pareados no Host".to_owned(),
+                fallback_msg(
+                    "O Host atingiu o limite máximo de 16 dispositivos pareados. Remova um dispositivo antigo no Host.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "pin-expired" => (
+                "PIN de pareamento expirado".to_owned(),
+                fallback_msg("O tempo para digitar o PIN no Host expirou. Tente novamente."),
+                vec![AlertAction::Retry],
+            ),
+            "pin-denied" => (
+                "Pedido recusado no Host".to_owned(),
+                fallback_msg("O pedido de pareamento foi recusado no Host."),
+                vec![AlertAction::Retry],
+            ),
+            "password-disabled" => (
+                "Senha permanente desativada no Host".to_owned(),
+                fallback_msg("O Host não tem senha permanente cadastrada. Conecte usando o PIN."),
+                vec![AlertAction::Retry],
+            ),
+            "host-capture-failed" => (
+                "Falha na captura de vídeo do Host".to_owned(),
+                fallback_msg(
+                    "O Host falhou ao iniciar a captura ou codificação de vídeo. Verifique os logs no Host.",
+                ),
+                vec![
+                    AlertAction::TryH264,
+                    AlertAction::Retry,
+                    AlertAction::OpenLogs,
+                ],
+            ),
+            "host-display-unavailable" => (
+                "Monitor indisponível no Host".to_owned(),
+                fallback_msg(
+                    "O monitor selecionado (ou Monitor Virtual) não está disponível no Host.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "host-unreachable" | "connect-timeout" | "connect-failed" => (
+                "Não foi possível alcançar o Host".to_owned(),
+                fallback_msg(
+                    "Verifique se o aplicativo Stream está aberto no Host, se ambos estão na mesma rede/Tailscale e se o IP está correto.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "certificate" | "certificate-mismatch" => (
+                "Certificado do Host não confere".to_owned(),
+                fallback_msg(
+                    "O certificado do Host mudou desde o pareamento salvo. Esqueça o dispositivo e pareie novamente.",
+                ),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            other => (
+                format!("Erro na conexão ({other})"),
+                fallback_msg("Não foi possível concluir a conexão com o Host."),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+        };
+        return Some(UiAlert {
+            kind: AlertKind::Error,
+            code: code.to_owned(),
+            title,
+            message,
+            detail: None,
+            actions,
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("warning ") {
+        let (code, raw_msg) = rest
+            .split_once(' ')
+            .map(|(c, m)| (c.trim(), m.trim()))
+            .unwrap_or((rest.trim(), ""));
+        let fallback_msg = |default: &str| {
+            if raw_msg.is_empty() {
+                default.to_owned()
+            } else {
+                raw_msg.to_owned()
+            }
+        };
+        let (title, message, actions) = match code {
+            "host-missing-accessibility" => (
+                "Modo somente visualização (Acessibilidade pendente no Mac Host)".to_owned(),
+                fallback_msg(
+                    "O Mac Host está sem permissão de Acessibilidade. Autorize Acessibilidade no Mac Host para controlar mouse e teclado.",
+                ),
+                vec![AlertAction::OpenLogs],
+            ),
+            "video-stalled" => (
+                "Atraso na chegada do vídeo".to_owned(),
+                fallback_msg(
+                    "Nenhum quadro de vídeo recebido nos últimos segundos — verificando captura/transporte…",
+                ),
+                vec![AlertAction::TryH264, AlertAction::OpenLogs],
+            ),
+            other => (
+                format!("Aviso da sessão ({other})"),
+                fallback_msg("A sessão reportou um aviso."),
+                vec![AlertAction::OpenLogs],
+            ),
+        };
+        return Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: code.to_owned(),
+            title,
+            message,
+            detail: None,
+            actions,
+        });
+    }
+
+    match trimmed {
+        "pin-wrong" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "pin-wrong".into(),
+            title: "PIN incorreto".into(),
+            message: "O PIN informado no Host não confere. Clique em Tentar novamente.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry],
+        }),
+        "pin-denied" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "pin-denied".into(),
+            title: "Pedido recusado no Host".into(),
+            message: "O pedido de pareamento foi recusado no Host.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry],
+        }),
+        "pin-expired" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "pin-expired".into(),
+            title: "PIN de pareamento expirado".into(),
+            message: "O tempo para digitar o PIN no Host expirou. Tente novamente.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry],
+        }),
+        "password-wrong" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "password-wrong".into(),
+            title: "Senha permanente incorreta".into(),
+            message: "A senha permanente informada foi recusada pelo Host.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry],
+        }),
+        "password-disabled" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "password-disabled".into(),
+            title: "Senha permanente desativada no Host".into(),
+            message: "O Host não tem senha permanente cadastrada. Conecte usando o PIN.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry],
+        }),
+        "revoked" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "revoked".into(),
+            title: "Acesso revogado no Host".into(),
+            message: "Este dispositivo foi revogado no Host. Iniciando novo pareamento…".into(),
+            detail: None,
+            actions: vec![],
+        }),
+        "certificate" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "certificate".into(),
+            title: "Certificado do Host não confere".into(),
+            message: "O certificado do Host mudou desde o pareamento salvo. Esqueça o dispositivo e pareie novamente.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry, AlertAction::OpenLogs],
+        }),
+        "mic-denied" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "mic-denied".into(),
+            title: "Microfone recusado pelo Host".into(),
+            message: "O Host não autorizou o envio de microfone nesta sessão.".into(),
+            detail: None,
+            actions: vec![],
+        }),
+        "video-unavailable" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "video-unavailable".into(),
+            title: "Tela preta / vídeo indisponível".into(),
+            message: "Não foi possível iniciar o vídeo nesta sessão. Tente em H.264 (4:2:0).".into(),
+            detail: None,
+            actions: vec![
+                AlertAction::TryH264,
+                AlertAction::Retry,
+                AlertAction::OpenLogs,
+            ],
+        }),
+        "audio-unavailable" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "audio-unavailable".into(),
+            title: "Áudio indisponível".into(),
+            message: "Não foi possível reproduzir o áudio desta sessão.".into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        "host-display-unavailable" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "host-display-unavailable".into(),
+            title: "Monitor indisponível no Host".into(),
+            message: "O Host não encontrou um monitor ativo para transmitir.".into(),
+            detail: None,
+            actions: vec![AlertAction::Retry, AlertAction::OpenLogs],
+        }),
+        "host-capture-failed" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "host-capture-failed".into(),
+            title: "Falha na captura de vídeo do Host".into(),
+            message: "O Host falhou ao iniciar a captura ou codificação de vídeo.".into(),
+            detail: None,
+            actions: vec![
+                AlertAction::TryH264,
+                AlertAction::Retry,
+                AlertAction::OpenLogs,
+            ],
+        }),
+        _ => None,
+    }
+}
+
+fn parse_host_stdout_alert(line: &str) -> Option<UiAlert> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("permission-missing ") {
+        let (kind_tok, raw_msg) = rest
+            .split_once(' ')
+            .map(|(k, m)| (k.trim(), m.trim()))
+            .unwrap_or((rest.trim(), ""));
+        let (kind, title, default_msg) = match kind_tok {
+            "screen_recording" => (
+                AlertKind::Error,
+                "Permissão de Gravação de Tela pendente neste Host".to_owned(),
+                "Ative Gravação de Tela nas permissões do sistema operacional e reabra o aplicativo para transmitir a tela.",
+            ),
+            "accessibility" => (
+                AlertKind::Warning,
+                "Permissão de Acessibilidade pendente neste Host".to_owned(),
+                "Ative Acessibilidade nas permissões do sistema para permitir controle remoto de mouse e teclado.",
+            ),
+            other => (
+                AlertKind::Warning,
+                format!("Permissão pendente neste Host ({other})"),
+                "Revise as permissões do sistema operacional para este aplicativo.",
+            ),
+        };
+        return Some(UiAlert {
+            kind,
+            code: format!("permission-missing:{kind_tok}"),
+            title,
+            message: if raw_msg.is_empty() {
+                default_msg.to_owned()
+            } else {
+                raw_msg.to_owned()
+            },
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        });
+    }
+
+    if trimmed == "capture-failed" || trimmed.starts_with("capture-failed ") {
+        let reason = trimmed
+            .strip_prefix("capture-failed")
+            .map(str::trim)
+            .unwrap_or("");
+        return Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "capture-failed".into(),
+            title: "Falha ao iniciar captura/vídeo".into(),
+            message: if reason.is_empty() {
+                "Não foi possível iniciar a captura ou codificação de vídeo neste computador. Verifique os logs."
+                    .into()
+            } else {
+                reason.to_owned()
+            },
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("host-error ") {
+        let (code, raw_msg) = rest
+            .split_once(' ')
+            .map(|(c, m)| (c.trim(), m.trim()))
+            .unwrap_or((rest.trim(), ""));
+        let title = match code {
+            "host-capture-failed" => "Falha ao iniciar captura/vídeo".to_owned(),
+            "host-missing-screen-recording" => {
+                "Permissão de Gravação de Tela pendente neste Host".to_owned()
+            }
+            "host-missing-accessibility" => {
+                "Permissão de Acessibilidade pendente neste Host".to_owned()
+            }
+            "host-display-unavailable" => "Monitor indisponível neste Host".to_owned(),
+            other => format!("Erro no Host ({other})"),
+        };
+        return Some(UiAlert {
+            kind: AlertKind::Error,
+            code: code.to_owned(),
+            title,
+            message: if raw_msg.is_empty() {
+                "Ocorreu um erro ao atender a sessão neste Host.".to_owned()
+            } else {
+                raw_msg.to_owned()
+            },
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("host-warning ") {
+        let (code, raw_msg) = rest
+            .split_once(' ')
+            .map(|(c, m)| (c.trim(), m.trim()))
+            .unwrap_or((rest.trim(), ""));
+        return Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: code.to_owned(),
+            title: format!("Aviso no Host ({code})"),
+            message: if raw_msg.is_empty() {
+                "O Host reportou um aviso durante a sessão.".to_owned()
+            } else {
+                raw_msg.to_owned()
+            },
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        });
+    }
+
+    match trimmed {
+        "screen-unavailable" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "screen-unavailable".into(),
+            title: "Tela selecionada indisponível".into(),
+            message: "Revise o monitor escolhido nas Configurações do Host.".into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        "display-unavailable" => Some(UiAlert {
+            kind: AlertKind::Error,
+            code: "display-unavailable".into(),
+            title: "Modo de tela indisponível".into(),
+            message: "Não foi possível aplicar o modo de tela ou cortina. Revise as Configurações do Host."
+                .into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        "audio-unavailable" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "audio-unavailable".into(),
+            title: "Áudio indisponível neste Host".into(),
+            message: "Confira o dispositivo de som e saída de voz do computador.".into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        _ => None,
+    }
+}
+
+fn extract_meaningful_stderr_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_error_like = [
+        "error",
+        "failed",
+        "denied",
+        "timeout",
+        "falha",
+        "recusad",
+        "bloquead",
+        "indispon",
+        "permission",
+        "panic",
+        "panicked",
+        "vt ",
+        "decoder",
+        "capture",
+        "session_error",
+        "udp-4343",
+        "certificate",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok));
+    if !is_error_like {
+        return None;
+    }
+    let redacted = session_log::redact(trimmed);
+    let clipped: String = redacted.chars().take(220).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+fn classify_route_ip(ip: std::net::IpAddr) -> &'static str {
+    match ip {
+        std::net::IpAddr::V6(_) => "IPv6",
+        std::net::IpAddr::V4(v4) => {
+            if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]) {
+                "Tailscale"
+            } else if v4.is_private() {
+                "LAN"
+            } else if v4.is_loopback() {
+                "Local"
+            } else {
+                "Rede"
+            }
+        }
+    }
+}
+
+fn format_missing_permissions_summary(missing: &[String]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let mut names = Vec::with_capacity(missing.len());
+    for perm in missing {
+        let label = match perm.as_str() {
+            "screen_recording" => "Gravação de Tela",
+            "accessibility" => "Acessibilidade",
+            other => other,
+        };
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    Some(format!("Permissão pendente no Host: {}", names.join(" e ")))
+}
+
+fn probe_host_missing_permissions(
+    addrs: &[SocketAddr],
+) -> std::collections::HashMap<SocketAddr, Vec<String>> {
+    const INFO: &[u8] = b"STREAM-INFO-1";
+    let mut out = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for &addr in addrs.iter().take(32) {
+        if !seen.insert(addr) {
+            continue;
+        }
+        let bind_addr = if addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let Ok(sock) = std::net::UdpSocket::bind(bind_addr) else {
+            continue;
+        };
+        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+        if sock.connect((addr.ip(), 4344)).is_err() {
+            continue;
+        }
+        if sock.send(INFO).is_err() {
+            continue;
+        }
+        let mut buf = [0u8; 1200];
+        if let Ok(n) = sock.recv(&mut buf)
+            && let Some(payload) = buf[..n].strip_prefix(INFO)
+            && let Ok(info) = serde_json::from_slice::<RemoteHostInfo>(payload)
+        {
+            out.insert(addr, info.missing_permissions);
+        }
+    }
+    out
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct ClientCatalog {
     mask: u8,
@@ -343,6 +918,7 @@ struct Lobby {
     custom_fps_input: String,
     client_native_size: Option<(u16, u16)>,
     device_statuses: std::collections::HashMap<SocketAddr, quick::HostProbeResult>,
+    host_missing_permissions: std::collections::HashMap<SocketAddr, Vec<String>>,
     initial_probe_done: bool,
     rename_addr: Option<SocketAddr>,
     rename_input: String,
@@ -363,6 +939,17 @@ struct Lobby {
     panel: Option<access_panel::Panel>,
     status: String,
     last_stage: String,
+    stage_step: u8,
+    stage_label: String,
+    stage_connected: bool,
+    connecting_started: Option<std::time::Instant>,
+    last_elapsed_secs: u64,
+    last_retry_addr: Option<SocketAddr>,
+    last_client_stderr: Option<String>,
+    client_alert: Option<UiAlert>,
+    host_alert: Option<UiAlert>,
+    host_alert_from_session: bool,
+    copied_ip: Option<(String, std::time::Instant)>,
     routes: Vec<SocketAddr>,
     route: usize,
     discovered: Vec<quick::DiscoveredHost>,
@@ -399,7 +986,107 @@ impl Lobby {
                 self.settings.host.encoder_backend.clone(),
             ));
         }
+        if self.settings.debug_logs {
+            vars.push(("STREAM_DEBUG_LOG", "1".to_owned()));
+        }
         vars
+    }
+
+    fn open_logs_folder(&mut self, for_host: bool) {
+        match session_log::ensure_log_dir() {
+            Ok(dir) => {
+                let opened = {
+                    #[cfg(windows)]
+                    {
+                        Command::new("explorer").arg(&dir).spawn().is_ok()
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Command::new("open").arg(&dir).spawn().is_ok()
+                    }
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    {
+                        Command::new("xdg-open").arg(&dir).spawn().is_ok()
+                    }
+                };
+                if opened {
+                    let msg = format!("Pasta de logs aberta: {}", dir.display());
+                    if for_host {
+                        self.availability = msg;
+                    } else {
+                        self.status = msg;
+                    }
+                } else {
+                    let alert = UiAlert {
+                        kind: AlertKind::Info,
+                        code: "log-dir-path".into(),
+                        title: "Pasta de logs de sessão".into(),
+                        message: format!(
+                            "Não foi possível abrir o gerenciador de arquivos automaticamente. Pasta: {}",
+                            dir.display()
+                        ),
+                        detail: None,
+                        actions: vec![],
+                    };
+                    if for_host {
+                        self.availability = format!("Logs em: {}", dir.display());
+                        self.host_alert = Some(alert);
+                    } else {
+                        self.status = format!("Logs em: {}", dir.display());
+                        self.client_alert = Some(alert);
+                    }
+                }
+            }
+            Err(e) => {
+                let alert = UiAlert {
+                    kind: AlertKind::Warning,
+                    code: "log-dir-error".into(),
+                    title: "Pasta de logs indisponível".into(),
+                    message: format!("Não foi possível preparar a pasta de logs: {e}"),
+                    detail: None,
+                    actions: vec![],
+                };
+                if for_host {
+                    self.availability = alert.message.clone();
+                    self.host_alert = Some(alert);
+                } else {
+                    self.status = alert.message.clone();
+                    self.client_alert = Some(alert);
+                }
+            }
+        }
+    }
+
+    fn copy_host_ip(&mut self, ip: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(ip.clone()));
+        self.copied_ip = Some((ip.clone(), std::time::Instant::now()));
+        self.availability = format!("IP {ip} copiado.");
+        cx.notify();
+    }
+
+    fn retry_client_connection(&mut self, force_h264: bool, cx: &mut Context<Self>) {
+        if force_h264 {
+            self.settings.client.codec = "h264".into();
+            self.settings.client.yuv444 = false;
+            let _ = self.settings.save();
+            session_log::info("launcher", "retry_h264_420 enabled by user");
+        }
+        if self.result.is_some() {
+            self.cancel_active_client();
+        }
+        self.client_alert = None;
+        let target = self.last_retry_addr.or_else(|| self.resolve_client_addr());
+        if let Some(addr) = target {
+            self.start_client_connection(
+                addr,
+                LaunchMode::Artemis {
+                    client_name: local_client_name(),
+                },
+            );
+        } else {
+            self.status = "Informe ou selecione um computador antes de tentar novamente.".into();
+        }
+        cx.notify();
     }
 
     fn persist_and_apply_host_settings(&mut self) {
@@ -604,6 +1291,11 @@ impl Lobby {
         self.connecting_addr = None;
         self.connecting_cert = None;
         self.connecting_name = None;
+        self.stage_step = 0;
+        self.stage_label.clear();
+        self.stage_connected = false;
+        self.connecting_started = None;
+        self.last_elapsed_secs = 0;
         self.client_catalog.clear();
         self.cancel_lan_password_prompt();
         self.last_stage = "cancelled".into();
@@ -743,6 +1435,9 @@ impl Lobby {
         self.client_ip = addr.ip().to_string();
         self.pin_code = None;
         self.last_stage.clear();
+        self.client_alert = None;
+        self.last_client_stderr = None;
+        self.last_retry_addr = Some(addr);
         self.client_catalog.clear();
         let (tx, rx) = std::sync::mpsc::channel();
         match launch(
@@ -750,19 +1445,37 @@ impl Lobby {
             &self.settings.client,
             self.client_native_size,
             mode,
+            self.settings.debug_logs,
             Some(tx),
         ) {
             Ok((result, cmd_tx, cancel_tx)) => {
                 self.connecting_addr = Some(addr);
                 self.connecting_cert = None;
                 self.connecting_name = known_name;
+                self.stage_step = 1;
+                self.stage_label = "Procurando computador na rede…".into();
+                self.stage_connected = false;
+                self.connecting_started = Some(std::time::Instant::now());
+                self.last_elapsed_secs = 0;
                 self.status = format!("Conectando a {}…", addr.ip());
                 self.progress = Some(rx);
                 self.result = Some(result);
                 self.client_cmd = cmd_tx;
                 self.cancel_client = Some(cancel_tx);
             }
-            Err(_) => self.status = "Não foi possível iniciar o cliente.".into(),
+            Err(err) => {
+                let detail = session_log::redact(&err.to_string());
+                self.status = "Não foi possível iniciar o cliente.".into();
+                self.client_alert = Some(UiAlert {
+                    kind: AlertKind::Error,
+                    code: "launch-failed".into(),
+                    title: "Não foi possível iniciar o cliente".into(),
+                    message: "Verifique se o executável stream está presente e tente novamente."
+                        .into(),
+                    detail: Some(detail),
+                    actions: vec![AlertAction::Retry, AlertAction::OpenLogs],
+                });
+            }
         }
     }
 
@@ -856,9 +1569,23 @@ impl Lobby {
             .collect();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (list, probes) = cx
+            let (list, probes, missing_perms) = cx
                 .background_executor()
-                .spawn(async move { (quick::scan_info(), quick::probe_hosts(&saved_addrs)) })
+                .spawn(async move {
+                    let list = quick::scan_info();
+                    let probes = quick::probe_hosts(&saved_addrs);
+                    let mut online_addrs: Vec<SocketAddr> =
+                        list.iter().map(|h| h.address).collect();
+                    for p in &probes {
+                        if p.online
+                            && let Ok(addr) = p.endpoint.parse::<SocketAddr>()
+                        {
+                            online_addrs.push(addr);
+                        }
+                    }
+                    let missing_perms = probe_host_missing_permissions(&online_addrs);
+                    (list, probes, missing_perms)
+                })
                 .await;
             let _ = this.update(cx, move |s, cx| {
                 s.scanning = false;
@@ -877,6 +1604,13 @@ impl Lobby {
                             let _ = s.saved_devices.rename(addr, &p.name);
                         }
                         s.device_statuses.insert(addr, p);
+                    }
+                }
+                for (addr, perms) in missing_perms {
+                    if perms.is_empty() {
+                        s.host_missing_permissions.remove(&addr);
+                    } else {
+                        s.host_missing_permissions.insert(addr, perms);
                     }
                 }
                 s.discovered = list;
@@ -962,15 +1696,32 @@ impl Lobby {
         self.request = None;
         self.pin_request = None;
         self.host_active_session = false;
+        self.host_alert_from_session = false;
         self.devices.clear();
         self.listener = None;
         let bind_addr = self.host_bind_addr();
         self.listener = quick::Share::configured(bind_addr, "available", &self.host_options()).ok();
-        self.availability = if self.listener.is_some() {
-            "Recebendo conexões".into()
+        if self.listener.is_some() {
+            self.availability = "Recebendo conexões".into();
+            if self
+                .host_alert
+                .as_ref()
+                .is_some_and(|a| a.code == "host-bind-failed")
+            {
+                self.host_alert = None;
+            }
         } else {
-            "Não foi possível iniciar o servidor (porta 4343/4344)".into()
-        };
+            self.availability = "Não foi possível iniciar o servidor (porta 4343/4344)".into();
+            self.host_alert = Some(UiAlert {
+                kind: AlertKind::Error,
+                code: "host-bind-failed".into(),
+                title: "Não foi possível iniciar o servidor Host".into(),
+                message: "Verifique se outro aplicativo está usando as portas UDP 4343/4344."
+                    .into(),
+                detail: None,
+                actions: vec![AlertAction::OpenLogs],
+            });
+        }
     }
 
     fn send_catalog_cmd(&mut self, byte: u8) {
@@ -1704,6 +2455,29 @@ impl Lobby {
             }
             "scan-now" => return self.run_scan_now(cx),
             "diagnose" => return self.run_diagnose(cx),
+            "toggle-debug-logs" => {
+                self.settings.debug_logs = !self.settings.debug_logs;
+                let _ = self.settings.save();
+                session_log::init("launcher", self.settings.debug_logs);
+                session_log::info(
+                    "launcher",
+                    &format!("debug_logs={}", self.settings.debug_logs),
+                );
+                if !self.host_active_session
+                    && self.sharing.is_none()
+                    && self.listener.is_some()
+                    && self.pin_request.is_none()
+                    && self.request.is_none()
+                {
+                    self.available();
+                }
+            }
+            "open-logs" => self.open_logs_folder(false),
+            "open-logs-host" => self.open_logs_folder(true),
+            "dismiss-client-alert" => self.client_alert = None,
+            "dismiss-host-alert" => self.host_alert = None,
+            "alert-retry" => return self.retry_client_connection(false, cx),
+            "alert-try-h264" => return self.retry_client_connection(true, cx),
             "connect-primary" => return self.connect_client(cx),
             "cancel-client" => self.cancel_active_client(),
             "paste-ip" if self.result.is_none() => {
@@ -1755,8 +2529,8 @@ impl Lobby {
                 self.status = format!("IP exibido: {}", self.routes[self.route].ip());
             }
             "address" => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(address.ip().to_string()));
-                self.availability = format!("IP {} copiado.", address.ip());
+                self.copy_host_ip(address.ip().to_string(), cx);
+                return;
             }
             "demo" | "screen" if self.sharing.is_none() => {
                 if key == "screen" && !self.confirm {
@@ -1807,9 +2581,215 @@ impl Lobby {
         cx.notify();
     }
 
+    fn apply_client_alert(&mut self, mut alert: UiAlert) {
+        if alert.detail.is_none() {
+            alert.detail = self.last_client_stderr.clone();
+        }
+        if alert.code == "host-missing-screen-recording"
+            && let Some(addr) = self.connecting_addr.or(self.last_retry_addr)
+        {
+            let entry = self.host_missing_permissions.entry(addr).or_default();
+            if !entry.iter().any(|p| p == "screen_recording") {
+                entry.push("screen_recording".to_owned());
+            }
+        } else if alert.code == "host-missing-accessibility"
+            && let Some(addr) = self.connecting_addr.or(self.last_retry_addr)
+        {
+            let entry = self.host_missing_permissions.entry(addr).or_default();
+            if !entry.iter().any(|p| p == "accessibility") {
+                entry.push("accessibility".to_owned());
+            }
+        }
+        if alert.kind == AlertKind::Error {
+            session_log::error(
+                "launcher-client",
+                &format!("{}: {}", alert.code, alert.message),
+            );
+        } else if alert.kind == AlertKind::Warning {
+            session_log::warn(
+                "launcher-client",
+                &format!("{}: {}", alert.code, alert.message),
+            );
+        }
+        self.status = alert.message.clone();
+        self.client_alert = Some(alert);
+    }
+
+    fn apply_host_alert(&mut self, alert: UiAlert) {
+        if alert.kind == AlertKind::Error {
+            session_log::error(
+                "launcher-host",
+                &format!("{}: {}", alert.code, alert.message),
+            );
+        } else if alert.kind == AlertKind::Warning {
+            session_log::warn(
+                "launcher-host",
+                &format!("{}: {}", alert.code, alert.message),
+            );
+        }
+        self.availability = alert.message.clone();
+        self.host_alert = Some(alert);
+        self.host_alert_from_session = true;
+    }
+
+    fn drain_client_progress(&mut self, cx: &mut Context<Self>) {
+        let lines: Vec<String> = match &self.progress {
+            Some(rx) => rx.try_iter().collect(),
+            None => return,
+        };
+        for line in lines {
+            if let Some(detail) = line.strip_prefix("__stderr__ ") {
+                let clean = detail.trim().to_owned();
+                if !clean.is_empty() {
+                    self.last_client_stderr = Some(clean.clone());
+                    if let Some(alert) = &mut self.client_alert
+                        && alert.detail.is_none()
+                    {
+                        alert.detail = Some(clean);
+                        cx.notify();
+                    }
+                }
+                continue;
+            }
+            if let Some(alert) = parse_client_stdout_alert(&line) {
+                self.last_stage = alert.code.clone();
+                if matches!(
+                    alert.code.as_str(),
+                    "pin-wrong" | "pin-denied" | "pin-expired"
+                ) {
+                    self.pin_code = None;
+                }
+                self.apply_client_alert(alert);
+                cx.notify();
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts.as_slice() {
+                ["peer-cert", fp]
+                    if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    self.connecting_cert = Some((*fp).to_owned());
+                    continue;
+                }
+                ["extras", mask, nonce] => {
+                    if let Ok(m) = mask.parse::<u8>() {
+                        self.client_catalog.set_extras(m, nonce);
+                        cx.notify();
+                    }
+                    continue;
+                }
+                ["extra", "1", data] if self.client_catalog.mask & 1 != 0 => {
+                    if let Ok(bytes) = B64.decode(data)
+                        && (1..=16384).contains(&bytes.len())
+                        && !bytes.contains(&0)
+                        && let Ok(text) = String::from_utf8(bytes)
+                    {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
+                    continue;
+                }
+                ["extra", "16", data] if self.client_catalog.mask & 16 != 0 => {
+                    if let Ok(bytes) = B64.decode(data)
+                        && self.client_catalog.apply_frame(&bytes)
+                    {
+                        cx.notify();
+                    }
+                    continue;
+                }
+                ["pin", pin] if stream_access::valid_pin(pin) => {
+                    self.pin_code = Some((*pin).to_owned());
+                    self.last_stage = "pin".into();
+                    self.stage_step = self.stage_step.max(3);
+                    self.stage_label = "Aguardando confirmação de PIN no Host…".into();
+                    self.status = "Digite este PIN no Host para conectar.".into();
+                    cx.notify();
+                    continue;
+                }
+                ["compare", code] => {
+                    self.pin_code = Some((*code).to_owned());
+                    self.last_stage = "compare".into();
+                    self.stage_step = self.stage_step.max(3);
+                    self.stage_label = "Confirme o código exibido no Host…".into();
+                    self.status = "Confirme este código no Host.".into();
+                    cx.notify();
+                    continue;
+                }
+                ["paired"] => {
+                    self.pin_code = None;
+                    self.use_password = false;
+                    self.last_stage = "paired".into();
+                    self.stage_step = self.stage_step.max(3);
+                    self.stage_label = "Pareado! Abrindo sessão…".into();
+                    self.status = "Pareado! Abrindo sessão…".into();
+                    cx.notify();
+                    continue;
+                }
+                ["mic-on"] => {
+                    self.status = "Microfone autorizado.".into();
+                    cx.notify();
+                    continue;
+                }
+                ["sound-received"] => {
+                    session_log::info("launcher-client", "sound-received");
+                    continue;
+                }
+                [token] => {
+                    if let Some((step, label, ready)) = connection_stage_for_token(token) {
+                        self.last_stage = (*token).to_owned();
+                        self.stage_step = self.stage_step.max(step);
+                        self.stage_label = label.to_owned();
+                        if ready {
+                            self.pin_code = None;
+                            self.stage_connected = true;
+                            if let Some(addr) = self.connecting_addr {
+                                let _ = self.saved_devices.remember_named(
+                                    addr,
+                                    self.connecting_cert.clone(),
+                                    self.connecting_name.as_deref(),
+                                    unix_now(),
+                                );
+                            }
+                            if self
+                                .client_alert
+                                .as_ref()
+                                .is_some_and(|a| a.code == "video-stalled")
+                            {
+                                self.client_alert = None;
+                            }
+                            self.status =
+                                "Conectado · Ctrl+Alt+Shift+Z libera/captura o mouse · Ctrl+Alt+Shift+Q encerra."
+                                    .into();
+                        } else {
+                            self.status = format!("{step}/5 · {label}");
+                        }
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn poll(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, copied_at)) = &self.copied_ip
+            && copied_at.elapsed() >= std::time::Duration::from_millis(2500)
+        {
+            self.copied_ip = None;
+            cx.notify();
+        }
+        if let Some(started) = self.connecting_started
+            && !self.stage_connected
+            && self.result.is_some()
+        {
+            let secs = started.elapsed().as_secs();
+            if secs != self.last_elapsed_secs {
+                self.last_elapsed_secs = secs;
+                cx.notify();
+            }
+        }
         let mut crashed = false;
         let mut refresh_peers = false;
+        let mut pending_host_alerts = Vec::new();
         if let Some(host) = &mut self.listener {
             loop {
                 match host.lines.try_recv() {
@@ -1817,29 +2797,12 @@ impl Lobby {
                         if self.devices.event(&line, cx) {
                             continue;
                         }
+                        if let Some(alert) = parse_host_stdout_alert(&line) {
+                            pending_host_alerts.push(alert);
+                            continue;
+                        }
                         let parts: Vec<&str> = line.split_whitespace().collect();
                         match parts.as_slice() {
-                            ["audio-unavailable"] => {
-                                self.availability =
-                                    "Áudio indisponível. Confira a saída de voz e o som do PC."
-                                        .into();
-                                cx.notify();
-                                continue;
-                            }
-                            ["screen-unavailable"] => {
-                                self.availability =
-                                    "Tela escolhida indisponível. Revise em Configurações do Host."
-                                        .into();
-                                cx.notify();
-                                continue;
-                            }
-                            ["display-unavailable"] => {
-                                self.availability =
-                                    "Modo de tela ou cortina indisponível. Revise em Configurações do Host."
-                                        .into();
-                                cx.notify();
-                                continue;
-                            }
                             ["voice-ready"] => {
                                 self.availability =
                                     format!("{} • Voz autorizada", self.availability);
@@ -1912,6 +2875,8 @@ impl Lobby {
                             ["available"] | ["desktop"] | ["view"] | ["trusted"] => {
                                 self.request = None;
                                 self.host_active_session = false;
+                                // Keep any permission/error alert visible across idle reset.
+                                self.host_alert_from_session = false;
                                 self.availability = "Recebendo conexões".into();
                                 cx.notify();
                                 continue;
@@ -1942,6 +2907,9 @@ impl Lobby {
                                 continue;
                             }
                             ["session-profile", dims, fps, kbps, enc] => {
+                                if !self.host_alert_from_session {
+                                    self.host_alert = None;
+                                }
                                 let res = if *dims == "0x0" { "Nativa" } else { *dims };
                                 let rate = kbps
                                     .strip_suffix("kbps")
@@ -1965,6 +2933,12 @@ impl Lobby {
                 }
             }
         }
+        if !pending_host_alerts.is_empty() {
+            for alert in pending_host_alerts {
+                self.apply_host_alert(alert);
+            }
+            cx.notify();
+        }
         if refresh_peers {
             self.refresh_host_peers(cx);
         }
@@ -1982,147 +2956,26 @@ impl Lobby {
             self.host_active_session = false;
             self.listener = None;
             self.availability = "Serviço encerrado. Clique em Retomar.".into();
+            if self.host_alert.is_none() {
+                self.host_alert = Some(UiAlert {
+                    kind: AlertKind::Error,
+                    code: "host-exited".into(),
+                    title: "Serviço do Host encerrado inesperadamente".into(),
+                    message: "Clique em Retomar para reiniciar ou abra os logs para investigar."
+                        .into(),
+                    detail: None,
+                    actions: vec![AlertAction::OpenLogs],
+                });
+            }
             cx.notify();
         }
         if let Some(host) = &mut self.listener {
             self.devices.poll(host, cx);
         }
-        if let Some(rx) = &self.progress {
-            for line in rx.try_iter() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                match parts.as_slice() {
-                    ["peer-cert", fp]
-                        if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) =>
-                    {
-                        self.connecting_cert = Some((*fp).to_owned());
-                        continue;
-                    }
-                    ["extras", mask, nonce] => {
-                        if let Ok(m) = mask.parse::<u8>() {
-                            self.client_catalog.set_extras(m, nonce);
-                            cx.notify();
-                        }
-                        continue;
-                    }
-                    ["extra", "1", data] if self.client_catalog.mask & 1 != 0 => {
-                        if let Ok(bytes) = B64.decode(data)
-                            && (1..=16384).contains(&bytes.len())
-                            && !bytes.contains(&0)
-                            && let Ok(text) = String::from_utf8(bytes)
-                        {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        }
-                        continue;
-                    }
-                    ["extra", "16", data] if self.client_catalog.mask & 16 != 0 => {
-                        if let Ok(bytes) = B64.decode(data)
-                            && self.client_catalog.apply_frame(&bytes)
-                        {
-                            cx.notify();
-                        }
-                        continue;
-                    }
-                    ["pin", pin] if stream_access::valid_pin(pin) => {
-                        self.pin_code = Some((*pin).to_owned());
-                        self.last_stage = "pin".into();
-                        self.status = "Digite este PIN no Host para conectar.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["compare", code] => {
-                        self.pin_code = Some((*code).to_owned());
-                        self.last_stage = "compare".into();
-                        self.status = "Confirme este código no Host.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["paired"] => {
-                        self.pin_code = None;
-                        self.use_password = false;
-                        self.last_stage = "paired".into();
-                        self.status = "Pareado! Abrindo sessão…".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["revoked"] => {
-                        self.last_stage = "revoked".into();
-                        self.status = "Acesso revogado no host. Iniciando novo pareamento…".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["pin-wrong"] => {
-                        self.pin_code = None;
-                        self.last_stage = "pin-wrong".into();
-                        self.status =
-                            "PIN incorreto. Clique em Conectar para tentar novamente.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["pin-denied"] => {
-                        self.pin_code = None;
-                        self.last_stage = "pin-denied".into();
-                        self.status = "Pedido recusado no Host.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["password-wrong"] => {
-                        self.last_stage = "password-wrong".into();
-                        self.status = "Senha permanente incorreta.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["password-disabled"] => {
-                        self.last_stage = "password-disabled".into();
-                        self.status =
-                            "O host não tem senha permanente cadastrada. Conecte usando PIN."
-                                .into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["host-display-unavailable"] => {
-                        self.last_stage = "host-display-unavailable".into();
-                        self.status =
-                            "O Host não encontrou um monitor ativo para transmitir.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["trusted"] => {
-                        self.last_stage = "trusted".into();
-                        self.status = "Dispositivo já pareado. Conectando…".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["mic-on"] => {
-                        self.status = "Microfone autorizado.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["mic-denied"] => {
-                        self.status = "Microfone recusado pelo host.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    ["connected"] => {
-                        self.pin_code = None;
-                        self.last_stage = "connected".into();
-                        if let Some(addr) = self.connecting_addr {
-                            let _ = self.saved_devices.remember_named(
-                                addr,
-                                self.connecting_cert.clone(),
-                                self.connecting_name.as_deref(),
-                                unix_now(),
-                            );
-                        }
-                        self.status = "Conectado • Ctrl+Alt+Shift+Q encerra o player.".into();
-                        cx.notify();
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.drain_client_progress(cx);
         if let Some(share) = &mut self.sharing {
             let mut end = false;
+            let mut pending_host_alert = None;
             loop {
                 match share.lines.try_recv() {
                     Ok(line) if line == "idle" => {
@@ -2135,6 +2988,10 @@ impl Lobby {
                         cx.notify();
                     }
                     Ok(line) => {
+                        if let Some(alert) = parse_host_stdout_alert(&line) {
+                            pending_host_alert = Some(alert);
+                            continue;
+                        }
                         let link = format!("stream://{}/{}", self.routes[self.route], line);
                         if quick::split(&link).is_some() {
                             share.link = Some(link);
@@ -2149,6 +3006,10 @@ impl Lobby {
                     }
                 }
             }
+            if let Some(alert) = pending_host_alert {
+                self.apply_host_alert(alert);
+                cx.notify();
+            }
             if end {
                 self.sharing = None;
                 self.availability = "Sessão de convite encerrada.".into();
@@ -2161,20 +3022,44 @@ impl Lobby {
         if let Some(rx) = &self.result
             && let Ok(ok) = rx.try_recv()
         {
+            self.drain_client_progress(cx);
             if self.last_stage != "cancelled" {
-                self.status = match self.last_stage.as_str() {
-                    "pin-wrong" => "PIN incorreto. Tente novamente.".into(),
-                    "pin-denied" => "Pedido recusado no Host.".into(),
-                    "password-wrong" => "Senha permanente incorreta.".into(),
-                    "password-disabled" => {
-                        "O host não tem senha permanente configurada. Conecte usando PIN.".into()
+                if !ok {
+                    if let Some(alert) = &mut self.client_alert {
+                        if alert.detail.is_none() {
+                            alert.detail = self.last_client_stderr.clone();
+                        }
+                    } else {
+                        let fallback_msg = match self.last_stage.as_str() {
+                            "pin-wrong" => "PIN incorreto. Tente novamente.",
+                            "pin-denied" => "Pedido recusado no Host.",
+                            "password-wrong" => "Senha permanente incorreta.",
+                            "password-disabled" => {
+                                "O host não tem senha permanente configurada. Conecte usando PIN."
+                            }
+                            "host-display-unavailable" => {
+                                "O Host não encontrou um monitor ativo para transmitir."
+                            }
+                            _ => {
+                                "Não foi possível conectar. Verifique se o aplicativo do host está aberto e o IP está correto."
+                            }
+                        };
+                        self.apply_client_alert(UiAlert {
+                            kind: AlertKind::Error,
+                            code: if self.last_stage.is_empty() {
+                                "connect-failed".into()
+                            } else {
+                                self.last_stage.clone()
+                            },
+                            title: "Não foi possível concluir a conexão".into(),
+                            message: fallback_msg.into(),
+                            detail: self.last_client_stderr.clone(),
+                            actions: vec![AlertAction::Retry, AlertAction::OpenLogs],
+                        });
                     }
-                    "host-display-unavailable" => {
-                        "O Host não encontrou um monitor ativo para transmitir.".into()
-                    }
-                    _ if ok => "Sessão encerrada.".into(),
-                    _ => "Não foi possível conectar. Verifique se o aplicativo do host está aberto e o IP está correto.".into(),
-                };
+                } else {
+                    self.status = "Sessão encerrada.".into();
+                }
             }
             self.progress = None;
             self.result = None;
@@ -2184,6 +3069,11 @@ impl Lobby {
             self.connecting_addr = None;
             self.connecting_cert = None;
             self.connecting_name = None;
+            self.stage_step = 0;
+            self.stage_label.clear();
+            self.stage_connected = false;
+            self.connecting_started = None;
+            self.last_elapsed_secs = 0;
             self.client_catalog.clear();
             cx.notify();
         }
@@ -2234,6 +3124,7 @@ impl Lobby {
                         &self.settings.client,
                         self.client_native_size,
                         mode,
+                        self.settings.debug_logs,
                         None,
                     ) {
                         Ok((result, _, cancel_tx)) => {
@@ -2510,13 +3401,13 @@ impl Lobby {
         .to_owned();
         let shortcuts_hint = match self.settings.client.capture_system_shortcuts.as_str() {
             "never" => {
-                "Alt+Tab, Win e atalhos do sistema permanecem no cliente. Alterne na sessão com Ctrl+Alt+Shift+K."
+                "Alt+Tab, Win e atalhos do sistema permanecem no cliente. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna atalhos."
             }
             "always" => {
-                "Passa Alt+Tab, Win, Cmd+Tab, Ctrl+Shift+Esc e PrintScreen ao host em janela e tela cheia (Ctrl+Alt+Shift+K alterna; Ctrl+Alt+Shift+Z pausa)."
+                "Passa Alt+Tab, Win, Cmd+Tab, Ctrl+Shift+Esc e PrintScreen ao host em janela e tela cheia. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna."
             }
             _ => {
-                "Passa atalhos do sistema ao host automaticamente em tela cheia (Ctrl+Alt+Shift+K alterna na sessão)."
+                "Passa atalhos do sistema ao host automaticamente em tela cheia. Ctrl+Alt+Shift+Z libera/captura o mouse na janela; Ctrl+Alt+Shift+K alterna."
             }
         };
         let webcam_label = match self.settings.client.webcam_mode.as_str() {
@@ -2938,7 +3829,7 @@ impl Lobby {
                     .child(Self::render_cycle_row(
                         "client-toggle-mouse",
                         "Modo do mouse",
-                        "Alterne durante a sessão com Ctrl+Alt+Shift+M.",
+                        "Ctrl+Alt+Shift+Z libera/captura o mouse na janela · Ctrl+Alt+Shift+M alterna relativo/absoluto.",
                         mouse_label,
                         theme,
                         cx,
@@ -3032,17 +3923,69 @@ impl Lobby {
                         cx,
                     )),
             )
-            // Card 4: Ferramentas (sem "Avançado (legado)")
+            .into_any_element()
+    }
+
+    fn render_diagnostics_settings_card(
+        &self,
+        is_host: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let open_logs_id = if is_host {
+            "open-logs-host"
+        } else {
+            "open-logs"
+        };
+        div()
+            .bg(rgb(theme.card))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .rounded_lg()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
-                    .bg(rgb(theme.card))
-                    .border_1()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Diagnóstico e Logs de Sessão"),
+            )
+            .child(Self::render_setting_row(
+                "toggle-debug-logs",
+                "Modo Debug (logs detalhados de sessão)",
+                "Grava eventos detalhados de vídeo, rede e captura (com redação automática de senhas/PINs) nos processos Cliente e Host.",
+                self.settings.debug_logs,
+                theme,
+                cx,
+            ))
+            .child(
+                div()
+                    .border_t_1()
                     .border_color(rgb(theme.line))
-                    .rounded_lg()
-                    .p_4()
+                    .pt_3()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
+                    .child(
+                        div()
+                            .id(open_logs_id)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(rgb(theme.accent_soft))
+                            .border_1()
+                            .border_color(rgb(theme.blue))
+                            .text_color(rgb(theme.link))
+                            .hover(move |s| s.bg(rgb(theme.hover)))
+                            .child("📂 Abrir pasta de logs")
+                            .on_click(cx.listener(move |s, _, _, cx| s.act(open_logs_id, cx))),
+                    )
                     .child(
                         div()
                             .id("diagnose")
@@ -3068,13 +4011,281 @@ impl Lobby {
                             .py_2()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(theme.accent_soft))
+                            .bg(rgb(theme.soft))
                             .border_1()
-                            .border_color(rgb(theme.blue))
+                            .border_color(rgb(theme.line))
                             .text_color(rgb(theme.link))
+                            .hover(move |s| s.bg(rgb(theme.hover)))
                             .child("Abrir Benchmark visual")
                             .on_click(cx.listener(|s, _, _, cx| s.act("open-benchmark", cx))),
                     ),
+            )
+            .into_any_element()
+    }
+
+    fn render_alert_banner(
+        &self,
+        alert: &UiAlert,
+        is_host: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (bg, border, fg, icon) = match alert.kind {
+            AlertKind::Error => (theme.danger_soft, theme.danger, theme.danger, "⛔"),
+            AlertKind::Warning => (theme.warn_soft, theme.warn, theme.warn, "⚠"),
+            AlertKind::Info => (theme.accent_soft, theme.blue, theme.link, "ℹ"),
+        };
+        let dismiss_id = if is_host {
+            "dismiss-host-alert"
+        } else {
+            "dismiss-client-alert"
+        };
+        let open_logs_id = if is_host {
+            "open-logs-host"
+        } else {
+            "open-logs"
+        };
+        let detail = alert.detail.clone();
+        let actions = alert.actions.clone();
+        div()
+            .rounded_lg()
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(fg))
+                            .child(format!("{icon} {}", alert.title)),
+                    )
+                    .child(
+                        div()
+                            .id(dismiss_id)
+                            .cursor_pointer()
+                            .rounded_sm()
+                            .px_2()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(fg))
+                            .child("×")
+                            .on_click(cx.listener(move |s, _, _, cx| s.act(dismiss_id, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme.text))
+                    .child(alert.message.clone()),
+            )
+            .when_some(detail, |d, det| {
+                d.child(
+                    div()
+                        .rounded_sm()
+                        .bg(rgb(theme.card))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(theme.dim))
+                        .child(format!("Detalhe: {det}")),
+                )
+            })
+            .when(!actions.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().items_center().gap_2().children(
+                    actions.into_iter().map(|act| {
+                        match act {
+                            AlertAction::TryH264 => div()
+                                .id("alert-try-h264")
+                                .cursor_pointer()
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(theme.blue))
+                                .text_color(rgb(theme.on_blue))
+                                .child("Tentar em H.264 (4:2:0)")
+                                .on_click(cx.listener(|s, _, _, cx| s.act("alert-try-h264", cx)))
+                                .into_any_element(),
+                            AlertAction::Retry => div()
+                                .id("alert-retry")
+                                .cursor_pointer()
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(theme.card))
+                                .border_1()
+                                .border_color(rgb(border))
+                                .text_color(rgb(theme.text))
+                                .child("Tentar novamente")
+                                .on_click(cx.listener(|s, _, _, cx| s.act("alert-retry", cx)))
+                                .into_any_element(),
+                            AlertAction::OpenLogs => div()
+                                .id(if is_host {
+                                    "host-alert-open-logs"
+                                } else {
+                                    "client-alert-open-logs"
+                                })
+                                .cursor_pointer()
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(theme.card))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .text_color(rgb(theme.link))
+                                .child("Abrir logs")
+                                .on_click(cx.listener(move |s, _, _, cx| s.act(open_logs_id, cx)))
+                                .into_any_element(),
+                        }
+                    }),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn render_connection_progress_banner(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let step = self.stage_step.clamp(1, 5);
+        let ready = self.stage_connected;
+        let elapsed = self
+            .connecting_started
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        let target_label = match (self.connecting_name.as_deref(), self.connecting_addr) {
+            (Some(name), Some(addr)) if !name.trim().is_empty() => {
+                format!("{name} ({})", addr.ip())
+            }
+            (_, Some(addr)) => addr.ip().to_string(),
+            _ => self.client_ip.clone(),
+        };
+        let headline = if ready {
+            format!("● Conectado a {target_label}")
+        } else {
+            format!("Conectando a {target_label}")
+        };
+        let stage_text = if ready {
+            "Conectado · Ctrl+Alt+Shift+Z libera/captura o mouse · Ctrl+Alt+Shift+Q encerra"
+                .to_owned()
+        } else {
+            let label = if self.stage_label.is_empty() {
+                "Preparando conexão…"
+            } else {
+                self.stage_label.as_str()
+            };
+            format!("{step}/5 · {label}")
+        };
+        let accent_bg = if ready {
+            theme.ok_soft
+        } else {
+            theme.accent_soft
+        };
+        let accent_border = if ready { theme.ok } else { theme.blue };
+        let accent_fg = if ready { theme.ok } else { theme.link };
+
+        div()
+            .rounded_lg()
+            .bg(rgb(accent_bg))
+            .border_1()
+            .border_color(rgb(accent_border))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(accent_fg))
+                                            .child(headline),
+                                    )
+                                    .when(!ready, |d| {
+                                        d.child(
+                                            div()
+                                                .rounded_sm()
+                                                .px_2()
+                                                .bg(rgb(theme.card))
+                                                .border_1()
+                                                .border_color(rgb(theme.line))
+                                                .text_xs()
+                                                .text_color(rgb(theme.dim))
+                                                .child(format!("{elapsed}s")),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.text))
+                                    .child(stage_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("progress-cancel-client")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(rgb(theme.danger_soft))
+                            .border_1()
+                            .border_color(rgb(theme.danger))
+                            .text_color(rgb(theme.danger))
+                            .child(if ready { "Desconectar" } else { "Cancelar" })
+                            .on_click(cx.listener(|s, _, _, cx| s.act("cancel-client", cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children((1u8..=5).map(|idx| {
+                        let filled = ready || idx <= step;
+                        div().flex_1().h(px(6.)).rounded_sm().bg(rgb(if filled {
+                            if ready { theme.ok } else { theme.blue }
+                        } else {
+                            theme.line
+                        }))
+                    })),
             )
             .into_any_element()
     }
@@ -3124,6 +4335,12 @@ impl Lobby {
             .flex()
             .flex_col()
             .gap_3()
+            .when(busy, |d| {
+                d.child(self.render_connection_progress_banner(theme, cx))
+            })
+            .when_some(self.client_alert.as_ref(), |d, alert| {
+                d.child(self.render_alert_banner(alert, false, theme, cx))
+            })
             .when_some(self.pin_request.clone(), |d, (ip, name)| {
                 d.child(
                     div()
@@ -3316,6 +4533,10 @@ impl Lobby {
                             let renaming = self.rename_addr == Some(addr);
                             let fav = dev.favorite;
                             let current_name = dev.display_name();
+                            let missing_perms_note = self
+                                .host_missing_permissions
+                                .get(&addr)
+                                .and_then(|v| format_missing_permissions_summary(v));
                             div()
                                 .id(("saved-pc", i))
                                 .flex()
@@ -3329,6 +4550,8 @@ impl Lobby {
                                 .border_1()
                                 .border_color(rgb(if is_active_here {
                                     theme.blue
+                                } else if missing_perms_note.is_some() {
+                                    theme.warn
                                 } else {
                                     theme.line
                                 }))
@@ -3386,9 +4609,30 @@ impl Lobby {
                                                             .into_any_element()
                                                     } else {
                                                         div()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_sm()
-                                                            .child(current_name.clone())
+                                                            .flex()
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_sm()
+                                                                    .child(current_name.clone()),
+                                                            )
+                                                            .when(missing_perms_note.is_some(), |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .rounded_sm()
+                                                                        .px_2()
+                                                                        .bg(rgb(theme.warn_soft))
+                                                                        .border_1()
+                                                                        .border_color(rgb(theme.warn))
+                                                                        .text_xs()
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(theme.warn))
+                                                                        .child("⚠ Permissão pendente"),
+                                                                )
+                                                            })
                                                             .into_any_element()
                                                     },
                                                 )
@@ -3404,7 +4648,15 @@ impl Lobby {
                                                         .text_xs()
                                                         .text_color(rgb(theme.dim))
                                                         .child(meta.join(" · ")),
-                                                ),
+                                                )
+                                                .when_some(missing_perms_note, |c, note| {
+                                                    c.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(theme.warn))
+                                                            .child(note),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
@@ -3863,6 +5115,10 @@ impl Lobby {
                                 } else {
                                     None
                                 };
+                                let missing_perms_note = self
+                                    .host_missing_permissions
+                                    .get(&addr)
+                                    .and_then(|v| format_missing_permissions_summary(v));
                                 div()
                                     .id(("lan-host", i))
                                     .flex()
@@ -3875,6 +5131,8 @@ impl Lobby {
                                     .border_1()
                                     .border_color(rgb(if prompt_open {
                                         theme.blue
+                                    } else if missing_perms_note.is_some() {
+                                        theme.warn
                                     } else {
                                         theme.line
                                     }))
@@ -3890,16 +5148,56 @@ impl Lobby {
                                                     .flex_col()
                                                     .child(
                                                         div()
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .child(host.name.clone()),
+                                                            .flex()
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .child(host.name.clone()),
+                                                            )
+                                                            .when(
+                                                                missing_perms_note.is_some(),
+                                                                |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .rounded_sm()
+                                                                            .px_2()
+                                                                            .bg(rgb(theme.warn_soft))
+                                                                            .border_1()
+                                                                            .border_color(rgb(
+                                                                                theme.warn,
+                                                                            ))
+                                                                            .text_xs()
+                                                                            .font_weight(
+                                                                                FontWeight::SEMIBOLD,
+                                                                            )
+                                                                            .text_color(rgb(
+                                                                                theme.warn,
+                                                                            ))
+                                                                            .child(
+                                                                                "⚠ Permissão pendente",
+                                                                            ),
+                                                                    )
+                                                                },
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(rgb(theme.dim))
                                                             .child(subtitle),
-                                                    ),
+                                                    )
+                                                    .when_some(missing_perms_note, |c, note| {
+                                                        c.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme.warn))
+                                                                .child(note),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -4162,20 +5460,18 @@ impl Lobby {
 
     fn render_host_tab(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let listening = self.listener.is_some();
-        let non_loopback: Vec<String> = self
-            .routes
-            .iter()
-            .filter(|addr| !addr.ip().is_loopback())
-            .map(|addr| addr.ip().to_string())
-            .collect();
-        let all_ips = if non_loopback.is_empty() {
-            self.routes
+        let display_routes: Vec<SocketAddr> = {
+            let non_loopback: Vec<SocketAddr> = self
+                .routes
                 .iter()
-                .map(|addr| addr.ip().to_string())
-                .collect::<Vec<_>>()
-                .join("  ·  ")
-        } else {
-            non_loopback.join("  ·  ")
+                .copied()
+                .filter(|addr| !addr.ip().is_loopback())
+                .collect();
+            if non_loopback.is_empty() {
+                self.routes.clone()
+            } else {
+                non_loopback
+            }
         };
         let badge = if self.pin_request.is_some() || self.request.is_some() {
             ("● PIN pendente", theme.blue, theme.accent_soft)
@@ -4216,6 +5512,9 @@ impl Lobby {
             .flex()
             .flex_col()
             .gap_3()
+            .when_some(self.host_alert.as_ref(), |d, alert| {
+                d.child(self.render_alert_banner(alert, true, theme, cx))
+            })
             .child(
                 div()
                     .bg(rgb(theme.card))
@@ -4231,6 +5530,7 @@ impl Lobby {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .flex()
@@ -4245,78 +5545,135 @@ impl Lobby {
                                         div()
                                             .text_xs()
                                             .text_color(rgb(theme.dim))
-                                            .child(format!("Qualquer IP deste PC: {all_ips}  ·  UDP 4343")),
+                                            .child("Endereços disponíveis para conexão · Porta UDP 4343"),
                                     ),
                             )
                             .child(
                                 div()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .bg(rgb(badge.2))
-                                    .text_color(rgb(badge.1))
-                                    .child(badge.0),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                div()
                                     .flex()
+                                    .items_center()
                                     .gap_2()
                                     .child(
                                         div()
-                                            .id("address")
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(badge.2))
+                                            .text_color(rgb(badge.1))
+                                            .child(badge.0),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(if listening { "disable" } else { "enable" })
                                             .cursor_pointer()
                                             .rounded_md()
                                             .px_3()
                                             .py_1()
                                             .text_xs()
-                                            .bg(rgb(theme.soft))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(if listening {
+                                                theme.soft
+                                            } else {
+                                                theme.blue
+                                            }))
+                                            .text_color(rgb(if listening {
+                                                theme.dim
+                                            } else {
+                                                theme.on_blue
+                                            }))
                                             .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .child("Copiar IP")
-                                            .on_click(
-                                                cx.listener(|s, _, _, cx| s.act("address", cx)),
-                                            ),
+                                            .border_color(rgb(if listening {
+                                                theme.line
+                                            } else {
+                                                theme.blue
+                                            }))
+                                            .child(if listening { "Pausar" } else { "Retomar" })
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.act(if listening { "disable" } else { "enable" }, cx)
+                                            })),
                                     ),
-                            )
-                            .child(
+                            ),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            display_routes.into_iter().enumerate().map(|(i, route_addr)| {
+                                let ip_str = route_addr.ip().to_string();
+                                let kind = classify_route_ip(route_addr.ip());
+                                let (tag_bg, tag_fg) = match kind {
+                                    "Tailscale" => (theme.ok_soft, theme.ok),
+                                    "LAN" => (theme.accent_soft, theme.link),
+                                    _ => (theme.card, theme.dim),
+                                };
+                                let copied = self
+                                    .copied_ip
+                                    .as_ref()
+                                    .is_some_and(|(last, _)| last == &ip_str);
+                                let ip_for_click = ip_str.clone();
                                 div()
-                                    .id(if listening { "disable" } else { "enable" })
+                                    .id(("host-ip-chip", i))
                                     .cursor_pointer()
                                     .rounded_md()
-                                    .px_3()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(if listening {
-                                        theme.soft
-                                    } else {
-                                        theme.blue
-                                    }))
-                                    .text_color(rgb(if listening {
-                                        theme.dim
-                                    } else {
-                                        theme.on_blue
-                                    }))
+                                    .bg(rgb(theme.soft))
                                     .border_1()
-                                    .border_color(rgb(if listening {
-                                        theme.line
+                                    .border_color(rgb(if copied {
+                                        theme.ok
                                     } else {
-                                        theme.blue
+                                        theme.line
                                     }))
-                                    .child(if listening { "Pausar" } else { "Retomar" })
+                                    .px_2()
+                                    .py_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .hover(move |s| s.bg(rgb(theme.hover)))
+                                    .child(
+                                        div()
+                                            .rounded_sm()
+                                            .px_2()
+                                            .bg(rgb(tag_bg))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(tag_fg))
+                                            .child(kind),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme.text))
+                                            .child(ip_str),
+                                    )
+                                    .child(
+                                        div()
+                                            .rounded_sm()
+                                            .px_2()
+                                            .bg(rgb(if copied {
+                                                theme.ok_soft
+                                            } else {
+                                                theme.card
+                                            }))
+                                            .border_1()
+                                            .border_color(rgb(if copied {
+                                                theme.ok
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if copied {
+                                                theme.ok
+                                            } else {
+                                                theme.link
+                                            }))
+                                            .child(if copied { "✓ Copiado!" } else { "Copiar" }),
+                                    )
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.act(if listening { "disable" } else { "enable" }, cx)
-                                    })),
-                            ),
+                                        s.copy_host_ip(ip_for_click.clone(), cx);
+                                    }))
+                            }),
+                        ),
                     )
                     .child(
                         div()
@@ -4883,6 +6240,11 @@ impl Render for Lobby {
                             ),
                     )
                     .child(inner)
+                    .child(self.render_diagnostics_settings_card(
+                        self.settings_tab == ViewTab::Host,
+                        theme,
+                        cx,
+                    ))
                     .into_any_element()
             } else {
                 match self.tab {
@@ -5267,6 +6629,7 @@ fn launch(
     prefs: &settings::ClientSettings,
     client_native_size: Option<(u16, u16)>,
     mode: LaunchMode,
+    debug_logs: bool,
     progress: Option<std::sync::mpsc::Sender<String>>,
 ) -> std::io::Result<Launched> {
     let exe =
@@ -5290,6 +6653,12 @@ fn launch(
         if installed {
             cmd.env("STREAM_NATIVE", "1");
         }
+    }
+    if debug_logs {
+        cmd.env("STREAM_DEBUG_LOG", "1");
+    }
+    if let Some(log_dir) = std::env::var_os("STREAM_LOG_DIR") {
+        cmd.env("STREAM_LOG_DIR", log_dir);
     }
     let is_nearby = matches!(
         mode,
@@ -5332,6 +6701,7 @@ fn launch(
             cmd.arg("play").arg(host.address.to_string());
         }
     }
+    cmd.stderr(std::process::Stdio::piped());
     quick::quiet(&mut cmd);
     let mut child = cmd.spawn()?;
     let (cmd_tx, cmd_rx) = if is_nearby {
@@ -5361,6 +6731,8 @@ fn launch(
     let (cancel_tx, cancel_rx) = std::sync::mpsc::sync_channel::<()>(1);
     std::thread::spawn(move || {
         let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stderr_tx = progress.clone();
         let reader = if let (Some(out), Some(events)) = (stdout, progress) {
             Some(std::thread::spawn(move || {
                 use std::io::BufRead;
@@ -5371,6 +6743,22 @@ fn launch(
         } else {
             None
         };
+        let stderr_reader = stderr.map(|err_pipe| {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(err_pipe)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    crate::session_log::record_stderr_line("client", &line);
+                    if let Some(detail) = extract_meaningful_stderr_line(&line)
+                        && let Some(events) = &stderr_tx
+                    {
+                        let _ = events.send(format!("__stderr__ {detail}"));
+                    }
+                }
+            })
+        });
         let ok = loop {
             if cancel_rx.try_recv().is_ok() {
                 let _ = child.kill();
@@ -5386,12 +6774,18 @@ fn launch(
         if let Some(handle) = reader {
             let _ = handle.join();
         }
+        if let Some(handle) = stderr_reader {
+            let _ = handle.join();
+        }
         let _ = tx.send(ok);
     });
     Ok((rx, cmd_tx, cancel_tx))
 }
 
 fn main() -> anyhow::Result<()> {
+    let startup_settings = AppSettings::load_default();
+    crate::session_log::init("launcher", startup_settings.debug_logs);
+    crate::session_log::info("launcher", "launcher started");
     let library = Library::load(&std::env::args().skip(1).collect::<Vec<_>>())?;
     let hosts = library.hosts.iter().map(|h| h.address).collect::<Vec<_>>();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -5431,6 +6825,7 @@ fn main() -> anyhow::Result<()> {
                                     if s.listener.is_some()
                                         || s.sharing.is_some()
                                         || s.result.is_some()
+                                        || s.copied_ip.is_some()
                                     {
                                         s.poll(cx)
                                     }
@@ -5517,10 +6912,23 @@ fn main() -> anyhow::Result<()> {
                                             .collect::<Vec<_>>()
                                     })
                                     .unwrap_or_default();
-                                let (list, probes) = cx
+                                let (list, probes, missing_perms) = cx
                                     .background_executor()
                                     .spawn(async move {
-                                        (quick::scan_info(), quick::probe_hosts(&saved_addrs))
+                                        let list = quick::scan_info();
+                                        let probes = quick::probe_hosts(&saved_addrs);
+                                        let mut online_addrs: Vec<SocketAddr> =
+                                            list.iter().map(|h| h.address).collect();
+                                        for p in &probes {
+                                            if p.online
+                                                && let Ok(addr) = p.endpoint.parse::<SocketAddr>()
+                                            {
+                                                online_addrs.push(addr);
+                                            }
+                                        }
+                                        let missing_perms =
+                                            probe_host_missing_permissions(&online_addrs);
+                                        (list, probes, missing_perms)
                                     })
                                     .await;
                                 if this
@@ -5553,6 +6961,19 @@ fn main() -> anyhow::Result<()> {
                                                     s.device_statuses.insert(addr, p);
                                                     changed = true;
                                                 }
+                                            }
+                                        }
+                                        for (addr, perms) in missing_perms {
+                                            if perms.is_empty() {
+                                                if s.host_missing_permissions.remove(&addr).is_some()
+                                                {
+                                                    changed = true;
+                                                }
+                                            } else if s.host_missing_permissions.get(&addr)
+                                                != Some(&perms)
+                                            {
+                                                s.host_missing_permissions.insert(addr, perms);
+                                                changed = true;
                                             }
                                         }
                                         if changed {
@@ -5622,6 +7043,7 @@ fn main() -> anyhow::Result<()> {
                         custom_fps_input,
                         client_native_size,
                         device_statuses: std::collections::HashMap::new(),
+                        host_missing_permissions: std::collections::HashMap::new(),
                         initial_probe_done: false,
                         rename_addr: None,
                         rename_input: String::new(),
@@ -5646,6 +7068,17 @@ fn main() -> anyhow::Result<()> {
                         confirm: false,
                         result: None,
                         last_stage: String::new(),
+                        stage_step: 0,
+                        stage_label: String::new(),
+                        stage_connected: false,
+                        connecting_started: None,
+                        last_elapsed_secs: 0,
+                        last_retry_addr: None,
+                        last_client_stderr: None,
+                        client_alert: None,
+                        host_alert: None,
+                        host_alert_from_session: false,
+                        copied_ip: None,
                         status: "Informe o IP do Host. Na primeira vez, digite o PIN exibido aqui no Host (ou use a senha permanente).".into(),
                     };
                     if simple {
@@ -5909,5 +7342,215 @@ mod tests {
             Some("1")
         );
         assert_eq!(envs.get("STREAM_PREVIEW").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn connection_stage_mapping_covers_all_five_stages_and_connected() {
+        assert_eq!(
+            connection_stage_for_token("looking"),
+            Some((1, "Procurando computador na rede…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("connecting"),
+            Some((2, "Conectando ao host (UDP 4343)…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("auth"),
+            Some((3, "Autenticando dispositivo…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("authenticated"),
+            Some((3, "Autenticando dispositivo…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("negotiating"),
+            Some((4, "Negociando vídeo e captura…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("saving"),
+            Some((4, "Negociando vídeo e captura…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("waiting-video"),
+            Some((5, "Aguardando primeiro quadro de vídeo…", false))
+        );
+        assert_eq!(
+            connection_stage_for_token("video-ready"),
+            Some((5, "Conectado", true))
+        );
+        assert_eq!(
+            connection_stage_for_token("connected"),
+            Some((5, "Conectado", true))
+        );
+        assert!(connection_stage_for_token("desktop").is_some());
+        assert!(connection_stage_for_token("mouse-only").is_some());
+        assert!(connection_stage_for_token("unknown-token").is_none());
+    }
+
+    #[test]
+    fn parse_client_stdout_alert_handles_structured_errors_warnings_and_legacy_tokens() {
+        let sr = parse_client_stdout_alert(
+            "error host-missing-screen-recording Ative Gravação de Tela no Mac Host.",
+        )
+        .expect("screen recording error");
+        assert_eq!(sr.kind, AlertKind::Error);
+        assert_eq!(sr.code, "host-missing-screen-recording");
+        assert!(sr.title.contains("Gravação de Tela"));
+        assert_eq!(sr.message, "Ative Gravação de Tela no Mac Host.");
+        assert!(sr.actions.contains(&AlertAction::Retry));
+        assert!(sr.actions.contains(&AlertAction::OpenLogs));
+
+        let udp = parse_client_stdout_alert("error udp-4343-blocked Firewall bloqueou UDP 4343")
+            .expect("udp blocked");
+        assert_eq!(udp.kind, AlertKind::Error);
+        assert_eq!(udp.code, "udp-4343-blocked");
+        assert!(udp.title.contains("UDP 4343"));
+        assert!(udp.actions.contains(&AlertAction::Retry));
+        assert!(udp.actions.contains(&AlertAction::OpenLogs));
+
+        let vt = parse_client_stdout_alert("error video-timeout Nenhum quadro recebido em 6s")
+            .expect("video timeout");
+        assert_eq!(vt.kind, AlertKind::Error);
+        assert_eq!(vt.code, "video-timeout");
+        assert!(vt.title.contains("Tela preta"));
+        assert!(vt.actions.contains(&AlertAction::TryH264));
+        assert!(vt.actions.contains(&AlertAction::OpenLogs));
+
+        let dec = parse_client_stdout_alert("error decoder-failed NVDEC init error")
+            .expect("decoder failed");
+        assert_eq!(dec.kind, AlertKind::Error);
+        assert!(dec.actions.contains(&AlertAction::TryH264));
+
+        for code in [
+            "host-missing-accessibility",
+            "local-network-denied",
+            "host-busy",
+            "host-peer-limit",
+            "pin-expired",
+            "host-capture-failed",
+            "host-display-unavailable",
+            "host-unreachable",
+            "certificate",
+        ] {
+            let parsed = parse_client_stdout_alert(&format!("error {code} detalhe {code}"))
+                .unwrap_or_else(|| panic!("expected alert for {code}"));
+            assert_eq!(parsed.kind, AlertKind::Error);
+            assert_eq!(parsed.code, code);
+            assert!(!parsed.title.is_empty());
+        }
+
+        let warn_acc = parse_client_stdout_alert(
+            "warning host-missing-accessibility Conectado em modo visualização.",
+        )
+        .expect("accessibility warning");
+        assert_eq!(warn_acc.kind, AlertKind::Warning);
+        assert_eq!(warn_acc.code, "host-missing-accessibility");
+
+        let warn_stall = parse_client_stdout_alert("warning video-stalled Nenhum quadro em 5s")
+            .expect("video stalled warning");
+        assert_eq!(warn_stall.kind, AlertKind::Warning);
+        assert!(warn_stall.actions.contains(&AlertAction::TryH264));
+
+        for legacy in [
+            "pin-wrong",
+            "pin-denied",
+            "password-wrong",
+            "password-disabled",
+            "revoked",
+            "certificate",
+            "mic-denied",
+            "video-unavailable",
+            "audio-unavailable",
+        ] {
+            let alert = parse_client_stdout_alert(legacy)
+                .unwrap_or_else(|| panic!("expected alert for legacy token {legacy}"));
+            assert_eq!(alert.code, legacy);
+        }
+        assert!(parse_client_stdout_alert("connected").is_none());
+    }
+
+    #[test]
+    fn parse_host_stdout_alert_handles_permissions_capture_and_host_errors() {
+        let pm_sr = parse_host_stdout_alert(
+            "permission-missing screen_recording Conceda Gravação de Tela no Mac.",
+        )
+        .expect("screen recording missing");
+        assert_eq!(pm_sr.kind, AlertKind::Error);
+        assert_eq!(pm_sr.code, "permission-missing:screen_recording");
+        assert!(pm_sr.title.contains("Gravação de Tela"));
+        assert!(pm_sr.actions.contains(&AlertAction::OpenLogs));
+
+        let pm_acc =
+            parse_host_stdout_alert("permission-missing accessibility Sem controle remoto.")
+                .expect("accessibility missing");
+        assert_eq!(pm_acc.kind, AlertKind::Warning);
+        assert_eq!(pm_acc.code, "permission-missing:accessibility");
+
+        let cap = parse_host_stdout_alert("capture-failed DXGI output lost")
+            .expect("capture failed with reason");
+        assert_eq!(cap.kind, AlertKind::Error);
+        assert_eq!(cap.code, "capture-failed");
+        assert_eq!(cap.message, "DXGI output lost");
+
+        let cap_bare = parse_host_stdout_alert("capture-failed").expect("bare capture failed");
+        assert_eq!(cap_bare.kind, AlertKind::Error);
+        assert!(!cap_bare.message.is_empty());
+
+        let he = parse_host_stdout_alert("host-error host-capture-failed NVENC falhou")
+            .expect("host error");
+        assert_eq!(he.kind, AlertKind::Error);
+        assert_eq!(he.code, "host-capture-failed");
+        assert_eq!(he.message, "NVENC falhou");
+
+        let hw = parse_host_stdout_alert("host-warning encoder-fallback Usando CPU libx264")
+            .expect("host warning");
+        assert_eq!(hw.kind, AlertKind::Warning);
+        assert_eq!(hw.code, "encoder-fallback");
+        assert_eq!(hw.message, "Usando CPU libx264");
+
+        assert!(parse_host_stdout_alert("available").is_none());
+        assert!(parse_host_stdout_alert("desktop").is_none());
+    }
+
+    #[test]
+    fn route_ip_classification_permission_summary_and_stderr_extraction() {
+        assert_eq!(classify_route_ip("192.168.1.50".parse().unwrap()), "LAN");
+        assert_eq!(classify_route_ip("10.0.0.12".parse().unwrap()), "LAN");
+        assert_eq!(
+            classify_route_ip("100.110.60.42".parse().unwrap()),
+            "Tailscale"
+        );
+        assert_eq!(
+            classify_route_ip("fd7a:115c:a1e0::1".parse().unwrap()),
+            "IPv6"
+        );
+        assert_eq!(classify_route_ip("127.0.0.1".parse().unwrap()), "Local");
+
+        assert_eq!(format_missing_permissions_summary(&[]), None);
+        assert_eq!(
+            format_missing_permissions_summary(&[
+                "screen_recording".into(),
+                "accessibility".into()
+            ]),
+            Some("Permissão pendente no Host: Gravação de Tela e Acessibilidade".into())
+        );
+
+        let info_with: RemoteHostInfo = serde_json::from_str(
+            r#"{"name":"MacMini","has_password":false,"v":4,"missing_permissions":["screen_recording"]}"#,
+        )
+        .unwrap();
+        assert_eq!(info_with.missing_permissions, vec!["screen_recording"]);
+        let info_legacy: RemoteHostInfo =
+            serde_json::from_str(r#"{"name":"PC","has_password":false,"v":3}"#).unwrap();
+        assert!(info_legacy.missing_permissions.is_empty());
+
+        assert!(extract_meaningful_stderr_line("   ").is_none());
+        assert!(extract_meaningful_stderr_line("frame 42 ok").is_none());
+        let extracted =
+            extract_meaningful_stderr_line("session_error: connect failed password=supersecret")
+                .expect("meaningful error line");
+        assert!(extracted.contains("session_error"));
+        assert!(!extracted.contains("supersecret"));
+        assert!(extracted.contains("[REDACTED]"));
     }
 }
