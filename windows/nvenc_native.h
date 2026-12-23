@@ -537,7 +537,7 @@ struct NativeNvenc {
     bool tenBit=false;
     bool gameMode=false;
     bool rfiSupported=false;
-    bool intraRefreshActive=false;
+    bool intraRefreshActive=false,endlessGop=false;
     bool openOk=false;
     bool hasValidInput=false;
     double lastConvMs=0.0;
@@ -614,7 +614,9 @@ struct NativeNvenc {
         encCfg=presetCfg.presetCfg;
         encCfg.version=NV_ENC_CONFIG_VER;
         encCfg.frameIntervalP=1;
-        encCfg.gopLength=intraRefreshActive?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*5);
+        // The host sets it for a client that asks for a keyframe whenever it needs one.
+        endlessGop=!gameMode&&envInt("STREAM_ENDLESS_GOP",0)!=0;
+        encCfg.gopLength=intraRefreshActive||endlessGop?NVENC_INFINITE_GOPLENGTH:uint32_t(fps*5);
 
         // AV1 CBR with ULTRA_LOW_LATENCY pads static 6 fps desktop frames up to kbps/fps (~167 KB/frame).
         // Use constrained VBR (maxBitRate == averageBitRate + tight VBV) by default on AV1 unless overridden.

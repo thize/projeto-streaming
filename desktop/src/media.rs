@@ -480,6 +480,15 @@ pub fn source(
             .env_remove("STREAM_CURSOR_SYNC")
             .env_remove("STREAM_YUV444")
             .env_remove("STREAM_GAME_MODE");
+        // A periodic keyframe is a pulse of blur in still text. The Mac player asks for one after a
+        // decoder error and the RFD1 receiver after a loss, so it needs no other.
+        if video_req.frame_datagram && video_req.cursor_sync && !video_req.game_mode {
+            if env::var_os("STREAM_ENDLESS_GOP").is_none() {
+                capture.env("STREAM_ENDLESS_GOP", "1");
+            }
+        } else {
+            capture.env_remove("STREAM_ENDLESS_GOP");
+        }
         if video_req.cursor_sync && mode == "desktop" {
             capture.env("STREAM_CURSOR_SYNC", "1");
         }

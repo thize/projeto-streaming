@@ -16,6 +16,7 @@
 #include <mutex>
 #include <pthread/qos.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -41,14 +42,19 @@ static bool enabledFlag(const char *name) {
 #include "DesktopInput.h"
 static std::atomic<int64_t> lastIdrReqMs{0};
 static void requestIdrFromHost() {
-    if (!emitInput) return;
+    // Someone who only watches needs it too. Outside the client, stdout may be a terminal.
+    static const bool piped = [] {
+        struct stat s;
+        return !fstat(STDOUT_FILENO, &s) && (S_ISFIFO(s.st_mode) || S_ISSOCK(s.st_mode));
+    }();
+    if (!emitInput && !piped) return;
     const int64_t nowMs = int64_t(CACurrentMediaTime() * 1000.0);
     int64_t prev = lastIdrReqMs.load(std::memory_order_relaxed);
     if (nowMs - prev < 500) return;
     if (!lastIdrReqMs.compare_exchange_strong(prev, nowMs)) return;
     uint8_t p[24] = {};
     p[4] = 22;
-    report(p);
+    send(p);
 }
 
 static NSCursor *invisibleCursor() {

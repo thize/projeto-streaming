@@ -174,12 +174,12 @@ static void toggleOverlayState() {
 static uint32_t padSequence[4];
 static __weak GCController *controllers[4];
 static bool attached[4];
-static void report(const uint8_t *p) {
-    if(!emitInput)return;
+static void send(const uint8_t *p) {
     if (gAsyncInputWriter.enqueue(p)) return;
     std::lock_guard<std::mutex> guard(gStdoutMu);
     if(write(STDOUT_FILENO,p,24)!=24)emitInput=false;
 }
+static void report(const uint8_t *p) { if(emitInput)send(p); }
 static bool physicalKeys[128];
 static bool cmdChordKeys[128];
 static bool heldModifiers[9];
