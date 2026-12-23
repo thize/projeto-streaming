@@ -663,6 +663,14 @@ struct PlayerInput {
         if (_write(1, packet, 24) != 24) PostQuitMessage(1);
     }
 
+    // Stdout is only a pipe to the Rust player when input or the microphone is on.
+    void requestKeyframe() {
+        if (!enabled && !microphone) return;
+        unsigned char packet[24]{};
+        packet[4] = 22;
+        emitPacket(packet);
+    }
+
     void key(unsigned char kind, unsigned char code = 0) {
         unsigned char packet[24]{};
         packet[4] = 16;

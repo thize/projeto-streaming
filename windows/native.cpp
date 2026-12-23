@@ -31,6 +31,7 @@ using Microsoft::WRL::ComPtr;
 using Clock=std::chrono::steady_clock;
 #include "metrics.h"
 #include "player_input.h"
+#include "decode_retry.h"
 
 static void check(HRESULT hr,const char *where){
     if(FAILED(hr)){fprintf(stderr,"%s %08lx\n",where,hr);throw std::runtime_error(where);}
@@ -264,6 +265,7 @@ struct Mailbox {
     Clock::time_point ready;
     std::atomic_bool done=false,failed=false;
     std::atomic_bool softwareDecode=false;
+    std::atomic_bool wantKeyframe=false;
     std::atomic<unsigned> decodeErrors{0};
     std::atomic<unsigned> consecutiveErrors{0};
     unsigned decoded=0;
@@ -301,6 +303,16 @@ static void decode(Input& input,Mailbox& box){
             box.softwareDecode.store(true,std::memory_order_relaxed);
         }
         int sendErrs=0,recvErrs=0,consecutiveErrs=0;
+        HwRetry hw;
+        auto hwError=[&](const char* reason){
+            if(input.softwareFallback.load(std::memory_order_acquire))return;
+            box.wantKeyframe.store(true,std::memory_order_release);
+            if(hw.error()&&input.reopenSoftware(reason)){
+                box.softwareDecode.store(true,std::memory_order_relaxed);
+                sendErrs=recvErrs=consecutiveErrs=0;
+                box.consecutiveErrors.store(0,std::memory_order_relaxed);
+            }
+        };
         for(;;){
             int rc=input.readPacket();
             bool eof=rc==AVERROR_EOF;
@@ -309,6 +321,11 @@ static void decode(Input& input,Mailbox& box){
                 if(input.packet->stream_index!=input.video){av_packet_unref(input.packet);continue;}
             }
             auto start=Clock::now();
+            const int codec=input.codecId.load(std::memory_order_relaxed);
+            const bool keyframe=!eof&&((input.packet->flags&AV_PKT_FLAG_KEY)||
+                isKeyframeUnit(codec==AV_CODEC_ID_H264?1:codec==AV_CODEC_ID_HEVC?2:3,
+                               input.packet->data,size_t(input.packet->size)));
+            hw.submit(keyframe);
             rc=avcodec_send_packet(input.codec,eof?nullptr:input.packet);
             av_packet_unref(input.packet);
             if(rc<0&&rc!=AVERROR_EOF){
@@ -319,14 +336,7 @@ static void decode(Input& input,Mailbox& box){
                     char msg[160]{};av_strerror(rc,msg,sizeof(msg));
                     fprintf(stderr,"decode transient submit: %s\n",msg);
                 }
-                if(!input.softwareFallback.load(std::memory_order_acquire)&&
-                   ((box.decoded==0&&consecutiveErrs>=6)||consecutiveErrs>=12)){
-                    if(input.reopenSoftware("d3d11va_submit_error")){
-                        box.softwareDecode.store(true,std::memory_order_relaxed);
-                        sendErrs=recvErrs=consecutiveErrs=0;
-                        box.consecutiveErrors.store(0,std::memory_order_relaxed);
-                    }
-                }
+                hwError("d3d11va_submit_error");
                 continue;
             }
             sendErrs=0;
@@ -344,14 +354,7 @@ static void decode(Input& input,Mailbox& box){
                         char msg[160]{};av_strerror(rc,msg,sizeof(msg));
                         fprintf(stderr,"decode transient receive: %s\n",msg);
                     }
-                    if(!input.softwareFallback.load(std::memory_order_acquire)&&
-                       ((box.decoded==0&&consecutiveErrs>=6)||consecutiveErrs>=12)){
-                        if(input.reopenSoftware("d3d11va_receive_error")){
-                            box.softwareDecode.store(true,std::memory_order_relaxed);
-                            sendErrs=recvErrs=consecutiveErrs=0;
-                            box.consecutiveErrors.store(0,std::memory_order_relaxed);
-                        }
-                    }
+                    hwError("d3d11va_receive_error");
                     break;
                 }
                 recvErrs=0;
@@ -363,7 +366,10 @@ static void decode(Input& input,Mailbox& box){
                 box.consecutiveErrors.store(0,std::memory_order_relaxed);
                 if(f->format!=AV_PIX_FMT_D3D11){
                     box.softwareDecode.store(true,std::memory_order_relaxed);
+                }else{
+                    hw.picture();
                 }
+                if(keyframe)box.wantKeyframe.store(false,std::memory_order_release);
                 if(input.trace)fprintf(stderr,"DEC %lld %.7f\n",(long long)f->pts,std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
                 if(metrics.enabled||metrics.visible)metrics.recordDecode(start);
                 box.put(f);
@@ -1064,6 +1070,7 @@ extern "C" __declspec(dllexport) int stream_play(){
     bool shownDecodeErrToast=false;
     bool announceImage=true;
     std::vector<double> durations;
+    Clock::time_point lastKeyframeAsk{};
     try{
         for(;;){
             MSG msg{};
@@ -1078,6 +1085,12 @@ extern "C" __declspec(dllexport) int stream_play(){
             controls.drainHookKeys();
             controls.tick(output.hwnd);
             controls.send(output.hwnd);
+            if(box.wantKeyframe.load(std::memory_order_acquire)&&
+               Clock::now()-lastKeyframeAsk>=std::chrono::milliseconds(250)){
+                lastKeyframeAsk=Clock::now();
+                box.wantKeyframe.store(false,std::memory_order_release);
+                controls.requestKeyframe();
+            }
             if(shown==0&&!warnedNoFrames&&!box.done&&Clock::now()-playStart>=std::chrono::seconds(4)){
                 warnedNoFrames=true;
                 fprintf(stderr,"player_no_video_frames=1\n");

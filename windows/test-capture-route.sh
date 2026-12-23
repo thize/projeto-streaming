@@ -8,6 +8,9 @@ trap 'rm -rf "$work"' EXIT
 clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
     windows/capture_route_test.cpp -o "$work/test"
 "$work/test"
+clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    windows/decode_retry_test.cpp -o "$work/decode"
+"$work/decode"
 if [[ -n "${STREAM_FFMPEG_HEADERS:-}" ]]; then
     x86_64-w64-mingw32-g++ -std=c++17 -O2 -c -I"$STREAM_FFMPEG_HEADERS" \
         windows/capture.cpp -o "$work/capture.o"
