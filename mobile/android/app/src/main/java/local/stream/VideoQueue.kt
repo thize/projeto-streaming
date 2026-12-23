@@ -27,6 +27,7 @@ internal class VideoQueue {
     @Volatile private var configuring = false
     @Volatile private var firstReady: Long? = null
     private var needKey = false
+    private var askedKey = false
     @Volatile var started = false
     @Volatile var dropped = 0
         private set
@@ -52,7 +53,8 @@ internal class VideoQueue {
         }
     }
 
-    fun offer(data: ByteArray, hevc: Boolean, now: Long = System.nanoTime()) {
+    /** True when the computer has to be asked for a keyframe, once for each run of drops. */
+    fun offer(data: ByteArray, hevc: Boolean, now: Long = System.nanoTime()): Boolean {
         val origin = start ?: now.also { start = it }
         val oldest = queue.peek()
         // Packets can arrive together after a scheduler pause or QUIC retransmission.
@@ -92,12 +94,18 @@ internal class VideoQueue {
             if (tooLarge || (needKey && !incomingKey)) {
                 if (!tooLarge) waitingDrops++
                 dropped++
-                return
+                // A keyframe that does not fit has to be asked for again.
+                if (tooLarge && ParameterSets.keyFrame(data,hevc)) askedKey = false
+                val ask = needKey && !askedKey
+                if (ask) askedKey = true
+                return ask
             }
         }
         needKey = false
+        askedKey = false
         append(Packet(data,now))
         peak = maxOf(peak,queue.size)
+        return false
     }
 
     private fun recover(capacity: Int, room: Int, incomingKey: Boolean, hevc: Boolean,

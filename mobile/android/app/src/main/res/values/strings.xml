@@ -1,4 +1,5 @@
 <resources>
+    <string name="capture_interrupted">A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização.</string>
     <string name="gyro">Giroscópio</string>
     <string name="gyro_stop">Parar giro</string>
     <string name="text_draft">Digite ou cole para revisar</string>

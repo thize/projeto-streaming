@@ -87,6 +87,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     var lowLatency = true
     var economy = false
     private var diagnosticsPanel: TextView? = null
+    private var captureNotice: TextView? = null
     private var lastReport: String? = null
     private var measureNext = false
     private val saveReport = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -113,6 +114,11 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         Settings.System.getInt(settings, Settings.System.SCREEN_BRIGHTNESS)
             .takeIf { it in 0..255 }?.let { (it * 100 + 127) / 255 }
     }.getOrNull()
+
+    private fun screenFps() = getSystemService(android.hardware.display.DisplayManager::class.java)
+        .getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate + 0.5f }?.toInt() ?: 60
+
+    internal fun picture() = Picture.fromSettings(prefs.all).request(economy, screenFps())
 
     internal fun frameLimit(source: Worker? = null, finalSample: Boolean = false): Int {
         val power = getSystemService(android.os.PowerManager::class.java)
@@ -458,6 +464,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         resetInput(); gyro = null
         releasePads()
         diagnosticsPanel = null
+        captureNotice = null
         surface = null
         touchpad = null
         dialog?.dismiss(); dialog = null
@@ -540,6 +547,12 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             setContent {
                 SessionOptions(
                     listen, absolute, nextAccess.camera, nextAccess.library, nextAccess.exchange, nextAccess.microphone, lowLatency,
+                    picture = Picture.fromSettings(prefs.all), screenFps = screenFps(),
+                    onPicture = { prefs.edit {
+                        putString("videoResolution",it.resolution)
+                        putInt("videoFps",it.fps)
+                        putInt("videoMbps",it.mbps)
+                    } },
                     economy = economy,
                     onEconomy = { economy=it; prefs.edit { putBoolean("economy",it) } },
                     onLowLatency = { lowLatency=it; prefs.edit { putBoolean("lowLatency",it) } },
@@ -900,6 +913,12 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             }.also { it.isVisible = false; addView(it) }
             overlayToggle = action("Overlay") { toggleOverlay() }.also { it.isVisible = false; addView(it) }
         }) })
+        captureNotice = label(getString(R.string.capture_interrupted),14f).apply {
+            setTextColor(Color.rgb(255,186,156))
+            setPadding(dp(12),dp(4),dp(12),dp(4))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }.also { root.addView(it) }
         val container = FrameLayout(this)
         root.addView(container, LinearLayout.LayoutParams(-1,0,1f))
         val view = SurfaceView(this)
@@ -1192,6 +1211,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 refreshMetrics(source)
             }
             26 -> source.diagnostics.sound = text
+            27 -> captureNotice?.isVisible = text == "on"
             24 -> {
                 source.announceRate(text)
                 refreshMetrics(source)

@@ -28,7 +28,7 @@ class SessionBitrateTest {
         assertTrue(rate.details().contains("meta",ignoreCase=true))
         assertFalse(rate.details().contains("estáveis"))
         rate.announce("750 stable")
-        assertTrue(rate.details().contains("Aumento após seis amostras estáveis"))
+        assertTrue(rate.details().contains("Aumento com a rede estável"))
         assertFalse(rate.details().contains("Redução"))
     }
 

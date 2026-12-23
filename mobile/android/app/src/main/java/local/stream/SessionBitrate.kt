@@ -23,7 +23,7 @@ internal class SessionBitrate {
         reason = when (cause) {
             "initial" -> "Meta inicial do computador"
             "congestion" -> "Redução por perdas ou fila persistente"
-            "stable" -> "Aumento após seis amostras estáveis"
+            "stable" -> "Aumento com a rede estável"
             else -> return false
         }
         target = kbps

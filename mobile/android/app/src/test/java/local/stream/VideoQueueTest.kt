@@ -8,6 +8,18 @@ class VideoQueueTest {
     private val idr = byteArrayOf(0,0,1,0x65,0)
     private val hevc = byteArrayOf(0,0,1,0x26,1)
 
+    @Test fun eachRunOfDropsAsksForOneKeyframe() {
+        val q = VideoQueue()
+        q.started = true
+        repeat(6) { assertFalse(q.offer(delta,false,it * 30_000_000L)) }
+        assertTrue(q.offer(delta,false,280_000_000L))
+        assertFalse(q.offer(delta,false,300_000_000L))
+        assertFalse(q.offer(idr,false,320_000_000L))
+        assertSame(idr,q.next(0))
+        repeat(6) { q.offer(delta,false,400_000_000L + it * 30_000_000L) }
+        assertTrue(q.offer(delta,false,700_000_000L))
+    }
+
     @Test fun freshBurstIsNotAnOverflow() {
         val q = VideoQueue()
         q.started = true

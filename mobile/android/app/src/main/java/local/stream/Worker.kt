@@ -65,6 +65,8 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     companion object { init { System.loadLibrary("stream") } }
     private external fun create(): Long
     private external fun runSession(handle: Long, addr: String, token: String)
+    private external fun profile(handle: Long, width: Int, height: Int, fps: Int, kbps: Int)
+    private external fun keyframe(handle: Long)
     private external fun voice(handle: Long, samples: ShortArray)
     private external fun stop(handle: Long)
     private external fun release(handle: Long)
@@ -206,6 +208,10 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private var switches = 0
     private var framesAfterSwitch = 0
     private var recreate = false
+    private var askedKey = false
+    private fun requestKeyframe() {
+        capture.submit(0, ::keyframe)
+    }
     private var pending = 0
     @Volatile private var waiting: java.util.concurrent.CountDownLatch? = null
     fun setSurface(surface: Surface?) {
@@ -237,6 +243,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                 releaseDecoder()
                 recreate = true
             }
+            askedKey = false
             return
         }
         if (bound != null && target !== bound) {
@@ -253,7 +260,14 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
             if (data == null) {
                 if (pending > 0) codec?.let { drain(it) }
             } else {
-                if (recreate && !ParameterSets.keyFrame(data,params.hevc)) return
+                if (recreate && !ParameterSets.keyFrame(data,params.hevc)) {
+                    if (!askedKey) {
+                        askedKey = true
+                        requestKeyframe()
+                    }
+                    return
+                }
+                askedKey = false
                 video(data,target)
             }
         } catch (e: Exception) {
@@ -269,7 +283,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     @Volatile private var videoEnded = false
     private var decoderThread: Thread? = null
     private fun enqueue(data: ByteArray) {
-        packets.offer(data,videoCodec=="HEVC")
+        if (packets.offer(data,videoCodec=="HEVC")) requestKeyframe()
         if (decoderThread==null) {
             decoderThread = Thread({
                 try {
@@ -357,7 +371,11 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                 invitationToSave = token
             }
             val credential = sessionCredential(token, requireSaved) { ui.vault.read(ip) }
-            if (!stopped) runSession(handle,ip,credential)
+            if (!stopped) {
+                val picture = ui.picture()
+                profile(handle,picture.width,picture.height,picture.fps,picture.kbps)
+                runSession(handle,ip,credential)
+            }
         } catch (_: Exception) {
             notify(8, "Falha ao acessar o registro deste computador.")
         } finally {
