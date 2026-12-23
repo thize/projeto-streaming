@@ -875,6 +875,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     bool cursorModeChanged=false;
     RfiParser rfiParser;
     RatePace ratePace;
+    RateFloor rateFloor(fps);
     CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
@@ -1044,7 +1045,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         bool seenMouseUpdate=false;
         bool formatChecked=false;
         double lastCapStart=0;
-        CapturePace pace(fps,sourceHz);
+        CapturePace pace(rateFloor.fps(),sourceHz);
+        auto settle=[&](double at,size_t bytes,bool key){
+            if(!rateFloor.encoded(at,bytes,key,rate))return;
+            pace.setFps(rateFloor.fps());
+            fprintf(stderr,"capture_fps=%.0f kbps=%d reason=encoder_floor\n",rateFloor.fps(),rate);
+        };
         const double idleInterval=1.0/6.0;
         cursorEmitter.resetCache();
         fprintf(stderr,"capture_mode=direct_dxgi source_size=%dx%d target_size=%dx%d cursor_sync=%d\n",srcW,srcH,outW,outH,int(cursorSyncEnabled));
@@ -1333,6 +1339,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         sumEncMs+=nativeNvenc.lastEncMs;
                         if(count>1){sumSteadyMs+=ms;++steadyCount;if(frameMs.size()<2048)frameMs.push_back(ms);}
                         if(nativeKey){++keys;lastKey=count;}
+                        settle(encDone,outSize,nativeKey);
                         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(nativeKey));
                         if(trace)fprintf(stderr,"CAP %d %.7f %.7f conv=%.3f enc=%.3f bytes=%u copy=%.3f\n",count,capStart,encDone,nativeNvenc.lastConvMs,nativeNvenc.lastEncMs,outSize,copyMs);
                         if(!headerWritten){
@@ -1431,6 +1438,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             lastPacket=encDone;
             sumMs+=ms;maxMs=std::max(maxMs,ms);
             if(packet->flags&AV_PKT_FLAG_KEY){++keys;lastKey=count;}
+            settle(encDone,size_t(packet->size),packet->flags&AV_PKT_FLAG_KEY);
             if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(bool(packet->flags&AV_PKT_FLAG_KEY)));
             if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capStart,encDone,converted,packet->size);
             if(!headerWritten){

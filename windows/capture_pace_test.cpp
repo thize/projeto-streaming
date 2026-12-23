@@ -48,7 +48,45 @@ static void check(double sourceHz, double monitorHz, bool phased) {
     assert(r.longestMs <= 1000.0 / 60 + 1000.0 / sourceHz);
 }
 
+// An encoder that never makes a picture smaller than `least` kbit. Returns the settled rate.
+static double settle(RateFloor& floor, double& at, double least, int kbps, double seconds) {
+    const double end = at + seconds;
+    double made = 0, since = end - 2;
+    while (at < end) {
+        at += 1 / floor.fps();
+        const double kbits = std::max(least, kbps / 60.0);
+        floor.encoded(at, size_t(kbits * 1000 / 8), false, kbps);
+        if (at >= since) made += kbits;
+    }
+    return made / 2;
+}
+
+static void checkFloor() {
+    RateFloor floor(60);
+    double at = 1;
+    settle(floor, at, 108, 20000, 5);
+    assert(floor.fps() == 60);
+    // 6.5 Mbps is the least at 60 fps. The rate asked is reached with fewer pictures.
+    assert(settle(floor, at, 108, 4000, 5) <= 4000 * 1.1 && floor.fps() == 30);
+    settle(floor, at, 108, 2000, 5);
+    assert(floor.fps() == 15);
+    settle(floor, at, 108, 500, 5);
+    assert(floor.fps() == 15);
+    settle(floor, at, 108, 20000, 5);
+    assert(floor.fps() == 60);
+    // A simpler picture needs no sacrifice.
+    settle(floor, at, 108, 4000, 5);
+    settle(floor, at, 10, 4000, 5);
+    assert(floor.fps() == 60);
+    // A few large pictures in a scene change are not a floor, nor is a keyframe.
+    for (int i = 0; i < 120; ++i)
+        assert(!floor.encoded(at += 1.0 / 60, i % 40 < 4 ? 20000 : 6000, false, 4000));
+    assert(!floor.encoded(at += 1.0 / 60, 2000000, true, 4000));
+    for (int i = 0; i < 60; ++i) assert(!floor.encoded(at += 1.0 / 60, 8000, false, 4000));
+}
+
 int main() {
+    checkFloor();
     check(60, 60, false);
     check(120, 120, true);
     check(144, 144, true);
