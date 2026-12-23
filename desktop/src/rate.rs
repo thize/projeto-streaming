@@ -29,6 +29,11 @@ impl Clock {
         last.copy_from_slice(frame);
     }
 }
+/// Devices with more than 8 channels get silence in the ones without a known position.
+fn put(frame: &[f32], dst: &mut [f32]) {
+    dst[..frame.len()].copy_from_slice(frame);
+    dst[frame.len()..].fill(0.);
+}
 #[derive(Default)]
 pub struct Output {
     clock: Clock,
@@ -52,7 +57,7 @@ impl Output {
         let mut frames = out.chunks_exact_mut(channels);
         while self.start < self.end {
             let Some(dst) = frames.next() else { return };
-            dst.copy_from_slice(&self.tail[self.start][..channels]);
+            put(&self.tail[self.start][..channels.min(8)], dst);
             self.start += 1;
         }
         self.start = 0;
@@ -66,10 +71,13 @@ impl Output {
             fill(block);
             for frame in block.chunks_exact(source_channels) {
                 self.clock.push(frame, 48000, rate, |f| {
+                    let mut frame = [0.; 8];
+                    let frame = &mut frame[..channels.min(8)];
+                    super::mix::map(f, frame);
                     if let Some(dst) = frames.next() {
-                        super::mix::map(f, dst)
+                        put(frame, dst)
                     } else {
-                        super::mix::map(f, &mut self.tail[self.end][..channels]);
+                        put(frame, &mut self.tail[self.end]);
                         self.end += 1;
                     }
                 })
@@ -107,5 +115,25 @@ fn fractional_clock_and_mapping() {
                 .all(|v| v == [0.5, 0.5, 0., 0., 0., 0.])
         );
         assert!((47997..=48003).contains(&consumed));
+    }
+}
+#[test]
+fn stereo_reaches_devices_with_any_number_of_channels() {
+    for channels in [1, 3, 4, 5, 7, 10, 16, 32] {
+        for rate in [44100, 48000, 96000] {
+            let mut output = Output::default();
+            let mut result = vec![9.; channels * 1000];
+            for chunk in result.chunks_mut(channels * 130) {
+                output.render(chunk, channels, rate, 2, |b| b.fill(0.5));
+            }
+            for frame in result.chunks_exact(channels) {
+                let front = channels.min(2);
+                assert!(
+                    frame[..front].iter().all(|v| *v == 0.5),
+                    "{channels} {rate}"
+                );
+                assert!(frame[front..].iter().all(|v| *v == 0.), "{channels} {rate}");
+            }
+        }
     }
 }

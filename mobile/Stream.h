@@ -21,6 +21,7 @@ int32_t stream_gamepad(Session *, uint8_t slot, uint8_t attached, uint16_t butto
 // Queue Set 1 scancode (packet type 16) for desktop (DTP1) sessions; dropped on non-desktop sessions.
 // scan must be 1..0x70; extended != 0 sets E0 (0x80); pressed != 0 for key down. Returns 1 if queued, 0 otherwise.
 int32_t stream_key_scancode(Session *, uint16_t scan, uint8_t extended, uint8_t pressed);
+// Event 26 reports the sound packets lost and late, as text for the statistics.
 // Event 10 queries local mic consent, 11 reports host consent ("on"/"off").
 // Revoke queued and future capture for this session. Bit 1 microphone, bit 2 camera.
 // Data already being transmitted cannot be recalled.

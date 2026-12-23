@@ -6,6 +6,7 @@ struct StreamOverlayView: View {
     let codec: String
     let dimensions: CGSize
     let bitrate: String
+    let sound: String
     let rtt: String
     let fpsLimit: Int
     let thermal: Int
@@ -45,6 +46,7 @@ struct StreamOverlayView: View {
                 row("FPS", StreamOverlayFormatter.fpsLine(data))
                 row("Taxa", StreamOverlayFormatter.bitrateLine(data))
                 row("Latência", StreamOverlayFormatter.latencyLine(data))
+                if !sound.isEmpty { row("Som", sound) }
                 row("Quadros", StreamOverlayFormatter.framesLine(data))
                 row("Aparelho", StreamOverlayFormatter.deviceLine(data))
                 if let target = videoTarget {

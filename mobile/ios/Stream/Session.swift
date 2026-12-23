@@ -378,6 +378,7 @@ final class Model: ObservableObject {
     @Published var error = ""
     @Published var role = ""
     @Published var bitrate = ""
+    @Published var sound = ""
     @Published private(set) var videoTarget: SessionBitrate?
     @Published var rtt = ""
     @Published var audio = !UserDefaults.standard.bool(forKey: "mute") {
@@ -483,7 +484,7 @@ final class Model: ObservableObject {
         if let worker { stream_stop(worker.ptr) }
         micState = ""; mailbox = TextMailbox()
         worker = nil
-        code = ""; role = ""; rtt = ""; bitrate = ""; videoTarget = nil; codec = ""; dimensions = .zero
+        code = ""; role = ""; rtt = ""; bitrate = ""; sound = ""; videoTarget = nil; codec = ""; dimensions = .zero
     }
     func forget(_ ip: String) {
         let result = SecItemDelete(Vault.query(ip) as CFDictionary)
@@ -520,6 +521,7 @@ final class Model: ObservableObject {
             remember(source)
         case 7: rtt = value
         case 20: bitrate = value
+        case 26: sound = value
         case 24:
             if let target = SessionBitrate(value) { videoTarget = target }
         case 22:

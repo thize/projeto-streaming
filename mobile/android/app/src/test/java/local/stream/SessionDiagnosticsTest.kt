@@ -93,6 +93,10 @@ class SessionDiagnosticsTest {
         val (h2, second) = session.overlay(2000, "HEVC", 60, 0, 0)
         assertEquals(SessionDiagnostics.Health.GOOD, h2)
         assertTrue(second.contains("%.1f tela".format(60.0)))
+        assertFalse(second.contains("Som"))
+        session.sound = "0,12% perdido · 3 fora de hora"
+        assertTrue(session.overlay(2100, "HEVC", 66, 0, 0).second.contains("Som     0,12% perdido"))
+        assertTrue(session.report(2100, 66, 0, 0).endsWith("Som 0,12% perdido · 3 fora de hora"))
 
         session.power(3000, 4, false)
         val (h3, third) = session.overlay(3000, "HEVC", 90, 2, 12, waitingDrops = 2, rescuedKeys = 1)

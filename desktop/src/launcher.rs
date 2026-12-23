@@ -408,8 +408,18 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
         "audio-unavailable" => Some(UiAlert {
             kind: AlertKind::Warning,
             code: "audio-unavailable".into(),
-            title: "Áudio indisponível".into(),
-            message: "Não foi possível reproduzir o áudio desta sessão.".into(),
+            title: "Som indisponível neste computador".into(),
+            message: "O vídeo continua sem som. Confira a saída de áudio: ela é tentada de novo sozinha."
+                .into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        "mic-unavailable" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "mic-unavailable".into(),
+            title: "Microfone indisponível".into(),
+            message: "O vídeo continua, mas a sua voz não está sendo enviada. Confira o microfone deste computador."
+                .into(),
             detail: None,
             actions: vec![AlertAction::OpenLogs],
         }),
@@ -565,8 +575,18 @@ fn parse_host_stdout_alert(line: &str) -> Option<UiAlert> {
         "audio-unavailable" => Some(UiAlert {
             kind: AlertKind::Warning,
             code: "audio-unavailable".into(),
-            title: "Áudio indisponível neste Host".into(),
-            message: "Confira o dispositivo de som e saída de voz do computador.".into(),
+            title: "Saída de voz indisponível neste Host".into(),
+            message: "A sessão continua, mas a voz de quem está conectado não toca aqui. Confira a saída de voz do computador."
+                .into(),
+            detail: None,
+            actions: vec![AlertAction::OpenLogs],
+        }),
+        "sound-capture-unavailable" => Some(UiAlert {
+            kind: AlertKind::Warning,
+            code: "sound-capture-unavailable".into(),
+            title: "Som do computador não está sendo enviado".into(),
+            message: "A sessão continua sem som. Confira o dispositivo de som deste computador."
+                .into(),
             detail: None,
             actions: vec![AlertAction::OpenLogs],
         }),
@@ -2107,7 +2127,6 @@ impl Lobby {
                 self.settings.client.yuv444 = true;
                 self.settings.client.mouse_mode = "absolute".into();
                 self.settings.client.vsync = false;
-                self.settings.client.audio_fec = true;
                 let _ = self.settings.save();
             }
             "client-mode-game" => {
@@ -2115,7 +2134,6 @@ impl Lobby {
                 self.settings.client.yuv444 = false;
                 self.settings.client.mouse_mode = "relative".into();
                 self.settings.client.vsync = false;
-                self.settings.client.audio_fec = true;
                 let _ = self.settings.save();
             }
             "client-toggle-yuv444" => {
@@ -2135,10 +2153,6 @@ impl Lobby {
                 self.settings.client.fullscreen = next;
                 self.settings.client.window_mode =
                     if next { "fullscreen" } else { "windowed" }.into();
-                let _ = self.settings.save();
-            }
-            "client-toggle-audio-fec" => {
-                self.settings.client.audio_fec = !self.settings.client.audio_fec;
                 let _ = self.settings.save();
             }
             "client-cycle-audio-channels" => {
@@ -3078,10 +3092,6 @@ fn apply_client_env(
                 },
             )
             .env(
-                "STREAM_CLIENT_AUDIO_FEC",
-                if prefs.audio_fec { "1" } else { "0" },
-            )
-            .env(
                 "STREAM_CLIENT_ADAPT",
                 if prefs.bitrate_kbps == 0 { "1" } else { "0" },
             )
@@ -3749,7 +3759,6 @@ mod tests {
             vsync: true,
             frame_pacing: true,
             fullscreen: true,
-            audio_fec: true,
             audio_channels: "5.1".into(),
             webcam_mode: "obs".into(),
             match_host_display: false,
@@ -3786,10 +3795,6 @@ mod tests {
         );
         assert_eq!(
             envs.get("STREAM_CLIENT_GAME_MODE").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            envs.get("STREAM_CLIENT_AUDIO_FEC").map(String::as_str),
             Some("1")
         );
         assert_eq!(
@@ -3972,6 +3977,7 @@ mod tests {
             "mic-denied",
             "video-unavailable",
             "audio-unavailable",
+            "mic-unavailable",
         ] {
             let alert = parse_client_stdout_alert(legacy)
                 .unwrap_or_else(|| panic!("expected alert for legacy token {legacy}"));

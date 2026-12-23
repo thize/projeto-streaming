@@ -11,12 +11,13 @@ use std::{
     env,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
-        mpsc::{RecvTimeoutError, SyncSender, sync_channel},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use stream_access::sequence::{Arrival, Sequence};
 #[derive(Clone)]
 pub enum Route {
     Direct(Connection),
@@ -48,6 +49,86 @@ const SAMPLES: usize = 240;
 const ENCODE_QUEUE_CAP: usize = 24;
 /// Bounded queue between QUIC datagram receive loop and Opus decode/playback thread.
 const RX_QUEUE_CAP: usize = 64;
+
+/// The three sound services are optional: one that stops never touches the others or the video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Capture,
+    Microphone,
+    Output,
+}
+/// Called once each time a service stops working.
+pub type Notice = Arc<dyn Fn(Service) + Send + Sync>;
+/// Lines read by the host panel.
+pub fn host_event(service: Service) -> &'static str {
+    match service {
+        Service::Capture => "sound-capture-unavailable",
+        _ => "audio-unavailable",
+    }
+}
+/// Status words read by the client window.
+pub fn client_event(service: Service) -> &'static str {
+    match service {
+        Service::Microphone => "mic-unavailable",
+        _ => "audio-unavailable",
+    }
+}
+/// How long a session waits for the sound devices before going on without knowing the result.
+const OPENING: Duration = Duration::from_secs(2);
+
+/// Waits 1, 2, 4 up to 30 s between attempts on the same device. Another device is tried at once.
+#[derive(Default)]
+struct Backoff {
+    device: Option<String>,
+    wait: Duration,
+    next: Option<Instant>,
+}
+impl Backoff {
+    fn ready(&mut self, device: &Option<String>, now: Instant) -> bool {
+        if self.device != *device {
+            *self = Self {
+                device: device.clone(),
+                ..Self::default()
+            };
+        }
+        self.next.is_none_or(|at| now >= at)
+    }
+    fn failed(&mut self, now: Instant) {
+        self.wait = (self.wait * 2).clamp(Duration::from_secs(1), Duration::from_secs(30));
+        self.next = Some(now + self.wait);
+    }
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Microphone switch shared by the player input, the capture callback and the sender. The count
+/// grows at every change and is odd while muted, so voice recorded before a change never matches it
+/// again, even if the person turns the microphone back on right away.
+#[derive(Clone, Default)]
+pub struct Mute(Arc<AtomicU64>);
+impl Mute {
+    pub fn set(&self, muted: bool) {
+        let _ = self.0.fetch_update(Relaxed, Relaxed, |turn| {
+            ((turn & 1 == 1) != muted).then_some(turn + 1)
+        });
+    }
+    fn turn(&self) -> u64 {
+        self.0.load(Relaxed)
+    }
+    /// Voice recorded during `turn` may still be sent.
+    fn allows(&self, turn: u64) -> bool {
+        turn & 1 == 0 && self.turn() == turn
+    }
+}
+
+/// Totals of the sound that arrived, read by the per-second metrics.
+#[derive(Default)]
+pub struct Reception {
+    pub received: AtomicU64,
+    pub lost: AtomicU64,
+    pub late: AtomicU64,
+}
 
 fn enabled(key: &str) -> bool {
     env::var(key).as_deref() == Ok("1")
@@ -103,71 +184,109 @@ impl Drop for CaptureStream {
 }
 
 struct Recording {
-    muted: Arc<AtomicBool>,
+    mute: Mute,
     _stop: SyncSender<()>,
 }
-fn source(mic: bool) -> Result<Device> {
-    let device = if mic {
-        cpal::default_host()
-            .default_input_device()
-            .context("sem microfone")?
-    } else {
-        ensure!(cfg!(windows), "loopback só no Windows");
-        output(None)?
+fn system_sound() -> Result<Device> {
+    ensure!(cfg!(windows), "loopback só no Windows");
+    output(None)
+}
+/// `chosen` is the device the person was already using. It is never replaced by another one.
+fn microphone_device(chosen: Option<&str>) -> Result<Device> {
+    let host = cpal::default_host();
+    let Some(name) = chosen else {
+        return host.default_input_device().context("sem microfone");
     };
+    let mut matches = host
+        .input_devices()?
+        .filter(|d| d.name().is_ok_and(|n| n == name));
+    let device = matches
+        .next()
+        .context("o microfone em uso foi desconectado")?;
+    ensure!(matches.next().is_none(), "nome de microfone ambíguo");
     Ok(device)
 }
 impl Recording {
-    fn start(c: Route, mic: bool, mix: (bool, Option<mix::Reference>)) -> Result<Self> {
+    /// The receiver gets the result of the first attempt.
+    fn start(
+        c: Route,
+        mic: bool,
+        mix: (bool, Option<mix::Reference>),
+        notice: Notice,
+    ) -> Result<(Self, Receiver<bool>)> {
         let (tx, rx) = sync_channel(1);
         let (stop, quit) = sync_channel(1);
-        let muted = Arc::new(AtomicBool::new(false));
-        let state = muted.clone();
+        let mute = Mute::default();
+        let state = mute.clone();
+        let (service, label) = if mic {
+            (Service::Microphone, "microfone")
+        } else {
+            (Service::Capture, "captura de som")
+        };
         std::thread::Builder::new()
             .name("audio-capture".into())
             .spawn(move || {
                 let seq = Arc::new(AtomicU32::new(0));
-                let mut first = true;
+                let mut opening = Some(tx);
+                let mut chosen: Option<String> = None;
+                let mut backoff = Backoff::default();
+                let mut down = false;
                 let mut live: Option<(CaptureStream, Option<String>, Arc<AtomicBool>)> = None;
                 loop {
-                    let retry = live
+                    let lost = live
                         .as_ref()
                         .is_none_or(|(_, _, failed)| failed.load(Relaxed));
-                    // A microphone never migrates silently to a different physical input.
-                    if mic && !first && retry {
-                        state.store(true, Relaxed);
-                        eprintln!("microfone indisponível, captura encerrada");
-                        return;
+                    if lost || !mic {
+                        let device = if mic {
+                            microphone_device(chosen.as_deref())
+                        } else {
+                            system_sound()
+                        };
+                        let name = device.as_ref().ok().and_then(|d| d.name().ok());
+                        let keep = !lost
+                            && (device.is_err()
+                                || live.as_ref().is_some_and(|(_, old, _)| *old == name));
+                        if !keep && backoff.ready(&name, Instant::now()) {
+                            drop(live.take());
+                            let failed = Arc::new(AtomicBool::new(false));
+                            let opened = device.and_then(|d| {
+                                record(
+                                    c.clone(),
+                                    mic,
+                                    d,
+                                    seq.clone(),
+                                    state.clone(),
+                                    failed.clone(),
+                                    mix.clone(),
+                                )
+                            });
+                            match opened {
+                                Ok(stream) => {
+                                    if down {
+                                        eprintln!("{label} de volta");
+                                    }
+                                    down = false;
+                                    backoff.clear();
+                                    chosen = Some(name.clone().unwrap_or_default());
+                                    live = Some((stream, name, failed));
+                                }
+                                Err(e) => {
+                                    backoff.failed(Instant::now());
+                                    if !down {
+                                        eprintln!("{label} indisponível — {e:#}");
+                                        notice(service);
+                                    }
+                                    down = true;
+                                }
+                            }
+                        }
                     }
-                    let result = (|| -> Result<()> {
-                        if mic && !retry {
-                            return Ok(());
-                        }
-                        let device = source(mic)?;
-                        let name = device.name().ok();
-                        if !retry && live.as_ref().is_some_and(|(_, old, _)| *old == name) {
-                            return Ok(());
-                        }
-                        drop(live.take());
-                        let failed = Arc::new(AtomicBool::new(false));
-                        let stream = record(
-                            c.clone(),
-                            mic,
-                            device,
-                            seq.clone(),
-                            state.clone(),
-                            failed.clone(),
-                            mix.clone(),
-                        )?;
-                        live = Some((stream, name, failed));
-                        Ok(())
-                    })();
-                    if first {
-                        let ok = result.is_ok();
-                        if tx.send(result).is_err() || !ok {
-                            return;
-                        }
-                        first = false;
+                    if let Some(tx) = opening.take() {
+                        let _ = tx.send(!down);
+                    }
+                    // Trying again is only for a microphone the person was already using.
+                    if mic && chosen.is_none() {
+                        return;
                     }
                     if !matches!(
                         quit.recv_timeout(Duration::from_secs(1)),
@@ -177,18 +296,19 @@ impl Recording {
                     }
                 }
             })?;
-        rx.recv_timeout(Duration::from_secs(5))??;
-        Ok(Self { muted, _stop: stop })
+        Ok((Self { mute, _stop: stop }, rx))
     }
 }
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.muted.store(true, Relaxed);
+        self.mute.set(true);
     }
 }
 
+/// A block and the turn of the microphone switch in which it was recorded.
+type Recorded = (u64, [f32; 480]);
 enum EncodeQueue {
-    Pcm(Arc<ConcurrentQueue<Option<[f32; 480]>>>),
+    Pcm(Arc<ConcurrentQueue<Option<Recorded>>>),
     Wide(Arc<ConcurrentQueue<Option<[f32; mix::MAX]>>>),
 }
 
@@ -197,7 +317,7 @@ fn record(
     mic: bool,
     device: Device,
     sequence: Arc<AtomicU32>,
-    muted: Arc<AtomicBool>,
+    mute: Mute,
     failed: Arc<AtomicBool>,
     mix: (bool, Option<mix::Reference>),
 ) -> Result<CaptureStream> {
@@ -210,15 +330,20 @@ fn record(
     ensure!(
         (16000..=192000).contains(&cfg.sample_rate().0)
             && cfg.sample_format() == SampleFormat::F32
-            && matches!(n, 1 | 2 | 6 | 8),
-        "entrada requer Float32 de 16 a 192 kHz e 1, 2, 6 ou 8 canais"
+            && n > 0,
+        "entrada requer Float32 de 16 a 192 kHz"
     );
+    // Only the channels with a known position are read from an unusual device.
+    let used = if mic {
+        1
+    } else if n > 8 {
+        2
+    } else {
+        n
+    };
     let mut enc = Encoder::new(48000, channels(mic), Application::LowDelay)?;
-    if env::var("STREAM_AUDIO_FEC").as_deref() != Ok("0") {
-        let _ = enc.set_inband_fec(true);
-        let _ = enc.set_packet_loss_perc(10);
-    }
-    let mut ms = if !mic && mix.0 && n > 2 {
+    let _ = enc.set_packet_loss_perc(mix::EXPECTED_LOSS);
+    let mut ms = if !mic && mix.0 && matches!(n, 6 | 8) {
         Some(mix::encoder(n)?)
     } else {
         None
@@ -249,6 +374,7 @@ fn record(
         EncodeQueue::Wide(q) => EncodeQueue::Wide(q.clone()),
     };
 
+    let gate = mute.clone();
     // Keep AEC, Opus encoding, and Quinn datagram locking off the real-time cpal thread.
     let worker = std::thread::Builder::new()
         .name("audio-encode".into())
@@ -261,17 +387,23 @@ fn record(
                     EncodeQueue::Pcm(q) => {
                         while let Ok(job) = q.pop() {
                             processed = true;
-                            let Some(mut pcm) = job else {
+                            let Some((turn, mut pcm)) = job else {
                                 let _ = enc.reset_state();
                                 continue;
                             };
+                            if !gate.allows(turn) {
+                                continue;
+                            }
                             if mic {
                                 voice.process(&mut pcm[..sample_len]);
                             }
-                            let seq = sequence.fetch_add(1, Relaxed);
-                            buf[..4].copy_from_slice(&seq.to_be_bytes());
-                            buf[4] = kind;
-                            if let Ok(len) = enc.encode_float(&pcm[..sample_len], &mut buf[5..]) {
+                            if let Ok(len) = enc.encode_float(&pcm[..sample_len], &mut buf[5..])
+                                && gate.allows(turn)
+                            {
+                                // Numbered only now: what stays here is not a loss for the other side.
+                                let seq = sequence.fetch_add(1, Relaxed);
+                                buf[..4].copy_from_slice(&seq.to_be_bytes());
+                                buf[4] = kind;
                                 let _ =
                                     c.send_datagram(bytes::Bytes::copy_from_slice(&buf[..len + 5]));
                             }
@@ -317,32 +449,34 @@ fn record(
     let mut pcm_buf = [0.; 480];
     let mut wide_buf = [0.; mix::MAX];
     let mut pos = 0;
-    let mut silent = false;
+    let mut turn = mute.turn();
     let rate = cfg.sample_rate().0;
     let mut converter = rate::Clock::default();
     let s = device.build_input_stream(
         &cfg.config(),
         move |data: &[f32], _| {
-            if muted.load(Relaxed) {
+            let now = mute.turn();
+            if now != turn {
+                // This block still holds sound from before the change.
+                turn = now;
                 pos = 0;
-                if !silent {
-                    converter = rate::Clock::default();
-                    match &cb_queue {
-                        EncodeQueue::Pcm(q) => {
-                            let _ = q.force_push(None);
-                        }
-                        EncodeQueue::Wide(q) => {
-                            let _ = q.force_push(None);
-                        }
+                converter = rate::Clock::default();
+                match &cb_queue {
+                    EncodeQueue::Pcm(q) => {
+                        let _ = q.force_push(None);
                     }
-                    wake.unpark();
-                    silent = true;
+                    EncodeQueue::Wide(q) => {
+                        let _ = q.force_push(None);
+                    }
                 }
+                wake.unpark();
                 return;
             }
-            silent = false;
+            if !mute.allows(turn) {
+                return;
+            }
             for frame in data.chunks_exact(n) {
-                converter.push(frame, rate, 48000, |f| match &cb_queue {
+                converter.push(&frame[..used], rate, 48000, |f| match &cb_queue {
                     EncodeQueue::Pcm(q) => {
                         if mic {
                             pcm_buf[pos] = f[0];
@@ -351,7 +485,7 @@ fn record(
                         }
                         pos += count;
                         if pos == SAMPLES * count {
-                            let _ = q.force_push(Some(pcm_buf));
+                            let _ = q.force_push(Some((turn, pcm_buf)));
                             wake.unpark();
                             pos = 0;
                         }
@@ -380,7 +514,8 @@ struct DecoderState {
     play: playback::Playback,
     dec: Decoder,
     mono: bool,
-    last: Option<u32>,
+    order: Sequence,
+    counts: Arc<Reception>,
     last_mute: Option<u32>,
     surround: Option<(usize, opus::MSDecoder)>,
     reference: Option<mix::Reference>,
@@ -434,10 +569,18 @@ impl DecoderState {
         {
             return;
         }
-        let id = u32::from_be_bytes(p[..4].try_into().unwrap());
-        if self.last.is_some_and(|v| (id.wrapping_sub(v) as i32) <= 0) {
-            return;
-        }
+        let arrival = self
+            .order
+            .accept(u32::from_be_bytes(p[..4].try_into().unwrap()));
+        self.counts.received.store(self.order.received, Relaxed);
+        self.counts.lost.store(self.order.lost, Relaxed);
+        self.counts.late.store(self.order.late, Relaxed);
+        // Hide up to 10 ms with sound extrapolated by the decoder; after more than that, start clean.
+        let (conceal, reset) = match arrival {
+            Arrival::Late => return,
+            Arrival::Next(missing @ 0..=2) => (missing, false),
+            Arrival::Next(_) | Arrival::Restart => (0, true),
+        };
         if p[4] >= 13 {
             let channels = if p[4] == 13 { 6 } else { 8 };
             let switched = self.surround.as_ref().is_none_or(|(n, _)| *n != channels);
@@ -449,32 +592,12 @@ impl DecoderState {
             };
             let mut wide = [0.; mix::MAX];
             let slice_len = channels * SAMPLES;
-            // Conceal up to 10 ms (2 frames) on surround using Opus in-band FEC / PLC.
-            if !switched && let Some(last) = self.last {
-                let missing = id.wrapping_sub(last) - 1;
-                if missing > 2 {
+            if !switched {
+                if reset {
                     let _ = dec.reset_state();
-                } else if missing == 1 {
+                }
+                for _ in 0..conceal {
                     if matches!(
-                        dec.decode_float(&p[5..], &mut wide[..slice_len], true),
-                        Ok(SAMPLES)
-                    ) || matches!(
-                        dec.decode_float(&[], &mut wide[..slice_len], false),
-                        Ok(SAMPLES)
-                    ) {
-                        Self::push_wide_with_ref(&mut self.play, &self.reference, wide, channels);
-                    }
-                } else if missing == 2 {
-                    if matches!(
-                        dec.decode_float(&[], &mut wide[..slice_len], false),
-                        Ok(SAMPLES)
-                    ) {
-                        Self::push_wide_with_ref(&mut self.play, &self.reference, wide, channels);
-                    }
-                    if matches!(
-                        dec.decode_float(&p[5..], &mut wide[..slice_len], true),
-                        Ok(SAMPLES)
-                    ) || matches!(
                         dec.decode_float(&[], &mut wide[..slice_len], false),
                         Ok(SAMPLES)
                     ) {
@@ -487,31 +610,17 @@ impl DecoderState {
                 Ok(SAMPLES)
             ) {
                 Self::push_wide_with_ref(&mut self.play, &self.reference, wide, channels);
-                self.last = Some(id);
             }
             return;
         }
         let mut data = [0.; 480];
-        // Conceal at most 10 ms of a short gap using Opus in-band FEC when available. Never synthesize microphone input.
-        if !self.mono
-            && let Some(last) = self.last
-        {
-            let missing = id.wrapping_sub(last) - 1;
-            if missing > 2 {
+        // Never synthesize microphone input.
+        if !self.mono {
+            if reset {
                 let _ = self.dec.reset_state();
-            } else if missing == 1 {
-                if matches!(self.dec.decode_float(&p[5..], &mut data, true), Ok(SAMPLES))
-                    || matches!(self.dec.decode_float(&[], &mut data, false), Ok(SAMPLES))
-                {
-                    Self::push_stereo_with_ref(&mut self.play, &self.reference, data);
-                }
-            } else if missing == 2 {
+            }
+            for _ in 0..conceal {
                 if matches!(self.dec.decode_float(&[], &mut data, false), Ok(SAMPLES)) {
-                    Self::push_stereo_with_ref(&mut self.play, &self.reference, data);
-                }
-                if matches!(self.dec.decode_float(&p[5..], &mut data, true), Ok(SAMPLES))
-                    || matches!(self.dec.decode_float(&[], &mut data, false), Ok(SAMPLES))
-                {
                     Self::push_stereo_with_ref(&mut self.play, &self.reference, data);
                 }
             }
@@ -527,8 +636,20 @@ impl DecoderState {
                 }
             }
             Self::push_stereo_with_ref(&mut self.play, &self.reference, data);
-            self.last = Some(id);
         }
+    }
+}
+
+impl Drop for DecoderState {
+    fn drop(&mut self) {
+        let order = &self.order;
+        eprintln!(
+            "audio_packets={} audio_lost={} audio_late={} audio_loss_pct={:.2}",
+            order.received,
+            order.lost,
+            order.late,
+            order.loss()
+        );
     }
 }
 
@@ -588,25 +709,89 @@ pub struct Audio {
     recording: Option<Recording>,
     rx: Option<AudioRx>,
     mono: bool,
+    counts: Arc<Reception>,
+    microphone: bool,
+    output: bool,
 }
 impl Audio {
+    /// Never fails: what cannot be opened is reported and left out.
     pub fn start(
         c: Route,
         host: bool,
         allow: bool,
         microphone: bool,
         surround: bool,
-    ) -> Result<Self> {
+        notice: Notice,
+    ) -> Self {
+        let deadline = Instant::now() + OPENING;
+        let counts = Arc::new(Reception::default());
         let reference = (!host && microphone && enabled("STREAM_AEC"))
             .then(|| Arc::new(ConcurrentQueue::bounded(36)));
-        let record = if allow
+        let report = |service, error: anyhow::Error| {
+            eprintln!("som indisponível — {error:#}");
+            notice(service);
+        };
+        let record = allow
             && !(host && cfg!(target_os = "macos"))
             && (host || microphone)
             && enabled(if host {
                 "STREAM_LOOPBACK"
             } else {
                 "STREAM_MIC"
-            }) {
+            });
+        let recording = record
+            .then(|| Recording::start(c, !host, (surround, reference.clone()), notice.clone()))
+            .and_then(|started| {
+                started
+                    .map_err(|e| {
+                        report(
+                            if host {
+                                Service::Capture
+                            } else {
+                                Service::Microphone
+                            },
+                            e,
+                        )
+                    })
+                    .ok()
+            });
+        let destination = if host && microphone {
+            env::var("STREAM_MIC_RETURN").ok()
+        } else {
+            None
+        };
+        let listen = allow
+            && if host {
+                destination.is_some()
+            } else {
+                enabled("STREAM_LISTEN")
+            };
+        let output = listen
+            .then(|| -> Result<_> {
+                let (play, opened) = playback::Playback::start(destination, notice.clone())?;
+                let rx = AudioRx::spawn(DecoderState {
+                    play,
+                    dec: Decoder::new(48000, channels(host))?,
+                    mono: host,
+                    order: Sequence::default(),
+                    counts: counts.clone(),
+                    last_mute: None,
+                    surround: None,
+                    reference,
+                })?;
+                Ok((rx, opened))
+            })
+            .and_then(|started| started.map_err(|e| report(Service::Output, e)).ok());
+        // A device still opening at the deadline reports by itself later.
+        let opened = |result: &Receiver<bool>| {
+            !matches!(
+                result.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Ok(false) | Err(RecvTimeoutError::Disconnected)
+            )
+        };
+        let recorded = recording.as_ref().is_some_and(|(_, r)| opened(r));
+        let played = output.as_ref().is_some_and(|(_, r)| opened(r));
+        if recorded {
             eprintln!(
                 "{}",
                 if host {
@@ -615,56 +800,32 @@ impl Audio {
                     "MICROFONE ATIVO • Ctrl+C para desligar"
                 }
             );
-            Some(Recording::start(c, !host, (surround, reference.clone()))?)
-        } else {
-            None
-        };
-        let destination = if host && microphone {
-            env::var("STREAM_MIC_RETURN").ok()
-        } else {
-            None
-        };
-
-        let play = if allow
-            && if host {
-                destination.is_some()
-            } else {
-                enabled("STREAM_LISTEN")
-            } {
-            Some(playback::Playback::start(if host {
-                destination
-            } else {
-                None
-            })?)
-        } else {
-            None
-        };
-        let rx = if let Some(play) = play {
-            let dec = Decoder::new(48000, channels(host))?;
-            Some(AudioRx::spawn(DecoderState {
-                play,
-                dec,
-                mono: host,
-                last: None,
-                last_mute: None,
-                surround: None,
-                reference,
-            })?)
-        } else {
-            None
-        };
-        Ok(Self {
-            recording: record,
-            rx,
-            mono: host,
-        })
-    }
-    pub fn mute(&self, muted: bool) {
-        if !self.mono
-            && let Some(rec) = &self.recording
-        {
-            rec.muted.store(muted, Relaxed)
         }
+        Self {
+            recording: recording.map(|(r, _)| r),
+            rx: output.map(|(rx, _)| rx),
+            mono: host,
+            counts,
+            microphone: !host && recorded,
+            output: played,
+        }
+    }
+    /// The microphone of this computer is being recorded.
+    pub fn microphone(&self) -> bool {
+        self.microphone
+    }
+    /// The sound output of this computer opened.
+    pub fn output(&self) -> bool {
+        self.output
+    }
+    pub fn mute_switch(&self) -> Option<Mute> {
+        (!self.mono)
+            .then_some(self.recording.as_ref())
+            .flatten()
+            .map(|r| r.mute.clone())
+    }
+    pub fn reception(&self) -> Arc<Reception> {
+        self.counts.clone()
     }
     pub fn receive_bytes(&self, p: bytes::Bytes) {
         let Some(rx) = &self.rx else { return };
@@ -703,33 +864,100 @@ fn opus_roundtrip() {
 }
 
 #[test]
-fn opus_inband_fec_recovers_single_loss() {
+fn a_lost_packet_is_concealed_and_counted() {
+    // Low delay Opus carries no copy of the previous packet: the gap is filled by extrapolation.
     let mut encoder = Encoder::new(48000, Channels::Stereo, Application::LowDelay).unwrap();
-    encoder.set_inband_fec(true).unwrap();
-    encoder.set_packet_loss_perc(10).unwrap();
-    let mut decoder = Decoder::new(48000, Channels::Stereo).unwrap();
-    let frame1: Vec<f32> = (0..480).map(|i| ((i as f32) * 0.05).sin() * 0.25).collect();
-    let frame2: Vec<f32> = (0..480)
-        .map(|i| (((i + 240) as f32) * 0.05).sin() * 0.25)
+    let (play, ring) = playback::Playback::test_playback_with_ring();
+    let counts = Arc::new(Reception::default());
+    let mut state = DecoderState {
+        play,
+        dec: Decoder::new(48000, Channels::Stereo).unwrap(),
+        mono: false,
+        order: Sequence::default(),
+        counts: counts.clone(),
+        last_mute: None,
+        surround: None,
+        reference: None,
+    };
+    let packets: Vec<Vec<u8>> = (0..12u32)
+        .map(|seq| {
+            let pcm: [f32; 480] =
+                std::array::from_fn(|i| ((seq as usize * 240 + i / 2) as f32 * 0.05).sin() * 0.25);
+            let mut buf = vec![0u8; 1100];
+            buf[..4].copy_from_slice(&seq.to_be_bytes());
+            buf[4] = 2;
+            let len = encoder.encode_float(&pcm, &mut buf[5..]).unwrap();
+            buf.truncate(len + 5);
+            buf
+        })
         .collect();
-    let mut p1 = [0u8; 1100];
-    let mut p2 = [0u8; 1100];
-    let _s1 = encoder.encode_float(&frame1, &mut p1).unwrap();
-    let s2 = encoder.encode_float(&frame2, &mut p2).unwrap();
-    // Simulate p1 dropped: recover missing frame from p2 with fec=true, then decode p2 normally.
-    let mut out = [0.0f32; 480];
+    for (seq, packet) in packets.iter().enumerate() {
+        if seq != 8 {
+            state.receive(packet);
+        }
+    }
+    state.receive(&packets[8]);
+    assert_eq!(ring.len(), 12);
+    let blocks: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
+    assert!(blocks[8].iter().any(|v| v.abs() > 0.05));
+    let read = |v: &AtomicU64| v.load(Relaxed);
     assert_eq!(
-        decoder.decode_float(&p2[..s2], &mut out, true).unwrap(),
-        240
-    );
-    assert_eq!(
-        decoder.decode_float(&p2[..s2], &mut out, false).unwrap(),
-        240
+        (
+            read(&counts.received),
+            read(&counts.lost),
+            read(&counts.late)
+        ),
+        (11, 1, 1)
     );
 }
 
 #[test]
-fn surround_receive_recovers_gaps_via_fec_and_plc() {
+fn muting_discards_voice_already_queued() {
+    let mute = Mute::default();
+    let before = mute.turn();
+    assert!(mute.allows(before));
+    mute.set(false);
+    assert_eq!(mute.turn(), before);
+    mute.set(true);
+    assert!(!mute.allows(before) && !mute.allows(mute.turn()));
+    mute.set(true);
+    mute.set(false);
+    // Back on at once: new voice goes out, the one from before does not.
+    assert!(mute.allows(mute.turn()));
+    assert!(!mute.allows(before));
+}
+
+#[test]
+fn attempts_slow_down_and_start_over_on_another_device() {
+    let mut wait = Backoff::default();
+    let (none, desk) = (None, Some("Mesa".to_owned()));
+    let mut now = Instant::now();
+    assert!(wait.ready(&none, now));
+    for secs in [1, 2, 4, 8, 16, 30, 30] {
+        wait.failed(now);
+        now += Duration::from_secs(secs);
+        assert!(!wait.ready(&none, now - Duration::from_millis(1)));
+        assert!(wait.ready(&none, now));
+    }
+    wait.failed(now);
+    assert!(wait.ready(&desk, now));
+    wait.failed(now);
+    assert!(wait.ready(&desk, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn sound_that_cannot_open_is_reported_and_the_session_goes_on() {
+    let (tx, rx) = sync_channel(4);
+    let notice: Notice = Arc::new(move |service| tx.send(service).unwrap());
+    let (play, opened) =
+        playback::Playback::start(Some("saída que não existe".into()), notice).unwrap();
+    assert_eq!(opened.recv_timeout(Duration::from_secs(20)), Ok(false));
+    assert_eq!(rx.try_recv(), Ok(Service::Output));
+    drop(play);
+}
+
+#[test]
+fn surround_receive_conceals_short_gaps() {
     for (ch, kind) in [(6usize, 13u8), (8usize, 14u8)] {
         let mut enc = mix::encoder(ch).unwrap();
         let play = playback::Playback::test_playback(true);
@@ -737,7 +965,8 @@ fn surround_receive_recovers_gaps_via_fec_and_plc() {
             play,
             dec: Decoder::new(48000, Channels::Stereo).unwrap(),
             mono: false,
-            last: None,
+            order: Sequence::default(),
+            counts: Arc::default(),
             last_mute: None,
             surround: None,
             reference: None,
@@ -762,7 +991,7 @@ fn surround_receive_recovers_gaps_via_fec_and_plc() {
         let p0 = make_pkt(&mut enc, 0);
         state.receive(&p0);
         assert_eq!(state.play.pending_len(), 1);
-        // Seq 1 dropped, Seq 2 arrives -> 1 concealed (FEC/PLC) + 1 decoded = 3 total.
+        // Seq 1 dropped, Seq 2 arrives -> 1 concealed + 1 decoded = 3 total.
         let _p1 = make_pkt(&mut enc, 1);
         let p2 = make_pkt(&mut enc, 2);
         state.receive(&p2);
@@ -797,7 +1026,8 @@ fn audio_rx_worker_decodes_asynchronously_and_joins_cleanly() {
         play,
         dec: Decoder::new(48000, Channels::Stereo).unwrap(),
         mono: false,
-        last: None,
+        order: Sequence::default(),
+        counts: Arc::default(),
         last_mute: None,
         surround: None,
         reference: None,

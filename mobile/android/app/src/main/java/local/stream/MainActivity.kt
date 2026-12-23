@@ -1180,6 +1180,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 source.diagnostics.bitrate.receive(text)
                 refreshMetrics(source)
             }
+            26 -> source.diagnostics.sound = text
             24 -> {
                 source.announceRate(text)
                 refreshMetrics(source)

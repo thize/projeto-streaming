@@ -64,7 +64,7 @@
 
 - **Controle completo do desktop no Windows e macOS:** Mouse absoluto e relativo, mapeamento completo de teclado PC Set 1 (incluindo modo `Desktop inteiro` no macOS via `CGEvent` ou escopo por aplicativo), rolagem vertical/horizontal suave e liberação automática das teclas ao perder foco ou após `120 ms` sem atualização.
 - **Controles, toque e caneta:** Até **4 controles Xbox 360 virtuais** via ViGEmBus com vibração, multitoque, pressão/inclinação de caneta e mapeamento opcional de giroscópio / touchpad DualShock.
-- **Áudio e microfone bidirecional:** **Opus** 48 kHz estéreo e **5.1 Surround** com Opus FEC; envio do microfone do cliente com atalho de mudo (`Ctrl+Alt+Shift+F8`), AEC/noise gate/ganho opcionais e roteamento via VB-Audio Virtual Cable no Windows.
+- **Áudio e microfone bidirecional:** **Opus** 48 kHz estéreo e **5.1 Surround** com ocultação de perdas; envio do microfone do cliente com atalho de mudo (`Ctrl+Alt+Shift+F8`), AEC/noise gate/ganho opcionais e roteamento via VB-Audio Virtual Cable no Windows.
 - **Clipboard rico bidirecional (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** Texto simples, **imagens PNG** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIB`) e **arquivos únicos até 3,9 MB** (bloqueio de *path traversal*, salvamento sem sobrescrita em `Downloads/Stream Clipboard/` e envio direto para a área de transferência do SO pronto para `Ctrl+V`/`Cmd+V`).
 - **Webcam virtual:** Prévia privada no launcher (`160×90`) ou transmissão ao vivo para a **OBS Virtual Camera** (`640×360` JPEG → DirectShow `OBSVirtualCamVideo`).
 - **Salas multiusuário, biblioteca autorizada e cliente web sem instalação:** Sala compartilhada com controle exclusivo transferível, salas isoladas com múltiplas fontes, catálogo autorizado de apps (`EXT1 LIBRARY`) e servidor **WebRTC** embutido (`stream web`) com Gamepad API + vibração, câmera/microfone opt-in, transferência de arquivos verificada por SHA-256 (até 4 MiB), medidor de cota/custo TURN e pausa automática ao ocultar a aba.
@@ -120,7 +120,7 @@ flowchart LR
   end
 
   subgraph Net["Transporte (LAN / Tailscale / VPN)"]
-    QUIC["RFD1 sobre QUIC BBR + RS-FEC SIMD + CUR1 + Opus FEC + EXT1"]
+    QUIC["RFD1 sobre QUIC BBR + RS-FEC SIMD + CUR1 + Opus + EXT1"]
   end
 
   subgraph Client["Cliente (macOS / Windows / Mobile / Web)"]

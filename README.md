@@ -64,7 +64,7 @@
 
 - **Full desktop control on Windows & macOS:** Absolute and relative mouse modes, full PC Set 1 keyboard scancode mapping (including macOS `Desktop inteiro` via `CGEvent` or single-app scoping), smooth vertical/horizontal scrolling, and automatic neutral input release on focus loss or `120 ms` timeout.
 - **Gamepads, touch & pen:** Up to **4 virtual Xbox 360 controllers** via ViGEmBus with rumble/haptics, multi-touch, pen pressure/tilt, and optional gyroscope / DualShock touchpad mapping.
-- **Audio & bidirectional microphone:** 48 kHz **Opus** stereo & **5.1 Surround** with Opus FEC; client microphone streaming with mute hotkey (`Ctrl+Alt+Shift+F8`), optional AEC/noise gate/gain, and VB-Audio Virtual Cable routing on Windows.
+- **Audio & bidirectional microphone:** 48 kHz **Opus** stereo & **5.1 Surround** with loss concealment; client microphone streaming with mute hotkey (`Ctrl+Alt+Shift+F8`), optional AEC/noise gate/gain, and VB-Audio Virtual Cable routing on Windows.
 - **Bidirectional rich clipboard (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** Plain text, **PNG images** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIB`), and **single files up to 3.9 MB** (path-traversal validation, non-overwriting save in `Downloads/Stream Clipboard/`, placed directly on the OS clipboard for immediate `Ctrl+V`/`Cmd+V`).
 - **Virtual webcam:** Private launcher preview (`160×90`) or live **OBS Virtual Camera** (`640×360` JPEG → DirectShow `OBSVirtualCamVideo`).
 - **Multi-user rooms, authorized library & zero-install web client:** Shared room with transferable exclusive control, isolated multi-source rooms, authorized app library (`EXT1 LIBRARY`), and built-in **WebRTC** server (`stream web`) with Gamepad API + rumble, opt-in camera/mic, SHA-256 verified file transfer (up to 4 MiB), TURN quota/cost meter, and tab-visibility auto-pause.
@@ -120,7 +120,7 @@ flowchart LR
   end
 
   subgraph Net["Transport (LAN / Tailscale / VPN)"]
-    QUIC["RFD1 over QUIC BBR + SIMD RS-FEC + CUR1 + Opus FEC + EXT1"]
+    QUIC["RFD1 over QUIC BBR + SIMD RS-FEC + CUR1 + Opus + EXT1"]
   end
 
   subgraph Client["Client (macOS / Windows / Mobile / Web)"]

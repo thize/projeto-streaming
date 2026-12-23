@@ -289,8 +289,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     let audioOption: NSButton = Switch("Ouvir som do computador")
     let audioChannelsPopup: NSPopUpButton = Popup()
-    let audioFecOption: NSButton = Switch("Proteção de áudio (Opus FEC)")
-    let micOption: NSButton = Switch("Enviar microfone (F8)")
+    let micOption: NSButton = Switch("Enviar microfone")
     let mouseModeControl = Segmented(["Desktop (absoluto)", "Jogo (relativo)"])
     let mouseModeHint = NSTextField(wrappingLabelWithString: "Mouse preso à janela · Ctrl+Alt+Shift+Z libera/captura · Ctrl+Alt+Shift+M alterna.")
     let shortcutCaptureControl = Segmented(["Nunca", "Tela cheia", "Sempre"])
@@ -729,7 +728,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if let idx = Self.audioChannelOptions.firstIndex(where: { $0.key == chKey }) {
             audioChannelsPopup.selectItem(at: idx)
         }
-        audioFecOption.state = (defaults.object(forKey: "client.audioFec") as? Bool ?? true) ? .on : .off
         micOption.state = defaults.bool(forKey: "client.mic") ? .on : .off
 
         let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
@@ -788,7 +786,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(overlayOption.state == .on, forKey: "streamOverlay")
         defaults.set(audioOption.state == .on, forKey: "client.audio")
         defaults.set(selectedAudioChannelsKey(), forKey: "client.audioChannels")
-        defaults.set(audioFecOption.state == .on, forKey: "client.audioFec")
         defaults.set(micOption.state == .on, forKey: "client.mic")
         defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
         defaults.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
@@ -927,6 +924,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if event == "sound-received" { note("Áudio recebido"); return true }
         if event == "mic-on" { note("Microfone autorizado"); return true }
         if event == "mic-denied" { note("Microfone recusado"); return true }
+        if event == "mic-unavailable" { note("Microfone indisponível neste Mac, a voz não está sendo enviada"); return true }
+        if event == "audio-unavailable" { note("Saída de som indisponível, o vídeo continua"); return true }
         if parts.count == 2, parts[0] == "accepted", let mask = Int(parts[1]) {
             let camKey = selectedWebcamModeKey()
             if clipboardOption.state == .on && mask & 1 == 0 { note("Texto recusado") }
@@ -1075,7 +1074,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         }
         mouseModeControl.selectedSegment = isGame ? 1 : 0
         vsyncOption.state = .off
-        audioFecOption.state = .on
         if autoBitrateOption.state == .on {
             manualBitrateKbps = recommendedBitrateKbps()
             bitrateSlider.doubleValue = max(0.5, min(500, Double(manualBitrateKbps) / 1000.0))
@@ -1469,7 +1467,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (overlayOption, #selector(optionChanged)),
             (audioOption, #selector(optionChanged)),
             (audioChannelsPopup, #selector(optionChanged)),
-            (audioFecOption, #selector(optionChanged)),
             (micOption, #selector(authorizeMic(_:))),
             (shortcutAccessButton, #selector(openClientAccessibility)),
             (gamepadsOption, #selector(optionChanged)),
@@ -1708,8 +1705,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_CLIENT_MATCH_DISPLAY": dtKey == "host_match" ? "1" : "0",
             "STREAM_CLIENT_VIRTUAL_DISPLAY": dtKey == "virtual" ? "1" : "0",
             "STREAM_CLIENT_YUV444": yuv444Option.state == .on ? "1" : "0",
-            "STREAM_CLIENT_GAME_MODE": sessionModeControl.selectedSegment == 1 ? "1" : "0",
-            "STREAM_CLIENT_AUDIO_FEC": audioFecOption.state == .on ? "1" : "0"
+            "STREAM_CLIENT_GAME_MODE": sessionModeControl.selectedSegment == 1 ? "1" : "0"
         ]
         if StreamLogStore.isDebugEnabled(defaults: defaults) {
             envMap["STREAM_DEBUG_LOG"] = "1"

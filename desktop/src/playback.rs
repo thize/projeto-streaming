@@ -1,5 +1,5 @@
 //! One bounded ring per device. Device discovery and recovery stay off the audio thread.
-use super::{mix, output};
+use super::{Backoff, Notice, Service, mix, output};
 use anyhow::{Result, ensure};
 use concurrent_queue::ConcurrentQueue;
 use cpal::{
@@ -10,9 +10,9 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        mpsc::{RecvTimeoutError, SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 type Block = [f32; 480];
 /// 100 ms ring capacity (20 × 5 ms blocks) absorbs WAN bursts without hard overflows.
@@ -92,7 +92,7 @@ impl Samples {
     fn target_prime(&self, cb_frames: usize) -> usize {
         let cb_blocks = cb_frames.div_ceil(mix::FRAMES).max(1);
         if !self.adaptive {
-            return PRIME_MIN.max(cb_blocks);
+            return cb_blocks.clamp(PRIME_MIN, CAPACITY);
         }
         // Keep 15 ms on small callbacks (<= 5 ms / LAN), and leave at least one full
         // block of headroom after a large callback (e.g. 512-frame CoreAudio = 10.67 ms).
@@ -101,7 +101,9 @@ impl Samples {
         } else {
             (cb_blocks + 1).clamp(PRIME_MIN, PRIME_MAX)
         };
-        (base + self.jitter_bonus).clamp(PRIME_MIN.max(cb_blocks), PRIME_MAX)
+        // A callback longer than PRIME_MAX needs its whole length queued, as far as the ring goes.
+        let least = cb_blocks.clamp(PRIME_MIN, CAPACITY);
+        (base + self.jitter_bonus).clamp(least, PRIME_MAX.max(least))
     }
     fn pop_next(&mut self) -> bool {
         // Prefer the queue matching the currently playing layout first so stereo <-> surround
@@ -327,11 +329,15 @@ fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -
     ensure!(
         (16000..=192000).contains(&cfg.sample_rate().0)
             && cfg.sample_format() == SampleFormat::F32
-            && (cfg.channels() == 2 || (!diagnostic && matches!(cfg.channels(), 1 | 6 | 8))),
+            && (cfg.channels() == 2 || (!diagnostic && cfg.channels() > 0)),
         "saída requer Float32 de 16 a 192 kHz com canais compatíveis"
     );
     let channels = usize::from(cfg.channels());
-    let source_channels = if counters.wide.is_some() { channels } else { 2 };
+    let source_channels = if counters.wide.is_some() && matches!(channels, 6 | 8) {
+        channels
+    } else {
+        2
+    };
     let mut samples = Samples::new(ring, counters.clone(), source_channels, !diagnostic);
     let failed = Arc::new(AtomicBool::new(false));
     let signal = failed.clone();
@@ -378,11 +384,56 @@ pub struct Playback {
     counters: Arc<Counters>,
     _control: SyncSender<Control>,
 }
-impl Playback {
-    pub fn start(target: Option<String>) -> Result<Self> {
-        Self::create(target, false)
+/// Opens the requested output, or replaces the current one when it failed or is no longer the one
+/// requested. Returns whether it changed.
+fn refresh(
+    sink: &mut Option<Sink>,
+    requested: Option<String>,
+    backoff: &mut Backoff,
+    prepare: impl Fn(Device) -> Result<Sink>,
+) -> Result<bool> {
+    let device = output(requested);
+    let name = device.as_ref().ok().and_then(|d| d.name().ok());
+    let working = sink.as_ref().filter(|s| !s.failed.load(Relaxed));
+    if device.is_ok() && working.is_some_and(|s| s.name == name)
+        || !backoff.ready(&name, Instant::now())
+    {
+        return Ok(false);
     }
-    fn create(mut target: Option<String>, diagnostic: bool) -> Result<Self> {
+    let opened = device.and_then(prepare).and_then(|next| {
+        if let Some(old) = sink.as_ref() {
+            let _ = old.stream.pause();
+        }
+        if let Err(e) = next.stream.play() {
+            if let Some(old) = sink.as_ref() {
+                let _ = old.stream.play();
+            }
+            return Err(e.into());
+        }
+        Ok(next)
+    });
+    match opened {
+        Ok(next) => {
+            *sink = Some(next);
+            backoff.clear();
+            Ok(true)
+        }
+        Err(e) => {
+            backoff.failed(Instant::now());
+            Err(e)
+        }
+    }
+}
+impl Playback {
+    /// The receiver gets the result of the first attempt. Later ones happen on their own.
+    pub fn start(target: Option<String>, notice: Notice) -> Result<(Self, Receiver<bool>)> {
+        Self::create(target, false, notice)
+    }
+    fn create(
+        mut target: Option<String>,
+        diagnostic: bool,
+        notice: Notice,
+    ) -> Result<(Self, Receiver<bool>)> {
         let (send, ready) = sync_channel(1);
         let (control, commands) = sync_channel(1);
         let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
@@ -401,65 +452,60 @@ impl Playback {
             .name("audio-output".into())
             .spawn(move || {
                 let prepare = |d| open(d, ring.clone(), counters.clone(), diagnostic);
-                let mut sink = match output(target.clone()).and_then(prepare).and_then(|s| {
-                    s.stream.play()?;
-                    Ok(s)
-                }) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = send.send(Err(e));
-                        return;
-                    }
-                };
-                if send.send(Ok(())).is_err() {
-                    return;
-                }
-                let mut reported = false;
+                let mut sink: Option<Sink> = None;
+                let mut backoff = Backoff::default();
+                let mut opening = Some(send);
+                let (mut requested, mut reply) = (target.clone(), None::<SyncSender<Result<()>>>);
+                let (mut down, mut waiting) = (false, false);
                 loop {
-                    let (requested, reply): (Option<String>, Option<SyncSender<Result<()>>>) =
+                    // Never redirect an explicitly named microphone return to the system default.
+                    let change = refresh(&mut sink, requested.clone(), &mut backoff, prepare);
+                    let lost = sink.as_ref().is_none_or(|s| s.failed.load(Relaxed));
+                    match &change {
+                        Ok(true) => {
+                            target = requested;
+                            if opening.is_none() {
+                                counters.switches.fetch_add(1, Relaxed);
+                                eprintln!("saída de áudio reaberta");
+                            }
+                            (down, waiting) = (false, false);
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            if !waiting && reply.is_none() {
+                                eprintln!("aguardando saída compatível — {e:#}");
+                                waiting = true;
+                            }
+                            if lost && !down {
+                                down = true;
+                                notice(Service::Output);
+                            }
+                        }
+                    }
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(change.map(|_| ()));
+                    }
+                    if let Some(tx) = opening.take() {
+                        let _ = tx.send(!lost);
+                    }
+                    (requested, reply) = loop {
                         match commands.recv_timeout(Duration::from_secs(1)) {
                             Err(RecvTimeoutError::Disconnected) => return,
-                            Err(RecvTimeoutError::Timeout) => {
-                                if target.is_some() && !sink.failed.load(Relaxed) {
-                                    continue;
-                                }
-                                (target.clone(), None)
-                            }
+                            // A named output is only looked up again after it fails.
+                            Err(RecvTimeoutError::Timeout)
+                                if target.is_some()
+                                    && sink.as_ref().is_some_and(|s| !s.failed.load(Relaxed)) => {}
+                            Err(RecvTimeoutError::Timeout) => break (target.clone(), None),
                             #[cfg(windows)]
-                            Ok(Control::Select(name, tx)) => (Some(name), Some(tx)),
-                        };
-                    // Never redirect an explicitly named microphone return to the system default.
-                    let change = (|| -> Result<()> {
-                        let d = output(requested.clone())?;
-                        if !sink.failed.load(Relaxed) && sink.name == d.name().ok() {
-                            return Ok(());
+                            Ok(Control::Select(name, tx)) => {
+                                backoff.clear();
+                                break (Some(name), Some(tx));
+                            }
                         }
-                        let next = prepare(d)?;
-                        let _ = sink.stream.pause();
-                        if let Err(e) = next.stream.play() {
-                            let _ = sink.stream.play();
-                            return Err(e.into());
-                        }
-                        sink = next;
-                        target = requested;
-                        counters.switches.fetch_add(1, Relaxed);
-                        eprintln!("saída de áudio reaberta");
-                        Ok(())
-                    })();
-                    if let Some(tx) = reply {
-                        let _ = tx.send(change);
-                    } else if let Err(e) = change {
-                        if !reported {
-                            eprintln!("aguardando saída compatível — {e}");
-                            reported = true
-                        }
-                    } else {
-                        reported = false
-                    }
+                    };
                 }
             })?;
-        ready.recv_timeout(Duration::from_secs(5))??;
-        Ok(player)
+        Ok((player, ready))
     }
     pub fn mute(&self, state: bool) {
         self.counters.muted.store(state, Relaxed)
@@ -648,6 +694,35 @@ fn wide_path_tracks_longest_prime_and_keeps_stereo_compact() {
     s.fill(&mut out);
     assert_eq!(out[2], 0.5);
     assert_eq!(counters.underruns.load(Relaxed), 0);
+}
+
+#[test]
+fn callbacks_longer_than_the_jitter_target_play_without_panic() {
+    for channels in [2, 6] {
+        for frames in [1920, 1921, 2048, 4096, 9600] {
+            for adaptive in [true, false] {
+                let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
+                let counters = Arc::new(Counters::default());
+                let mut s = Samples::new(ring.clone(), counters.clone(), channels, adaptive);
+                let mut out = vec![9.; frames * channels];
+                s.fill(&mut out);
+                assert!(out.iter().all(|v| *v == 0.));
+                for _ in 0..CAPACITY {
+                    ring.push([0.5; 480]).unwrap();
+                }
+                s.fill(&mut out);
+                let played = frames.min(CAPACITY * mix::FRAMES);
+                assert_eq!(out[0], 0.5);
+                assert_eq!(out[(played - 1) * channels], 0.5, "{frames}");
+                // More than the ring holds: the rest fades out instead of failing.
+                assert_eq!(
+                    counters.underruns.load(Relaxed),
+                    u64::from(frames > played),
+                    "{frames}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

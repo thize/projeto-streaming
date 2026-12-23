@@ -17,7 +17,7 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ),
     ("Ctrl+Alt+Shift+D", "Minimizar o player"),
     ("Ctrl+Alt+Shift+Q", "Encerrar a sessão"),
-    ("F8", "Ligar ou silenciar o microfone"),
+    ("Ctrl+Alt+Shift+F8", "Ligar ou silenciar o microfone"),
     (
         "Ctrl+Alt+Shift+1…6",
         "No Host: Win, Alt+Tab, Win+Tab, Win+D, Win+R, Ctrl+Shift+Esc",

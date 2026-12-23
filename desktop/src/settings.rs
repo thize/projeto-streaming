@@ -93,8 +93,6 @@ pub struct ClientSettings {
     pub vsync: bool,
     pub frame_pacing: bool,
     pub fullscreen: bool,
-    #[serde(default = "default_true")]
-    pub audio_fec: bool,
     #[serde(default = "default_audio_channels")]
     pub audio_channels: String,
     #[serde(default = "default_webcam_mode")]
@@ -130,7 +128,6 @@ impl Default for ClientSettings {
             vsync: false,
             frame_pacing: false,
             fullscreen: false,
-            audio_fec: true,
             audio_channels: default_audio_channels(),
             webcam_mode: default_webcam_mode(),
             match_host_display: false,
@@ -416,7 +413,6 @@ mod tests {
         assert_eq!(s.client.resolution_scale, 100);
         assert_eq!(s.client.audio_channels, "stereo");
         assert_eq!(s.client.webcam_mode, "off");
-        assert!(s.client.audio_fec);
         assert_eq!(s.client.fps, 60);
         assert_eq!(s.client.bitrate_kbps, 0);
         assert_eq!(s.client.codec, "auto");

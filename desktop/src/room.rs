@@ -273,7 +273,14 @@ impl Feed {
         );
         #[cfg(windows)]
         let display = crate::display::Session::begin(mode)?;
-        let audio = Audio::start(route.clone(), true, mode != "demo", false, false)?;
+        let audio = Audio::start(
+            route.clone(),
+            true,
+            mode != "demo",
+            false,
+            false,
+            std::sync::Arc::new(|service| println!("{}", crate::audio::host_event(service))),
+        );
         let (mut child, capture) = media::source(
             mode,
             encoder,

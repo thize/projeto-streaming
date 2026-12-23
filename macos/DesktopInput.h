@@ -142,6 +142,7 @@ static void (*warpMouseFn)(CGPoint cgScreenPt) = nullptr;
 static bool (*shouldHideOsCursorWhenCapturedFn)() = nullptr;
 static void (*onMouseCaptureSync)(NSWindow *window) = nullptr;
 static void (*onToastMessage)(NSString *text, bool persistent) = nullptr;
+static void (*onMicChanged)(NSWindow *window) = nullptr;
 static NSMenuItem *gSysShortcutMenuItem = nil;
 
 static SysShortcutMode parseSysShortcutMode(const char *v) {
@@ -348,12 +349,21 @@ static bool modifierFlagIsDown(unsigned k, uint64_t flags) {
     if ((flags & pairMasks[idx]) != 0) return (flags & devMasks[idx]) != 0;
     return (flags & genMasks[idx]) != 0;
 }
+// The state goes out at once: the voice has to stop now, not at the next heartbeat.
+static void toggleMic(NSWindow *window){
+    if(!mic)return;
+    muted=!muted;
+    if(onMicChanged)onMicChanged(window);
+    showPlayerToast(muted?@"Microfone desligado — Ctrl+Alt+Shift+F8 para ligar":
+        @"Microfone ligado — Ctrl+Alt+Shift+F8 para silenciar",false);
+}
 static void inputTitle(NSWindow *window){
     if (!window) return;
     const bool cap = shouldCaptureSysShortcuts(window);
-    window.title=paused?@"Stream · Mouse liberado · Clique na janela ou Ctrl+Alt+Shift+Z para capturar · Q sai":
+    NSString *voice=mic?(muted?@" · Mic desligado (F8)":@" · Mic ativo (F8)"):@"";
+    window.title=paused?[@"Stream · Mouse liberado · Clique na janela ou Ctrl+Alt+Shift+Z para capturar · Q sai" stringByAppendingString:voice]:
         [NSString stringWithFormat:@"Stream · %@ · Atalhos: %@ (K) · Z libera mouse · X tela cheia · M mouse · Q sai%@",
-            relativeMode?@"Jogo":@"Desktop",cap?@"Host":@"Mac",mic?(muted?@" · Mic desligado":@" · Mic ativo"):@""];
+            relativeMode?@"Jogo":@"Desktop",cap?@"Host":@"Mac",voice];
 }
 static void toggleSysShortcutCapture(NSWindow *window, bool emitReset = true) {
     const bool next = !shouldCaptureSysShortcuts(window);
@@ -432,7 +442,7 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
                     break;
                 case 31: toggleOverlayState();break;
                 case 40: toggleSysShortcutCapture(window, false);return;
-                case 100: if(mic)muted=!muted;break;
+                case 100: toggleMic(window);break;
                 default:return;
             }
             inputTitle(window);

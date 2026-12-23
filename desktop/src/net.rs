@@ -672,9 +672,6 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     if std::env::var("STREAM_CLIENT_GAME_MODE").as_deref() == Ok("1") {
         ext_flags |= EXT_GAME_MODE;
     }
-    if std::env::var("STREAM_CLIENT_AUDIO_FEC").as_deref() != Ok("0") {
-        ext_flags |= EXT_AUDIO_FEC;
-    }
     if std::env::var("STREAM_CLIENT_VIRTUAL_DISPLAY").as_deref() == Ok("1") {
         ext_flags |= EXT_VIRTUAL_DISPLAY;
     }
@@ -1218,8 +1215,22 @@ pub(crate) async fn send_session_with_hello(
     let audio_route = crate::audio::Route::Direct(c.clone());
     let audio_started_at = Instant::now();
     // Start audio capture/playback concurrently with display setup and encoder spawn.
+    let panel = commands.is_some();
+    let audio_notice: crate::audio::Notice = std::sync::Arc::new(move |service| {
+        crate::session_log::warn("host", &format!("sound stopped: {service:?}"));
+        if panel {
+            println!("{}", crate::audio::host_event(service));
+        }
+    });
     let audio_task = tokio::task::spawn_blocking(move || {
-        crate::audio::Audio::start(audio_route, true, audio_allow, microphone, audio_surround)
+        crate::audio::Audio::start(
+            audio_route,
+            true,
+            audio_allow,
+            microphone,
+            audio_surround,
+            audio_notice,
+        )
     });
     let cursor_sync =
         rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
@@ -1359,15 +1370,8 @@ pub(crate) async fn send_session_with_hello(
             return Err(err);
         }
     };
-    let audio = audio_task
-        .await
-        .context("falha ao inicializar áudio")?
-        .inspect_err(|_| {
-            if commands.is_some() {
-                println!("audio-unavailable");
-            }
-        })?;
-    if commands.is_some() && microphone {
+    let audio = audio_task.await.context("falha ao inicializar áudio")?;
+    if panel && microphone && audio.output() {
         println!("voice-ready");
     }
     if let Some(rem) = Duration::from_millis(20).checked_sub(audio_started_at.elapsed()) {
@@ -2354,13 +2358,25 @@ pub(crate) async fn client_with_status(
     }
     let microphone = want_mic && permission == [1];
     health.stage(Stage::Audio);
-    let audio = crate::audio::Audio::start(
-        crate::audio::Route::Direct(c.clone()),
-        false,
-        !headless,
-        microphone,
-        false,
-    )?;
+    let (sound_tx, mut sound_rx) = tokio::sync::mpsc::unbounded_channel();
+    let audio = {
+        let route = crate::audio::Route::Direct(c.clone());
+        let notice: crate::audio::Notice = Arc::new(move |service| {
+            let _ = sound_tx.send(service);
+        });
+        tokio::task::spawn_blocking(move || {
+            crate::audio::Audio::start(route, false, !headless, microphone, false, notice)
+        })
+        .await
+        .context("falha ao inicializar áudio")?
+    };
+    let report_sound = |service| {
+        crate::session_log::warn("client", &format!("sound stopped: {service:?}"));
+        status(crate::audio::client_event(service));
+    };
+    while let Ok(service) = sound_rx.try_recv() {
+        report_sound(service);
+    }
     health.stage(Stage::Player);
     let transport_label = std::str::from_utf8(&ok).unwrap_or("?").to_owned();
     crate::session_log::info(
@@ -2406,7 +2422,7 @@ pub(crate) async fn client_with_status(
         matches!(&ok, b"MKV1" | b"RMK1"),
         &ok == b"RAU1",
         &ok == b"RAW1" || rfd,
-        microphone,
+        audio.microphone(),
         desktop,
         #[cfg(target_os = "macos")]
         media::MacSockets {
@@ -2472,8 +2488,10 @@ pub(crate) async fn client_with_status(
         timeout(AUTH, readiness.read_exact(&mut signal)).await??;
         ensure!(signal == *b"R", "GPU não confirmou a inicialização");
     }
-    if want_mic {
-        status(if microphone { "mic-on" } else { "mic-denied" });
+    if want_mic && !microphone {
+        status("mic-denied");
+    } else if want_mic && (headless || audio.microphone()) {
+        status("mic-on");
     }
     let _presence = if headless {
         None
@@ -2542,7 +2560,7 @@ pub(crate) async fn client_with_status(
     } else {
         None
     };
-    let (mute_tx, mut mute_rx) = tokio::sync::mpsc::channel::<bool>(8);
+    let mute = audio.mute_switch();
     let (player_idr_tx, mut player_idr_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
     let input_stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2581,8 +2599,10 @@ pub(crate) async fn client_with_status(
                 };
                 have += n;
                 if have == state.len() {
-                    if state[4] == 10 {
-                        let _ = mute_tx.try_send(state[17] != 0);
+                    if state[4] == 10
+                        && let Some(mute) = &mute
+                    {
+                        mute.set(state[17] != 0);
                     }
                     if state[4] == 22 {
                         let _ = idr_notify.try_send(());
@@ -2655,7 +2675,7 @@ pub(crate) async fn client_with_status(
     let _recorder = if headless {
         None
     } else {
-        measured.start(c.clone())
+        measured.start(c.clone(), audio.reception())
     };
     let mut rfd_rx = engine::fec::FrameReceiver::default();
     let rfi_override = std::env::var("STREAM_RFI").ok();
@@ -2725,9 +2745,7 @@ pub(crate) async fn client_with_status(
                     }
                 }
             }
-            Some(muted) = mute_rx.recv() => {
-                audio.mute(muted);
-            }
+            Some(service) = sound_rx.recv() => report_sound(service),
             Some(()) = player_idr_rx.recv(), if rfd && end.is_none() => {
                 let now_ms = start.elapsed().as_millis() as u64;
                 cached_rtt_ms = c.rtt().as_millis() as u64;

@@ -4,6 +4,9 @@ use concurrent_queue::ConcurrentQueue;
 use std::sync::Arc;
 pub const FRAMES: usize = 240;
 pub const MAX: usize = 8 * FRAMES;
+/// Percent. Low delay Opus has no in-band FEC; this makes each packet lean less on the previous one,
+/// so the sound recovers sooner after a loss.
+pub const EXPECTED_LOSS: i32 = 10;
 pub type Wide = Arc<ConcurrentQueue<([f32; MAX], usize)>>;
 pub fn layout(n: usize) -> (u8, u8, &'static [u8]) {
     // Couple left/right pairs, keep center and LFE mono.
@@ -16,10 +19,7 @@ pub fn layout(n: usize) -> (u8, u8, &'static [u8]) {
 pub fn encoder(n: usize) -> Result<opus::MSEncoder> {
     let (s, c, m) = layout(n);
     let mut enc = opus::MSEncoder::new(48000, s, c, m, opus::Application::LowDelay)?;
-    if std::env::var("STREAM_AUDIO_FEC").as_deref() != Ok("0") {
-        let _ = enc.set_inband_fec(true);
-        let _ = enc.set_packet_loss_perc(10);
-    }
+    let _ = enc.set_packet_loss_perc(EXPECTED_LOSS);
     Ok(enc)
 }
 pub fn decoder(n: usize) -> Result<opus::MSDecoder> {
@@ -29,7 +29,10 @@ pub fn decoder(n: usize) -> Result<opus::MSDecoder> {
 pub fn stereo(frame: &[f32]) -> [f32; 2] {
     match frame.len() {
         1 => [frame[0]; 2],
-        2 => [frame[0], frame[1]],
+        // FL FR BL BR.
+        4 => std::array::from_fn(|i| ((frame[i] + 0.707 * frame[2 + i]) * 0.5).clamp(-1., 1.)),
+        // Positions vary between devices with 3, 5 or 7 channels. The front pair is always first.
+        2 | 3 | 5 | 7 => [frame[0], frame[1]],
         _ => std::array::from_fn(|i| {
             let side = frame.get(6 + i).copied().unwrap_or(0.);
             ((frame[i] + 0.707 * (frame[2] + frame[4 + i] + side)) * 0.33).clamp(-1., 1.)
@@ -122,6 +125,21 @@ impl Voice {
 }
 fn max_finite(n: f32, default: f32) -> f32 {
     if n.is_finite() { n } else { default }
+}
+#[test]
+fn unusual_channel_counts_keep_the_front_pair() {
+    for n in 1..=8 {
+        let mut frame = [0.; 8];
+        frame[0] = 0.5;
+        if n > 1 {
+            frame[1] = -0.5;
+        }
+        let [l, r] = stereo(&frame[..n]);
+        assert!(l > 0.1, "{n}");
+        assert!(if n == 1 { r == l } else { r < -0.1 }, "{n}");
+    }
+    let [l, r] = stereo(&[0., 0., 0.5, 0.]);
+    assert!(l > 0.1 && r == 0.);
 }
 #[test]
 fn channel_order_and_opus() {

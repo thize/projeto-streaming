@@ -562,22 +562,13 @@ impl Lobby {
                 self.ui.highlighted("channels"),
                 channels,
             ),
-            self.switch_row(
-                t,
-                "fec",
-                "Proteção de áudio (Opus FEC)",
-                text("Recupera pacotes Opus perdidos automaticamente."),
-                c.audio_fec,
-                "client-toggle-audio-fec",
-                cx,
-            ),
         ];
         if cfg!(windows) {
             out.push(self.switch_row(
                 t,
                 "mic",
                 "Enviar microfone",
-                text("Compartilhar voz com o host se permitido lá (F8 silencia)."),
+                text("Compartilhar voz com o host se permitido lá (Ctrl+Alt+Shift+F8 silencia)."),
                 c.microphone,
                 "client-toggle-mic",
                 cx,

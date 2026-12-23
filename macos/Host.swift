@@ -2339,6 +2339,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
             return
         }
         if line == "voice-ready" { state.stringValue = "Sessão ativa com voz do aparelho na saída selecionada."; return }
+        if line == "sound-capture-unavailable" { state.stringValue = "O som do computador não está sendo enviado. Confira o dispositivo de som."; return }
         if line == "audio-unavailable" { state.stringValue = "Saída de voz indisponível. Confira a saída de áudio."; return }
         if line.hasPrefix("pin-request ") {
             let rest = String(line.dropFirst("pin-request ".count))

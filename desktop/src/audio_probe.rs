@@ -76,7 +76,14 @@ pub fn probe() -> Result<()> {
                     selection = Some(ready);
                     continue;
                 } else {
-                    Playback::create(Some(name), true).map(|p| playback = Some(p))
+                    Playback::create(Some(name), true, Arc::new(|_| {})).and_then(|(p, opened)| {
+                        ensure!(
+                            opened.recv_timeout(Duration::from_secs(5))?,
+                            "saída indisponível"
+                        );
+                        playback = Some(p);
+                        Ok(())
+                    })
                 };
                 reply(if result.is_ok() {
                     "ready"

@@ -4,6 +4,7 @@ pub mod lan;
 pub mod pad;
 pub mod profile;
 pub mod quality;
+pub mod sequence;
 use anyhow::{Result, ensure};
 use hmac::{Hmac, Mac};
 use quinn::Connection;

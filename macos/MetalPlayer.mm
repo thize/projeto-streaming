@@ -778,6 +778,7 @@ static void installInput(NSWindow *window) {
     shouldHideOsCursorWhenCapturedFn = shouldHideOsCursorWhenCaptured;
     onMouseCaptureSync = syncMouseCaptureForWindow;
     onToastMessage = showMouseToast;
+    onMicChanged = [](NSWindow *w) { sendInput((MTKView *)w.contentView); };
     if (mic) window.title = @"Stream · Microfone ativo · F8 silencia";
     if (desktopInput) { inputTitle(window); commandMenu(); syncSysKeyTap(window); }
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -833,8 +834,8 @@ static void installInput(NSWindow *window) {
             }
             if (down && e.keyCode == 53) { [window close]; return nil; }
             if (mic && down && !e.isARepeat && e.keyCode == 100) {
-                muted = !muted;
-                window.title = muted ? @"Stream · Microfone silenciado" : @"Stream · Microfone ativo · F8 silencia";
+                toggleMic(window);
+                window.title = muted ? @"Stream · Microfone silenciado · F8 liga" : @"Stream · Microfone ativo · F8 silencia";
                 return nil;
             }
             const unsigned short codes[] = {13, 0, 1, 2, 49, 14, 3};
@@ -3064,7 +3065,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
             inputTitle(window);
         } else {
             window.title = mic
-                ? (muted ? @"Stream · Microfone silenciado" : @"Stream · Microfone ativo · F8 silencia")
+                ? (muted ? @"Stream · Microfone silenciado · F8 liga" : @"Stream · Microfone ativo · F8 silencia")
                 : @"Stream · Metal";
         }
         [window makeKeyAndOrderFront:nil];

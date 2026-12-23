@@ -16,6 +16,7 @@ pub const FLAG_CURSOR_SYNC: u8 = 64;
 pub const FLAG_YUV444: u8 = 128;
 
 pub const EXT_GAME_MODE: u8 = 1;
+/// Sent by every older client and never acted on, so it cannot negotiate a real protection.
 pub const EXT_AUDIO_FEC: u8 = 2;
 pub const EXT_VIRTUAL_DISPLAY: u8 = 4;
 

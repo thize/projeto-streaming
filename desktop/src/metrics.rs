@@ -1,6 +1,7 @@
 //! One CSV row per second with what is needed to locate latency. The media path only touches
 //! atomics. Sampling, formatting and disk writes happen on a separate thread, so a stalled
 //! session still produces rows. `STREAM_SESSION_METRICS=0` turns it off.
+use crate::audio::Reception;
 use quinn::Connection;
 use std::{
     fmt::Write as _,
@@ -313,8 +314,7 @@ pub struct Client {
     pub idr_sent: AtomicU64,
     pub rfi_sent: AtomicU64,
 }
-const CLIENT_COLUMNS: &str =
-    "delivered,lost,recovered,late,video_kbps,queue_max,queue_full,idr_sent,rfi_sent";
+const CLIENT_COLUMNS: &str = "delivered,lost,recovered,late,video_kbps,queue_max,queue_full,idr_sent,rfi_sent,sound_packets,sound_lost,sound_late";
 impl Client {
     pub fn totals(&self, s: &engine::packet::Stats) {
         self.delivered.store(u64::from(s.delivered), Relaxed);
@@ -326,19 +326,22 @@ impl Client {
     pub fn queued(&self, depth: usize) {
         self.queue_max.fetch_max(depth as u64, Relaxed);
     }
-    fn row(&self, last: &mut [u64; 5], row: &mut String, secs: f64) {
+    fn row(&self, sound: &Reception, last: &mut [u64; 8], row: &mut String, secs: f64) {
         let now = [
             self.delivered.load(Relaxed),
             self.lost.load(Relaxed),
             self.recovered.load(Relaxed),
             self.late.load(Relaxed),
             self.bytes.load(Relaxed),
+            sound.received.load(Relaxed),
+            sound.lost.load(Relaxed),
+            sound.late.load(Relaxed),
         ];
-        let d: [u64; 5] = std::array::from_fn(|i| now[i].saturating_sub(last[i]));
+        let d: [u64; 8] = std::array::from_fn(|i| now[i].saturating_sub(last[i]));
         *last = now;
         let _ = write!(
             row,
-            "{},{},{},{},{:.0},{},{},{},{}",
+            "{},{},{},{},{:.0},{},{},{},{},{},{},{}",
             d[0],
             d[1],
             d[2],
@@ -348,17 +351,20 @@ impl Client {
             take(&self.queue_full),
             take(&self.idr_sent),
             take(&self.rfi_sent),
+            d[5],
+            d[6],
+            d[7],
         );
     }
-    pub fn start(self: &Arc<Self>, c: Connection) -> Option<Recorder> {
-        let (this, mut path, mut last) = (self.clone(), Path1s::default(), [0; 5]);
+    pub fn start(self: &Arc<Self>, c: Connection, sound: Arc<Reception>) -> Option<Recorder> {
+        let (this, mut path, mut last) = (self.clone(), Path1s::default(), [0; 8]);
         record(
             "client",
             &format!("{PATH_COLUMNS},{CLIENT_COLUMNS}"),
             move |row, secs| {
                 path.sample(&c, row, secs);
                 row.push(',');
-                this.row(&mut last, row, secs);
+                this.row(&sound, &mut last, row, secs);
             },
         )
     }
@@ -398,7 +404,8 @@ fn host_row_matches_header_and_resets_each_second() {
 #[test]
 fn client_row_reports_deltas() {
     let m = Client::default();
-    let (mut last, mut row) = ([0; 5], String::new());
+    let sound = Reception::default();
+    let (mut last, mut row) = ([0; 8], String::new());
     let mut stats = engine::packet::Stats {
         delivered: 60,
         bytes: 1_000_000,
@@ -407,15 +414,19 @@ fn client_row_reports_deltas() {
     m.totals(&stats);
     m.queued(3);
     m.queued(1);
-    m.row(&mut last, &mut row, 1.);
-    assert_eq!(row, "60,0,0,0,8000,3,0,0,0");
+    sound.received.store(200, Relaxed);
+    m.row(&sound, &mut last, &mut row, 1.);
+    assert_eq!(row, "60,0,0,0,8000,3,0,0,0,200,0,0");
     assert_eq!(row.split(',').count(), CLIENT_COLUMNS.split(',').count());
     stats.delivered += 58;
     stats.lost += 2;
     m.totals(&stats);
     row.clear();
-    m.row(&mut last, &mut row, 1.);
-    assert_eq!(row, "58,2,0,0,0,0,0,0,0");
+    sound.received.store(397, Relaxed);
+    sound.lost.store(3, Relaxed);
+    sound.late.store(1, Relaxed);
+    m.row(&sound, &mut last, &mut row, 1.);
+    assert_eq!(row, "58,2,0,0,0,0,0,0,0,197,3,1");
 }
 
 #[test]

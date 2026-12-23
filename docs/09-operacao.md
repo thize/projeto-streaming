@@ -41,6 +41,17 @@ Verificar formato, ordem, comprimento, quotas e autenticação de todas as mensa
 
 O pacote de suporte deve permitir pré-visualização antes de exportar. Incluir versão e perfil, tempos por estágio, erros, tipos de rota e uso de recursos. Não registrar credenciais, conteúdo da tela, áudio, texto digitado, clipboard, dados de jogos ou caminhos pessoais completos. Relatórios externos apenas com consentimento.
 
+### Medidas de cada sessão
+
+Cada sessão grava um CSV por lado, `metrics-host-*.csv` e `metrics-client-*.csv`, com uma linha por segundo. Fica na pasta de logs (`~/Library/Logs/Stream` no macOS, `%LOCALAPPDATA%\Stream\logs` no Windows). São mantidos os 20 mais recentes. `STREAM_SESSION_METRICS=0` desliga.
+
+- Nos dois: atraso da rede, janela de envio, tráfego e perdas do QUIC.
+- No host: tamanho e tempo de envio dos quadros, fila livre, quadros descartados, pedidos de recuperação e tempos da captura.
+- No cliente: quadros entregues, perdidos e recuperados, fila do player e pacotes de som recebidos, perdidos e fora de hora.
+- No log do cliente, `player_stats` traz a cada minuto os tempos de decodificação, espera e apresentação.
+
+No celular, a perda de som aparece nas estatísticas da sessão.
+
 ## Entrega por canal
 
 | Canal | Pacote pretendido | Testes mínimos |

@@ -947,7 +947,7 @@ extension Client {
             ("Tela cheia", "Ctrl+Alt+Shift+X ou F"),
             ("Overlay de estatísticas", "Ctrl+Alt+Shift+O"),
             ("Atalhos do sistema no Host", "Ctrl+Alt+Shift+K"),
-            ("Ligar ou desligar o microfone", "F8"),
+            ("Ligar ou desligar o microfone", "Ctrl+Alt+Shift+F8"),
             ("Minimizar o player", "Ctrl+Alt+Shift+D"),
             ("Encerrar a sessão", "Ctrl+Alt+Shift+Q")
         ]
@@ -1129,8 +1129,7 @@ extension Client {
             return [
                 switchRow("Ouvir som do computador", audioOption),
                 popupRow("Canais", audioChannelsPopup),
-                switchRow("Proteção de áudio (Opus FEC)", audioFecOption),
-                switchRow("Enviar microfone (F8)", micOption)
+                switchRow("Enviar microfone", micOption, hint: "Ctrl+Alt+Shift+F8 silencia durante a sessão.")
             ]
         case 3:
             var rows = [

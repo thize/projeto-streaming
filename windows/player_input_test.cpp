@@ -855,6 +855,35 @@ static void testScenario10_OrthogonalModeToggleAndNonDesktopShortcuts() {
     assert(gameIn.mouseCaptured);
 }
 
+// Scenario: the shown shortcut mutes in every mode, at once and with a visible answer
+static void testMicShortcut() {
+    HWND h = reinterpret_cast<HWND>(130);
+    for (int mode = 0; mode < 3; ++mode) {
+        gMock.reset();
+        PlayerInput in;
+        bindMock(in);
+        in.desktop = mode == 0;
+        in.enabled = mode != 2;
+        in.microphone = true;
+        in.init(h);
+        gMock.heldCtrl = gMock.heldAlt = gMock.heldShift = true;
+        gMock.mousePackets.clear();
+        in.event(h, WM_SYSKEYDOWN, VK_F8, makeKeyLParam(0x42));
+        assert(in.muted);
+        assert(!gMock.mousePackets.empty() && gMock.mousePackets.back()[17] == 1);
+        assert(gMock.lastToast.find(L"Microfone desligado") != std::wstring::npos);
+        in.event(h, WM_SYSKEYDOWN, VK_F8, makeKeyLParam(0x42, false, true));
+        assert(in.muted);
+        in.event(h, WM_SYSKEYDOWN, VK_F8, makeKeyLParam(0x42));
+        assert(!in.muted && gMock.mousePackets.back()[17] == 0);
+
+        // F8 alone belongs to the other computer in desktop mode
+        gMock.heldCtrl = gMock.heldAlt = gMock.heldShift = false;
+        in.event(h, WM_KEYDOWN, VK_F8, makeKeyLParam(0x42));
+        assert(in.muted == (mode != 0));
+    }
+}
+
 int main() {
     testExistingSysShortcuts();
     testScenario1_InitDesktopAbsolute();
@@ -862,6 +891,7 @@ int main() {
     testScenario3_LetterboxAndFallback();
     testScenario4_NegativeMultiMonitorClamping();
     testScenario5_PauseToggleAndRepeatBounce();
+    testMicShortcut();
     testScenario6_ClickToRecaptureSwallowsClickAndUp();
     testScenario7_FocusLossBothModes();
     testScenario8_NonClientAndSizeMove();

@@ -30,7 +30,7 @@ pub(crate) struct Item {
 }
 
 /// (título, categoria do Cliente ou 5 = Host, chave do destaque)
-const SETTINGS: [(&str, usize, &str); 32] = [
+const SETTINGS: [(&str, usize, &str); 31] = [
     ("Monitor no Host", 0, "display"),
     ("Resolução", 0, "resolution"),
     ("Escala de resolução", 0, "scale"),
@@ -45,7 +45,6 @@ const SETTINGS: [(&str, usize, &str); 32] = [
     ("Overlay de estatísticas", 1, "overlay"),
     ("Ouvir som do computador", 2, "audio"),
     ("Canais de áudio", 2, "channels"),
-    ("Proteção de áudio (Opus FEC)", 2, "fec"),
     ("Modo do mouse", 3, "mouse"),
     ("Atalhos do sistema no Host", 3, "shortcuts"),
     ("Área de transferência", 4, "clipboard"),

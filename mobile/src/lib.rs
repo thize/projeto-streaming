@@ -44,7 +44,10 @@ pub struct Session {
     input: mpsc::Sender<[u8; 24]>,
     rx: std::sync::Mutex<Option<mpsc::Receiver<[u8; 24]>>>,
 }
-use stream_access::lan::{bind_for, destination, local};
+use stream_access::{
+    lan::{bind_for, destination, local},
+    sequence::Arrival,
+};
 async fn discover(emit: &Emit<'_>) -> Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.set_broadcast(true)?;
@@ -370,6 +373,7 @@ async fn exchange_media(
     };
     let mut audio = opus::Decoder::new(48000, opus::Channels::Stereo)?;
     let mut samples = [0i16; 11520];
+    let mut sound = stream_access::sequence::Sequence::default();
     let mut stats = interval(Duration::from_secs(1));
     let mut seq = 0u32;
     let mut sample_start = std::time::Instant::now();
@@ -421,7 +425,9 @@ async fn exchange_media(
                     emit(24, target.event().as_bytes());
                 } else if d.len() == 8 && d[4] == 8 && d[5] < 4 {
                     emit(25, &d[5..]);
-                } else if (6..=1100).contains(&d.len()) && d[4]==2 && let Ok(n)=audio.decode(&d[5..],&mut samples,false){
+                } else if (6..=1100).contains(&d.len()) && d[4]==2
+                    && sound.accept(u32::from_be_bytes(d[..4].try_into()?)) != Arrival::Late
+                    && let Ok(n)=audio.decode(&d[5..],&mut samples,false){
                     play(&samples[..n*2]);
                 }
             }
@@ -469,6 +475,7 @@ async fn exchange_media(
             }
             _=stats.tick()=>{
                 emit(7,c.rtt().as_millis().to_string().as_bytes());
+                if sound.received>0 {emit(26,sound.summary().as_bytes());}
                 let ms=sample_start.elapsed().as_millis();
                 if ms>=500 {
                     let kbps=u128::from(video_bytes)*8/ms;

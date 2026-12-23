@@ -748,6 +748,7 @@ struct SessionView: View {
                             codec: model.codec,
                             dimensions: model.dimensions,
                             bitrate: model.bitrate,
+                            sound: model.sound,
                             rtt: model.rtt,
                             fpsLimit: fps,
                             thermal: thermal,

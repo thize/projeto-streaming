@@ -6,6 +6,7 @@ internal class SessionDiagnostics(private val economy: Boolean) {
     val bitrate = SessionBitrate()
     var rtt: String? = null
     var resolution: String? = null
+    var sound: String? = null
     @Volatile private var decodeUsEma = 0L
     private var lastFpsAt = -1L
     private var lastFpsFrames = 0
@@ -145,6 +146,7 @@ internal class SessionDiagnostics(private val economy: Boolean) {
             append("\nRede    ").append(rtt ?: "—")
             val rate = bitrate.summary()
             if (rate.isNotEmpty()) append("  ·  ").append(rate)
+            sound?.let { append("\nSom     ").append(it) }
             append("\nFila    Lim ").append(limited).append("  ·  Desc ").append(dropped)
             if (waitingDrops > 0 || rescuedKeys > 0) {
                 append(" (esp ").append(waitingDrops).append(" · resg ").append(rescuedKeys).append(")")
@@ -174,5 +176,6 @@ internal class SessionDiagnostics(private val economy: Boolean) {
         append(if (rendered == 0) "\nAguardando vídeo" else
             "\n%.1f fps enviados à tela".format(rendered * 1000.0 / active.coerceAtLeast(1000L)))
         append("\nOmitidos pelo limite $limited · descartes na fila $dropped")
+        sound?.let { append("\nSom $it") }
     }
 }

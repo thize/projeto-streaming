@@ -892,7 +892,7 @@ struct PlayerInput {
                 if (onFullscreenToggle) onFullscreenToggle(h);
                 break;
             case ActMicMute:
-                if (microphone) muted = !muted;
+                toggleMic(h);
                 break;
             case ActTogglePause: {
                 bool next = !pausedState.load(std::memory_order_acquire);
@@ -924,18 +924,31 @@ struct PlayerInput {
         if (h) title(h);
     }
 
+    // The state goes out at once: the voice has to stop now, not at the next heartbeat.
+    void toggleMic(HWND h) {
+        if (!microphone) return;
+        muted = !muted;
+        last = {};
+        send(h);
+        showToast(h,
+                  muted ? L"Microfone desligado — Ctrl+Alt+Shift+F8 para ligar"
+                        : L"Microfone ligado — Ctrl+Alt+Shift+F8 para silenciar",
+                  false);
+    }
+
     void title(HWND h) {
         if (desktop) {
+            const std::wstring voice = !microphone ? L"" : muted ? L"  |  F8: mic desligado" : L"  |  F8: mic ativo";
             if (pausedState.load(std::memory_order_acquire)) {
-                setWindowTitle(h, L"Stream  |  Mouse liberado  |  Clique ou Ctrl+Alt+Shift+Z para capturar  |  Q: sair");
+                setWindowTitle(h, (L"Stream  |  Mouse liberado  |  Clique ou Ctrl+Alt+Shift+Z para capturar  |  Q: sair" + voice).c_str());
                 return;
             }
             bool cap = shouldCaptureSysShortcuts();
             setWindowTitle(
                 h,
-                cap
+                ((cap
                     ? L"Stream  |  Atalhos: Host (Ctrl+Alt+Shift+K)  |  Z: liberar mouse  |  X: tela cheia  |  M: modo mouse  |  Q: sair"
-                    : L"Stream  |  Atalhos: Local (Ctrl+Alt+Shift+K)  |  Z: liberar mouse  |  X: tela cheia  |  M: modo mouse  |  Q: sair");
+                    : L"Stream  |  Atalhos: Local (Ctrl+Alt+Shift+K)  |  Z: liberar mouse  |  X: tela cheia  |  M: modo mouse  |  Q: sair") + voice).c_str());
             return;
         }
         if (enabled && pausedState.load(std::memory_order_acquire)) {
@@ -1128,8 +1141,8 @@ struct PlayerInput {
                 WPARAM act = localActionForKey(w);
                 bool allowedInMode = desktop || (enabled && (act == ActTogglePause || act == ActMouseGrab ||
                                                              act == ActQuit || act == ActOverlay ||
-                                                             act == ActFullscreen || act == ActMinimize ||
-                                                             act == ActMicMute));
+                                                             act == ActFullscreen || act == ActMinimize)) ||
+                                     (microphone && act == ActMicMute);
                 if (act != ActNone && allowedInMode) {
                     if (l & (1L << 30)) return;
                     if (pausedState.load(std::memory_order_acquire) && act != ActTogglePause &&
@@ -1162,13 +1175,12 @@ struct PlayerInput {
                 if (scan) key(down, scan);
                 return;
             }
-            if (pausedState.load(std::memory_order_acquire)) return;
             if (msg == WM_KEYDOWN && w == VK_F8 && !(l & (1L << 30)) && microphone) {
-                muted = !muted;
+                toggleMic(h);
                 title(h);
-                last = {};
                 return;
             }
+            if (pausedState.load(std::memory_order_acquire)) return;
             if (enabled && (msg == WM_KEYDOWN || msg == WM_KEYUP)) {
                 const unsigned char gameKeys[] = {'W', 'A', 'S', 'D', VK_SPACE, 'E', 'F'};
                 for (unsigned i = 0; i < 7; i++) {

@@ -55,6 +55,21 @@ int main(){
         assert(key(NSEventTypeKeyDown,6,shortcut,true)&&paused);
         assert(key(NSEventTypeKeyDown,6,shortcut));check(2,0);
         assert(!paused&&key(NSEventTypeKeyDown,2,0,true));
+        // Only the full shortcut mutes in desktop mode. F8 alone belongs to the other computer.
+        static int micChanges=0;
+        onMicChanged=[](NSWindow*){ ++micChanges; };
+        assert(key(NSEventTypeKeyDown,100,shortcut));check(2,0);
+        assert(!muted&&micChanges==0);
+        mic=true;
+        assert(key(NSEventTypeKeyDown,100));check(1,0x42);
+        assert(key(NSEventTypeKeyUp,100));check(0,0x42);
+        assert(!muted);
+        assert(key(NSEventTypeKeyDown,100,shortcut));check(2,0);
+        assert(muted&&micChanges==1&&[lastToast hasPrefix:@"Microfone desligado"]&&!fakeToastPersistent);
+        assert(key(NSEventTypeKeyDown,100,shortcut,true)&&muted);
+        assert(key(NSEventTypeKeyDown,100,shortcut));check(2,0);
+        assert(!muted&&micChanges==2&&[lastToast hasPrefix:@"Microfone ligado"]);
+        mic=false;onMicChanged=nullptr;
         assert(key(NSEventTypeKeyUp,2));
         static int overlayToggles=0;
         onOverlayToggle=[]{++overlayToggles;};
