@@ -165,6 +165,35 @@ int main(){
         assert(desktopKeyRaw(nil,DesktopKeyKind::FlagsChanged,55,0,false,false));check(0,0xdb);
         isWindowFullscreenFn=nullptr;
 
+        // Command as Control: the two keys trade what they send, on both sides of the keyboard.
+        resetDesktop();check(2,0);
+        cmdAsControl=true;
+        const struct {int key;NSEventModifierFlags flags;int code;} traded[]={
+            {55,NSEventModifierFlagCommand|0x08,0x1d},{54,NSEventModifierFlagCommand|0x10,0x9d},
+            {59,NSEventModifierFlagControl|0x01,0xdb},{62,NSEventModifierFlagControl|0x2000,0xdc},
+        };
+        for(auto &m:traded){
+            assert(key(NSEventTypeFlagsChanged,m.key,m.flags));check(1,m.code);
+            assert(key(NSEventTypeFlagsChanged,m.key));check(0,m.code);
+        }
+        // The Command fallback for a missing KeyUp follows the physical key.
+        assert(key(NSEventTypeFlagsChanged,55,NSEventModifierFlagCommand|8));check(1,0x1d);
+        assert(key(NSEventTypeKeyDown,8,NSEventModifierFlagCommand|8));check(1,0x2e);
+        assert(key(NSEventTypeFlagsChanged,55));check(0,0x2e);check(0,0x1d);
+        // Focus loss releases everything, and the late release of the key sends nothing.
+        assert(key(NSEventTypeFlagsChanged,55,NSEventModifierFlagCommand|8));check(1,0x1d);
+        resetDesktop();check(2,0);
+        assert(key(NSEventTypeFlagsChanged,55));
+        // Stream shortcuts stay on the physical Control: Command there is an ordinary key.
+        assert(key(NSEventTypeKeyDown,31,shortcut));check(2,0);
+        const bool overlayWas=overlayVisible;
+        const auto withCommand=NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift;
+        assert(key(NSEventTypeKeyDown,31,withCommand));check(1,0x18);
+        assert(overlayVisible==overlayWas);
+        assert(key(NSEventTypeKeyUp,31,withCommand));check(0,0x18);
+        assert(key(NSEventTypeKeyDown,31,shortcut));check(2,0);
+        cmdAsControl=false;
+
         // Artemis/Moonlight mouse capture parity: decoupled confinement + relativeMode + Ctrl+Alt+Shift+Z/M + clamping.
         setMouseCapturedState(false);
         assocCalls=0; hideCalls=0; toastCalls=0; fakeHideWhenCaptured=true;

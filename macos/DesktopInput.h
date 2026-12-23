@@ -336,6 +336,20 @@ static constexpr uint8_t pcScan[128]={
     0x3f,0x40,0x41,0x3d,0x42,0x43,0,0x57,0,0x64,0x67,0x65,0,0x44,0xdd,0x58,
     0,0x66,0xd2,0xc7,0xc9,0xd3,0x3e,0xcf,0x3c,0xd1,0x3b,0xcb,0xcd,0xd0,0xc8,0
 };
+static bool cmdAsControl = false;
+// Trades Command and Control only in what is sent: local shortcuts and the Command chord
+// bookkeeping stay on the physical keys.
+static uint8_t keyScan(unsigned k) {
+    if (cmdAsControl) {
+        switch (k) {
+            case 54: return pcScan[62];
+            case 55: return pcScan[59];
+            case 59: return pcScan[55];
+            case 62: return pcScan[54];
+        }
+    }
+    return pcScan[k];
+}
 static bool modifierFlagIsDown(unsigned k, uint64_t flags) {
     if (k < 54 || k > 62 || k == 57) return false;
     static constexpr uint64_t devMasks[] = {0x10,0x08,0x02,0,0x20,0x01,0x04,0x40,0x2000};
@@ -416,7 +430,7 @@ static void resetDesktop(){
 }
 static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uint64_t flags, bool isRepeat, bool fromTap){
     if(k>=128)return false;
-    const uint8_t scan=pcScan[k];
+    const uint8_t scan=keyScan(k);
     const uint64_t local=NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift;
     if(kind==DesktopKeyKind::KeyDown && (flags&local)==local && !(flags&NSEventModifierFlagCommand) &&
        (k==12||k==6||k==46||k==7||k==3||k==2||k==31||k==40||k==100)){

@@ -760,6 +760,7 @@ static void teardownSysKeyTap() {
 static void installInput(NSWindow *window) {
     desktopInput = enabledFlag("STREAM_DESKTOP_INPUT");
     sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
+    cmdAsControl = enabledFlag("STREAM_CMD_AS_CTRL");
     isWindowFullscreenFn = isPlayerFullscreen;
     onFullscreenToggle = togglePlayerFullscreen;
     onMinimizeWindow = minimizePlayerWindow;

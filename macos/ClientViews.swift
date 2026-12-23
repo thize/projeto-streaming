@@ -1142,7 +1142,9 @@ extension Client {
         case 3:
             var rows = [
                 segmentRow("Modo do mouse", mouseModeControl, hint: mouseModeHint, lines: 2),
-                segmentRow("Atalhos do sistema no Host", shortcutCaptureControl, hint: shortcutCaptureHint, lines: 2)
+                segmentRow("Atalhos do sistema no Host", shortcutCaptureControl, hint: shortcutCaptureHint, lines: 2),
+                switchRow("Command funciona como Control", commandAsControlOption,
+                          hint: "Envia Command como Control, e Control como a tecla Windows.")
             ]
             if !shortcutAccessButton.isHidden {
                 rows.append(SettingRow("Acessibilidade deste Mac", "Libere para capturar mais atalhos.",

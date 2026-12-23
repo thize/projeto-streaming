@@ -294,6 +294,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let mouseModeControl = Segmented(["Desktop (absoluto)", "Jogo (relativo)"])
     let mouseModeHint = NSTextField(wrappingLabelWithString: "Mouse preso à janela · Ctrl+Alt+Shift+Z libera/captura · Ctrl+Alt+Shift+M alterna.")
     let shortcutCaptureControl = Segmented(["Nunca", "Tela cheia", "Sempre"])
+    let commandAsControlOption: NSButton = Switch("Command funciona como Control")
     let shortcutCaptureHint = NSTextField(wrappingLabelWithString: "")
     let shortcutAccessButton = Btn("Acessibilidade →", .normal, .small)
     let gamepadsOption: NSButton = Switch("Controles Xbox (até 4)")
@@ -749,6 +750,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             shortcutCaptureControl.selectedSegment = 1
         }
 
+        commandAsControlOption.state = defaults.bool(forKey: "client.commandAsControl") ? .on : .off
         gamepadsOption.state = (defaults.object(forKey: "client.gamepads") as? Bool ?? true) ? .on : .off
         rumbleOption.state = (defaults.object(forKey: "client.rumble") as? Bool ?? true) ? .on : .off
         clipboardOption.state = defaults.bool(forKey: "client.clipboard") ? .on : .off
@@ -799,6 +801,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(micOption.state == .on, forKey: "client.mic")
         defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
         defaults.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
+        defaults.set(commandAsControlOption.state == .on, forKey: "client.commandAsControl")
         defaults.set(gamepadsOption.state == .on, forKey: "client.gamepads")
         defaults.set(rumbleOption.state == .on, forKey: "client.rumble")
         defaults.set(clipboardOption.state == .on, forKey: "client.clipboard")
@@ -1514,6 +1517,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (audioChannelsPopup, #selector(optionChanged)),
             (micOption, #selector(authorizeMic(_:))),
             (shortcutAccessButton, #selector(openClientAccessibility)),
+            (commandAsControlOption, #selector(optionChanged)),
             (gamepadsOption, #selector(optionChanged)),
             (rumbleOption, #selector(optionChanged)),
             (clipboardOption, #selector(optionChanged)),
@@ -1742,6 +1746,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_RUMBLE": rumbleOption.state == .on ? "1" : "0",
             "STREAM_MOUSE": mouseKey,
             "STREAM_CAPTURE_SYS_KEYS": selectedShortcutCaptureKey(),
+            "STREAM_CMD_AS_CTRL": commandAsControlOption.state == .on ? "1" : "0",
             "STREAM_LISTEN": audioOption.state == .on ? "1" : "0",
             "STREAM_MIC": micOption.state == .on ? "1" : "0",
             "STREAM_SURROUND": selectedAudioChannelsKey() == "5.1" ? "1" : "0",

@@ -170,6 +170,15 @@ enum ClientTest {
         client.sessionModeChanged()
         client.savePersistedClientSettings()
 
+        precondition(client.sessionEnvironment()["STREAM_CMD_AS_CTRL"] == "0")
+        client.commandAsControlOption.state = .on
+        client.savePersistedClientSettings()
+        client.commandAsControlOption.state = .off
+        client.loadPersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_CMD_AS_CTRL"] == "1")
+        client.commandAsControlOption.state = .off
+        client.savePersistedClientSettings()
+
         // A manual bitrate is a ceiling unless the fixed rate was asked for.
         assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
         client.applyBitrate(mbps: 40)
