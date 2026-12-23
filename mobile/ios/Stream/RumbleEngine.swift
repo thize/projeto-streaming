@@ -10,6 +10,8 @@ final class RumbleEngine {
         weak var controller: GCController?
         let engine: CHHapticEngine
         var player: CHHapticPatternPlayer?
+        var playing: RumbleCommand?
+        var startedAt = 0.0
         var stopTask: DispatchWorkItem?
 
         init(controller: GCController?, engine: CHHapticEngine) {
@@ -18,17 +20,28 @@ final class RumbleEngine {
         }
     }
 
+    // A continuous event lasts 30 s at most.
+    private static let eventSeconds = 30.0
     private var controllerSlots: [UInt8: SlotHaptics] = [:]
     private var deviceFallback: SlotHaptics?
 
     func play(_ command: RumbleCommand, controller: GCController?) {
-        stop(slot: command.slot, detachEngine: false)
-        guard command.duration > 0, command.intensity > 0 else { return }
+        guard command.duration > 0, command.intensity > 0,
+              let target = resolveTarget(slot: command.slot, controller: controller) else {
+            stop(slot: command.slot)
+            return
+        }
         let duration = min(command.duration, RumbleParser.maxDurationSeconds)
-        guard let target = resolveTarget(slot: command.slot, controller: controller) else { return }
         if target !== deviceFallback {
             stopEntry(deviceFallback)
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        // The computer repeats a vibration that lasts. Starting it again would be felt as a gap.
+        if target.player != nil, target.playing == command, now - target.startedAt < Self.eventSeconds - 1 {
+            hold(target, for: duration)
+            return
+        }
+        stopEntry(target)
         do {
             try target.engine.start()
             let parameters = [
@@ -39,22 +52,29 @@ final class RumbleEngine {
                 eventType: .hapticContinuous,
                 parameters: parameters,
                 relativeTime: 0,
-                duration: duration
+                duration: Self.eventSeconds
             )
             let pattern = try CHHapticPattern(events: [pulse], parameters: [])
             let player = try target.engine.makePlayer(with: pattern)
             target.player = player
             try player.start(atTime: CHHapticTimeImmediate)
-            let task = DispatchWorkItem { [weak self, weak target] in
-                guard let self, let target else { return }
-                self.stopEntry(target)
-            }
-            target.stopTask = task
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: task)
+            target.playing = command
+            target.startedAt = now
+            hold(target, for: duration)
         } catch {
             stopEntry(target)
             dropEngine(slot: command.slot, target: target)
         }
+    }
+
+    private func hold(_ target: SlotHaptics, for duration: TimeInterval) {
+        target.stopTask?.cancel()
+        let task = DispatchWorkItem { [weak self, weak target] in
+            guard let self, let target else { return }
+            self.stopEntry(target)
+        }
+        target.stopTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: task)
     }
 
     func stop(slot: UInt8, detachEngine: Bool = false) {
@@ -140,6 +160,7 @@ final class RumbleEngine {
         entry.stopTask = nil
         try? entry.player?.stop(atTime: CHHapticTimeImmediate)
         entry.player = nil
+        entry.playing = nil
     }
 
     private func dropEngine(slot: UInt8, target: SlotHaptics) {
