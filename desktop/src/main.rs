@@ -12,6 +12,7 @@ mod flow;
 #[cfg(windows)]
 mod gamepads;
 mod health;
+mod leave;
 #[cfg(any(test, target_os = "linux"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
@@ -22,6 +23,7 @@ mod net;
 mod pair;
 #[cfg(windows)]
 mod pen;
+mod player;
 mod policy;
 mod room;
 #[cfg(windows)]
@@ -312,7 +314,7 @@ async fn main() -> Result<()> {
             ),
         }
     };
-    tokio::select! {v=run=>v,_=tokio::signal::ctrl_c()=>Ok(())}
+    leave::run(run).await
 }
 mod audio;
 #[cfg(windows)]

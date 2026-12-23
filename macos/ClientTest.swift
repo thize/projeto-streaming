@@ -275,6 +275,12 @@ enum ClientTest {
         precondition(client.stage == "waiting-video" && Client.connectionStageInfo(for: "waiting-video").step == 5)
         client.update("video-ready")
         precondition(client.stage == "video-ready")
+        client.update("reconnecting")
+        precondition(client.stage == "video-ready" && client.lastStatusMessage.contains("Reconectando"))
+        client.update("reconnected")
+        precondition(client.stage == "video-ready" && client.lastStatusMessage.hasPrefix("Conectado a "))
+        precondition(Client.feedbackForErrorCode("host-closed", humanMessage: "", hostIP: "h").kind == .warning)
+        precondition(Client.feedbackForErrorCode("session-replaced", humanMessage: "", hostIP: "h").kind == .warning)
 
         client.update("warning host-missing-accessibility Host sem Acessibilidade")
         precondition(client.activeWarning?.code == "host-missing-accessibility")

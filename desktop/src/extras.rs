@@ -49,17 +49,25 @@ fn content(kind: u8, data: &[u8]) -> bool {
     }
     kind != TEXT || (!data.contains(&0) && std::str::from_utf8(data).is_ok())
 }
-fn input() -> Receiver<String> {
+/// The lines the interface sends. One reader for the whole process: a session that takes over from
+/// another goes on from the line where that one stopped.
+pub fn lines() -> &'static tokio::sync::Mutex<Receiver<String>> {
     use std::io::BufRead;
-    let (tx, rx) = tokio::sync::mpsc::channel(3);
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if tx.blocking_send(line).is_err() {
-                break;
+    static LINES: std::sync::OnceLock<tokio::sync::Mutex<Receiver<String>>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let (tx, rx) = tokio::sync::mpsc::channel(3);
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line == "quit" {
+                    crate::leave::ask();
+                } else if tx.blocking_send(line).is_err() {
+                    break;
+                }
             }
-        }
-    });
-    rx
+        });
+        tokio::sync::Mutex::new(rx)
+    })
 }
 pub async fn channel(
     c: &quinn::Connection,
@@ -324,8 +332,8 @@ async fn exchange(
         let lines = match commands {
             Some(lines) => lines,
             None => {
-                local = input();
-                &mut local
+                local = lines().lock().await;
+                &mut *local
             }
         };
         let prefix = format!("{nonce} ");

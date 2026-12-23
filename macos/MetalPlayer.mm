@@ -3241,13 +3241,18 @@ static void showMouseToast(NSString *text, bool persistent) {
 static OverlayHUDView *overlayHud = nil;
 static StatusBannerView *statusBanner = nil;
 static NetTelemetry latestNet{};
+// The network dropped and the last frame stays on screen until it comes back.
+static bool linkLost = false;
 static void drainStatsSocket() {
     static const char *value = getenv("STREAM_STATS_FD");
     static int fd = value ? atoi(value) : -1;
     if (fd < 3) return;
     uint8_t buf[36];
-    for (int i = 0; i < 16 && recv(fd, buf, sizeof(buf), MSG_DONTWAIT) == sizeof(buf); ++i) {
-        parseNetTelemetry(buf, sizeof(buf), latestNet);
+    for (int i = 0; i < 16; ++i) {
+        const ssize_t size = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (size <= 0) break;
+        if (size == 1) linkLost = buf[0] != 0;
+        else parseNetTelemetry(buf, size_t(size), latestNet);
     }
 }
 static void syncOverlayVisibility() {
@@ -3400,7 +3405,12 @@ int main() {
             if (statusBanner) {
                 const unsigned curGpuErrors = gpuErrors.load(std::memory_order_relaxed);
                 if (curCompleted > 0) {
-                    statusBanner.hidden = YES;
+                    if (linkLost && statusBanner.hidden) {
+                        [statusBanner setMessage:@"Reconectando…"
+                                          detail:@"A rede caiu. A última imagem fica na tela até a conexão voltar.\nCtrl+Alt+Shift+Q para sair."
+                                         isError:NO];
+                    }
+                    statusBanner.hidden = !linkLost;
                 } else if (curGpuErrors >= 5) {
                     statusBanner.hidden = NO;
                     [statusBanner setMessage:@"Falha na renderização GPU Metal"

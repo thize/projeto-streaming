@@ -80,7 +80,11 @@ static const char* swYuvName(int fmt){
 struct Input;
 static AVPixelFormat selectFormat(AVCodecContext* ctx,const AVPixelFormat *p);
 
+// In place of a frame size: the network dropped. Matches NOTICE_LOST in desktop/src/player.rs.
+static constexpr unsigned kLinkLost=0x80000001u;
+
 struct Input {
+    std::atomic<bool> linkLost{false};
     AVFormatContext* file=nullptr;
     AVBufferRef *device=nullptr;
     AVCodecContext *codec=nullptr;
@@ -105,7 +109,10 @@ struct Input {
     int readPacket(){
         if(!raw)return av_read_frame(file,packet);
         unsigned n=0;
-        if(!exact(&n,4))return AVERROR_EOF;
+        do{
+            if(!exact(&n,4))return AVERROR_EOF;
+            if(n==kLinkLost)linkLost.store(true,std::memory_order_release);
+        }while(n==kLinkLost);
         if(!n||n>8388608)return AVERROR_INVALIDDATA;
         avcheck(av_new_packet(packet,n),"RAW1 allocation");
         if(!exact(packet->data,n))return AVERROR_INVALIDDATA;
@@ -1091,6 +1098,11 @@ extern "C" __declspec(dllexport) int stream_play(){
                 shownDecodeErrToast=true;
                 diagToastActive=true;
                 controls.showToast(output.hwnd,L"Erro ao decodificar vídeo — verifique codec/4:4:4",true);
+            }
+            if(output.hwnd&&input.linkLost.exchange(false,std::memory_order_acq_rel)){
+                // The next frame hides it, as it does with the other notices.
+                diagToastActive=true;
+                controls.showToast(output.hwnd,L"A rede caiu. Reconectando…",true);
             }
             if(output.wait&&waitForSlot&&!ownsSlot){
                 auto start=Clock::now();

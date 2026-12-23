@@ -1,4 +1,7 @@
-use crate::media;
+use crate::{
+    media,
+    player::{AbortOnDrop, Player, Purpose, Signal, Silence},
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use engine::packet::{Receiver, SIZE, Sender, Stats};
@@ -57,6 +60,8 @@ fn resume_enabled() -> bool {
     std::env::var("STREAM_RESUME").as_deref() == Ok("1")
 }
 const AUTH: Duration = Duration::from_secs(8);
+/// The same device opened a new session while the host still held its old one.
+pub(crate) const REPLACED: &[u8] = b"replaced";
 const VERSION: &[u8] = b"STR2";
 fn server(addr: SocketAddr) -> Result<(Endpoint, String, [u8; 32])> {
     server_with(
@@ -89,15 +94,8 @@ fn bind_udp_socket(addr: SocketAddr, v6_only: bool) -> Result<std::net::UdpSocke
     Ok(socket.into())
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
-enum DesktopRoute {
+pub(crate) enum DesktopRoute {
     Dispatch {
         datagram_len: Option<usize>,
         ordered: bool,
@@ -108,7 +106,7 @@ enum DesktopRoute {
 }
 
 #[derive(Default)]
-struct DesktopInputRouter {
+pub(crate) struct DesktopInputRouter {
     last_reliable_mouse: Option<(u8, u8, u8, u8)>,
     // One bit per full scancode. Bit 7 tells right Ctrl/Alt and arrows from their left/numpad twins.
     held_scans: [u128; 2],
@@ -116,7 +114,7 @@ struct DesktopInputRouter {
 }
 
 impl DesktopInputRouter {
-    fn route(&mut self, state: &[u8; 24], now: Instant) -> DesktopRoute {
+    pub(crate) fn route(&mut self, state: &[u8; 24], now: Instant) -> DesktopRoute {
         match state[4] {
             7 => DesktopRoute::Dispatch {
                 datagram_len: Some(19),
@@ -716,8 +714,12 @@ pub(crate) fn server_with(
         ServerConfig::with_single_cert(vec![der], PrivatePkcs8KeyDer::from(id.private).into())?;
     let transport = Arc::get_mut(&mut config.transport).unwrap();
     configure_transport(transport, true);
-    if resume_enabled() || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
+    if resume_enabled() {
         transport.max_idle_timeout(Some(Duration::from_secs(4).try_into()?));
+    } else if std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1") {
+        // A short outage goes on in the same session. After a longer one the device that held it
+        // takes it back with a new connection, so the wait does not lock anyone out.
+        transport.max_idle_timeout(Some(Duration::from_secs(10).try_into()?));
     }
     transport
         .max_concurrent_uni_streams(0u8.into())
@@ -2097,7 +2099,7 @@ pub(crate) async fn send_session_with_hello(
     if result.is_err()
         && (tx.count > 0 || rfd)
         && matches!(c.close_reason(),Some(quinn::ConnectionError::ApplicationClosed(ref close))
-            if close.error_code == 0u32.into() && close.reason.as_ref() == b"viewer left")
+            if close.error_code == 0u32.into() && close.reason.as_ref() == crate::leave::VIEWER)
     {
         // A user-initiated viewer departure ends capture immediately. There
         // is no receiver left for the normal end-of-stream acknowledgement.
@@ -2200,6 +2202,7 @@ pub async fn paired_host(addr: SocketAddr, mode: &str, id: &str) -> Result<()> {
     let identity = vault.host(id)?;
     let grants = identity.grants;
     let (ep, _, key) = server_with(addr, identity)?;
+    let _open = crate::leave::track(&ep, crate::leave::HOST);
     println!("Paired {} / {}", ep.local_addr()?, mode);
     let run = async {
         for generation in 0..4 {
@@ -2313,6 +2316,7 @@ pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
         "fonte indisponível"
     );
     let (ep, invite, key) = server(addr)?;
+    let _open = crate::leave::track(&ep, crate::leave::HOST);
     println!(
         "Host {} / {}. Convite privado válido por 120 s, uso único:\n{}",
         ep.local_addr()?,
@@ -2344,6 +2348,19 @@ pub(crate) async fn client_with_status(
     nearby: bool,
     status: impl Fn(&str),
 ) -> Result<Stats> {
+    client_session(addr, invite, headless, nearby, &status, &mut None).await
+}
+/// One connection. `slot` holds the window: an open one is taken over instead of starting another,
+/// and it is left there when the session fails so the next connection can do the same.
+async fn client_session(
+    addr: SocketAddr,
+    invite: &str,
+    headless: bool,
+    nearby: bool,
+    status: &impl Fn(&str),
+    slot: &mut Option<Player>,
+) -> Result<Stats> {
+    let resuming = slot.is_some();
     status("code");
     ensure!(invite.len() <= 4096);
     use crate::health::{Session, Stage};
@@ -2378,21 +2395,23 @@ pub(crate) async fn client_with_status(
     configure_transport(&mut client_transport, true);
     client_cfg.transport_config(Arc::new(client_transport));
     ep.set_default_client_config(client_cfg);
+    let _open = crate::leave::track(&ep, crate::leave::VIEWER);
     status("connecting");
     crate::session_log::info("client", &format!("connecting addr={addr} nearby={nearby}"));
-    let connect_result = match timeout(AUTH, ep.connect(addr, "stream.local")?).await {
+    let patience = if resuming { RESUME_CONNECT } else { AUTH };
+    let connect_result = match timeout(patience, ep.connect(addr, "stream.local")?).await {
         Ok(res) => res,
         Err(_) => {
             if nearby {
                 let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
                 status(&format!("error udp-4343-blocked {msg}"));
                 crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
-                anyhow::bail!("udp-4343-blocked: {msg}");
+                return Err(HostAway(format!("udp-4343-blocked: {msg}")).into());
             }
             let msg = "Tempo esgotado ao conectar ao Host (UDP 4343).";
             status(&format!("error connect-timeout {msg}"));
             crate::session_log::error("client", &format!("connect-timeout addr={addr}"));
-            anyhow::bail!("connect-timeout: {msg}");
+            return Err(HostAway(format!("connect-timeout: {msg}")).into());
         }
     };
     if let Err(quinn::ConnectionError::TransportError(error)) = &connect_result {
@@ -2415,7 +2434,7 @@ pub(crate) async fn client_with_status(
             let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
             status(&format!("error udp-4343-blocked {msg}"));
             crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
-            anyhow::bail!("udp-4343-blocked: {msg}");
+            return Err(HostAway(format!("udp-4343-blocked: {msg}")).into());
         }
         Err(err) => {
             let msg = format!("Falha ao conectar ao Host: {err}");
@@ -2493,6 +2512,10 @@ pub(crate) async fn client_with_status(
         status(code);
         status(&format!("error {code} {msg}"));
         crate::session_log::error("client", &format!("{code}: {msg}"));
+        // The rest needs someone to change something on the host first.
+        if matches!(tag, b"BSY0" | b"ENC0" | b"DSP0") {
+            return Err(HostAway(format!("{code}: {msg}")).into());
+        }
         anyhow::bail!("{code}: {msg}");
     };
     if &ok == b"REV0" {
@@ -2554,6 +2577,12 @@ pub(crate) async fn client_with_status(
         .await
         .context("falha ao inicializar áudio")?
     };
+    let mute = audio.mute_switch();
+    if let Some(mute) = &mute
+        && slot.as_ref().is_some_and(Player::muted)
+    {
+        mute.set(true);
+    }
     let report_sound = |service| {
         crate::session_log::warn("client", &format!("sound stopped: {service:?}"));
         status(crate::audio::client_event(service));
@@ -2570,139 +2599,67 @@ pub(crate) async fn client_with_status(
         ),
     );
     status("waiting-video");
-    #[cfg(target_os = "macos")]
-    let (feedback, output) =
-        if desktop && !headless && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0") {
-            let (a, b) = std::os::unix::net::UnixDatagram::pair()?;
-            a.set_nonblocking(true)?;
-            (Some(a), Some(b))
-        } else {
-            (None, None)
-        };
-    #[cfg(target_os = "macos")]
-    let (stats_tx, stats_rx) = if !headless && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
-    {
-        let (a, b) = std::os::unix::net::UnixDatagram::pair()?;
-        a.set_nonblocking(true)?;
-        (Some(a), Some(b))
-    } else {
-        (None, None)
-    };
-    #[cfg(target_os = "macos")]
-    let (cursor_tx, cursor_rx) = if rfd
-        && desktop
-        && !headless
-        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
-        && client_profile.is_some_and(|p| p.cursor_sync())
-    {
-        let (a, b) = std::os::unix::net::UnixStream::pair()?;
-        a.set_nonblocking(true)?;
-        (Some(tokio::net::UnixStream::from_std(a)?), Some(b))
-    } else {
-        (None, None)
-    };
-    let mut player = media::sink(
-        headless,
-        matches!(&ok, b"MKV1" | b"RMK1"),
-        &ok == b"RAU1",
-        &ok == b"RAW1" || rfd,
-        audio.microphone(),
+    let purpose = Purpose {
+        rfd,
         desktop,
-        #[cfg(target_os = "macos")]
-        media::MacSockets {
-            feedback: output,
-            telemetry: stats_rx,
-            cursor: cursor_rx,
-        },
-    )?;
-    #[derive(Clone, Copy)]
-    enum PlayerSignal {
-        FirstFrame,
-        DecoderFailed,
-        VideoTimeout,
+        microphone: audio.microphone(),
+    };
+    if !slot.as_ref().is_some_and(|open| open.fits(purpose)) {
+        drop(slot.take());
+        *slot = Some(
+            open_player(
+                addr,
+                headless,
+                &ok,
+                purpose,
+                client_profile.is_some_and(|p| p.cursor_sync()),
+            )
+            .await?,
+        );
     }
-    let (player_sig_tx, mut player_sig_rx) = tokio::sync::mpsc::channel::<PlayerSignal>(8);
-    media::spawn_stderr_drain(player.stderr.take(), "player", move |line| {
-        if line.contains("first_frame_rendered=1") {
-            let _ = player_sig_tx.try_send(PlayerSignal::FirstFrame);
-        } else if line.contains("player_decoder_failed=1") {
-            let _ = player_sig_tx.try_send(PlayerSignal::DecoderFailed);
-        } else if line.contains("player_video_timeout=1") {
-            let _ = player_sig_tx.try_send(PlayerSignal::VideoTimeout);
-        }
-    });
+    let player = slot.as_mut().context("player ausente")?;
+    player.playing = None;
+    let mut exit = player.exit();
     #[cfg(target_os = "macos")]
-    let cursor_task = cursor_tx.map(|mut cursor_tx| {
-        let c_cur = c.clone();
-        tokio::spawn(async move {
-            let mut stream = match c_cur.accept_uni().await {
-                Ok(s) => s,
-                Err(_) => return,
+    let _cursor_task = player.cursor.clone().map(|cursor| {
+        let c = c.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            let Ok(mut stream) = c.accept_uni().await else {
+                return;
             };
             let mut magic = [0u8; 4];
             if stream.read_exact(&mut magic).await.is_err() || &magic != b"CUR1" {
                 return;
             }
-            let mut len_buf = [0u8; 4];
-            let mut msg = Vec::new();
-            while stream.read_exact(&mut len_buf).await.is_ok() {
-                let len = u32::from_le_bytes(len_buf) as usize;
+            let mut size = [0u8; 4];
+            while stream.read_exact(&mut size).await.is_ok() {
+                let len = u32::from_le_bytes(size) as usize;
                 if len == 0 || len > CURSOR_MESSAGE_MAX {
                     break;
                 }
-                msg.resize(len, 0);
-                if stream.read_exact(&mut msg).await.is_err() {
-                    break;
-                }
-                if cursor_tx.write_all(&len_buf).await.is_err()
-                    || cursor_tx.write_all(&msg).await.is_err()
+                let mut message = vec![0; 4 + len];
+                message[..4].copy_from_slice(&size);
+                if stream.read_exact(&mut message[4..]).await.is_err()
+                    || cursor.send(message).await.is_err()
                 {
                     break;
                 }
             }
-        })
+        }))
     });
-    #[cfg(windows)]
-    if !headless
-        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
-        && std::env::var("STREAM_WAIT_VIDEO").as_deref() != Ok("0")
-        && let Some(readiness) = player.stdout.as_mut()
-    {
-        let mut signal = [0u8];
-        timeout(AUTH, readiness.read_exact(&mut signal)).await??;
-        ensure!(signal == *b"R", "GPU não confirmou a inicialização");
-    }
     if want_mic && !microphone {
         status("mic-denied");
     } else if want_mic && (headless || audio.microphone()) {
         status("mic-on");
     }
-    let _presence = if headless {
-        None
-    } else {
-        crate::session_state::register(addr)
-            .inspect_err(|e| eprintln!("presença indisponível {e}"))
-            .ok()
-    };
     #[cfg(windows)]
-    let mut pad = crate::controls::Controller::new(player.id().unwrap_or(0), !headless);
+    let mut pad = crate::controls::Controller::new(player.pid, !headless);
     #[cfg(windows)]
-    let mut pads = crate::gamepads::Pads::new(true, player.id().unwrap_or(0), !headless);
+    let mut pads = crate::gamepads::Pads::new(true, player.pid, !headless);
     #[cfg(windows)]
     if desktop && !headless {
         pads.enable_desktop();
     }
-    let controls = player.stdout.take();
-    let mut input = player.stdin.take().unwrap();
-    // O player pode bloquear o pipe durante a abertura da janela e a sincronização.
-    // Não suspender a leitura dos datagramas nem o relógio de reparos nesse período.
-    let (frames, mut pending) = tokio::sync::mpsc::channel::<Vec<u8>>(if rfd { 64 } else { 1024 });
-    let writer = tokio::spawn(async move {
-        while let Some(block) = pending.recv().await {
-            timeout(Duration::from_secs(10), input.write_all(&block)).await??;
-        }
-        Ok::<_, anyhow::Error>(())
-    });
     let start = Instant::now();
     let mut tick = interval(Duration::from_millis(3));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2728,13 +2685,13 @@ pub(crate) async fn client_with_status(
         auth.write_all(&[2]).await?;
         0
     };
-    let extras_task = (extras != 0).then(|| {
+    let _extras_task = (extras != 0).then(|| {
         let c_ext = c.clone();
-        tokio::spawn(async move {
+        AbortOnDrop(tokio::spawn(async move {
             if let Err(e) = crate::extras::channel(&c_ext, false, extras, None).await {
                 eprintln!("extras_channel_stopped: {e:#}");
             }
-        })
+        }))
     });
     let ordered = if desktop {
         let mut stream = timeout(AUTH, c.open_uni()).await??;
@@ -2744,13 +2701,10 @@ pub(crate) async fn client_with_status(
     } else {
         None
     };
-    let mute = audio.mute_switch();
-    let (player_idr_tx, mut player_idr_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
     let input_stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let input_task = controls.map(|mut input_src| {
-        let c_in = c.clone();
-        let ord_tx = ordered.map(|mut channel| {
+    let (ordered, _ordered_writer) = match ordered {
+        Some(mut channel) => {
             let (tx, mut rx) = tokio::sync::mpsc::channel::<[u8; 24]>(256);
             let c_ord = c.clone();
             let stalled = input_stalled.clone();
@@ -2763,74 +2717,16 @@ pub(crate) async fn client_with_status(
                     c_ord.close(INPUT_STALLED.into(), b"input stalled");
                 }
             });
-            (tx, AbortOnDrop(writer))
-        });
-        let ticket_watch = ticket_rx;
-        let idr_notify = player_idr_tx.clone();
-        tokio::spawn(async move {
-            let (ord_sender, _ord_guard) = match ord_tx {
-                Some((tx, g)) => (Some(tx), Some(g)),
-                None => (None, None),
-            };
-            let mut router = DesktopInputRouter::default();
-            let mut state = [0u8; 24];
-            let mut have = 0usize;
-            loop {
-                let n = match input_src.read(&mut state[have..]).await {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(_) => break,
-                };
-                have += n;
-                if have == state.len() {
-                    if state[4] == 10
-                        && let Some(mute) = &mute
-                    {
-                        mute.set(state[17] != 0);
-                    }
-                    if state[4] == 22 {
-                        let _ = idr_notify.try_send(());
-                        have = 0;
-                        continue;
-                    }
-                    if let Some(ord_tx) = ord_sender.as_ref() {
-                        match router.route(&state, Instant::now()) {
-                            DesktopRoute::Unknown(kind) => {
-                                eprintln!("evento de desktop desconhecido ignorado: {kind}");
-                            }
-                            DesktopRoute::Ignore => {}
-                            DesktopRoute::Dispatch {
-                                datagram_len,
-                                ordered,
-                                droppable_ordered,
-                            } => {
-                                if let Some(len) = datagram_len {
-                                    let _ = c_in.send_datagram(bytes::Bytes::copy_from_slice(
-                                        &state[..len],
-                                    ));
-                                }
-                                if ordered {
-                                    if droppable_ordered {
-                                        let _ = ord_tx.try_send(state);
-                                    } else if ord_tx.send(state).await.is_err() {
-                                        // A lost key or button release would leave it held on the host. With the queue
-                                        // full, wait: the writer either drains it or ends the session by INPUT_WRITE.
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    } else if matches!(state[4], 10 | 15) {
-                        let ticket = *ticket_watch.borrow();
-                        let _ = crate::room::input(&c_in, ticket, &state);
-                    }
-                    have = 0;
-                }
-            }
-            let _ = _ord_guard;
-            Ok::<(), anyhow::Error>(())
-        })
-    });
+            (Some(tx), Some(AbortOnDrop(writer)))
+        }
+        None => (None, None),
+    };
+    let _plugged = player.plug(Arc::new(crate::player::Link::new(
+        c.clone(),
+        ordered,
+        ticket_rx,
+        mute,
+    )));
     status("connected");
     let mut role = if shared {
         let (mut reply, mut roles) = timeout(AUTH, c.accept_bi()).await??;
@@ -2864,7 +2760,6 @@ pub(crate) async fn client_with_status(
     let mut rfd_rx = engine::fec::FrameReceiver::default();
     let rfi_override = std::env::var("STREAM_RFI").ok();
     let rfi_enabled = should_enable_rfi(rfd, rfi_override.as_deref());
-    let mut rfd_header_sent = false;
     let mut last_complete_frame_ms = 0u64;
     let mut last_datagram_seen_ms = 0u64;
     let mut last_watchdog_idr_ms = 0u64;
@@ -2873,7 +2768,9 @@ pub(crate) async fn client_with_status(
     let waiting_video_since = Instant::now();
     let mut first_video_frame_received = false;
     let mut warned_no_video = false;
-    let mut player_fatal_signal: Option<PlayerSignal> = None;
+    let mut player_fatal_signal: Option<Signal> = None;
+    let mut silence = Silence::default();
+    let mut next_silence_check = 0u64;
     health.stage(Stage::Receive);
     let report_step = if rfd { 500u64 } else { 1000u64 };
     let mut report = report_step;
@@ -2895,34 +2792,31 @@ pub(crate) async fn client_with_status(
         let mut tick_fired = false;
         let mut check_rfd_drain = false;
         tokio::select! {
-            exit=player.wait()=>{
-                let exit=exit?;
-                if let Some(t) = input_task { t.abort(); }
-                if let Some(t) = extras_task { t.abort(); }
-                #[cfg(target_os = "macos")]
-                if let Some(t) = cursor_task { t.abort(); }
+            left = exit.wait() => {
+                let left = left?;
                 if (nearby || std::env::var("STREAM_UI_VIEW").as_deref() == Ok("1"))
-                    && exit.success()
+                    && left.success()
                 {
                     // The endpoint must outlive the close packet on short-lived runtimes.
                     status("player-closed");
-                    ep.close(0u32.into(),b"viewer left");
+                    ep.close(0u32.into(), crate::leave::VIEWER);
                     let _=timeout(Duration::from_millis(350),ep.wait_idle()).await;
                     health.success();
                     return Ok(if rfd { rfd_rx.stats } else { r.stats });
                 }
-                anyhow::bail!("player encerrado {exit}")
+                anyhow::bail!("player encerrado {left}")
             }
-            Some(sig) = player_sig_rx.recv() => {
+            Some(sig) = player.signals.recv() => {
                 match sig {
-                    PlayerSignal::FirstFrame => {
+                    Signal::FirstFrame => {
                         if !first_video_frame_received {
                             first_video_frame_received = true;
+                            player.play();
                             status("video-ready");
                             crate::session_log::info("client", "video-ready (first_frame_rendered)");
                         }
                     }
-                    PlayerSignal::DecoderFailed | PlayerSignal::VideoTimeout => {
+                    Signal::DecoderFailed | Signal::VideoTimeout => {
                         if !first_video_frame_received {
                             player_fatal_signal = Some(sig);
                         }
@@ -2930,11 +2824,11 @@ pub(crate) async fn client_with_status(
                 }
             }
             Some(service) = sound_rx.recv() => report_sound(service),
-            Some(()) = player_idr_rx.recv(), if rfd && end.is_none() => {
+            Some(()) = player.keyframes.recv(), if rfd && end.is_none() => {
                 let now_ms = start.elapsed().as_millis() as u64;
                 cached_rtt_ms = c.rtt().as_millis() as u64;
                 next_rtt_refresh_ms = now_ms + 30;
-                if frames.capacity() == 0 {
+                if player.frames.capacity() == 0 {
                     rfd_rx.backlogged();
                 } else if rfd_rx.force_idr(now_ms, cached_rtt_ms) {
                     ask_keyframe(&c, &rfd_rx, &measured);
@@ -2968,7 +2862,7 @@ pub(crate) async fn client_with_status(
                             status("host-capture-failed");
                             status(&format!("error host-capture-failed {msg}"));
                             crate::session_log::error("client", "host closed with ENC0");
-                            anyhow::bail!("host-capture-failed: {msg}");
+                            return Err(HostAway(format!("host-capture-failed: {msg}")).into());
                         }
                         Err(quinn::ConnectionError::LocallyClosed) if input_stalled.load(Relaxed) => {
                             status(&format!("error input-stalled {InputStalled}"));
@@ -3004,7 +2898,7 @@ pub(crate) async fn client_with_status(
                     }
                     #[cfg(target_os="macos")]
                     if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
-                        if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
+                        if let Some(socket)=player.feedback.as_ref(){let _=socket.send(&d[5..]);}
                     } else if matches!(d.get(4),Some(2|13|14)) {
                         if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
                             status("sound-received");
@@ -3069,10 +2963,11 @@ pub(crate) async fn client_with_status(
                 if let Some(n)=chunk?{
                     if !first_video_frame_received && n > 0 {
                         first_video_frame_received = true;
+                        player.play();
                         status("video-ready");
                         crate::session_log::info("client", "video-ready (reliable stream)");
                     }
-                    timeout(Duration::from_secs(10), frames.send(video_buf[..n].to_vec()))
+                    timeout(Duration::from_secs(10), player.frames.send(video_buf[..n].to_vec()))
                         .await
                         .context("player sobrecarregado")??;
                     r.stats.bytes+=n as u64;
@@ -3110,7 +3005,7 @@ pub(crate) async fn client_with_status(
             })
         };
         if rfd {
-            if frames.capacity() == 0 && !force {
+            if player.frames.capacity() == 0 && !force {
                 // Frames stay in the receiver until the player takes some. Skipping one would leave
                 // the next ones without their reference, so delivery resumes from a keyframe.
                 if rfd_rx.has_deliverable_frame() && !rfd_rx.need_idr() {
@@ -3133,6 +3028,7 @@ pub(crate) async fn client_with_status(
                     last_complete_frame_ms = now;
                     if !first_video_frame_received {
                         first_video_frame_received = true;
+                        player.play();
                         status("video-ready");
                         crate::session_log::info("client", "video-ready (RFD1)");
                     }
@@ -3147,17 +3043,22 @@ pub(crate) async fn client_with_status(
                     ask_keyframe(&c, &rfd_rx, &measured);
                 }
                 for f in rec.frames {
-                    let extra = usize::from(!rfd_header_sent);
-                    let mut block = Vec::with_capacity(extra + 4 + f.data.len());
-                    if !rfd_header_sent {
+                    let begins = player.codec.is_none();
+                    if player.codec.is_some_and(|codec| codec != f.codec_id) {
+                        drop(slot.take());
+                        return Err(HostAway("o host mudou de codec".to_owned()).into());
+                    }
+                    let mut block = Vec::with_capacity(usize::from(begins) + 4 + f.data.len());
+                    if begins {
                         block.push(f.codec_id);
                     }
                     block.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
                     block.extend_from_slice(&f.data);
-                    match frames.try_send(block) {
+                    match player.frames.try_send(block) {
                         Ok(()) => {
-                            rfd_header_sent = true;
-                            measured.queued(frames.max_capacity() - frames.capacity());
+                            player.codec = Some(f.codec_id);
+                            measured
+                                .queued(player.frames.max_capacity() - player.frames.capacity());
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                             measured.queue_full.fetch_add(1, Relaxed);
@@ -3181,14 +3082,31 @@ pub(crate) async fn client_with_status(
             if !out.is_empty() {
                 if !first_video_frame_received {
                     first_video_frame_received = true;
+                    player.play();
                     status("video-ready");
                     crate::session_log::info("client", "video-ready (datagram)");
                 }
                 for block in out.chunks(SIZE) {
-                    frames
+                    player
+                        .frames
                         .try_send(block.to_vec())
                         .context("Player sem capacidade para acompanhar a transmissão")?;
                 }
+            }
+        }
+        if !headless && first_video_frame_received && end.is_none() && now >= next_silence_check {
+            next_silence_check = now + 250;
+            if let Some(lost) = silence.update(c.stats().udp_rx.datagrams, now) {
+                crate::session_log::warn(
+                    "client",
+                    if lost {
+                        "network silent"
+                    } else {
+                        "network back"
+                    },
+                );
+                player.outage(lost);
+                status(if lost { "reconnecting" } else { "reconnected" });
             }
         }
         if !headless && !first_video_frame_received && end.is_none() {
@@ -3222,8 +3140,8 @@ pub(crate) async fn client_with_status(
                 let qs = c.stats();
                 let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
                 let reason_tag = match player_fatal_signal {
-                    Some(PlayerSignal::DecoderFailed) => "player_decoder_failed",
-                    Some(PlayerSignal::VideoTimeout) => "player_video_timeout",
+                    Some(Signal::DecoderFailed) => "player_decoder_failed",
+                    Some(Signal::VideoTimeout) => "player_video_timeout",
                     _ => "video_timeout_6s",
                 };
                 crate::session_log::error(
@@ -3242,20 +3160,12 @@ pub(crate) async fn client_with_status(
                 );
                 let msg = "Conectado ao host, mas nenhum quadro de vídeo chegou em 6s. Tente modo compatível (H.264 4:2:0) ou verifique se o monitor do host está ligado.";
                 status(&format!("error video-timeout {msg}"));
-                if let Some(t) = input_task {
-                    t.abort();
+                if !player.shown {
+                    drop(slot.take());
                 }
-                if let Some(t) = extras_task {
-                    t.abort();
-                }
-                #[cfg(target_os = "macos")]
-                if let Some(t) = cursor_task {
-                    t.abort();
-                }
-                let _ = player.kill().await;
                 ep.close(1u32.into(), b"video timeout");
                 let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;
-                anyhow::bail!("video-timeout: {msg}");
+                return Err(HostAway(format!("video-timeout: {msg}")).into());
             }
         }
         let full_reports = link.is_some_and(|l| l.reports);
@@ -3291,7 +3201,7 @@ pub(crate) async fn client_with_status(
                 c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
             }
             #[cfg(target_os = "macos")]
-            if let Some(socket) = stats_tx.as_ref() {
+            if let Some(socket) = player.telemetry.as_ref() {
                 let dt_ms = now.saturating_sub(last_report_ms).max(1);
                 let delta_bytes = active_stats.bytes.saturating_sub(last_bytes);
                 let kbps = (delta_bytes.saturating_mul(8) / dt_ms).min(u32::MAX as u64) as u32;
@@ -3319,16 +3229,6 @@ pub(crate) async fn client_with_status(
             break;
         }
     }
-    if let Some(t) = input_task {
-        t.abort();
-    }
-    if let Some(t) = extras_task {
-        t.abort();
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(t) = cursor_task {
-        t.abort();
-    }
     if rtp_enabled {
         eprintln!(
             "RTP1 duplicates={} reordered={}",
@@ -3336,21 +3236,285 @@ pub(crate) async fn client_with_status(
         )
     }
     health.stage(Stage::Shutdown);
-    drop(frames);
-    writer.await??;
-    ensure!(
-        timeout(AUTH, player.wait())
-            .await
-            .context("prazo para drenar o player")??
-            .success(),
-        "decodificação falhou"
-    );
+    let player = slot.take().context("player ausente")?;
+    ensure!(player.finish(AUTH).await?.success(), "decodificação falhou");
     auth.write_all(&[1]).await?;
     auth.finish()?;
     let _ = timeout(Duration::from_millis(500), auth.stopped()).await;
     health.success();
     Ok(if rfd { rfd_rx.stats } else { r.stats })
 }
+/// Starts the window with the sockets that this kind of session needs.
+async fn open_player(
+    addr: SocketAddr,
+    headless: bool,
+    transport: &[u8; 4],
+    purpose: Purpose,
+    cursor_sync: bool,
+) -> Result<Player> {
+    #[cfg(target_os = "macos")]
+    let native = !headless && std::env::var("STREAM_NATIVE").as_deref() == Ok("1");
+    #[cfg(target_os = "macos")]
+    let datagrams = |wanted: bool| -> Result<_> {
+        if !wanted {
+            return Ok((None, None));
+        }
+        let (ours, theirs) = std::os::unix::net::UnixDatagram::pair()?;
+        ours.set_nonblocking(true)?;
+        Ok((Some(ours), Some(theirs)))
+    };
+    #[cfg(target_os = "macos")]
+    let (feedback, output) = datagrams(
+        purpose.desktop && !headless && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0"),
+    )?;
+    #[cfg(target_os = "macos")]
+    let (telemetry, stats) = datagrams(native)?;
+    #[cfg(target_os = "macos")]
+    let (cursor, pointer) = if native && purpose.rfd && purpose.desktop && cursor_sync {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+        ours.set_nonblocking(true)?;
+        (Some(tokio::net::UnixStream::from_std(ours)?), Some(theirs))
+    } else {
+        (None, None)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = cursor_sync;
+    #[cfg(all(test, unix))]
+    if let Some(child) = resume_tests::fake_window(addr) {
+        return Ok(Player::new(child, purpose, None));
+    }
+    #[allow(unused_mut)]
+    let mut child = media::sink(
+        headless,
+        matches!(transport, b"MKV1" | b"RMK1"),
+        transport == b"RAU1",
+        transport == b"RAW1" || purpose.rfd,
+        purpose.microphone,
+        purpose.desktop,
+        #[cfg(target_os = "macos")]
+        media::MacSockets {
+            feedback: output,
+            telemetry: stats,
+            cursor: pointer,
+        },
+    )?;
+    #[cfg(windows)]
+    if !headless
+        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && std::env::var("STREAM_WAIT_VIDEO").as_deref() != Ok("0")
+        && let Some(readiness) = child.stdout.as_mut()
+    {
+        let mut signal = [0u8];
+        timeout(AUTH, readiness.read_exact(&mut signal)).await??;
+        ensure!(signal == *b"R", "GPU não confirmou a inicialização");
+    }
+    let presence = if headless {
+        None
+    } else {
+        crate::session_state::register(addr)
+            .inspect_err(|e| eprintln!("presença indisponível {e}"))
+            .ok()
+    };
+    #[allow(unused_mut)]
+    let mut player = Player::new(child, purpose, presence);
+    #[cfg(target_os = "macos")]
+    {
+        player.feedback = feedback;
+        player.telemetry = telemetry;
+        if let Some(cursor) = cursor {
+            player.cursor_to(cursor);
+        }
+    }
+    Ok(player)
+}
+
+/// How long a lost session is worth insisting on.
+const RESUME_LIMIT: Duration = Duration::from_secs(60);
+/// A session that lasted this long starts a new count.
+const RESUME_STEADY: Duration = Duration::from_secs(10);
+/// Short enough to notice soon that the network is back.
+const RESUME_CONNECT: Duration = Duration::from_secs(3);
+
+fn resume_pause(attempt: u32) -> Duration {
+    Duration::from_millis(250 << attempt.min(3))
+}
+
+/// The host did not take the session now, but may in a moment.
+#[derive(Debug)]
+struct HostAway(String);
+impl std::fmt::Display for HostAway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for HostAway {}
+
+fn closed_by_host(e: &anyhow::Error) -> Option<&[u8]> {
+    e.chain().find_map(|cause| match cause.downcast_ref() {
+        Some(quinn::ConnectionError::ApplicationClosed(close))
+            if close.error_code == 0u32.into() =>
+        {
+            Some(close.reason.as_ref())
+        }
+        _ => None,
+    })
+}
+
+/// Trying again can help: the network failed, or the host dropped the session without meaning to
+/// end it. It says so when it does, as when the pairing is revoked.
+fn resumable(e: &anyhow::Error) -> bool {
+    interrupted(e)
+        || e.chain().any(|cause| cause.is::<HostAway>())
+        || closed_by_host(e).is_some_and(|why| matches!(why, b"" | b"credentials changed"))
+}
+
+/// Translates the events of the attempts. The app hears of one outage and its end, not of each
+/// step of each attempt, and of the last failure only when nobody will try again.
+struct Teller<'a, F: Fn(&str)> {
+    status: &'a F,
+    resuming: std::cell::Cell<bool>,
+    lost: std::cell::Cell<bool>,
+    held: std::cell::RefCell<Vec<String>>,
+}
+
+impl<'a, F: Fn(&str)> Teller<'a, F> {
+    fn new(status: &'a F) -> Self {
+        Self {
+            status,
+            resuming: false.into(),
+            lost: false.into(),
+            held: Vec::new().into(),
+        }
+    }
+    fn tell(&self, line: &str) {
+        match line {
+            "reconnecting" => {
+                if !self.lost.replace(true) {
+                    (self.status)(line);
+                }
+            }
+            "reconnected" => {
+                if self.lost.replace(false) {
+                    (self.status)(line);
+                }
+            }
+            "video-ready" if self.resuming.replace(false) => self.tell("reconnected"),
+            _ if self.resuming.get() => {
+                let first = line.split(' ').next().unwrap_or_default();
+                if matches!(first, "error" | "revoked" | "certificate") {
+                    self.held.borrow_mut().push(line.to_owned());
+                } else if matches!(first, "accepted" | "player-closed") {
+                    (self.status)(line);
+                }
+            }
+            _ => (self.status)(line),
+        }
+    }
+    fn attempt(&self) {
+        self.resuming.set(true);
+        self.held.borrow_mut().clear();
+        self.tell("reconnecting");
+    }
+    fn give_up(&self) {
+        self.resuming.set(false);
+        for line in self.held.take() {
+            (self.status)(&line);
+        }
+    }
+}
+
+/// A session that survives outages: the window stays open with the last frame while a new
+/// connection takes over. It only insists after there was video to go back to.
+pub(crate) async fn stay_connected(
+    addr: SocketAddr,
+    invite: &str,
+    status: impl Fn(&str),
+) -> Result<Stats> {
+    let teller = Teller::new(&status);
+    let tell = |line: &str| teller.tell(line);
+    let mut slot: Option<Player> = None;
+    let mut shown = false;
+    let mut outage: Option<Instant> = None;
+    let mut attempt = 0;
+    loop {
+        // The session itself handles the window closing, except while it is still connecting.
+        let mut exit = slot.as_ref().map(Player::exit);
+        let left = async {
+            match exit.as_mut() {
+                Some(exit) => {
+                    let left = exit.wait().await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    left
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let error = tokio::select! {
+            biased;
+            result = client_session(addr, invite, false, true, &tell, &mut slot) => match result {
+                Ok(stats) => return Ok(stats),
+                Err(error) => error,
+            },
+            left = left => return window_closed(left, &tell),
+        };
+        let steady = slot
+            .as_ref()
+            .and_then(|player| player.playing)
+            .is_some_and(|since| since.elapsed() >= RESUME_STEADY);
+        shown |= slot.as_ref().is_some_and(|player| player.shown);
+        if steady {
+            outage = None;
+            attempt = 0;
+        }
+        let since = *outage.get_or_insert_with(Instant::now);
+        if !shown || crate::leave::leaving() || !resumable(&error) {
+            teller.give_up();
+            match closed_by_host(&error) {
+                Some(crate::leave::HOST) => {
+                    status(
+                        "error host-closed O compartilhamento foi encerrado no outro computador.",
+                    );
+                }
+                Some(REPLACED) => {
+                    status(
+                        "error session-replaced Esta sessão foi aberta em outra janela deste aparelho.",
+                    );
+                }
+                _ => {}
+            }
+            return Err(error);
+        }
+        if since.elapsed() >= RESUME_LIMIT {
+            crate::session_log::error("client", &format!("resume-gave-up: {error:#}"));
+            return Err(error.context("a conexão não voltou em 60 s"));
+        }
+        crate::session_log::warn("client", &format!("resuming attempt={attempt}: {error:#}"));
+        teller.attempt();
+        if let Some(player) = &slot {
+            player.notice(true);
+        }
+        let mut exit = slot.as_ref().map(Player::exit);
+        let left = async {
+            match exit.as_mut() {
+                Some(exit) => exit.wait().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(resume_pause(attempt)) => {}
+            left = left => return window_closed(left, &tell),
+        }
+        attempt += 1;
+    }
+}
+
+fn window_closed(left: Result<std::process::ExitStatus>, tell: &impl Fn(&str)) -> Result<Stats> {
+    let left = left?;
+    ensure!(left.success(), "player encerrado {left}");
+    tell("player-closed");
+    Ok(Stats::default())
+}
+
 pub async fn check() -> Result<()> {
     let (ep, invite, key) = server("127.0.0.1:0".parse()?)?;
     let addr = ep.local_addr()?;
@@ -3820,5 +3984,199 @@ fn left_and_right_modifiers_are_held_separately() {
         ));
         router.route(&key(0, left), t0);
         assert_eq!(router.route(&key(3, 0), t0), DesktopRoute::Ignore);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod resume_tests {
+    use super::*;
+    use std::{cell::RefCell, process::Stdio, sync::Mutex};
+    use tokio::process::{Child, Command};
+
+    static WINDOWS: Mutex<Vec<(SocketAddr, String)>> = Mutex::new(Vec::new());
+
+    /// The test's player: a script that takes what would be shown.
+    pub fn fake_window(addr: SocketAddr) -> Option<Child> {
+        let script = WINDOWS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(at, _)| *at == addr)?
+            .1
+            .clone();
+        Command::new("sh")
+            .args(["-c", &script])
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()
+    }
+
+    struct Seen {
+        c: Connection,
+        tx: quinn::SendStream,
+        rx: quinn::RecvStream,
+        key: [u8; 32],
+    }
+
+    async fn next(ep: &Endpoint) -> Seen {
+        let c = ep.accept().await.unwrap().await.unwrap();
+        let (tx, mut rx) = c.accept_bi().await.unwrap();
+        let mut hello = [0u8; 36];
+        rx.read_exact(&mut hello).await.unwrap();
+        let key = hello[4..].try_into().unwrap();
+        Seen { c, tx, rx, key }
+    }
+
+    /// Accepts the session and sends one keyframe and one more frame.
+    async fn play(seen: &mut Seen, codec: u8, names: [&str; 2]) {
+        seen.tx.write_all(b"RFD1").await.unwrap();
+        let mut start = [0u8];
+        seen.rx.read_exact(&mut start).await.unwrap();
+        assert_eq!(start, [2]);
+        let mut sender = engine::fec::FrameSender::new(20);
+        for (i, name) in names.into_iter().enumerate() {
+            for shard in sender.encode_frame(codec, i == 0, name.as_bytes()) {
+                seen.c.send_datagram(shard.into()).unwrap();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    fn shown(frames: &[&str]) -> Vec<u8> {
+        let mut all = vec![engine::fec::CODEC_H264];
+        for frame in frames {
+            all.extend((frame.len() as u32).to_le_bytes());
+            all.extend(frame.as_bytes());
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn the_window_goes_on_after_the_network_drops() {
+        let (ep, invite, key) = server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = ep.local_addr().unwrap();
+        let out = std::env::temp_dir().join(format!("stream-resume-{}", addr.port()));
+        WINDOWS
+            .lock()
+            .unwrap()
+            .push((addr, format!("cat >> '{}'", out.display())));
+        let host = async {
+            let mut first = next(&ep).await;
+            assert_eq!(first.key, key);
+            play(&mut first, engine::fec::CODEC_H264, ["one", "two"]).await;
+            drop(first);
+            // Still busy with the session that is gone.
+            let mut second = next(&ep).await;
+            second.tx.write_all(b"BSY0").await.unwrap();
+            second.tx.finish().unwrap();
+            let _ = second.tx.stopped().await;
+            let mut third = next(&ep).await;
+            assert_eq!(third.key, key);
+            play(&mut third, engine::fec::CODEC_H264, ["three", "four"]).await;
+            ep.close(0u32.into(), crate::leave::HOST);
+            ep.wait_idle().await;
+        };
+        let told = RefCell::new(Vec::new());
+        let client = stay_connected(addr, &invite, |line| {
+            told.borrow_mut().push(line.to_owned())
+        });
+        let (_, result) = timeout(Duration::from_secs(10), async {
+            tokio::join!(host, client)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            closed_by_host(&result.unwrap_err()),
+            Some(crate::leave::HOST)
+        );
+        let told = told.into_inner();
+        let from = told.iter().position(|line| line == "video-ready").unwrap();
+        assert_eq!(told[from + 1], "reconnecting", "{told:?}");
+        assert_eq!(told[from + 2], "reconnected", "{told:?}");
+        assert!(told[from + 3].starts_with("error host-closed "), "{told:?}");
+        assert_eq!(told.len(), from + 4, "{told:?}");
+        let got = std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(got, shown(&["one", "two", "three", "four"]));
+    }
+
+    #[tokio::test]
+    async fn closing_the_window_ends_the_attempts() {
+        let (ep, invite, _) = server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = ep.local_addr().unwrap();
+        WINDOWS.lock().unwrap().push((
+            addr,
+            "cat > /dev/null & sleep 0.8; kill $!; exit 0".to_owned(),
+        ));
+        let host = async {
+            let mut first = next(&ep).await;
+            play(&mut first, engine::fec::CODEC_H264, ["one", "two"]).await;
+            drop(first);
+            // Nobody answers from here on.
+            std::future::pending::<()>().await
+        };
+        let told = RefCell::new(Vec::new());
+        let client = stay_connected(addr, &invite, |line| {
+            told.borrow_mut().push(line.to_owned())
+        });
+        let ended = timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                _ = host => unreachable!(),
+                result = client => result,
+            }
+        });
+        assert!(ended.await.unwrap().is_ok());
+        let told = told.into_inner();
+        assert_eq!(told[told.len() - 2..], ["reconnecting", "player-closed"]);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_never_showed_video_is_not_insisted_on() {
+        let (ep, invite, _) = server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = ep.local_addr().unwrap();
+        let host = async {
+            let mut only = next(&ep).await;
+            only.tx.write_all(b"BSY0").await.unwrap();
+            only.tx.finish().unwrap();
+            let _ = only.tx.stopped().await;
+        };
+        let told = RefCell::new(Vec::new());
+        let client = stay_connected(addr, &invite, |line| {
+            told.borrow_mut().push(line.to_owned())
+        });
+        let (_, result) = timeout(Duration::from_secs(5), async { tokio::join!(host, client) })
+            .await
+            .unwrap();
+        assert!(result.unwrap_err().to_string().starts_with("host-busy"));
+        assert!(
+            told.borrow()
+                .iter()
+                .any(|line| line.starts_with("error host-busy "))
+        );
+        assert!(!told.borrow().iter().any(|line| line == "reconnecting"));
+    }
+
+    #[test]
+    fn only_a_lost_session_is_resumed() {
+        let closed = |code: u32, why: &'static [u8]| -> anyhow::Error {
+            quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+                error_code: code.into(),
+                reason: why.into(),
+            })
+            .into()
+        };
+        assert!(resumable(&quinn::ConnectionError::TimedOut.into()));
+        assert!(resumable(&closed(0, b"")));
+        assert!(resumable(&closed(0, b"credentials changed")));
+        assert!(resumable(&HostAway("x".into()).into()));
+        assert!(!resumable(&closed(0, crate::leave::HOST)));
+        assert!(!resumable(&closed(0, REPLACED)));
+        assert!(!resumable(&quinn::ConnectionError::LocallyClosed.into()));
+        assert!(!resumable(&AuthRevoked.into()));
+        assert!(!resumable(&anyhow::anyhow!("player encerrado")));
+        let pauses: Vec<_> = (0..5).map(|n| resume_pause(n).as_millis()).collect();
+        assert_eq!(pauses, [250, 500, 1000, 2000, 2000]);
     }
 }

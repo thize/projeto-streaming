@@ -1,0 +1,388 @@
+//! The player window and its input. They outlive a connection: when the network drops, the window
+//! stays open with the last frame and a new connection takes it over.
+use crate::net::{DesktopInputRouter, DesktopRoute};
+use anyhow::{Context, Result};
+use quinn::Connection;
+use std::{
+    process::ExitStatus,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, ChildStdout},
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
+
+/// Packets come at least once a second in a live session, so this much silence is an outage.
+const SILENCE_MS: u64 = 2500;
+
+pub(crate) struct AbortOnDrop(pub JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Signal {
+    FirstFrame,
+    DecoderFailed,
+    VideoTimeout,
+}
+
+/// What the player was opened for. Another session may only take it over with the same needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Purpose {
+    pub rfd: bool,
+    pub desktop: bool,
+    pub microphone: bool,
+}
+
+/// Where the input of the window goes while there is a session.
+pub(crate) struct Link {
+    pub connection: Connection,
+    pub ordered: Option<mpsc::Sender<[u8; 24]>>,
+    pub ticket: watch::Receiver<Option<[u8; 16]>>,
+    pub mute: Option<crate::audio::Mute>,
+    paused: AtomicBool,
+}
+
+impl Link {
+    pub fn new(
+        connection: Connection,
+        ordered: Option<mpsc::Sender<[u8; 24]>>,
+        ticket: watch::Receiver<Option<[u8; 16]>>,
+        mute: Option<crate::audio::Mute>,
+    ) -> Self {
+        Self {
+            connection,
+            ordered,
+            ticket,
+            mute,
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    /// Nothing typed during an outage may arrive later, all at once. What was held when it began
+    /// is let go as soon as the host hears from us again.
+    fn pause(&self, paused: bool) {
+        if paused && let Some(ordered) = &self.ordered {
+            let mut release = [0u8; 24];
+            release[4] = 16;
+            release[5] = 2;
+            let _ = ordered.try_send(release);
+        }
+        self.paused.store(paused, Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Controls {
+    link: Mutex<Option<Arc<Link>>>,
+    muted: AtomicBool,
+}
+
+/// Disconnects the input when the session ends, however it ends.
+pub(crate) struct Plugged(Arc<Controls>);
+impl Drop for Plugged {
+    fn drop(&mut self) {
+        self.0.link.lock().unwrap().take();
+    }
+}
+
+pub(crate) struct Player {
+    pub purpose: Purpose,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub pid: u32,
+    pub signals: mpsc::Receiver<Signal>,
+    pub frames: mpsc::Sender<Vec<u8>>,
+    pub keyframes: mpsc::Receiver<()>,
+    /// The codec the window was started with. It cannot change to another one.
+    pub codec: Option<u8>,
+    /// When the current session delivered its first frame, and whether any session ever did.
+    pub playing: Option<Instant>,
+    pub shown: bool,
+    #[cfg(target_os = "macos")]
+    pub feedback: Option<std::os::unix::net::UnixDatagram>,
+    #[cfg(target_os = "macos")]
+    pub telemetry: Option<std::os::unix::net::UnixDatagram>,
+    #[cfg(target_os = "macos")]
+    pub cursor: Option<mpsc::Sender<Vec<u8>>>,
+    writer: JoinHandle<Result<()>>,
+    controls: Arc<Controls>,
+    exit: watch::Receiver<Option<ExitStatus>>,
+    _process: AbortOnDrop,
+    _input: Option<AbortOnDrop>,
+    #[cfg(target_os = "macos")]
+    _cursor: Option<AbortOnDrop>,
+    _presence: Option<std::fs::File>,
+}
+
+impl Player {
+    pub fn new(mut child: Child, purpose: Purpose, presence: Option<std::fs::File>) -> Self {
+        let (tell, signals) = mpsc::channel(8);
+        crate::media::spawn_stderr_drain(child.stderr.take(), "player", move |line| {
+            if line.contains("first_frame_rendered=1") {
+                let _ = tell.try_send(Signal::FirstFrame);
+            } else if line.contains("player_decoder_failed=1") {
+                let _ = tell.try_send(Signal::DecoderFailed);
+            } else if line.contains("player_video_timeout=1") {
+                let _ = tell.try_send(Signal::VideoTimeout);
+            }
+        });
+        let pid = child.id().unwrap_or(0);
+        let mut input = child.stdin.take().unwrap();
+        // O player pode bloquear o pipe durante a abertura da janela e a sincronização.
+        // Não suspender a leitura dos datagramas nem o relógio de reparos nesse período.
+        let (frames, mut pending) = mpsc::channel::<Vec<u8>>(if purpose.rfd { 64 } else { 1024 });
+        let writer = tokio::spawn(async move {
+            while let Some(block) = pending.recv().await {
+                timeout(Duration::from_secs(10), input.write_all(&block)).await??;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        let controls = Arc::new(Controls::default());
+        let (ask, keyframes) = mpsc::channel(4);
+        let input = child
+            .stdout
+            .take()
+            .map(|out| AbortOnDrop(tokio::spawn(read_input(out, controls.clone(), ask))));
+        let (ended, exit) = watch::channel(None);
+        // Dropping the task drops the child, which was spawned to be killed with it.
+        let process = AbortOnDrop(tokio::spawn(async move {
+            if let Ok(status) = child.wait().await {
+                let _ = ended.send(Some(status));
+            }
+        }));
+        Self {
+            purpose,
+            pid,
+            signals,
+            frames,
+            keyframes,
+            codec: None,
+            playing: None,
+            shown: false,
+            #[cfg(target_os = "macos")]
+            feedback: None,
+            #[cfg(target_os = "macos")]
+            telemetry: None,
+            #[cfg(target_os = "macos")]
+            cursor: None,
+            writer,
+            controls,
+            exit,
+            _process: process,
+            _input: input,
+            #[cfg(target_os = "macos")]
+            _cursor: None,
+            _presence: presence,
+        }
+    }
+
+    /// Cursor messages can be larger than the socket buffer. They are written whole here, so a
+    /// session that ends halfway does not leave the player reading the middle of an image.
+    #[cfg(target_os = "macos")]
+    pub fn cursor_to(&mut self, mut socket: tokio::net::UnixStream) {
+        let (tx, mut messages) = mpsc::channel::<Vec<u8>>(8);
+        self.cursor = Some(tx);
+        self._cursor = Some(AbortOnDrop(tokio::spawn(async move {
+            while let Some(message) = messages.recv().await {
+                if socket.write_all(&message).await.is_err() {
+                    break;
+                }
+            }
+        })));
+    }
+
+    pub fn exit(&self) -> Exit {
+        Exit(self.exit.clone())
+    }
+
+    pub fn fits(&self, other: Purpose) -> bool {
+        self.purpose.rfd && self.purpose == other
+    }
+
+    pub fn plug(&self, link: Arc<Link>) -> Plugged {
+        *self.controls.link.lock().unwrap() = Some(link);
+        Plugged(self.controls.clone())
+    }
+
+    /// The person muted the microphone before the connection dropped.
+    pub fn muted(&self) -> bool {
+        self.controls.muted.load(Relaxed)
+    }
+
+    /// The first frame of this session reached the window.
+    pub fn play(&mut self) {
+        self.shown = true;
+        self.playing = Some(Instant::now());
+        self.notice(false);
+    }
+
+    /// Shows or hides "Reconectando…" over the last frame.
+    pub fn notice(&self, lost: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(socket) = &self.telemetry {
+            let _ = socket.send(&[u8::from(lost)]);
+        }
+        // The next frame hides it on Windows. The length says it is not a frame.
+        #[cfg(windows)]
+        if lost && self.codec.is_some() {
+            let _ = self.frames.try_send(NOTICE_LOST.to_le_bytes().to_vec());
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = lost;
+    }
+
+    /// Lets the window show what it already has and close.
+    pub async fn finish(self, limit: Duration) -> Result<ExitStatus> {
+        let Self {
+            frames,
+            writer,
+            exit,
+            _process,
+            _input,
+            ..
+        } = self;
+        drop(_input);
+        drop(frames);
+        writer.await??;
+        timeout(limit, Exit(exit).wait())
+            .await
+            .context("prazo para drenar o player")?
+    }
+}
+
+/// Matches `kLinkLost` in windows/native.cpp.
+#[cfg(windows)]
+const NOTICE_LOST: u32 = 0x8000_0001;
+
+#[derive(Clone)]
+pub(crate) struct Exit(watch::Receiver<Option<ExitStatus>>);
+impl Exit {
+    pub async fn wait(&mut self) -> Result<ExitStatus> {
+        let status = self.0.wait_for(Option::is_some).await;
+        status
+            .ok()
+            .and_then(|status| *status)
+            .context("player encerrado")
+    }
+}
+
+async fn read_input(mut out: ChildStdout, controls: Arc<Controls>, ask: mpsc::Sender<()>) {
+    let mut router = DesktopInputRouter::default();
+    let mut current: Option<Arc<Link>> = None;
+    let mut state = [0u8; 24];
+    while out.read_exact(&mut state).await.is_ok() {
+        if state[4] == 22 {
+            let _ = ask.try_send(());
+            continue;
+        }
+        if state[4] == 10 {
+            controls.muted.store(state[17] != 0, Relaxed);
+        }
+        let link = controls.link.lock().unwrap().clone();
+        let same = match (&link, &current) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            router = DesktopInputRouter::default();
+            current = link;
+        }
+        let Some(link) = &current else {
+            continue;
+        };
+        if state[4] == 10
+            && let Some(mute) = &link.mute
+        {
+            mute.set(state[17] != 0);
+        }
+        if link.paused.load(Relaxed) {
+            continue;
+        }
+        let Some(ordered) = &link.ordered else {
+            if matches!(state[4], 10 | 15) {
+                let ticket = *link.ticket.borrow();
+                let _ = crate::room::input(&link.connection, ticket, &state);
+            }
+            continue;
+        };
+        match router.route(&state, Instant::now()) {
+            DesktopRoute::Unknown(kind) => {
+                eprintln!("evento de desktop desconhecido ignorado: {kind}");
+            }
+            DesktopRoute::Ignore => {}
+            DesktopRoute::Dispatch {
+                datagram_len,
+                ordered: reliable,
+                droppable_ordered,
+            } => {
+                if let Some(len) = datagram_len {
+                    let _ = link
+                        .connection
+                        .send_datagram(bytes::Bytes::copy_from_slice(&state[..len]));
+                }
+                if reliable && droppable_ordered {
+                    let _ = ordered.try_send(state);
+                } else if reliable {
+                    // A lost key or button release would leave it held on the host. With the queue
+                    // full, wait: the writer either drains it or ends the session by INPUT_WRITE.
+                    let _ = ordered.send(state).await;
+                }
+            }
+        }
+    }
+}
+
+/// Notices an outage before the connection gives up, and its end.
+#[derive(Default)]
+pub(crate) struct Silence {
+    packets: u64,
+    since: u64,
+    lost: bool,
+}
+
+impl Silence {
+    /// Takes the packets received so far. Returns the new state when it changes.
+    pub fn update(&mut self, packets: u64, now_ms: u64) -> Option<bool> {
+        if packets != self.packets {
+            self.packets = packets;
+            self.since = now_ms;
+        }
+        let lost = now_ms.saturating_sub(self.since) >= SILENCE_MS;
+        (lost != self.lost).then(|| {
+            self.lost = lost;
+            lost
+        })
+    }
+}
+
+impl Player {
+    /// Reacts to the change that `Silence` found.
+    pub fn outage(&self, lost: bool) {
+        if let Some(link) = self.controls.link.lock().unwrap().as_ref() {
+            link.pause(lost);
+        }
+        self.notice(lost);
+    }
+}
+
+#[test]
+fn silence_is_told_once_and_ends_with_the_next_packet() {
+    let mut silence = Silence::default();
+    assert_eq!(silence.update(10, 0), None);
+    assert_eq!(silence.update(10, 2400), None);
+    assert_eq!(silence.update(10, 2500), Some(true));
+    assert_eq!(silence.update(10, 4000), None);
+    assert_eq!(silence.update(11, 4250), Some(false));
+    assert_eq!(silence.update(11, 6000), None);
+}

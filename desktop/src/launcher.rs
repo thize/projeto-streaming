@@ -151,7 +151,8 @@ fn connection_stage_for_token(token: &str) -> Option<(u8, &'static str, bool)> {
         "desktop" => Some((4, "Controle remoto autorizado. Negociando vídeo…", false)),
         "mouse-only" => Some((4, "Modo visualização autorizado. Negociando vídeo…", false)),
         "waiting-video" => Some((5, "Aguardando primeiro quadro de vídeo…", false)),
-        "video-ready" | "connected" => Some((5, "Conectado", true)),
+        "video-ready" | "connected" | "reconnected" => Some((5, "Conectado", true)),
+        "reconnecting" => Some((5, "A rede caiu. Reconectando…", true)),
         _ => None,
     }
 }
@@ -227,6 +228,16 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 "Host ocupado em outra sessão".to_owned(),
                 fallback_msg("O Host já está em uma sessão ativa com outro dispositivo."),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
+            "host-closed" => (
+                "Compartilhamento encerrado no outro computador".to_owned(),
+                fallback_msg("Para voltar, ative o compartilhamento no Host e conecte de novo."),
+                vec![AlertAction::Retry],
+            ),
+            "session-replaced" => (
+                "Sessão aberta em outra janela".to_owned(),
+                fallback_msg("Este aparelho abriu uma sessão nova com o mesmo Host."),
+                vec![AlertAction::Retry],
             ),
             "host-peer-limit" => (
                 "Limite de dispositivos pareados no Host".to_owned(),
@@ -2529,9 +2540,12 @@ impl Lobby {
                             {
                                 self.client_alert = None;
                             }
-                            self.status =
+                            self.status = if *token == "reconnecting" {
+                                "A rede caiu. Reconectando… · Ctrl+Alt+Shift+Q encerra.".into()
+                            } else {
                                 "Conectado · Ctrl+Alt+Shift+Z libera/captura o mouse · Ctrl+Alt+Shift+Q encerra."
-                                    .into();
+                                    .into()
+                            };
                         } else {
                             self.status = format!("{step}/5 · {label}");
                         }
@@ -3263,6 +3277,7 @@ fn launch(
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let (cancel_tx, cancel_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let quit = cmd_tx.clone();
     std::thread::spawn(move || {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -3295,6 +3310,18 @@ fn launch(
         });
         let ok = loop {
             if cancel_rx.try_recv().is_ok() {
+                // Leaving by itself, it tells the host, which is free at once for the next device.
+                if quit
+                    .as_ref()
+                    .is_some_and(|quit| quit.try_send("quit".to_owned()).is_ok())
+                {
+                    for _ in 0..60 {
+                        if matches!(child.try_wait(), Ok(Some(_))) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break false;

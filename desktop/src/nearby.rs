@@ -16,6 +16,7 @@ use std::{
     },
     time::Duration,
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     net::UdpSocket,
     sync::mpsc,
@@ -929,21 +930,15 @@ pub async fn host(addr: SocketAddr) -> Result<()> {
     use std::io::BufRead;
     ensure!((routable(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
     let (tx, mut commands) = mpsc::channel(4);
-    let closed = tokio::sync::Notify::new();
-    let closed = Arc::new(closed);
-    let signal = closed.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if line == "quit" || tx.blocking_send(line).is_err() {
                 break;
             }
         }
-        signal.notify_one();
+        crate::leave::ask();
     });
-    tokio::select! {
-        _=closed.notified()=>Ok(()),
-        result=serve(addr,&mut commands)=>result,
-    }
+    serve(addr, &mut commands).await
 }
 fn guest_mode(value: Option<&str>) -> bool {
     matches!(value, Some("temporary" | "fixed"))
@@ -961,6 +956,7 @@ async fn guests(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resu
     let ep_extra = companion_wildcard(addr)
         .and_then(|c| net::server_with(c, id.clone()).ok())
         .map(|(e, _, _)| e);
+    let _open = track_host(&ep, ep_extra.as_ref());
     let mut pass = commands.recv().await.context("senha ausente")?;
     let timed = std::env::var("STREAM_GUEST").as_deref() == Ok("temporary");
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(120);
@@ -1095,14 +1091,39 @@ fn classify_host_error(err: &anyhow::Error) -> Option<(&'static str, String)> {
     Some(("session-failed", raw))
 }
 
-async fn reject_while_busy(ep: &Endpoint, extra: Option<&Endpoint>) {
+fn track_host(ep: &Endpoint, extra: Option<&Endpoint>) -> Vec<crate::leave::Open> {
+    std::iter::once(ep)
+        .chain(extra)
+        .map(|ep| crate::leave::track(ep, crate::leave::HOST))
+        .collect()
+}
+
+/// A session that passed the first bytes and waits for an answer.
+struct Arrival {
+    connection: Connection,
+    tx: quinn::SendStream,
+    rx: quinn::RecvStream,
+    hello: [u8; 36],
+}
+
+/// Answers "busy" to everyone, except to the device that holds the session: it comes back when its
+/// network drops, long before this side notices. Returns its new connection.
+async fn reject_while_busy(
+    ep: &Endpoint,
+    extra: Option<&Endpoint>,
+    holder: &[u8],
+) -> Option<Arrival> {
+    let (back, mut returned) = mpsc::channel(1);
     loop {
-        let Some(incoming) = accept_any(ep, extra).await else {
-            return;
+        let incoming = tokio::select! {
+            arrival = returned.recv() => return arrival,
+            incoming = accept_any(ep, extra) => incoming?,
         };
         if !routable(incoming.remote_address()) {
             continue;
         }
+        let back = back.clone();
+        let holder = holder.to_owned();
         tokio::spawn(async move {
             let Ok(Ok(c)) = timeout(Duration::from_secs(3), incoming).await else {
                 return;
@@ -1111,8 +1132,23 @@ async fn reject_while_busy(ep: &Endpoint, extra: Option<&Endpoint>) {
             else {
                 return;
             };
-            let mut magic = [0u8; 4];
-            let _ = timeout(Duration::from_millis(500), rx.read_exact(&mut magic)).await;
+            let mut hello = [0u8; 36];
+            let whole = timeout(Duration::from_millis(500), rx.read_exact(&mut hello))
+                .await
+                .is_ok_and(|read| read.is_ok());
+            if whole && bool::from(hello[4..].ct_eq(&holder)) {
+                let arrival = Arrival {
+                    connection: c.clone(),
+                    tx,
+                    rx,
+                    hello,
+                };
+                match back.try_send(arrival) {
+                    Ok(()) => return,
+                    Err(mpsc::error::TrySendError::Full(again))
+                    | Err(mpsc::error::TrySendError::Closed(again)) => tx = again.tx,
+                }
+            }
             let _ = tx.write_all(b"BSY0").await;
             let _ = tx.finish();
             let _ = timeout(Duration::from_millis(400), tx.stopped()).await;
@@ -1183,6 +1219,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
         } else {
             None
         };
+        let _open = track_host(&ep, ep_extra.as_ref());
         let mut check = interval(Duration::from_secs(1));
         'sessions: loop {
             println!(
@@ -1297,34 +1334,52 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                             hello[..4].copy_from_slice(&magic);
                             timeout(Duration::from_secs(8), rx.read_exact(&mut hello[4..]))
                                 .await??;
-                            let live_records: Vec<_> = peers
-                                .iter()
-                                .filter_map(|(name, prev)| {
-                                    let cur = vault.host(name).ok()?;
-                                    (cur.key == prev.key).then_some((
-                                        cur.key,
-                                        cur.grants,
-                                        cur.effective_perms(),
-                                    ))
-                                })
-                                .collect();
                             let _busy = BusyGuard::enter(&busy_flag);
-                            let busy_reject = reject_while_busy(&ep, ep_extra.as_ref());
-                            let active = net::send_session_with_hello(
-                                c,
+                            let mut next = Some(Arrival {
+                                connection: c,
                                 tx,
                                 rx,
                                 hello,
-                                &live_records,
-                                "desktop",
-                                Some(commands),
-                                #[cfg(debug_assertions)]
-                                None,
-                            );
-                            tokio::pin!(busy_reject, active);
-                            tokio::select! {
-                                res = &mut active => { res?; }
-                                _ = &mut busy_reject => {}
+                            });
+                            while let Some(now) = next.take() {
+                                let live_records: Vec<_> = peers
+                                    .iter()
+                                    .filter_map(|(name, prev)| {
+                                        let cur = vault.host(name).ok()?;
+                                        (cur.key == prev.key).then_some((
+                                            cur.key,
+                                            cur.grants,
+                                            cur.effective_perms(),
+                                        ))
+                                    })
+                                    .collect();
+                                let held = now.connection.clone();
+                                let busy_reject =
+                                    reject_while_busy(&ep, ep_extra.as_ref(), &now.hello[4..]);
+                                let active = net::send_session_with_hello(
+                                    now.connection,
+                                    now.tx,
+                                    now.rx,
+                                    now.hello,
+                                    &live_records,
+                                    "desktop",
+                                    Some(&mut *commands),
+                                    #[cfg(debug_assertions)]
+                                    None,
+                                );
+                                tokio::pin!(busy_reject, active);
+                                tokio::select! {
+                                    res = &mut active => { res?; }
+                                    back = &mut busy_reject => {
+                                        next = back;
+                                        if next.is_some() {
+                                            crate::session_log::info("host", "session taken back by its device");
+                                            // The capture and the held keys go before the new session starts.
+                                            held.close(0u32.into(), net::REPLACED);
+                                            let _ = timeout(Duration::from_secs(3), &mut active).await;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1717,6 +1772,7 @@ async fn pair_password(
 }
 
 pub async fn connect_artemis(addr: SocketAddr, client_name: &str) -> Result<()> {
+    crate::extras::lines();
     println!("looking");
     let (_paired, cert) = lookup(addr).await?;
     let fingerprint = format!("{:x}", Sha256::digest(&cert));
@@ -1728,7 +1784,7 @@ pub async fn connect_artemis(addr: SocketAddr, client_name: &str) -> Result<()> 
     {
         println!("trusted");
         println!("peer-cert {fingerprint}");
-        match net::client_with_status(addr, &saved, false, true, |s| println!("{s}")).await {
+        match net::stay_connected(addr, &saved, |s| println!("{s}")).await {
             Err(err) if err.downcast_ref::<net::AuthRevoked>().is_some() => {
                 let _ = vault.forget(&id, false);
             }
@@ -1737,7 +1793,7 @@ pub async fn connect_artemis(addr: SocketAddr, client_name: &str) -> Result<()> 
     }
     let invite = pair_pin(addr, &cert, &id, client_name, &vault).await?;
     println!("peer-cert {fingerprint}");
-    net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
+    net::stay_connected(addr, &invite, |s| println!("{s}")).await?;
     Ok(())
 }
 
@@ -1746,6 +1802,7 @@ pub async fn connect_password(addr: SocketAddr, password: &str, client_name: &st
         stream_access::valid_host_password(password),
         "A senha deve ter de 4 a 128 caracteres"
     );
+    crate::extras::lines();
     println!("looking");
     let (_paired, cert) = lookup(addr).await?;
     let fingerprint = format!("{:x}", Sha256::digest(&cert));
@@ -1753,7 +1810,7 @@ pub async fn connect_password(addr: SocketAddr, password: &str, client_name: &st
     let vault = Vault::local()?;
     let invite = pair_password(addr, &cert, &id, password, client_name, &vault).await?;
     println!("peer-cert {fingerprint}");
-    net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
+    net::stay_connected(addr, &invite, |s| println!("{s}")).await?;
     Ok(())
 }
 
@@ -1825,6 +1882,7 @@ fn verify_retry(paired: bool, fingerprint: &str, expected: Option<&str>) -> Resu
 }
 
 pub async fn connect(addr: SocketAddr, expected: Option<&str>) -> Result<()> {
+    crate::extras::lines();
     println!("looking");
     let (paired, cert) = lookup(addr).await?;
     let fingerprint = format!("{:x}", Sha256::digest(&cert));
@@ -1864,7 +1922,7 @@ pub async fn connect(addr: SocketAddr, expected: Option<&str>) -> Result<()> {
         invite
     };
     println!("peer-cert {fingerprint}");
-    net::client_with_status(addr, &invite, false, true, |s| println!("{s}")).await?;
+    net::stay_connected(addr, &invite, |s| println!("{s}")).await?;
     Ok(())
 }
 
@@ -2723,18 +2781,30 @@ mod tests {
         assert!(h_full.is_err());
         assert_eq!(p_full?, 3u8);
 
-        // 4. reject_while_busy responds with BSY0 immediately to a second concurrent client.
+        // 4. reject_while_busy responds with BSY0 immediately to another client, and hands over
+        // the new connection of the device that holds the session.
         let busy_srv = server.clone();
-        let reject_task = tokio::spawn(async move { reject_while_busy(&busy_srv, None).await });
-        let c2 = client
+        let holder = [7u8; 32];
+        let guard = tokio::spawn(async move { reject_while_busy(&busy_srv, None, &holder).await });
+        for hello in [&b"CP2\x01"[..], &[9u8; 36][..]] {
+            let c2 = client
+                .connect(server.local_addr()?, "stream.local")?
+                .await?;
+            let (mut tx2, mut rx2) = c2.open_bi().await?;
+            tx2.write_all(hello).await?;
+            let mut tag = [0u8; 4];
+            timeout(Duration::from_secs(2), rx2.read_exact(&mut tag)).await??;
+            assert_eq!(&tag, b"BSY0");
+        }
+        let c3 = client
             .connect(server.local_addr()?, "stream.local")?
             .await?;
-        let (mut tx2, mut rx2) = c2.open_bi().await?;
-        tx2.write_all(b"CP2\x01").await?;
-        let mut tag = [0u8; 4];
-        timeout(Duration::from_secs(2), rx2.read_exact(&mut tag)).await??;
-        assert_eq!(&tag, b"BSY0");
-        reject_task.abort();
+        let (mut tx3, _rx3) = c3.open_bi().await?;
+        tx3.write_all(b"CP1\x00").await?;
+        tx3.write_all(&holder).await?;
+        let back = timeout(Duration::from_secs(2), guard).await??.unwrap();
+        assert_eq!(&back.hello[..4], b"CP1\x00");
+        assert_eq!(back.hello[4..], holder);
         server.close(0u32.into(), b"done");
         Ok(())
     }

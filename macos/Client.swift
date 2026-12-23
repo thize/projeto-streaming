@@ -1883,6 +1883,26 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 primaryAction: .retry,
                 secondaryAction: .openLogs
             )
+        case "host-closed":
+            return ClientFeedback(
+                kind: .warning,
+                code: code,
+                title: "O compartilhamento foi encerrado no outro computador",
+                guidance: "Para voltar, ative o compartilhamento no Host e conecte de novo.",
+                technicalDetail: cleanMsg,
+                primaryAction: .retry,
+                secondaryAction: .openLogs
+            )
+        case "session-replaced":
+            return ClientFeedback(
+                kind: .warning,
+                code: code,
+                title: "Sessão aberta em outra janela",
+                guidance: "Este aparelho abriu uma sessão nova com o mesmo Host, e esta foi encerrada.",
+                technicalDetail: cleanMsg,
+                primaryAction: .retry,
+                secondaryAction: .openLogs
+            )
         case "host-peer-limit":
             return ClientFeedback(
                 kind: .error,
@@ -2143,6 +2163,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             activeFeedback = nil
             show("Conectado a \(ip.stringValue).")
         case "unsaved": unsaved = true; return
+        // The session goes on, so the stage stays as it was.
+        case "reconnecting": show("A rede caiu. Reconectando a \(connectionName())…"); return
+        case "reconnected": show("Conectado a \(ip.stringValue)."); return
         case "connected":
             stopConnectionTimer()
             comparison.isHidden = true
