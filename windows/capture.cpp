@@ -1239,6 +1239,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                     const bool wasZeroCopy=zeroCopyHeld;
                     bool reuseLast=isIdleFire&&!zeroCopyHeld&&localCursorActive&&nativeNvenc.hasValidInput&&!force&&!change&&!cursorModeChanged;
                     d3dCtx->lock(d3dCtx->lock_ctx);
+                    double copyMs=0;
                     bool encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
                         srcForNv12,uint64_t(count),force||forceNextIdr||count==0,nativeOut,nativeKey,
                         /*cacheInputView=*/!zeroCopyHeld,/*reuseLastInput=*/reuseLast);
@@ -1252,8 +1253,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         encOk=nativeNvenc.encode(d3dCtx->device,d3dCtx->device_context,d3dCtx->video_device,d3dCtx->video_context,
                             srcForNv12,uint64_t(count),force||forceNextIdr||count==0,nativeOut,nativeKey,
                             /*cacheInputView=*/true,/*reuseLastInput=*/false);
-                    }else if(zeroCopyHeld&&(!localCursorActive||!nativeActive||count==0||(count%12)==0)){
+                    }else if(zeroCopyHeld){
+                        // Every frame: an IDR or bitrate change on a still screen is encoded from desktopTex.
+                        const double copyBegin=trace?now():0;
                         d3dCtx->device_context->CopyResource(compositor.desktopTex.Get(),directTex);
+                        if(trace)copyMs=(now()-copyBegin)*1000;
                     }
                     d3dCtx->unlock(d3dCtx->lock_ctx);
                     if(zeroCopyHeld){heldFrameTex.Reset();dupl->ReleaseFrame();zeroCopyHeld=false;}
@@ -1286,7 +1290,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         if(count>1){sumSteadyMs+=ms;++steadyCount;if(frameMs.size()<2048)frameMs.push_back(ms);}
                         if(nativeKey){++keys;lastKey=count;}
                         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(nativeKey));
-                        if(trace)fprintf(stderr,"CAP %d %.7f %.7f conv=%.3f enc=%.3f bytes=%u\n",count,capStart,encDone,nativeNvenc.lastConvMs,nativeNvenc.lastEncMs,outSize);
+                        if(trace)fprintf(stderr,"CAP %d %.7f %.7f conv=%.3f enc=%.3f bytes=%u copy=%.3f\n",count,capStart,encDone,nativeNvenc.lastConvMs,nativeNvenc.lastEncMs,outSize,copyMs);
                         if(count==1){
                             if(fwrite(&encId,1,1,stdout)!=1)exit(7);
                             start=now();
