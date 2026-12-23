@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Unit tests for ferramentas/benchmark.py."""
 
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark  # noqa: E402
@@ -89,12 +94,10 @@ class BenchmarkTest(unittest.TestCase):
             "tailremote_imported": None,
             "tailremote_live": None,
             "feature_matrix": [{"category": "Vídeo", "feature": "HDR", "stream": "Sim", "artemis": "Sim", "tailremote": "Não"}],
-            "radar_axes": [{"axis": "Latência", "stream": 95, "artemis": 96, "tailremote": 78}],
         }
         html = benchmark.render_html(fake)
         self.assertIn("Stream vs Artemis vs TailRemote", html)
-        self.assertIn("pipelineSvg", html)
-        self.assertIn("radarSvg", html)
+        self.assertIn("vtSvg", html)
         self.assertIn("1080p60 H.264", html)
         self.assertNotIn("https://cdn", html)
         self.assertNotIn("http://cdn", html)
@@ -180,15 +183,75 @@ class BenchmarkTest(unittest.TestCase):
                 },
             },
             "feature_matrix": [],
-            "radar_axes": [{"axis": "Latência", "stream": 98, "artemis": 96, "tailremote": 70}],
         }
         html = benchmark.render_html(fake)
         self.assertIn("liveSvg", html)
-        self.assertIn("Benchmark Real ao Vivo", html)
-        self.assertIn("Medido ao vivo Mac↔Win", html)
+        self.assertIn("Sessões medidas", html)
+        self.assertIn("Medido Mac ↔ Windows", html)
         self.assertIn("1.67", html)
         self.assertNotIn("https://cdn", html)
         self.assertNotIn("http://cdn", html)
+
+    def assert_no_invented_labels(self, html):
+        lowered = html.lower()
+        for banned in ("radar", "(ref)", "ref ~", "referência"):
+            self.assertNotIn(banned, lowered)
+
+    def unmeasured_results(self):
+        return {
+            "generated_at": "2026-12-21T09:00:00-03:00",
+            "machine": {"os": "macOS", "arch": "arm64", "cpu": "Apple", "ram_gb": None},
+            "apps": {
+                key: {"name": key, "size_mb": None, "version": None, "arch": None}
+                for key in ("stream", "artemis", "tailremote")
+            },
+            "stream_loopback": {"available": False, "error": "skip"},
+            "profiles": [{**p, "measured_vt": {"available": False, "error": "skip"}} for p in benchmark.PROFILES],
+            "artemis_imported": None,
+            "tailremote_imported": None,
+            "tailremote_live": None,
+            "live_mac_win": None,
+            "feature_matrix": benchmark.build_feature_matrix(),
+        }
+
+    def test_render_html_without_measurements_has_no_invented_numbers(self):
+        html = benchmark.render_html(self.unmeasured_results())
+        self.assert_no_invented_labels(html)
+        self.assertIn("não medido", html)
+        start = html.index('<script id="bench-data"')
+        end = html.index("</script>", start)
+        outside = html[:start] + html[end:]
+        for invented in ("4.2", "2.68", "1.87", "3.44", "5.97", "6.53"):
+            if invented == "4.2":
+                self.assertNotRegex(outside, r"(?<![0-9.])4\.2(?![0-9])")
+            else:
+                self.assertNotIn(invented, outside)
+
+    def test_from_results_rebuilds_html_without_touching_results(self):
+        stored = self.unmeasured_results()
+        stored["radar_axes"] = []
+        stored["feature_matrix"] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            evid = Path(tmp)
+            results_path = evid / "results.json"
+            results_path.write_text(json.dumps(stored), encoding="utf-8")
+            before = results_path.read_bytes()
+            out = evid / "benchmark.html"
+            with mock.patch.object(benchmark, "EVID_DIR", evid), \
+                    mock.patch.object(benchmark, "collect_results", side_effect=AssertionError("mediu")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["--from-results", "--output", str(out)]), 0)
+            self.assertEqual(results_path.read_bytes(), before)
+            html = out.read_text(encoding="utf-8")
+            self.assertEqual(html, (evid / "index.html").read_text(encoding="utf-8"))
+            self.assertIn("2026-12-21T09:00:00-03:00", html)
+            self.assert_no_invented_labels(html)
+
+    def test_checked_in_results_render_without_invented_labels(self):
+        stored = json.loads((benchmark.EVID_DIR / "results.json").read_text(encoding="utf-8"))
+        self.assertNotIn("radar_axes", stored)
+        stored["feature_matrix"] = benchmark.build_feature_matrix()
+        self.assert_no_invented_labels(benchmark.render_html(stored))
 
 
 if __name__ == "__main__":

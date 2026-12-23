@@ -800,43 +800,5 @@
       "artemis": "Sim (Ctrl+Alt+Shift+X)",
       "tailremote": "Sim (browser)"
     }
-  ],
-  "radar_axes": [
-    {
-      "axis": "Baixa latência",
-      "stream": 98,
-      "artemis": 96,
-      "tailremote": 70
-    },
-    {
-      "axis": "Qualidade imagem",
-      "stream": 97,
-      "artemis": 95,
-      "tailremote": 68
-    },
-    {
-      "axis": "Display virtual",
-      "stream": 97,
-      "artemis": 80,
-      "tailremote": 92
-    },
-    {
-      "axis": "Multi-plataforma",
-      "stream": 92,
-      "artemis": 95,
-      "tailremote": 84
-    },
-    {
-      "axis": "Praticidade UX",
-      "stream": 94,
-      "artemis": 82,
-      "tailremote": 95
-    },
-    {
-      "axis": "Eficiência/Peso",
-      "stream": 96,
-      "artemis": 74,
-      "tailremote": 98
-    }
   ]
 }

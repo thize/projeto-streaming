@@ -4,31 +4,68 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmark Visual — Stream vs Artemis vs TailRemote</title>
+<script>
+(() => {
+  const KEY = 'bench-theme';
+  const dark = window.matchMedia('(prefers-color-scheme: dark)');
+  let choice = 'system';
+  try { choice = localStorage.getItem(KEY) || 'system'; } catch (e) {}
+  const apply = () => {
+    const theme = choice === 'light' || choice === 'dark' ? choice : (dark.matches ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+  };
+  apply();
+  dark.addEventListener('change', apply);
+  window.benchTheme = {
+    get: () => choice,
+    set: (value) => {
+      choice = value;
+      try { localStorage.setItem(KEY, value); } catch (e) {}
+      apply();
+    },
+  };
+})();
+</script>
 <style>
 :root {
-  --bg: #0c1118;
-  --surface: #141c27;
-  --surface-2: #1c2736;
-  --border: #2a374a;
-  --text: #eef4fc;
-  --dim: #92a4bb;
-  --stream: #3b82f6;
-  --stream-soft: rgba(59,130,246,0.16);
-  --artemis: #10b981;
-  --artemis-soft: rgba(16,185,129,0.16);
-  --tail: #f59e0b;
-  --tail-soft: rgba(245,158,11,0.16);
-  --danger: #ef4444;
-  --shadow: 0 12px 32px rgba(0,0,0,0.32);
-}
-[data-theme="light"] {
+  color-scheme: light;
   --bg: #eef2f7;
   --surface: #ffffff;
   --surface-2: #f4f7fb;
   --border: #d5dde7;
   --text: #16202c;
   --dim: #556579;
+  --on-accent: #ffffff;
+  --stream: #2563eb;
+  --stream-soft: rgba(37,99,235,0.12);
+  --artemis: #047857;
+  --artemis-soft: rgba(4,120,87,0.12);
+  --tail: #b45309;
+  --tail-soft: rgba(180,83,9,0.12);
+  --client: #7c3aed;
+  --muted-soft: rgba(85,101,121,0.12);
+  --danger: #b91c1c;
   --shadow: 0 10px 26px rgba(15,23,42,0.08);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c1118;
+  --surface: #141c27;
+  --surface-2: #1c2736;
+  --border: #2a374a;
+  --text: #eef4fc;
+  --dim: #92a4bb;
+  --on-accent: #ffffff;
+  --stream: #3b82f6;
+  --stream-soft: rgba(59,130,246,0.16);
+  --artemis: #10b981;
+  --artemis-soft: rgba(16,185,129,0.16);
+  --tail: #f59e0b;
+  --tail-soft: rgba(245,158,11,0.16);
+  --client: #a78bfa;
+  --muted-soft: rgba(146,164,187,0.14);
+  --danger: #ef4444;
+  --shadow: 0 12px 32px rgba(0,0,0,0.32);
 }
 * { box-sizing: border-box; }
 body {
@@ -51,15 +88,15 @@ header h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
 button, .pill {
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
   border-radius: 999px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
-  transition: transform 0.12s, background 0.15s, border-color 0.15s;
+  font-family: inherit;
 }
-button:hover { transform: translateY(-1px); border-color: var(--stream); }
-button.active { background: var(--stream); border-color: var(--stream); color: #fff; }
+button:hover { border-color: var(--stream); }
+button.active { background: var(--stream); border-color: var(--stream); color: var(--on-accent); }
+.theme-switch { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; color: var(--dim); }
 .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow); min-width: 0;
 }
 .card h2 { margin: 0 0 6px; font-size: 16px; }
 .card .hint { color: var(--dim); font-size: 12px; margin-bottom: 14px; }
@@ -68,23 +105,26 @@ button.active { background: var(--stream); border-color: var(--stream); color: #
 .hero-stream::before { background: var(--stream); }
 .hero-artemis::before { background: var(--artemis); }
 .hero-tail::before { background: var(--tail); }
-.badge {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
-  padding: 3px 9px; border-radius: 999px; margin-top: 6px;
-}
+.badge { display: inline-flex; font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; }
 .badge-measured { background: var(--artemis-soft); color: var(--artemis); }
-.badge-ref { background: var(--tail-soft); color: var(--tail); }
-.badge-stream { background: var(--stream-soft); color: var(--stream); }
+.badge-none { background: var(--muted-soft); color: var(--dim); }
 .big-metric { font-size: 32px; font-weight: 700; letter-spacing: -0.03em; margin: 10px 0 4px; font-variant-numeric: tabular-nums; }
-.kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--border); color: var(--dim); }
-.kv strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.kv { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--border); color: var(--dim); }
+.kv strong { color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin-top: 10px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin: 6px 0 12px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.chart { display: block; width: 100%; max-width: 860px; margin: 0 auto; }
+.chart text { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.nowrap { white-space: nowrap; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-th { color: var(--dim); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 7px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th button {
+  background: none; border: 0; border-radius: 4px; padding: 0; color: var(--dim);
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.02em; text-align: left;
+}
+th[aria-sort] button { color: var(--text); }
 td.yes { color: var(--artemis); font-weight: 600; }
 td.no { color: var(--dim); }
 td.partial { color: var(--tail); font-weight: 600; }
@@ -95,9 +135,10 @@ td.partial { color: var(--tail); font-weight: 600; }
 .dropzone.drag { border-color: var(--stream); color: var(--text); background: var(--stream-soft); }
 code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-size: 11.5px; }
 .foot { text-align: center; color: var(--dim); font-size: 11.5px; padding-bottom: 12px; }
-.bar-row { display: grid; grid-template-columns: 110px 1fr 90px; gap: 12px; align-items: center; margin: 10px 0; font-size: 12.5px; }
-.bar-track { height: 22px; background: var(--surface-2); border-radius: 8px; position: relative; overflow: hidden; border: 1px solid var(--border); }
-.bar-fill { height: 100%; border-radius: 7px; transition: width 0.35s ease; }
+.bar-row { display: grid; grid-template-columns: 130px 1fr 100px; gap: 12px; align-items: center; margin: 10px 0; font-size: 12.5px; }
+.bar-track { height: 22px; background: var(--surface-2); border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
+.bar-fill { height: 100%; border-radius: 7px; }
+.box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -108,8 +149,13 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
       <div class="sub" id="metaLine">Carregando medições…</div>
     </div>
     <div class="header-actions">
-      <button id="themeBtn" type="button">Tema claro / escuro</button>
-      <label class="pill" style="cursor:pointer;">
+      <div class="theme-switch" role="group" aria-label="Tema">
+        <span>Tema</span>
+        <button type="button" data-theme-choice="system">Sistema</button>
+        <button type="button" data-theme-choice="light">Claro</button>
+        <button type="button" data-theme-choice="dark">Escuro</button>
+      </div>
+      <label class="pill">
         Importar Artemis .log / TailRemote .json
         <input id="fileInput" type="file" accept=".log,.txt,.json" style="display:none;">
       </label>
@@ -119,86 +165,51 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
   <section class="grid-3" id="heroGrid"></section>
 
   <section class="card" id="liveSection" style="display:none;">
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
-      <h2 style="margin:0;">Benchmark Real ao Vivo — Mac M5 ↔ Windows RTX 4070 SUPER (Tailscale)</h2>
-      <span class="badge badge-measured">● 100% medido ao vivo · mesmo scene.cpp 60 Hz</span>
-    </div>
-    <div class="hint" id="liveHint">Latência de processamento ponta a ponta (Host Encode + Client Decode + Queue + Render), excluindo RTT compartilhado de ~57–61 ms para comparação direta.</div>
+    <h2>Sessões medidas — Mac ↔ Windows (Tailscale)</h2>
+    <div class="hint" id="liveHint"></div>
     <div class="tabs" id="liveTabs"></div>
-    <div class="grid-2">
-      <div>
-        <svg id="liveSvg" viewBox="0 0 580 250" width="100%"></svg>
-        <div class="legend">
-          <span><span class="dot" style="background:#3b82f6"></span>Host Encode (NVENC/MF)</span>
-          <span><span class="dot" style="background:#8b5cf6"></span>Client Decode (VT)</span>
-          <span><span class="dot" style="background:#f59e0b"></span>Fila + Render (Metal)</span>
-        </div>
-      </div>
-      <div id="liveDetails"></div>
+    <div class="hint" id="liveNote"></div>
+    <svg id="liveSvg" class="chart"></svg>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--stream)"></span>Host</span>
+      <span><span class="dot" style="background:var(--client)"></span>Decodificação no cliente</span>
+      <span><span class="dot" style="background:var(--tail)"></span>Fila + desenho no cliente</span>
     </div>
+    <div class="table-wrap" id="liveTable"></div>
   </section>
 
   <section class="card">
-    <h2>Perfis de Hardware &amp; Latência de Pipeline</h2>
-    <div class="hint">Selecione um perfil para comparar o tempo real de codificação medido neste Mac (VideoToolbox) e a composição ponta a ponta frente aos orçamentos de 60 FPS (16,6 ms) e 120 FPS (8,3 ms). Valores marcados como referência usam a arquitetura documentada até que você importe uma sessão real.</div>
-    <div class="tabs" id="profileTabs"></div>
-    <div class="grid-2">
-      <div>
-        <svg id="pipelineSvg" viewBox="0 0 560 220" width="100%"></svg>
-        <div class="legend">
-          <span><span class="dot" style="background:#3b82f6"></span>Captura + Encode HW</span>
-          <span><span class="dot" style="background:#10b981"></span>Rede (LAN/QUIC/RTP/ICE)</span>
-          <span><span class="dot" style="background:#f59e0b"></span>Decode + Fila/Compositor</span>
-        </div>
-      </div>
-      <div id="profileDetails"></div>
-    </div>
-  </section>
-
-  <section class="grid-2">
-    <div class="card">
-      <h2>Radar de Capacidades (0–100)</h2>
-      <div class="hint">Comparação arquitetural verificada nos binários e código-fonte de cada app instalado neste Mac.</div>
-      <svg id="radarSvg" viewBox="0 0 420 340" width="100%"></svg>
-      <div class="legend" style="justify-content:center;">
-        <span><span class="dot" style="background:var(--stream)"></span>Stream</span>
-        <span><span class="dot" style="background:var(--artemis)"></span>Artemis (Apollo)</span>
-        <span><span class="dot" style="background:var(--tail)"></span>TailRemote</span>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Tamanho &amp; Eficiência dos Apps Instalados</h2>
-      <div class="hint">Medição direta via <code>du -sk</code> em <code>/Applications</code> neste Mac + loopback QUIC real do Stream.</div>
-      <div id="footprintBars"></div>
-      <div style="margin-top:16px;" id="loopbackBox"></div>
-    </div>
+    <h2>Codificação de vídeo neste Mac (VideoToolbox)</h2>
+    <div class="hint" id="vtHint"></div>
+    <svg id="vtSvg" class="chart"></svg>
+    <div class="table-wrap" id="vtTable"></div>
   </section>
 
   <section class="card">
-    <h2>Matriz Completa de Recursos</h2>
+    <h2>Tamanho dos apps instalados</h2>
+    <div class="hint" id="footHint"></div>
+    <div id="footprintBars"></div>
+    <div style="margin-top:16px;" id="loopbackBox"></div>
+  </section>
+
+  <section class="card">
+    <h2>Matriz de Recursos</h2>
     <div class="tabs" id="matrixFilters"></div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>Categoria</th><th>Recurso</th><th>Stream</th><th>Artemis (Apollo)</th><th>TailRemote</th></tr>
-        </thead>
-        <tbody id="matrixBody"></tbody>
-      </table>
-    </div>
+    <div class="table-wrap" id="matrixTable"></div>
+    <div class="hint" style="margin:12px 0 0;">Lista de recursos conferida no código e nos apps instalados; não é medição.</div>
   </section>
 
   <section class="card">
-    <h2>Importar Sessões Reais (Atualização ao Vivo)</h2>
+    <h2>Importar sessões</h2>
     <div class="dropzone" id="dropzone">
-      Arraste um arquivo <strong>Artemis-*.log</strong> (com <code>Global video stats</code>) ou um <strong>tailremote-stats.json</strong> (de <code>/api/sessions/:id/stats</code> + <code>getStats()</code>) aqui para atualizar os gráficos instantaneamente no navegador.
+      Arraste um arquivo <strong>Artemis-*.log</strong> (com <code>Global video stats</code>) ou um <strong>tailremote-stats.json</strong> (de <code>/api/sessions/:id/stats</code> + <code>getStats()</code>) aqui para atualizar os cartões do topo no navegador.
     </div>
     <div class="hint" style="margin-top:12px;margin-bottom:0;">
-      Re-executar medições locais: <code>python3 ferramentas/benchmark.py</code> · Com imports: <code>python3 ferramentas/benchmark.py --import-artemis-log Artemis.log --import-tailremote-stats tr.json</code>
+      Medir de novo: <code>python3 ferramentas/benchmark.py</code> · Só gerar a página: <code>python3 ferramentas/benchmark.py --from-results</code>
     </div>
   </section>
 
-  <div class="foot">100% offline · Sem CDN externo · Dados medidos diretamente separados de referências arquiteturais.</div>
+  <div class="foot">Funciona sem internet · Só valores medidos; o que não foi medido aparece como "—" ou "não medido".</div>
 </div>
 
 <script id="bench-data" type="application/json">{
@@ -858,7 +869,7 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     },
     {
       "category": "Vídeo",
-      "feature": "HDR / 10 bits",
+      "feature": "10 bits",
       "stream": "Sim (HEVC Main10)",
       "artemis": "Sim (Main10/PQ)",
       "tailremote": "Não (8-bit BT.709)"
@@ -921,15 +932,15 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     },
     {
       "category": "Entrada & Áudio",
-      "feature": "Cursor remoto 0 ms",
+      "feature": "Cursor desenhado no cliente",
       "stream": "Sim (CUR1 hw sync)",
       "artemis": "Sim (absoluto)",
       "tailremote": "Sim (canal mouse)"
     },
     {
       "category": "Entrada & Áudio",
-      "feature": "Áudio 5.1 Surround + Opus FEC",
-      "stream": "Sim (Estéreo/5.1 + FEC)",
+      "feature": "Áudio 5.1",
+      "stream": "Sim (estéreo/5.1)",
       "artemis": "Sim (2.0/5.1/7.1)",
       "tailremote": "Estéreo 48kHz"
     },
@@ -1003,213 +1014,207 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
       "artemis": "Sim (Ctrl+Alt+Shift+X)",
       "tailremote": "Sim (browser)"
     }
-  ],
-  "radar_axes": [
-    {
-      "axis": "Baixa latência",
-      "stream": 98,
-      "artemis": 96,
-      "tailremote": 70
-    },
-    {
-      "axis": "Qualidade imagem",
-      "stream": 97,
-      "artemis": 95,
-      "tailremote": 68
-    },
-    {
-      "axis": "Display virtual",
-      "stream": 97,
-      "artemis": 80,
-      "tailremote": 92
-    },
-    {
-      "axis": "Multi-plataforma",
-      "stream": 92,
-      "artemis": 95,
-      "tailremote": 84
-    },
-    {
-      "axis": "Praticidade UX",
-      "stream": 94,
-      "artemis": 82,
-      "tailremote": 95
-    },
-    {
-      "axis": "Eficiência/Peso",
-      "stream": 96,
-      "artemis": 74,
-      "tailremote": 98
-    }
   ]
 }</script>
 <script>
 (() => {
   const DATA = JSON.parse(document.getElementById('bench-data').textContent);
-  let activeProfileId = DATA.profiles[1]?.id || DATA.profiles[0]?.id;
   let activeLiveId = '2880_420';
   let activeCategory = 'Todos';
+  const imported = {};
 
   const el = (id) => document.getElementById(id);
-  const fmt = (v, suffix = '') => (v === null || v === undefined ? '—' : `${v}${suffix}`);
+  const has = (v) => v !== null && v !== undefined && v !== '';
+  const val = (v) => (has(v) ? v : null);
+  const txt = (v, suffix = '') => (has(v) ? `${v}${suffix}` : '—');
+  const num = (v, digits, suffix = '') => (has(v)
+    ? `${Number(v).toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`
+    : '—');
+  const date = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)}` : '—');
+  const time = (iso) => (iso ? Date.parse(iso) : null);
+  const sum = (...values) => (values.every(has) ? values.reduce((a, b) => a + b, 0) : null);
 
-  el('metaLine').textContent = `${DATA.machine.cpu} · ${DATA.machine.os} · ${DATA.machine.ram_gb ?? '?'} GB RAM · Gerado em ${DATA.generated_at}`;
-
-  el('themeBtn').addEventListener('click', () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-    document.documentElement.setAttribute('data-theme', next);
+  // ---------- tema ----------
+  const themeButtons = document.querySelectorAll('[data-theme-choice]');
+  const markTheme = () => themeButtons.forEach(b => {
+    const on = b.dataset.themeChoice === window.benchTheme.get();
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on);
   });
+  themeButtons.forEach(b => b.addEventListener('click', () => {
+    window.benchTheme.set(b.dataset.themeChoice);
+    markTheme();
+  }));
+  markTheme();
+
+  // ---------- tabelas ordenáveis ----------
+  // Cada célula: { v: valor para ordenar (número, texto ou null), t: texto exibido, cls }.
+  function renderTable(hostId, key, headers, rows) {
+    const storeKey = `bench-sort-${key}`;
+    let sort = null;
+    try { sort = JSON.parse(localStorage.getItem(storeKey)); } catch (e) {}
+    const draw = () => {
+      let ordered = rows.slice();
+      if (sort && sort.col < headers.length) {
+        ordered.sort((a, b) => {
+          const x = a[sort.col].v, y = b[sort.col].v;
+          if (!has(x) || !has(y)) return (has(x) ? 0 : 1) - (has(y) ? 0 : 1);
+          const c = typeof x === 'number' && typeof y === 'number'
+            ? x - y
+            : String(x).localeCompare(String(y), 'pt-BR', { numeric: true });
+          return c * sort.dir;
+        });
+      }
+      const head = headers.map((h, i) => {
+        const on = sort && sort.col === i;
+        const aria = on ? ` aria-sort="${sort.dir === 1 ? 'ascending' : 'descending'}"` : '';
+        const arrow = on ? (sort.dir === 1 ? '▲' : '▼') : '↕';
+        return `<th${aria}><button type="button" data-col="${i}">${h} ${arrow}</button></th>`;
+      }).join('');
+      const body = ordered.map(r =>
+        `<tr>${r.map(c => `<td class="${c.cls || ''}">${c.t}</td>`).join('')}</tr>`
+      ).join('');
+      el(hostId).innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+      el(hostId).querySelectorAll('th button').forEach(b => b.addEventListener('click', () => {
+        const col = Number(b.dataset.col);
+        if (!sort || sort.col !== col) sort = { col, dir: 1 };
+        else if (sort.dir === 1) sort = { col, dir: -1 };
+        else sort = null;
+        try {
+          if (sort) localStorage.setItem(storeKey, JSON.stringify(sort));
+          else localStorage.removeItem(storeKey);
+        } catch (e) {}
+        draw();
+      }));
+    };
+    draw();
+  }
+
+  const cell = (v, t, cls) => ({ v: val(v), t: t === undefined ? txt(v) : t, cls });
+  const numCell = (v, digits, suffix = '') => cell(v, num(v, digits, suffix));
+
+  el('metaLine').textContent = `${DATA.machine.cpu} · ${DATA.machine.os} · ${txt(DATA.machine.ram_gb, ' GB de RAM')} · Medições locais de ${date(DATA.generated_at)}`;
+
+  // ---------- sessões ao vivo ----------
+  const live = DATA.live_mac_win || {};
+  const base = live.baseline || null;
+  const after = live.after || null;
+  const baseKey = Object.keys(base || {}).find(k => k.startsWith('stream_baseline_'));
+  const baseStream = baseKey ? base[baseKey] : {};
+  const baseCommit = baseKey ? baseKey.replace('stream_baseline_', '') : null;
+  const trKey = Object.keys(base || {}).find(k => k.startsWith('tailremote_v'));
+  const trVersion = trKey ? trKey.replace('tailremote_', '').replace(/_/g, '.') : null;
+  const artVersion = DATA.apps.artemis?.version ? `v${DATA.apps.artemis.version}` : null;
+  const art = base?.artemis_apollo || {};
+  const trLive = trKey ? base[trKey].hevc_2880x1800_60 : null;
+  const aDef = after?.host_capture_standalone?.defaults_4s_zero_overrides || {};
+  const aBest = after?.host_capture_standalone?.ab2_best_2s || {};
+  const aLive = after?.live_mac_win_tailscale || {};
+  const bHost = baseStream?.host_capture_standalone || {};
+  const bLive = baseStream?.live_mac_win_tailscale || {};
+
+  function makeRow(name, when, version, m) {
+    const cli = has(m.cli) ? m.cli : sum(m.dec, m.queue, m.ren);
+    const hostOnly = !has(m.dec) || !has(m.queue) || !has(m.ren);
+    return {
+      name, when: val(when), version: val(version), chart: m.chart !== false,
+      host: val(m.host), p95: val(m.p95), dec: val(m.dec), queue: val(m.queue), ren: val(m.ren),
+      cli: val(cli), total: sum(m.host, cli), hostOnly,
+      fps: val(m.fps), rtt: val(m.rtt), loss: val(m.loss), codec: val(m.codec),
+    };
+  }
+
+  function lossText(m) {
+    if (!m) return null;
+    if (has(m.lost)) {
+      const parts = [`${m.lost} perdas`];
+      if (m.recovered) parts.push(`${m.recovered} recuperados (FEC)`);
+      if (m.nacks) parts.push(`${m.nacks} NACK`);
+      return parts.join(', ');
+    }
+    return has(m.drop_pct) ? `${num(m.drop_pct, 2)}% descartados` : null;
+  }
+
+  function streamRows(hostKey, liveKey) {
+    const def = aDef[hostKey] || {};
+    const best = aBest[hostKey] || {};
+    const cli = aLive[liveKey] || {};
+    const before = bHost[hostKey] || {};
+    const beforeLive = bLive[liveKey] || {};
+    const rows = [
+      makeRow('Stream (depois)', after?.captured_at, after?.commit, {
+        host: def.steady_mean_ms, p95: def.encode_p95_ms,
+        dec: cli.decode_avg_ms, queue: cli.queue_avg_ms, ren: cli.render_avg_ms, cli: cli.client_total_ms,
+        fps: cli.render_fps, rtt: cli.rtt_ms_steady, loss: lossText(cli), codec: cli.codec,
+      }),
+      makeRow('Stream (antes)', base?.captured_at, baseCommit, {
+        host: before.encode_mean_ms,
+        fps: beforeLive.fps, rtt: beforeLive.rtt_ms_steady, loss: lossText(beforeLive), codec: beforeLive.codec,
+      }),
+    ];
+    if (has(best.steady_mean_ms)) {
+      rows.push(makeRow('Stream (depois), melhor rodada de 2 s', after?.captured_at, after?.commit, {
+        chart: false, host: best.steady_mean_ms, p95: best.encode_p95_ms,
+      }));
+    }
+    return rows;
+  }
+
+  function artemisRow(key) {
+    const m = art[key] || {};
+    return makeRow('Artemis', base?.captured_at, artVersion, {
+      host: m.host_avg_ms, dec: m.decode_avg_ms, queue: m.queue_avg_ms, ren: m.render_avg_ms,
+      cli: m.client_total_ms, fps: m.fps, rtt: m.rtt_ms, loss: lossText(m), codec: m.codec,
+    });
+  }
+
+  const tailEmpty = () => makeRow('TailRemote', base?.captured_at, trVersion, {});
 
   function liveProfiles() {
-    const base = DATA.live_mac_win?.baseline;
-    const after = DATA.live_mac_win?.after;
     if (!base && !after) return [];
-    const art = base?.artemis_apollo || {};
-    const tr = base?.tailremote_v2_2_0?.hevc_2880x1800_60 || null;
-    const bHost = base?.stream_baseline_58fa6c9?.host_capture_standalone || {};
-    const aHost = after?.host_capture_standalone?.ab2_best_2s || {};
-    const aDef = after?.host_capture_standalone?.defaults_4s_zero_overrides || {};
-    const aLive = after?.live_mac_win_tailscale || {};
-    const bLive = base?.stream_baseline_58fa6c9?.live_mac_win_tailscale || {};
+    const tail = trLive ? makeRow('TailRemote', base?.captured_at, trVersion, {
+      host: trLive.host_delta_encode_ms,
+      fps: trLive.delta_fps_5s,
+      codec: [trLive.encoder, has(trLive.target_bitrate_kbps) ? `${num(trLive.target_bitrate_kbps / 1000, 1)} Mbps (automático)` : null].filter(Boolean).join(', '),
+    }) : tailEmpty();
     return [
       {
         id: '2880_420',
         label: '2880×1800@60 HEVC 4:2:0',
-        note: 'Comparação direta sob windows/scene.cpp (D3D11 60 Hz) via Tailscale (~57–59 ms RTT).',
-        streamAfter: {
-          name: 'Stream (Depois)',
-          host: aHost.hevc_2880x1800_60_420_game?.steady_mean_ms ?? aDef.hevc_2880x1800_60_420_game?.encode_p50_ms ?? 2.68,
-          hostP95: aHost.hevc_2880x1800_60_420_game?.encode_p95_ms,
-          dec: aLive.hevc_2880x1800_60_420_game?.decode_avg_ms ?? 1.87,
-          queue: aLive.hevc_2880x1800_60_420_game?.queue_avg_ms ?? 0.10,
-          ren: aLive.hevc_2880x1800_60_420_game?.render_avg_ms ?? 1.81,
-          fps: aLive.hevc_2880x1800_60_420_game?.render_fps,
-          rtt: aLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
-          loss: `${aLive.hevc_2880x1800_60_420_game?.lost ?? 0} perdas`,
-          codec: 'HEVC Main (4:2:0)',
-        },
-        streamBefore: {
-          name: 'Stream (Antes)',
-          host: bHost.hevc_2880x1800_60_420_game?.encode_mean_ms ?? 3.44,
-          dec: 0, queue: 0, ren: 0,
-          hostOnly: true,
-          fps: '~7–8 fps inicial',
-          rtt: bLive.hevc_2880x1800_60_420_game?.rtt_ms_steady,
-          loss: `${bLive.hevc_2880x1800_60_420_game?.nacks ?? 1} NACK`,
-          codec: 'HEVC Main (4:2:0)',
-        },
-        artemis: {
-          name: 'Artemis (Warm)',
-          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
-          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
-          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
-          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
-          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
-          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
-          loss: '0.00% drop',
-          codec: art.hevc_2880x1800_60_warm_yuv444_requested?.codec || 'HEVC Main',
-        },
-        tailremote: tr ? {
-          name: 'TailRemote v2.2',
-          host: tr.host_delta_encode_ms ?? 6.53,
-          dec: 0, queue: 0, ren: 0,
-          hostOnly: true,
-          fps: tr.delta_fps_5s,
-          rtt: null,
-          loss: `${(tr.target_bitrate_kbps / 1000).toFixed(1)} Mbps (auto)`,
-          codec: tr.encoder,
-        } : null,
+        note: 'No Artemis esta rodada pediu 4:4:4 e caiu para 4:2:0. É a segunda rodada, já aquecida; a primeira deu 4,8 ms no host.',
+        rows: [...streamRows('hevc_2880x1800_60_420_game', 'hevc_2880x1800_60_420_game'),
+          artemisRow('hevc_2880x1800_60_warm_yuv444_requested'), tail],
       },
       {
         id: '2880_444',
         label: '2880×1800@60 HEVC 4:4:4',
-        note: 'Stream entrega HEVC RExt 4:4:4 nativo (yuv444=1). Artemis caiu para 4:2:0 Main no Mac e TailRemote não suporta 4:4:4.',
-        streamAfter: {
-          name: 'Stream (Depois 4:4:4)',
-          host: aHost.hevc_2880x1800_60_444_desktop?.steady_mean_ms ?? 4.35,
-          hostP95: aHost.hevc_2880x1800_60_444_desktop?.encode_p95_ms,
-          dec: aLive.hevc_2880x1800_60_444_desktop?.decode_avg_ms ?? 2.95,
-          queue: aLive.hevc_2880x1800_60_444_desktop?.queue_avg_ms ?? 0.14,
-          ren: aLive.hevc_2880x1800_60_444_desktop?.render_avg_ms ?? 2.06,
-          fps: aLive.hevc_2880x1800_60_444_desktop?.render_fps,
-          rtt: aLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
-          loss: `${aLive.hevc_2880x1800_60_444_desktop?.lost ?? 0} perdas`,
-          codec: 'HEVC RExt (4:4:4 real)',
-        },
-        streamBefore: {
-          name: 'Stream (Antes 4:4:4)',
-          host: bHost.hevc_2880x1800_60_444_desktop?.encode_mean_ms ?? 5.97,
-          dec: 0, queue: 0, ren: 0,
-          hostOnly: true,
-          fps: '60.7 cap',
-          rtt: bLive.hevc_2880x1800_60_444_desktop?.rtt_ms_steady,
-          loss: `${bLive.hevc_2880x1800_60_444_desktop?.nacks ?? 1} NACK`,
-          codec: 'HEVC RExt (4:4:4)',
-        },
-        artemis: {
-          name: 'Artemis (Fallback 4:2:0)',
-          host: art.hevc_2880x1800_60_warm_yuv444_requested?.host_avg_ms ?? 2.1,
-          dec: art.hevc_2880x1800_60_warm_yuv444_requested?.decode_avg_ms ?? 2.55,
-          queue: art.hevc_2880x1800_60_warm_yuv444_requested?.queue_avg_ms ?? 0.01,
-          ren: art.hevc_2880x1800_60_warm_yuv444_requested?.render_avg_ms ?? 1.32,
-          fps: art.hevc_2880x1800_60_warm_yuv444_requested?.fps,
-          rtt: art.hevc_2880x1800_60_warm_yuv444_requested?.rtt_ms,
-          loss: 'Fallback Main 4:2:0',
-          codec: 'HEVC Main (4:2:0 fallback)',
-        },
-        tailremote: null,
-        tailUnsupported: 'Sem suporte a YUV 4:4:4',
+        note: 'O Artemis pediu 4:4:4 e caiu para 4:2:0: os números dele são de 4:2:0. No TailRemote não há medição em 4:4:4.',
+        rows: [...streamRows('hevc_2880x1800_60_444_desktop', 'hevc_2880x1800_60_444_desktop'),
+          artemisRow('hevc_2880x1800_60_warm_yuv444_requested'), tailEmpty()],
       },
       {
         id: '1080_120',
-        label: '1920×1080@120 HEVC',
-        note: 'Stream supera Artemis tanto no host (1,27 ms vs 1,80 ms) quanto no cliente Mac (1,67 ms vs 3,20 ms) — orçamento de 8,3 ms.',
-        streamAfter: {
-          name: 'Stream (Depois)',
-          host: aHost.hevc_1728x1080_120_420_game?.steady_mean_ms ?? 1.27,
-          hostP95: aHost.hevc_1728x1080_120_420_game?.encode_p95_ms,
-          dec: aLive.hevc_1920x1080_120_420_game?.decode_avg_ms ?? 1.16,
-          queue: aLive.hevc_1920x1080_120_420_game?.queue_avg_ms ?? 0.06,
-          ren: aLive.hevc_1920x1080_120_420_game?.render_avg_ms ?? 0.46,
-          fps: aLive.hevc_1920x1080_120_420_game?.render_fps,
-          rtt: aLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
-          loss: `${aLive.hevc_1920x1080_120_420_game?.lost ?? 0} perdas (${aLive.hevc_1920x1080_120_420_game?.recovered ?? 0} FEC)`,
-          codec: 'HEVC Main (4:2:0)',
-        },
-        streamBefore: {
-          name: 'Stream (Antes)',
-          host: bHost.hevc_1728x1080_120_420_game?.encode_mean_ms ?? 2.77,
-          dec: 0, queue: 0, ren: 0,
-          hostOnly: true,
-          fps: bLive.hevc_1920x1080_120_420_game?.fps ?? 59.9,
-          rtt: bLive.hevc_1920x1080_120_420_game?.rtt_ms_steady,
-          loss: '0 perdas',
-          codec: 'HEVC Main (4:2:0)',
-        },
-        artemis: {
-          name: 'Artemis (Apollo)',
-          host: art.hevc_1920x1080_120?.host_avg_ms ?? 1.8,
-          dec: art.hevc_1920x1080_120?.decode_avg_ms ?? 2.07,
-          queue: art.hevc_1920x1080_120?.queue_avg_ms ?? 0.01,
-          ren: art.hevc_1920x1080_120?.render_avg_ms ?? 1.12,
-          fps: art.hevc_1920x1080_120?.fps,
-          rtt: art.hevc_1920x1080_120?.rtt_ms,
-          loss: '0.00% drop',
-          codec: 'HEVC Main (4:2:0)',
-        },
-        tailremote: null,
-        tailUnsupported: 'Não testado em 1080@120',
+        label: '1920×1080, pedido 120, cena de 60 Hz',
+        note: 'A cena do teste é de 60 Hz e a sessão entregou cerca de 60 fps: isto não mede 120 fps. No host, a medição correspondente é em 1728×1080.',
+        rows: [...streamRows('hevc_1728x1080_120_420_game', 'hevc_1920x1080_120_420_game'),
+          artemisRow('hevc_1920x1080_120'), tailEmpty()],
       },
     ];
   }
 
+  const svgText = (x, y, content, opts = '') => `<text x="${x}" y="${y}" style="fill:var(--${opts.includes('dim') ? 'dim' : 'text'})" font-size="11.5" ${opts.replace('dim', '')}>${content}</text>`;
+  const svgRect = (x, y, w, h, token) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" style="fill:var(--${token})"/>`;
+  function budgetLine(x, bottom, token, label) {
+    return `<line x1="${x}" y1="22" x2="${x}" y2="${bottom}" stroke-dasharray="4 4" stroke-width="1.3" style="stroke:var(--${token})"/>
+      <text x="${x}" y="14" text-anchor="middle" font-size="10" font-weight="600" style="fill:var(--${token})">${label}</text>`;
+  }
+
   function renderLive() {
     const list = liveProfiles();
-    if (!list.length) {
-      el('liveSection').style.display = 'none';
-      return;
-    }
+    if (!list.length) return;
     el('liveSection').style.display = '';
+    const scene = after?.hardware || base?.hardware || {};
+    el('liveHint').textContent = `Condições: ${txt(scene.workload)}; rede ${txt(scene.network)}; amostra curta, de poucos segundos, uma rodada por linha. Host e cliente do Stream foram medidos em rodadas separadas, então a soma é uma aproximação. O tempo de ida e volta da rede não entra na soma. No Artemis, o valor do host é a latência de processamento informada no log; no Stream e no TailRemote, é o tempo de codificação.`;
     const lp = list.find(x => x.id === activeLiveId) || list[0];
     el('liveTabs').innerHTML = list.map(x =>
       `<button type="button" class="${x.id === lp.id ? 'active' : ''}" data-lid="${x.id}">${x.label}</button>`
@@ -1220,294 +1225,220 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
         renderLive();
       });
     });
+    el('liveNote').textContent = lp.note;
 
-    const rows = [lp.streamAfter, lp.streamBefore, lp.artemis];
-    if (lp.tailremote) rows.push(lp.tailremote);
-    else if (lp.tailUnsupported) rows.push({ name: 'TailRemote v2.2', unsupported: lp.tailUnsupported });
-
-    const maxMs = Math.max(10, ...rows.map(r => r.unsupported ? 0 : (r.host + r.dec + r.queue + r.ren))) * 1.25;
-    const x0 = 165, barW = 355;
-    const sc = (ms) => Math.max(0, (ms / maxMs) * barW);
-    const b120 = x0 + sc(8.33);
-    const b60 = x0 + sc(16.67);
-    let svg = `<line x1="${b120}" y1="24" x2="${b120}" y2="210" stroke="#10b981" stroke-dasharray="4 4" stroke-width="1.3"/>
-      <text x="${b120}" y="15" text-anchor="middle" fill="#10b981" font-size="10" font-weight="600">8,3 ms (120 fps)</text>`;
-    if (maxMs >= 16.0) {
-      svg += `<line x1="${b60}" y1="24" x2="${b60}" y2="210" stroke="#f59e0b" stroke-dasharray="4 4" stroke-width="1.3"/>
-        <text x="${b60}" y="15" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="600">16,6 ms (60 fps)</text>`;
-    }
+    const rows = lp.rows.filter(r => r.chart);
+    const value = (r) => (r.hostOnly ? r.host : r.total);
+    const maxMs = Math.max(10, ...rows.map(r => value(r) || 0)) * 1.25;
+    const x0 = 120, barW = 500, step = 40;
+    const bottom = 28 + rows.length * step;
+    const sc = (ms) => (ms / maxMs) * barW;
+    let svg = budgetLine(x0 + sc(8.33), bottom, 'artemis', '8,3 ms');
+    if (maxMs >= 16.67) svg += budgetLine(x0 + sc(16.67), bottom, 'tail', '16,7 ms');
     rows.forEach((r, idx) => {
-      const y = 38 + idx * 44;
-      svg += `<text x="${x0 - 10}" y="${y + 17}" text-anchor="end" fill="currentColor" font-size="11.5" font-weight="600">${r.name}</text>`;
-      if (r.unsupported) {
-        svg += `<rect x="${x0}" y="${y}" width="${barW}" height="24" rx="6" fill="rgba(146,164,187,0.14)" stroke="rgba(146,164,187,0.4)" stroke-dasharray="4 3"/>`;
-        svg += `<text x="${x0 + 12}" y="${y + 16}" fill="#92a4bb" font-size="11">${r.unsupported}</text>`;
+      const y = 30 + idx * step;
+      svg += svgText(x0 - 10, y + 16, r.name, 'text-anchor="end" font-weight="600"');
+      if (!has(value(r))) {
+        svg += svgText(x0 + 8, y + 16, 'não medido', 'dim');
         return;
       }
-      const wH = sc(r.host), wD = sc(r.dec), wQ = sc(r.queue + r.ren);
-      const tot = (r.host + r.dec + r.queue + r.ren).toFixed(2);
-      svg += `<rect x="${x0}" y="${y}" width="${wH}" height="24" rx="4" fill="#3b82f6"/>`;
-      if (!r.hostOnly) {
-        svg += `<rect x="${x0 + wH}" y="${y}" width="${wD}" height="24" fill="#8b5cf6"/>`;
-        svg += `<rect x="${x0 + wH + wD}" y="${y}" width="${wQ}" height="24" rx="4" fill="#f59e0b"/>`;
+      let end = x0 + sc(r.host || 0);
+      if (has(r.host)) svg += svgRect(x0, y, sc(r.host), 24, 'stream');
+      if (!r.hostOnly && has(r.host)) {
+        svg += svgRect(end, y, sc(r.dec), 24, 'client');
+        end += sc(r.dec);
+        svg += svgRect(end, y, sc(r.queue + r.ren), 24, 'tail');
+        end += sc(r.queue + r.ren);
       }
-      const lbl = r.hostOnly ? `${r.host.toFixed(2)} ms (só host)` : `${tot} ms`;
-      svg += `<text x="${x0 + wH + wD + wQ + 8}" y="${y + 16}" fill="currentColor" font-size="11" font-weight="700">${lbl}</text>`;
+      const label = has(value(r)) ? `${num(value(r), 2, ' ms')}${r.hostOnly ? ' (só host)' : ''}` : 'não medido';
+      svg += svgText(end + 8, y + 16, label, 'font-weight="700"');
     });
-    svg += `<text x="${x0}" y="236" fill="#92a4bb" font-size="10.5">0 ms</text>`;
-    svg += `<text x="${x0 + barW}" y="236" text-anchor="end" fill="#92a4bb" font-size="10.5">${maxMs.toFixed(1)} ms</text>`;
+    svg += svgText(x0, bottom + 16, '0 ms', 'dim');
+    svg += svgText(x0 + barW, bottom + 16, num(maxMs, 1, ' ms'), 'dim text-anchor="end"');
+    el('liveSvg').setAttribute('viewBox', `0 0 720 ${bottom + 24}`);
     el('liveSvg').innerHTML = svg;
 
-    const sa = lp.streamAfter, ar = lp.artemis;
-    const saCli = (sa.dec + sa.queue + sa.ren).toFixed(2);
-    const arCli = (ar.dec + ar.queue + ar.ren).toFixed(2);
-    const saTot = (sa.host + sa.dec + sa.queue + sa.ren).toFixed(2);
-    const arTot = (ar.host + ar.dec + ar.queue + ar.ren).toFixed(2);
-    el('liveDetails').innerHTML = `
-      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:16px;">
-        <div style="font-size:15px;font-weight:700;margin-bottom:4px;">${lp.label}</div>
-        <div style="font-size:12px;color:var(--dim);margin-bottom:12px;">${lp.note}</div>
-        <div class="kv"><span>Stream Host (steady / p95)</span><strong>${sa.host.toFixed(2)} ms${sa.hostP95 ? ` / ${sa.hostP95.toFixed(2)} ms` : ''}</strong></div>
-        <div class="kv"><span>Stream Cliente (Dec / Fila / Ren)</span><strong>${sa.dec.toFixed(2)} / ${sa.queue.toFixed(2)} / ${sa.ren.toFixed(2)} ms (${saCli} ms)</strong></div>
-        <div class="kv"><span>Stream Total (Host+Cli) · FPS</span><strong>${saTot} ms · ${sa.fps ? `${sa.fps.toFixed(1)} fps` : '—'}</strong></div>
-        <div class="kv"><span>Stream Perdas / Codec</span><strong>${sa.loss} · ${sa.codec}</strong></div>
-        <div class="kv"><span>Artemis Total (Host+Cli) · FPS</span><strong>${arTot} ms (Cli ${arCli} ms) · ${ar.fps ?? '—'} fps</strong></div>
-        <div class="kv"><span>Artemis Codec / RTT</span><strong>${ar.codec} · ${fmt(ar.rtt, ' ms')}</strong></div>
-        ${lp.tailremote ? `<div class="kv"><span>TailRemote v2.2 (GDI+CPU+MF)</span><strong>${lp.tailremote.host.toFixed(2)} ms enc · ${lp.tailremote.fps} fps · ${lp.tailremote.loss}</strong></div>` : ''}
-      </div>
-    `;
+    const clientCell = (r, v) => cell(v, has(v) ? num(v, 2) : (has(r.host) ? 'só host' : '—'), 'nowrap');
+    renderTable('liveTable', 'live', [
+      'Linha', 'Data', 'Commit / versão', 'Host (ms)', 'Host p95 (ms)', 'Decod. (ms)', 'Fila (ms)', 'Desenho (ms)',
+      'Cliente (ms)', 'Host + cliente (ms)', 'FPS', 'RTT (ms)', 'Perdas', 'Codec',
+    ], lp.rows.map(r => [
+      cell(r.name),
+      cell(time(r.when), date(r.when)),
+      cell(r.version),
+      cell(r.host, has(r.host) ? num(r.host, 2) : 'não medido'),
+      numCell(r.p95, 2),
+      clientCell(r, r.dec), clientCell(r, r.queue), clientCell(r, r.ren), clientCell(r, r.cli),
+      clientCell(r, r.total),
+      numCell(r.fps, 1), numCell(r.rtt, 1), cell(r.loss), cell(r.codec),
+    ]));
   }
 
+  // ---------- cartões do topo ----------
   function renderHeroes() {
-    const p = DATA.profiles.find(x => x.id === activeProfileId) || DATA.profiles[0];
-    const vt = p.measured_vt || {};
+    const when = date(DATA.generated_at);
     const lb = DATA.stream_loopback || {};
-    const art = DATA.artemis_imported;
-    const tr = DATA.tailremote_imported;
-    const liveAfter = DATA.live_mac_win?.after;
-    const liveBase = DATA.live_mac_win?.baseline;
-    const artWarm = liveBase?.artemis_apollo?.hevc_2880x1800_60_warm_yuv444_requested;
-    const trLive = liveBase?.tailremote_v2_2_0?.hevc_2880x1800_60;
-    const sAfterHost = liveAfter?.host_capture_standalone?.ab2_best_2s?.hevc_2880x1800_60_420_game;
-    const sAfter1080 = liveAfter?.live_mac_win_tailscale?.hevc_1920x1080_120_420_game;
-    const sAfter2880 = liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_420_game;
+    const art2880 = art.hevc_2880x1800_60_warm_yuv444_requested;
+    const art1080 = art.hevc_1920x1080_120;
+    const artLog = imported.artemis || (art2880 ? null : DATA.artemis_imported);
+    const trLog = imported.tailremote || (trLive ? null : DATA.tailremote_imported);
+    const host = aDef.hevc_2880x1800_60_420_game;
+    const cli2880 = aLive.hevc_2880x1800_60_420_game;
+    const cli1080 = aLive.hevc_1920x1080_120_420_game;
+    const cli444 = aLive.hevc_2880x1800_60_444_desktop;
+    const vtProfile = DATA.profiles.find(p => p.measured_vt?.available);
+    const appRow = (app) => ['App instalado', has(app.size_mb) ? `${num(app.size_mb, 2)} MB${app.arch ? ` · ${app.arch}` : ''}` : 'não medido'];
+    const card = (cls, name, source, big, sub, rows) => ({ cls, name, source, big, sub, rows });
+    const logWhen = (log) => (log?.imported_at ? `importado no navegador, arquivo de ${log.imported_at}` : `importado, gerado em ${when}`);
 
-    const streamEnc = sAfterHost ? `${sAfterHost.steady_mean_ms.toFixed(2)} ms` : (vt.available ? `${vt.encode_ms} ms` : '—');
-    const artEnc = artWarm ? `${artWarm.host_avg_ms.toFixed(2)} ms` : (art?.host_avg_ms != null ? `${art.host_avg_ms} ms` : 'ref ~4.5 ms');
-    const trEnc = trLive ? `${trLive.host_delta_encode_ms.toFixed(2)} ms` : (tr?.encode_ms != null ? `${tr.encode_ms} ms` : 'ref ~5.5 ms');
-
-    const cards = [
-      {
-        cls: 'hero-stream',
-        name: 'Stream',
-        badge: sAfterHost ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (vt.available ? '<span class="badge badge-measured">● Medido neste Mac</span>' : '<span class="badge badge-stream">● Loopback local</span>'),
-        big: streamEnc,
-        bigSub: sAfterHost ? 'NVENC 12.2 steady (2880×1800@60 4:2:0)' : `encode/quadro em ${p.label} (ffmpeg testsrc2 + VT)`,
-        rows: [
-          ['Cliente 2880@60 / 1080@120', sAfter2880 && sAfter1080 ? `${sAfter2880.client_total_ms.toFixed(2)} ms / ${sAfter1080.client_total_ms.toFixed(2)} ms` : (vt.available ? `${vt.achieved_fps} fps` : '—')],
-          ['YUV 4:4:4 real (2880@60)', liveAfter?.live_mac_win_tailscale?.hevc_2880x1800_60_444_desktop ? `Sim (${liveAfter.live_mac_win_tailscale.hevc_2880x1800_60_444_desktop.render_fps.toFixed(1)} fps)` : 'HEVC RExt'],
-          ['Bundle / Arch', `${DATA.apps.stream.size_mb ?? '—'} MB · ${DATA.apps.stream.arch || 'arm64'}`],
-          ['Loopback QUIC', lb.available ? `${fmt(lb.frames)} pkts · ${lb.lost} perdas` : '—'],
-          ['Display Virtual Win/Mac', 'SudoVDA + CGVirtualDisplay'],
-        ],
-      },
-      {
-        cls: 'hero-artemis',
-        name: 'Artemis (Apollo)',
-        badge: artWarm || art ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : '<span class="badge badge-ref">○ Referência (importe .log)</span>',
-        big: artEnc,
-        bigSub: artWarm ? 'host avg warm (2880×1800@60, Main 4:2:0)' : (art ? 'latência média do host (log)' : 'estimativa LAN com Sunshine/Apollo'),
-        rows: [
-          ['Cliente 2880@60 / 1080@120', artWarm && liveBase?.artemis_apollo?.hevc_1920x1080_120 ? `${artWarm.client_total_ms.toFixed(2)} ms / ${liveBase.artemis_apollo.hevc_1920x1080_120.client_total_ms.toFixed(2)} ms` : (art ? `${fmt(art.decode_ms, ' ms')} / ${fmt(art.render_ms, ' ms')}` : 'VideoToolbox + Metal')],
-          ['YUV 4:4:4 no Mac', 'Fallback Main (4:2:0)'],
-          ['Bundle / Arch', `${DATA.apps.artemis.size_mb ?? '—'} MB · ${DATA.apps.artemis.arch || '—'}`],
-          ['Rede RTT Tailscale', artWarm ? `${artWarm.rtt_ms} ms (${artWarm.fps} fps)` : (art ? fmt(art.network_rtt_ms, ' ms') : 'ENet/RTP UDP')],
-          ['Display Virtual macOS', 'Não (só Windows/Apollo)'],
-        ],
-      },
-      {
-        cls: 'hero-tail',
-        name: 'TailRemote',
-        badge: trLive || tr ? '<span class="badge badge-measured">● Medido ao vivo Mac↔Win</span>' : (DATA.tailremote_live?.live_reachable ? '<span class="badge badge-stream">● API local ativa</span>' : '<span class="badge badge-ref">○ Referência (importe .json)</span>'),
-        big: trEnc,
-        bigSub: trLive ? `encode delta 5 s (${trLive.delta_fps_5s} fps, GDI+CPU)` : (tr ? 'encode médio /api/sessions/:id/stats' : 'WebRTC browser (TailRTC)'),
-        rows: [
-          ['Taxa efetiva 2880@60', trLive ? `${(trLive.target_bitrate_kbps / 1000).toFixed(2)} Mbps (${trLive.delta_fps_5s} fps)` : 'WebRTC'],
-          ['YUV 4:4:4', 'Não (8-bit 4:2:0)'],
-          ['Bundle / Arch', `${DATA.apps.tailremote.size_mb ?? '—'} MB · ${DATA.apps.tailremote.arch || '—'}`],
-          ['Cliente macOS', 'Browser / PWA (sem app nativo)'],
-          ['Display Virtual macOS', 'CGVirtualDisplay nativo'],
-        ],
-      },
+    let stream;
+    if (has(host?.steady_mean_ms)) {
+      stream = card('hero-stream', 'Stream', 'Medido Mac ↔ Windows', num(host.steady_mean_ms, 2, ' ms'),
+        `codificação no host, média, 2880×1800 4:2:0, configuração padrão · ${date(after.captured_at)} · ${txt(after.commit)}`, []);
+    } else if (vtProfile) {
+      stream = card('hero-stream', 'Stream', 'Medido neste Mac', num(vtProfile.measured_vt.encode_ms, 2, ' ms'),
+        `tempo por quadro, ${vtProfile.label}, ffmpeg + VideoToolbox · ${when}`, []);
+    } else {
+      stream = card('hero-stream', 'Stream', null, 'não medido', '', []);
+    }
+    stream.rows = [
+      ['Cliente, 2880×1800@60', num(cli2880?.client_total_ms, 2, ' ms')],
+      ['Cliente, 1920×1080 (cena 60 Hz)', num(cli1080?.client_total_ms, 2, ' ms')],
+      ['FPS em 4:4:4', num(cli444?.render_fps, 1, ' fps')],
+      appRow(DATA.apps.stream),
+      ['Loopback QUIC', lb.available ? `${txt(lb.frames, ' pacotes')} · ${txt(lb.lost, ' perdas')}` : 'não medido'],
     ];
 
-    el('heroGrid').innerHTML = cards.map(c => `
+    let artemis;
+    if (artLog && has(artLog.host_avg_ms)) {
+      artemis = card('hero-artemis', 'Artemis (Apollo)', 'Importado', num(artLog.host_avg_ms, 2, ' ms'),
+        `latência média do host no log · ${logWhen(artLog)}`, [
+          ['Decodificação', num(artLog.decode_ms, 2, ' ms')],
+          ['Desenho', num(artLog.render_ms, 2, ' ms')],
+          ['RTT da rede', num(artLog.network_rtt_ms, 1, ' ms')],
+          appRow(DATA.apps.artemis),
+        ]);
+    } else {
+      artemis = card('hero-artemis', 'Artemis (Apollo)', art2880 ? 'Medido Mac ↔ Windows' : null,
+        has(art2880?.host_avg_ms) ? num(art2880.host_avg_ms, 2, ' ms') : 'não medido',
+        art2880 ? `latência média do host, 2880×1800@60, 4:2:0 · ${date(base.captured_at)} · ${txt(artVersion)}` : '', [
+          ['Cliente, 2880×1800@60', num(art2880?.client_total_ms, 2, ' ms')],
+          ['Cliente, 1920×1080 (cena 60 Hz)', num(art1080?.client_total_ms, 2, ' ms')],
+          ['FPS em 2880×1800', num(art2880?.fps, 1, ' fps')],
+          appRow(DATA.apps.artemis),
+          ['RTT da rede', num(art2880?.rtt_ms, 1, ' ms')],
+        ]);
+    }
+
+    let tail;
+    if (trLog && has(trLog.encode_ms)) {
+      tail = card('hero-tail', 'TailRemote', 'Importado', num(trLog.encode_ms, 2, ' ms'),
+        `codificação média no host · ${logWhen(trLog)}`, [
+          ['Decodificação', num(trLog.decode_ms, 2, ' ms')],
+          ['RTT da rede', num(trLog.rtt_ms, 1, ' ms')],
+          appRow(DATA.apps.tailremote),
+        ]);
+    } else {
+      tail = card('hero-tail', 'TailRemote', trLive ? 'Medido Mac ↔ Windows (só host)' : null,
+        has(trLive?.host_delta_encode_ms) ? num(trLive.host_delta_encode_ms, 2, ' ms') : 'não medido',
+        trLive ? `codificação no host em 5 s, 2880×1800 · ${date(base.captured_at)} · ${txt(trVersion)}` : '', [
+          ['FPS no host', num(trLive?.delta_fps_5s, 1, ' fps')],
+          ['Bitrate alvo (automático)', has(trLive?.target_bitrate_kbps) ? num(trLive.target_bitrate_kbps / 1000, 2, ' Mbps') : '—'],
+          ['Cliente', 'não medido'],
+          appRow(DATA.apps.tailremote),
+        ]);
+    }
+
+    el('heroGrid').innerHTML = [stream, artemis, tail].map(c => `
       <div class="card hero-card ${c.cls}">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <h2 style="margin:0;">${c.name}</h2>
-          ${c.badge}
+          <span class="badge ${c.source ? 'badge-measured' : 'badge-none'}">${c.source || 'não medido'}</span>
         </div>
         <div class="big-metric">${c.big}</div>
-        <div class="hint" style="margin-bottom:10px;">${c.bigSub}</div>
+        <div class="hint" style="margin-bottom:10px;">${c.sub}</div>
         ${c.rows.map(([k, v]) => `<div class="kv"><span>${k}</span><strong>${v}</strong></div>`).join('')}
       </div>
     `).join('');
   }
 
-  function renderProfileTabs() {
-    el('profileTabs').innerHTML = DATA.profiles.map(p =>
-      `<button type="button" class="${p.id === activeProfileId ? 'active' : ''}" data-pid="${p.id}">${p.label}</button>`
-    ).join('');
-    el('profileTabs').querySelectorAll('button').forEach(b => {
-      b.addEventListener('click', () => {
-        activeProfileId = b.dataset.pid;
-        renderProfileTabs();
-        renderHeroes();
-        renderPipeline();
-      });
-    });
-  }
-
-  function renderPipeline() {
-    const p = DATA.profiles.find(x => x.id === activeProfileId) || DATA.profiles[0];
-    const vt = p.measured_vt || {};
-    const art = DATA.artemis_imported;
-    const tr = DATA.tailremote_imported;
-    const rttBase = (DATA.stream_loopback?.available && DATA.stream_loopback.rtt_ms != null) ? Math.max(0.4, DATA.stream_loopback.rtt_ms / 2) : 0.8;
-
-    const streamEnc = vt.available ? vt.encode_ms : 4.2;
-    const items = [
-      {
-        name: vt.available ? 'Stream (Medido)' : 'Stream (Ref)',
-        enc: streamEnc,
-        net: rttBase,
-        dec: 2.4,
-      },
-      {
-        name: art ? 'Artemis (Log)' : 'Artemis (Ref)',
-        enc: art?.host_avg_ms ?? (streamEnc + 0.5),
-        net: art?.network_rtt_ms != null ? Math.max(0.4, art.network_rtt_ms / 2) : 1.0,
-        dec: (art?.decode_ms ?? 1.8) + (art?.queue_ms ?? 1.2) + (art?.render_ms ?? 1.0),
-      },
-      {
-        name: tr ? 'TailRemote (JSON)' : 'TailRemote (Ref)',
-        enc: tr?.encode_ms ?? (streamEnc + 1.1),
-        net: tr?.rtt_ms != null ? Math.max(0.6, tr.rtt_ms / 2) : 2.1,
-        dec: p.chroma === '4:4:4' ? 0 : ((tr?.decode_ms ?? 2.8) + 6.5),
-        unsupported: p.chroma === '4:4:4',
-      },
-    ];
-
-    const maxMs = Math.max(22, ...items.map(i => i.enc + i.net + i.dec)) * 1.12;
-    const x0 = 135, barW = 395;
-    const scale = (ms) => Math.max(0, (ms / maxMs) * barW);
-    const budget60 = x0 + scale(16.67);
-    const budget120 = x0 + scale(8.33);
-
-    let svg = `
-      <line x1="${budget120}" y1="22" x2="${budget120}" y2="175" stroke="#10b981" stroke-dasharray="4 4" stroke-width="1.3"/>
-      <text x="${budget120}" y="15" text-anchor="middle" fill="#10b981" font-size="10" font-weight="600">120 fps (8,3 ms)</text>
-      <line x1="${budget60}" y1="22" x2="${budget60}" y2="175" stroke="#f59e0b" stroke-dasharray="4 4" stroke-width="1.3"/>
-      <text x="${budget60}" y="15" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="600">60 fps (16,6 ms)</text>
-    `;
-    items.forEach((it, idx) => {
-      const y = 40 + idx * 48;
-      svg += `<text x="${x0 - 10}" y="${y + 18}" text-anchor="end" fill="currentColor" font-size="12" font-weight="600">${it.name}</text>`;
-      if (it.unsupported) {
-        svg += `<rect x="${x0}" y="${y}" width="${barW}" height="26" rx="6" fill="rgba(146,164,187,0.14)" stroke="rgba(146,164,187,0.4)" stroke-dasharray="4 3"/>`;
-        svg += `<text x="${x0 + 14}" y="${y + 17}" fill="#92a4bb" font-size="11.5">Não suporta ${p.chroma} (apenas 4:2:0 8-bit)</text>`;
+  // ---------- VideoToolbox ----------
+  function renderVt() {
+    el('vtHint').textContent = `Medido em ${date(DATA.generated_at)} (commit não registrado). Tempo por quadro = duração total do ffmpeg dividida pelo número de quadros, com o padrão de teste gerado no mesmo processo; não é a latência de um quadro. O perfil 4:4:4 foi codificado com entrada yuv420p, então não mede 4:4:4.`;
+    const measured = DATA.profiles.map(p => ({ p, vt: p.measured_vt?.available ? p.measured_vt : {} }));
+    const maxMs = Math.max(18, ...measured.map(m => m.vt.encode_ms || 0)) * 1.15;
+    const x0 = 120, barW = 500, step = 32;
+    const bottom = 28 + measured.length * step;
+    const sc = (ms) => (ms / maxMs) * barW;
+    let svg = budgetLine(x0 + sc(8.33), bottom, 'artemis', '8,3 ms (120 fps)')
+      + budgetLine(x0 + sc(16.67), bottom, 'tail', '16,7 ms (60 fps)');
+    measured.forEach(({ p, vt }, idx) => {
+      const y = 30 + idx * step;
+      svg += svgText(x0 - 10, y + 14, p.label, 'text-anchor="end" font-weight="600"');
+      if (!has(vt.encode_ms)) {
+        svg += svgText(x0 + 8, y + 14, 'não medido', 'dim');
         return;
       }
-      const w1 = scale(it.enc), w2 = scale(it.net), w3 = scale(it.dec);
-      const total = (it.enc + it.net + it.dec).toFixed(1);
-      svg += `<rect x="${x0}" y="${y}" width="${w1}" height="26" rx="4" fill="#3b82f6"/>`;
-      svg += `<rect x="${x0 + w1}" y="${y}" width="${w2}" height="26" fill="#10b981"/>`;
-      svg += `<rect x="${x0 + w1 + w2}" y="${y}" width="${w3}" height="26" rx="4" fill="#f59e0b"/>`;
-      svg += `<text x="${x0 + w1 + w2 + w3 + 8}" y="${y + 17}" fill="currentColor" font-size="11.5" font-weight="700">${total} ms</text>`;
+      svg += svgRect(x0, y, sc(vt.encode_ms), 20, 'stream');
+      svg += svgText(x0 + sc(vt.encode_ms) + 8, y + 14, num(vt.encode_ms, 2, ' ms'), 'font-weight="700"');
     });
-    svg += `<text x="${x0}" y="205" fill="#92a4bb" font-size="10.5">0 ms</text>`;
-    svg += `<text x="${x0 + barW}" y="205" text-anchor="end" fill="#92a4bb" font-size="10.5">${maxMs.toFixed(0)} ms</text>`;
-    el('pipelineSvg').innerHTML = svg;
+    svg += svgText(x0, bottom + 16, '0 ms', 'dim');
+    svg += svgText(x0 + barW, bottom + 16, num(maxMs, 1, ' ms'), 'dim text-anchor="end"');
+    el('vtSvg').setAttribute('viewBox', `0 0 720 ${bottom + 24}`);
+    el('vtSvg').innerHTML = svg;
 
-    el('profileDetails').innerHTML = `
-      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:16px;">
-        <div style="font-size:15px;font-weight:700;margin-bottom:4px;">${p.label}</div>
-        <div style="font-size:12px;color:var(--dim);margin-bottom:12px;">${p.note}</div>
-        <div class="kv"><span>Resolução</span><strong>${p.width}×${p.height}</strong></div>
-        <div class="kv"><span>Alvo / Bitrate</span><strong>${p.fps} fps · ${(p.bitrate_kbps / 1000).toFixed(0)} Mbps</strong></div>
-        <div class="kv"><span>Orçamento por quadro</span><strong>${p.budget_ms} ms</strong></div>
-        <div class="kv"><span>Encode HW medido (VT)</span><strong>${vt.available ? `${vt.encode_ms} ms (${vt.achieved_fps} fps)` : vt.error || '—'}</strong></div>
-        <div class="kv"><span>CPU ffmpeg (encode)</span><strong>${vt.available && vt.cpu_pct != null ? `${vt.cpu_pct}%` : '—'}</strong></div>
-        <div class="kv"><span>RAM RSS (encode)</span><strong>${vt.available && vt.rss_mb != null ? `${vt.rss_mb} MB` : '—'}</strong></div>
-        <div class="kv"><span>Status do orçamento</span><strong style="color:${vt.available ? (vt.within_budget ? 'var(--artemis)' : 'var(--danger)') : 'var(--dim)'}">${vt.available ? (vt.within_budget ? '✓ Dentro do limite' : '⚠ Acima do limite') : 'Sem medição'}</strong></div>
-      </div>
-    `;
+    renderTable('vtTable', 'vt', [
+      'Perfil', 'Resolução', 'FPS alvo', 'Bitrate pedido (Mbps)', 'Quadros', 'Duração (s)', 'Tempo por quadro (ms)',
+      'Quadros por segundo', 'CPU (%)', 'RAM (MB)', 'Orçamento (ms)', 'Situação',
+    ], measured.map(({ p, vt }) => {
+      const ok = has(vt.within_budget);
+      return [
+        cell(p.label),
+        cell(p.width * p.height, `${p.width}×${p.height}`),
+        numCell(p.fps, 0), numCell(p.bitrate_kbps / 1000, 0),
+        numCell(vt.frames, 0), numCell(vt.rtime_s, 3),
+        cell(vt.encode_ms, has(vt.encode_ms) ? num(vt.encode_ms, 2) : 'não medido'),
+        numCell(vt.achieved_fps, 1), numCell(vt.cpu_pct, 1), numCell(vt.rss_mb, 1), numCell(p.budget_ms, 2),
+        cell(ok ? (vt.within_budget ? 0 : 1) : null,
+          ok ? (vt.within_budget ? 'Dentro do orçamento' : 'Acima do orçamento') : 'não medido',
+          ok ? (vt.within_budget ? 'yes' : 'partial') : 'no'),
+      ];
+    }));
   }
 
-  function renderRadar() {
-    const cx = 210, cy = 165, r = 112;
-    const axes = DATA.radar_axes;
-    const n = axes.length;
-    const pt = (idx, val) => {
-      const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
-      const dist = (val / 100) * r;
-      return [cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist];
-    };
-    let svg = '';
-    [25, 50, 75, 100].forEach(lvl => {
-      const poly = axes.map((_, i) => pt(i, lvl).join(',')).join(' ');
-      svg += `<polygon points="${poly}" fill="none" stroke="rgba(146,164,187,0.22)" stroke-width="1"/>`;
-    });
-    axes.forEach((a, i) => {
-      const [ex, ey] = pt(i, 100);
-      const [lx, ly] = pt(i, 122);
-      svg += `<line x1="${cx}" y1="${cy}" x2="${ex}" y2="${ey}" stroke="rgba(146,164,187,0.22)" stroke-width="1"/>`;
-      svg += `<text x="${lx}" y="${ly + 4}" text-anchor="middle" fill="currentColor" font-size="11.5" font-weight="600">${a.axis}</text>`;
-    });
-    const draw = (key, color, fill) => {
-      const poly = axes.map((a, i) => pt(i, a[key]).join(',')).join(' ');
-      svg += `<polygon points="${poly}" fill="${fill}" stroke="${color}" stroke-width="2.2"/>`;
-      axes.forEach((a, i) => {
-        const [px, py] = pt(i, a[key]);
-        svg += `<circle cx="${px}" cy="${py}" r="3.4" fill="${color}"/>`;
-      });
-    };
-    draw('tailremote', '#f59e0b', 'rgba(245,158,11,0.16)');
-    draw('artemis', '#10b981', 'rgba(16,185,129,0.16)');
-    draw('stream', '#3b82f6', 'rgba(59,130,246,0.20)');
-    el('radarSvg').innerHTML = svg;
-  }
-
+  // ---------- tamanho dos apps ----------
   function renderFootprint() {
-    const entries = [
-      { label: 'Stream.app', mb: DATA.apps.stream.size_mb, color: 'var(--stream)' },
-      { label: 'Artemis.app', mb: DATA.apps.artemis.size_mb, color: 'var(--artemis)' },
-      { label: 'TailRemote.app', mb: DATA.apps.tailremote.size_mb, color: 'var(--tail)' },
-    ];
-    const maxMb = Math.max(10, ...entries.map(e => e.mb || 0));
-    el('footprintBars').innerHTML = entries.map(e => {
-      const pct = e.mb != null ? Math.max(3, (e.mb / maxMb) * 100) : 0;
-      return `
-        <div class="bar-row">
-          <div style="font-weight:600;">${e.label}</div>
-          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${e.color};"></div></div>
-          <div style="text-align:right;font-variant-numeric:tabular-nums;">${e.mb != null ? `${e.mb} MB` : '—'}</div>
-        </div>
-      `;
-    }).join('');
+    el('footHint').innerHTML = `Medido com <code>du -sk</code> em <code>/Applications</code> neste Mac em ${date(DATA.generated_at)} (commit não registrado).`;
+    const entries = ['stream', 'artemis', 'tailremote'].map((id, i) => {
+      const app = DATA.apps[id] || {};
+      return {
+        label: `${app.name || id}${app.version ? ` v${app.version}` : ''}`,
+        mb: val(app.size_mb),
+        color: ['var(--stream)', 'var(--artemis)', 'var(--tail)'][i],
+      };
+    });
+    const maxMb = Math.max(1, ...entries.map(e => e.mb || 0));
+    el('footprintBars').innerHTML = entries.map(e => `
+      <div class="bar-row">
+        <div style="font-weight:600;">${e.label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${has(e.mb) ? Math.max(1, (e.mb / maxMb) * 100) : 0}%;background:${e.color};"></div></div>
+        <div style="text-align:right;">${has(e.mb) ? num(e.mb, 2, ' MB') : 'não medido'}</div>
+      </div>
+    `).join('');
 
     const lb = DATA.stream_loopback || {};
     el('loopbackBox').innerHTML = lb.available
-      ? `<div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;font-size:12px;">
-           <div style="font-weight:700;color:var(--artemis);margin-bottom:6px;">● Stream Loopback QUIC (Medido)</div>
-           <div class="kv"><span>Duração</span><strong>${lb.elapsed_s} s</strong></div>
-           <div class="kv"><span>Frames/Pacotes</span><strong>${fmt(lb.frames)}</strong></div>
-           <div class="kv"><span>Perdas</span><strong>${fmt(lb.lost)}</strong></div>
-           <div class="kv"><span>Vazão</span><strong>${lb.mbps != null ? `${lb.mbps} Mbps` : '—'}</strong></div>
+      ? `<div class="box">
+           <div style="font-weight:700;color:var(--artemis);margin-bottom:6px;">Stream: loopback QUIC, medido em ${date(DATA.generated_at)}</div>
+           <div class="kv"><span>Duração</span><strong>${num(lb.elapsed_s, 2, ' s')}</strong></div>
+           <div class="kv"><span>Quadros/pacotes</span><strong>${txt(lb.frames)}</strong></div>
+           <div class="kv"><span>Perdas</span><strong>${txt(lb.lost)}</strong></div>
+           <div class="kv"><span>Vazão</span><strong>${num(lb.mbps, 2, ' Mbps')}</strong></div>
          </div>`
-      : `<div class="hint" style="margin:0;">Loopback QUIC indisponível: ${lb.error || '—'}</div>`;
+      : `<div class="hint" style="margin:0;">Loopback QUIC: não medido${lb.error ? ` (${lb.error})` : ''}.</div>`;
   }
 
+  // ---------- matriz ----------
   function renderMatrix() {
     const cats = ['Todos', ...new Set(DATA.feature_matrix.map(r => r.category))];
     el('matrixFilters').innerHTML = cats.map(c =>
@@ -1520,51 +1451,46 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
       });
     });
 
-    const cellClass = (txt) => {
-      if (txt.startsWith('Sim')) return 'yes';
-      if (txt.startsWith('Não')) return 'no';
-      return 'partial';
+    const support = (t) => {
+      const rank = t.startsWith('Sim') ? 0 : (t.startsWith('Não') ? 2 : 1);
+      return cell(`${rank} ${t}`, t, ['yes', 'partial', 'no'][rank]);
     };
     const rows = DATA.feature_matrix.filter(r => activeCategory === 'Todos' || r.category === activeCategory);
-    el('matrixBody').innerHTML = rows.map(r => `
-      <tr>
-        <td style="color:var(--dim);font-size:12px;">${r.category}</td>
-        <td style="font-weight:600;">${r.feature}</td>
-        <td class="${cellClass(r.stream)}">${r.stream}</td>
-        <td class="${cellClass(r.artemis)}">${r.artemis}</td>
-        <td class="${cellClass(r.tailremote)}">${r.tailremote}</td>
-      </tr>
-    `).join('');
+    renderTable('matrixTable', 'matrix', ['Categoria', 'Recurso', 'Stream', 'Artemis (Apollo)', 'TailRemote'],
+      rows.map(r => [cell(r.category), cell(r.feature), support(r.stream), support(r.artemis), support(r.tailremote)]));
   }
 
-  function ingestText(name, content) {
+  // ---------- importação ----------
+  function ingestText(file, content) {
+    const name = file.name;
+    const stamp = new Date(file.lastModified).toLocaleDateString('pt-BR');
     try {
       if (name.endsWith('.json')) {
         const obj = JSON.parse(content);
         const host = obj.host || obj;
         const client = obj.client || {};
-        DATA.tailremote_imported = {
-          source: 'imported_tailremote_stats',
-          encode_ms: host.encodeMs ?? (host.framesEncoded ? +((host.totalEncodeTime * 1000) / host.framesEncoded).toFixed(2) : null),
-          decode_ms: client.decodeMs ?? (client.framesDecoded ? +((client.totalDecodeTime * 1000) / client.framesDecoded).toFixed(2) : null),
-          rtt_ms: client.currentRoundTripTime != null ? +(client.currentRoundTripTime * 1000).toFixed(2) : client.rttMs,
+        const encode = val(host.encodeMs) ?? (host.framesEncoded && has(host.totalEncodeTime) ? (host.totalEncodeTime * 1000) / host.framesEncoded : null);
+        if (!has(encode)) throw new Error('sem tempo de codificação no arquivo');
+        imported.tailremote = {
+          imported_at: stamp,
+          encode_ms: encode,
+          decode_ms: val(client.decodeMs) ?? (client.framesDecoded && has(client.totalDecodeTime) ? (client.totalDecodeTime * 1000) / client.framesDecoded : null),
+          rtt_ms: has(client.currentRoundTripTime) ? client.currentRoundTripTime * 1000 : val(client.rttMs),
         };
       } else {
         const grab = (re) => { const m = content.match(re); return m ? parseFloat(m[1]) : null; };
-        const hm = content.match(/Host processing latency min\/max\/average:\s*([0-9.]+)\/([0-9.]+)\/([0-9.]+)\s*ms/);
-        const nm = content.match(/Average network latency:\s*([0-9.]+)\s*ms/);
-        DATA.artemis_imported = {
-          source: 'imported_artemis_log',
-          host_avg_ms: hm ? parseFloat(hm[3]) : null,
-          network_rtt_ms: nm ? parseFloat(nm[1]) : null,
+        const hostAvg = grab(/Host processing latency min\/max\/average:\s*[0-9.]+\/[0-9.]+\/([0-9.]+)\s*ms/);
+        if (!has(hostAvg)) throw new Error('sem latência do host no log');
+        imported.artemis = {
+          imported_at: stamp,
+          host_avg_ms: hostAvg,
+          network_rtt_ms: grab(/Average network latency:\s*([0-9.]+)\s*ms/),
           decode_ms: grab(/Average decoding time:\s*([0-9.]+)\s*ms/),
-          queue_ms: grab(/Average frame queue delay:\s*([0-9.]+)\s*ms/),
           render_ms: grab(/Average rendering time.*?:\s*([0-9.]+)\s*ms/),
         };
       }
       renderHeroes();
-      renderPipeline();
-      el('dropzone').textContent = `✓ Importado com sucesso: ${name}`;
+      el('dropzone').textContent = `✓ Importado: ${name}`;
     } catch (err) {
       el('dropzone').textContent = `⚠ Falha ao ler ${name}: ${err.message}`;
     }
@@ -1577,20 +1503,16 @@ code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-
     e.preventDefault();
     dz.classList.remove('drag');
     const file = e.dataTransfer.files[0];
-    if (!file) return;
-    file.text().then(txt => ingestText(file.name, txt));
+    if (file) file.text().then(content => ingestText(file, content));
   });
   el('fileInput').addEventListener('change', (e) => {
     const file = e.target.files[0];
-    if (!file) return;
-    file.text().then(txt => ingestText(file.name, txt));
+    if (file) file.text().then(content => ingestText(file, content));
   });
 
   renderHeroes();
   renderLive();
-  renderProfileTabs();
-  renderPipeline();
-  renderRadar();
+  renderVt();
   renderFootprint();
   renderMatrix();
 })();
