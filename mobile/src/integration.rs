@@ -741,6 +741,64 @@ async fn microphone(c: &Connection) -> Result<Vec<u8>> {
     }
 }
 
+/// What the host says before the video, and what the app shows for it.
+async fn answer(words: &'static [u8]) -> Result<Option<String>> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([12; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let role = std::cell::RefCell::new(None);
+    let emit = |kind: i32, data: &[u8]| {
+        if kind == 4 {
+            *role.borrow_mut() = Some(String::from_utf8_lossy(data).into_owned());
+            session.control.stop.notify_one();
+        }
+        false
+    };
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        auth.read_exact(&mut [0; 52]).await?;
+        ctrl.write_all(words).await?;
+        c.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (_, result) = timeout(WAIT, async {
+        tokio::join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await?;
+    let role = role.borrow().clone();
+    if role.is_none() {
+        result?;
+    }
+    Ok(role)
+}
+
+#[tokio::test]
+async fn a_mac_without_permission_shows_its_screen_and_a_busy_one_says_so() -> Result<()> {
+    assert_eq!(answer(b"VNW1RFD1").await?.as_deref(), Some("Observador"));
+    let busy = answer(b"BSY0").await.unwrap_err().to_string();
+    assert!(busy.contains("outro aparelho"), "{busy}");
+    let away = answer(b"VNW1DSP0").await.unwrap_err().to_string();
+    assert!(away.contains("monitor"), "{away}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn lost_pointer_packets_are_made_up_for() -> Result<()> {
     let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;

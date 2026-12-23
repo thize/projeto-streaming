@@ -75,6 +75,22 @@ fn chosen_profile(width: u16, height: u16, fps: u16, kbps: u32) -> StreamProfile
     .validate()
     .unwrap_or_else(|_| default_profile())
 }
+/// The next word of the host, or why it refused this session.
+async fn greeting(ctrl: &mut quinn::RecvStream) -> Result<[u8; 4]> {
+    let mut word = [0; 4];
+    timeout(WAIT, ctrl.read_exact(&mut word)).await??;
+    let refusal = match &word {
+        b"REV0" => "O computador removeu este aparelho. Conecte de novo com um código.",
+        b"CAP0" => "O Mac está sem permissão de Gravação de Tela.",
+        b"ACC0" => "O Mac está sem permissão de Acessibilidade para ser controlado.",
+        b"ENC0" => "O computador não conseguiu capturar a tela.",
+        b"BSY0" => "O computador já está em uma sessão com outro aparelho.",
+        b"DSP0" => "O monitor escolhido não está disponível no computador.",
+        b"LIM0" => "O computador chegou ao limite de 16 aparelhos.",
+        _ => return Ok(word),
+    };
+    anyhow::bail!(refusal)
+}
 /// The parts of the desktop client transport that matter to receive video in datagrams.
 fn transport() -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
@@ -331,11 +347,15 @@ async fn exchange_media(
     if let Some(profile) = profile {
         auth.write_all(&profile.encode()).await?;
     }
-    let mut header = [0; 4];
-    timeout(WAIT, ctrl.read_exact(&mut header)).await??;
+    let mut header = greeting(&mut ctrl).await?;
+    // A Mac without the Accessibility permission shows its screen but takes no input.
+    let view_only = &header == b"VNW1";
+    if view_only {
+        header = greeting(&mut ctrl).await?;
+    }
     let desktop = &header == b"DTP1";
     if desktop {
-        timeout(WAIT, ctrl.read_exact(&mut header)).await??;
+        header = greeting(&mut ctrl).await?;
     }
     let shared = &header == b"OBS1";
     ensure!(
@@ -418,7 +438,7 @@ async fn exchange_media(
     let mut offset = 0;
     emit(
         4,
-        if shared {
+        if shared || view_only {
             b"Observador"
         } else if desktop {
             b"Desktop"
