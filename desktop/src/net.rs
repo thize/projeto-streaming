@@ -10,7 +10,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     time::{Duration, Instant, interval, timeout},
 };
 // The local agent addresses one direct RAW1 encoder. A fresh channel per
@@ -280,6 +280,17 @@ fn try_read_ready_datagram(c: &Connection) -> Option<Result<bytes::Bytes, quinn:
     }
 }
 
+/// Yields `first` and then whatever is already queued, up to `limit` items in total. Each item is
+/// pulled only when the loop comes back for it, so stopping early never discards one.
+fn ready_batch<T>(
+    first: T,
+    limit: usize,
+    mut pull: impl FnMut() -> Option<T>,
+) -> impl Iterator<Item = T> {
+    let mut first = Some(first);
+    (0..limit).map_while(move |_| first.take().or_else(&mut pull))
+}
+
 fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool) {
     let mut bbr = quinn::congestion::BbrConfig::default();
     bbr.initial_window(512 * 1024);
@@ -412,7 +423,7 @@ impl RawFrameReader {
         }
     }
 
-    async fn read_header(&mut self, pipe: &mut tokio::process::ChildStdout) -> Result<u8> {
+    async fn read_header(&mut self, pipe: &mut (impl AsyncRead + Unpin)) -> Result<u8> {
         if !matches!(self.mode, RawStreamMode::Unknown) {
             return Ok(self.codec_id);
         }
@@ -491,9 +502,11 @@ impl RawFrameReader {
         None
     }
 
+    /// Not cancel safe: dropping the future halfway through a frame loses the bytes already read
+    /// and misaligns everything after it. Keep one future alive until it resolves.
     async fn next_item(
         &mut self,
-        pipe: &mut tokio::process::ChildStdout,
+        pipe: &mut (impl AsyncRead + Unpin),
     ) -> Result<Option<RawStreamItem>> {
         if self.eof {
             return Ok(None);
@@ -748,6 +761,46 @@ fn separate_device_permissions() {
         0
     );
 }
+
+/// QUIC close code for an input channel that stopped accepting writes. A half written packet
+/// misaligns every later one, so the only safe way out is a new session.
+const INPUT_STALLED: u32 = 3;
+const INPUT_WRITE: Duration = Duration::from_secs(4);
+
+/// Writes the packets in order. Returns false when a write did not finish in time.
+async fn write_ordered(
+    channel: &mut (impl tokio::io::AsyncWrite + Unpin),
+    rx: &mut tokio::sync::mpsc::Receiver<[u8; 24]>,
+    limit: Duration,
+) -> bool {
+    while let Some(pkt) = rx.recv().await {
+        match timeout(limit, channel.write_all(&pkt)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => break,
+            Err(_) => {
+                let kind = match pkt[4] {
+                    16 => "key",
+                    17 => "scroll",
+                    _ => "input",
+                };
+                eprintln!("ordered_{kind}_write_timeout=1");
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[derive(Debug)]
+pub struct InputStalled;
+
+impl std::fmt::Display for InputStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("canal de teclado e mouse parou de responder")
+    }
+}
+
+impl std::error::Error for InputStalled {}
 
 #[derive(Debug)]
 pub struct AuthRevoked;
@@ -1438,206 +1491,211 @@ pub(crate) async fn send_session_with_hello(
             let mut last_fec_bump = Instant::now();
             let mut pace_kbps = target;
             loop {
-                tokio::select! {
-                    Some(req_at) = idr_rx.recv() => {
-                        measured.idr_seen.fetch_add(1, Relaxed);
-                        if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
-                            last_idr = Some(Instant::now());
-                            measured.idr_sent.fetch_add(1, Relaxed);
-                            if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
-                                last_fec_bump = Instant::now();
-                                sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
+                let next_item = reader.next_item(&mut pipe);
+                tokio::pin!(next_item);
+                // Commands are served while the same frame read stays in progress.
+                let item_res = loop {
+                    tokio::select! {
+                        item_res = &mut next_item => break item_res,
+                        Some(req_at) = idr_rx.recv() => {
+                            measured.idr_seen.fetch_add(1, Relaxed);
+                            if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
+                                last_idr = Some(Instant::now());
+                                measured.idr_sent.fetch_add(1, Relaxed);
+                                if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                    last_fec_bump = Instant::now();
+                                    sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
+                                }
+                                if let Some(ch) = cmd_media.as_mut() {
+                                    let _ = ch.write_all(b"I").await;
+                                }
+                                #[cfg(target_os = "macos")]
+                                if let Some(mc) = mac_ctrl_media.as_ref() {
+                                    let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
+                                }
                             }
+                        }
+                        Some((first, last)) = rfi_rx.recv() => {
+                            measured.rfi_seen.fetch_add(1, Relaxed);
+                            if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
+                                last_rfi = Some(Instant::now());
+                                measured.rfi_sent.fetch_add(1, Relaxed);
+                                if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                    last_fec_bump = Instant::now();
+                                    sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
+                                }
+                                if let Some(ch) = cmd_media.as_mut() {
+                                    let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
+                                }
+                                #[cfg(target_os = "macos")]
+                                if let Some(mc) = mac_ctrl_media.as_ref() {
+                                    let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
+                                }
+                            }
+                        }
+                        Some(kbps) = rate_rx.recv() => {
+                            pace_kbps = kbps;
+                            measured.target_kbps.store(u64::from(kbps), Relaxed);
+                            if let Some(ch) = cmd_media.as_mut() {
+                                let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
+                            }
+                            #[cfg(target_os = "macos")]
+                            if let Some(mc) = mac_ctrl_media.as_ref() {
+                                let _ = mc.try_send(crate::apple::CaptureControl::Bitrate(kbps));
+                            }
+                        }
+                        Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
+                            if let Some(ch) = cmd_media.as_mut() {
+                                let _ = ch.write_all(if local_abs { b"C0" } else { b"C1" }).await;
+                            }
+                        }
+                    }
+                };
+                let Some(item) = item_res? else {
+                    break;
+                };
+                match item {
+                    RawStreamItem::Cursor(msg) => {
+                        if cursor_stream.is_none()
+                            && let Ok(mut s) = c_media.open_uni().await
+                        {
+                            let _ = s.set_priority(i32::MAX - 1);
+                            if s.write_all(b"CUR1").await.is_ok() {
+                                cursor_stream = Some(s);
+                            }
+                        }
+                        if let Some(s) = cursor_stream.as_mut() {
+                            let len_bytes = (msg.len() as u32).to_le_bytes();
+                            if s.write_all(&len_bytes).await.is_err()
+                                || s.write_all(&msg).await.is_err()
+                            {
+                                cursor_stream = None;
+                            }
+                        }
+                    }
+                    RawStreamItem::Video(codec_id, frame) => {
+                        let target_base_fec =
+                            desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
+                        if sender.fec_percent() < target_base_fec {
+                            sender.set_fec_percent(target_base_fec);
+                        } else if last_fec_bump.elapsed() >= Duration::from_secs(5)
+                            && sender.fec_percent() > target_base_fec
+                        {
+                            sender.set_fec_percent(
+                                sender.fec_percent().saturating_sub(2).max(target_base_fec),
+                            );
+                            last_fec_bump = Instant::now();
+                        }
+                        let keyframe = detect_keyframe(codec_id, &frame);
+                        // Refresh shard size FIRST (capped at SHARD_PAYLOAD until first delivery is confirmed),
+                        // then validate against sender.max_frame_bytes() so fec::encode_frame can never panic.
+                        let live_dg = c_media
+                            .max_datagram_size()
+                            .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
+                        let payload_cap =
+                            if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
+                                engine::fec::MAX_SHARD_PAYLOAD
+                            } else {
+                                engine::fec::SHARD_PAYLOAD
+                            };
+                        let live_payload = live_dg
+                            .saturating_sub(engine::fec::HEADER_LEN)
+                            .clamp(600, payload_cap);
+                        if live_payload != sender.shard_payload() {
+                            sender.set_shard_payload(live_payload);
+                        }
+                        if frame.len() > sender.max_frame_bytes() {
+                            let msg = format!(
+                                "quadro RFD1 excede limite ({} > {} bytes), solicitando próximo",
+                                frame.len(),
+                                sender.max_frame_bytes()
+                            );
+                            eprintln!("{msg}");
+                            crate::session_log::warn("host", &msg);
+                            measured.dropped.fetch_add(1, Relaxed);
+                            continue;
+                        }
+                        let pkts = sender.encode_frame(codec_id, keyframe, &frame);
+                        let frame_rtt_ms = c_media.rtt().as_millis() as u64;
+                        let mut rfd_pacer =
+                            RfdPacer::for_frame(Instant::now(), pace_kbps, keyframe, frame_rtt_ms);
+                        let mut request_recovery_idr = false;
+                        let send_started = Instant::now();
+                        let mut wire_bytes = 0;
+                        for (idx, pkt) in pkts.into_iter().enumerate() {
+                            if let Some(wait) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
+                                tokio::time::sleep(wait).await;
+                            } else if idx > 0 && idx % 32 == 0 {
+                                tokio::task::yield_now().await;
+                            }
+                            if idx > 0 && idx % 32 == 0 {
+                                measured.buffer(c_media.datagram_send_buffer_space());
+                            }
+                            wire_bytes += pkt.len();
+                            let bytes = bytes::Bytes::from(pkt);
+                            match c_media.send_datagram(bytes.clone()) {
+                                Ok(()) => {}
+                                Err(quinn::SendDatagramError::TooLarge) => {
+                                    let cur_live = c_media
+                                        .max_datagram_size()
+                                        .unwrap_or(engine::fec::HEADER_LEN + 960)
+                                        .saturating_sub(engine::fec::HEADER_LEN);
+                                    let shrunk = cur_live
+                                        .min(sender.shard_payload().saturating_sub(120))
+                                        .clamp(600, payload_cap);
+                                    sender.set_shard_payload(shrunk);
+                                    request_recovery_idr = true;
+                                    break;
+                                }
+                                Err(quinn::SendDatagramError::ConnectionLost(e)) => {
+                                    return Err(e.into());
+                                }
+                                Err(_) => {
+                                    let wait_ms = if keyframe { 500 } else { 120 };
+                                    match timeout(
+                                        Duration::from_millis(wait_ms),
+                                        c_media.send_datagram_wait(bytes),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(quinn::SendDatagramError::TooLarge)) => {
+                                            let shrunk = sender
+                                                .shard_payload()
+                                                .saturating_sub(120)
+                                                .clamp(600, payload_cap);
+                                            sender.set_shard_payload(shrunk);
+                                            request_recovery_idr = true;
+                                            break;
+                                        }
+                                        Ok(Err(e)) => return Err(e.into()),
+                                        Err(_) => {
+                                            measured.timeouts.fetch_add(1, Relaxed);
+                                            eprintln!(
+                                                "rfd_send_timeout keyframe={keyframe}, descartando quadro e pedindo IDR"
+                                            );
+                                            crate::session_log::warn(
+                                                "host",
+                                                &format!("rfd_send_timeout keyframe={keyframe}"),
+                                            );
+                                            request_recovery_idr = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        measured.buffer(c_media.datagram_send_buffer_space());
+                        measured.fec.store(u64::from(sender.fec_percent()), Relaxed);
+                        measured.frame(keyframe, frame.len(), wire_bytes, send_started.elapsed());
+                        if request_recovery_idr {
+                            measured.dropped.fetch_add(1, Relaxed);
                             if let Some(ch) = cmd_media.as_mut() {
                                 let _ = ch.write_all(b"I").await;
                             }
                             #[cfg(target_os = "macos")]
                             if let Some(mc) = mac_ctrl_media.as_ref() {
                                 let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                            }
-                        }
-                    }
-                    Some((first, last)) = rfi_rx.recv() => {
-                        measured.rfi_seen.fetch_add(1, Relaxed);
-                        if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
-                            last_rfi = Some(Instant::now());
-                            measured.rfi_sent.fetch_add(1, Relaxed);
-                            if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
-                                last_fec_bump = Instant::now();
-                                sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
-                            }
-                            if let Some(ch) = cmd_media.as_mut() {
-                                let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
-                            }
-                            #[cfg(target_os = "macos")]
-                            if let Some(mc) = mac_ctrl_media.as_ref() {
-                                let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                            }
-                        }
-                    }
-                    Some(kbps) = rate_rx.recv() => {
-                        pace_kbps = kbps;
-                        measured.target_kbps.store(u64::from(kbps), Relaxed);
-                        if let Some(ch) = cmd_media.as_mut() {
-                            let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
-                        }
-                        #[cfg(target_os = "macos")]
-                        if let Some(mc) = mac_ctrl_media.as_ref() {
-                            let _ = mc.try_send(crate::apple::CaptureControl::Bitrate(kbps));
-                        }
-                    }
-                    Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
-                        if let Some(ch) = cmd_media.as_mut() {
-                            let _ = ch.write_all(if local_abs { b"C0" } else { b"C1" }).await;
-                        }
-                    }
-                    item_res = reader.next_item(&mut pipe) => {
-                        let Some(item) = item_res? else { break; };
-                        match item {
-                            RawStreamItem::Cursor(msg) => {
-                                if cursor_stream.is_none()
-                                    && let Ok(mut s) = c_media.open_uni().await
-                                {
-                                    let _ = s.set_priority(i32::MAX - 1);
-                                    if s.write_all(b"CUR1").await.is_ok() {
-                                        cursor_stream = Some(s);
-                                    }
-                                }
-                                if let Some(s) = cursor_stream.as_mut() {
-                                    let len_bytes = (msg.len() as u32).to_le_bytes();
-                                    if s.write_all(&len_bytes).await.is_err()
-                                        || s.write_all(&msg).await.is_err()
-                                    {
-                                        cursor_stream = None;
-                                    }
-                                }
-                            }
-                            RawStreamItem::Video(codec_id, frame) => {
-                                let target_base_fec =
-                                    desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
-                                if sender.fec_percent() < target_base_fec {
-                                    sender.set_fec_percent(target_base_fec);
-                                } else if last_fec_bump.elapsed() >= Duration::from_secs(5)
-                                    && sender.fec_percent() > target_base_fec
-                                {
-                                    sender.set_fec_percent(
-                                        sender.fec_percent().saturating_sub(2).max(target_base_fec),
-                                    );
-                                    last_fec_bump = Instant::now();
-                                }
-                                let keyframe = detect_keyframe(codec_id, &frame);
-                                // Refresh shard size FIRST (capped at SHARD_PAYLOAD until first delivery is confirmed),
-                                // then validate against sender.max_frame_bytes() so fec::encode_frame can never panic.
-                                let live_dg = c_media
-                                    .max_datagram_size()
-                                    .unwrap_or(engine::fec::HEADER_LEN + engine::fec::SHARD_PAYLOAD);
-                                let payload_cap = if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
-                                    engine::fec::MAX_SHARD_PAYLOAD
-                                } else {
-                                    engine::fec::SHARD_PAYLOAD
-                                };
-                                let live_payload = live_dg
-                                    .saturating_sub(engine::fec::HEADER_LEN)
-                                    .clamp(600, payload_cap);
-                                if live_payload != sender.shard_payload() {
-                                    sender.set_shard_payload(live_payload);
-                                }
-                                if frame.len() > sender.max_frame_bytes() {
-                                    let msg = format!(
-                                        "quadro RFD1 excede limite ({} > {} bytes), solicitando próximo",
-                                        frame.len(),
-                                        sender.max_frame_bytes()
-                                    );
-                                    eprintln!("{msg}");
-                                    crate::session_log::warn("host", &msg);
-                                    measured.dropped.fetch_add(1, Relaxed);
-                                    continue;
-                                }
-                                let pkts = sender.encode_frame(codec_id, keyframe, &frame);
-                                let frame_rtt_ms = c_media.rtt().as_millis() as u64;
-                                let mut rfd_pacer = RfdPacer::for_frame(
-                                    Instant::now(),
-                                    pace_kbps,
-                                    keyframe,
-                                    frame_rtt_ms,
-                                );
-                                let mut request_recovery_idr = false;
-                                let send_started = Instant::now();
-                                let mut wire_bytes = 0;
-                                for (idx, pkt) in pkts.into_iter().enumerate() {
-                                    if let Some(wait) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
-                                        tokio::time::sleep(wait).await;
-                                    } else if idx > 0 && idx % 32 == 0 {
-                                        tokio::task::yield_now().await;
-                                    }
-                                    if idx > 0 && idx % 32 == 0 {
-                                        measured.buffer(c_media.datagram_send_buffer_space());
-                                    }
-                                    wire_bytes += pkt.len();
-                                    let bytes = bytes::Bytes::from(pkt);
-                                    match c_media.send_datagram(bytes.clone()) {
-                                        Ok(()) => {}
-                                        Err(quinn::SendDatagramError::TooLarge) => {
-                                            let cur_live = c_media
-                                                .max_datagram_size()
-                                                .unwrap_or(engine::fec::HEADER_LEN + 960)
-                                                .saturating_sub(engine::fec::HEADER_LEN);
-                                            let shrunk = cur_live
-                                                .min(sender.shard_payload().saturating_sub(120))
-                                                .clamp(600, payload_cap);
-                                            sender.set_shard_payload(shrunk);
-                                            request_recovery_idr = true;
-                                            break;
-                                        }
-                                        Err(quinn::SendDatagramError::ConnectionLost(e)) => {
-                                            return Err(e.into());
-                                        }
-                                        Err(_) => {
-                                            let wait_ms = if keyframe { 500 } else { 120 };
-                                            match timeout(
-                                                Duration::from_millis(wait_ms),
-                                                c_media.send_datagram_wait(bytes),
-                                            )
-                                            .await
-                                            {
-                                                Ok(Ok(())) => {}
-                                                Ok(Err(quinn::SendDatagramError::TooLarge)) => {
-                                                    let shrunk = sender
-                                                        .shard_payload()
-                                                        .saturating_sub(120)
-                                                        .clamp(600, payload_cap);
-                                                    sender.set_shard_payload(shrunk);
-                                                    request_recovery_idr = true;
-                                                    break;
-                                                }
-                                                Ok(Err(e)) => return Err(e.into()),
-                                                Err(_) => {
-                                                    measured.timeouts.fetch_add(1, Relaxed);
-                                                    eprintln!("rfd_send_timeout keyframe={keyframe}, descartando quadro e pedindo IDR");
-                                                    crate::session_log::warn(
-                                                        "host",
-                                                        &format!("rfd_send_timeout keyframe={keyframe}"),
-                                                    );
-                                                    request_recovery_idr = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                measured.buffer(c_media.datagram_send_buffer_space());
-                                measured.fec.store(u64::from(sender.fec_percent()), Relaxed);
-                                measured.frame(keyframe, frame.len(), wire_bytes, send_started.elapsed());
-                                if request_recovery_idr {
-                                    measured.dropped.fetch_add(1, Relaxed);
-                                    if let Some(ch) = cmd_media.as_mut() {
-                                        let _ = ch.write_all(b"I").await;
-                                    }
-                                    #[cfg(target_os = "macos")]
-                                    if let Some(mc) = mac_ctrl_media.as_ref() {
-                                        let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                                    }
-                                }
                             }
                         }
                     }
@@ -1921,7 +1979,12 @@ fn interrupted(e: &anyhow::Error) -> bool {
                     | quinn::ConnectionError::Reset
                     | quinn::ConnectionError::ConnectionClosed(_)
             )
+        ) || matches!(
+            cause.downcast_ref::<quinn::ConnectionError>(),
+            Some(quinn::ConnectionError::ApplicationClosed(close))
+                if close.error_code == INPUT_STALLED.into()
         ) || cause.is::<tokio::time::error::Elapsed>()
+            || cause.is::<InputStalled>()
     })
 }
 pub async fn resume(addr: SocketAddr, key: &str, verify: bool) -> Result<Stats> {
@@ -2482,28 +2545,20 @@ pub(crate) async fn client_with_status(
     let (mute_tx, mut mute_rx) = tokio::sync::mpsc::channel::<bool>(8);
     let (player_idr_tx, mut player_idr_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (ticket_tx, ticket_rx) = tokio::sync::watch::channel(shared.then_some([0u8; 16]));
+    let input_stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let input_task = controls.map(|mut input_src| {
         let c_in = c.clone();
         let ord_tx = ordered.map(|mut channel| {
             let (tx, mut rx) = tokio::sync::mpsc::channel::<[u8; 24]>(256);
             let c_ord = c.clone();
+            let stalled = input_stalled.clone();
             let writer = tokio::spawn(async move {
-                while let Some(pkt) = rx.recv().await {
-                    match timeout(Duration::from_millis(4000), channel.write_all(&pkt)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(_)) => break,
-                        Err(_) => {
-                            let tag = match pkt[4] {
-                                16 => "ordered_key_write_timeout=1",
-                                17 => "ordered_scroll_write_timeout=1",
-                                _ => "ordered_input_write_timeout=1",
-                            };
-                            eprintln!("{tag}");
-                            if c_ord.close_reason().is_some() {
-                                break;
-                            }
-                        }
-                    }
+                if !write_ordered(&mut channel, &mut rx, INPUT_WRITE).await
+                    && c_ord.close_reason().is_none()
+                {
+                    // Ending the session makes the host release every held key and button.
+                    stalled.store(true, Relaxed);
+                    c_ord.close(INPUT_STALLED.into(), b"input stalled");
                 }
             });
             (tx, AbortOnDrop(writer))
@@ -2553,19 +2608,9 @@ pub(crate) async fn client_with_status(
                                 if ordered {
                                     if droppable_ordered {
                                         let _ = ord_tx.try_send(state);
-                                    } else if let Err(
-                                        tokio::sync::mpsc::error::TrySendError::Full(pkt),
-                                    ) = ord_tx.try_send(state)
-                                    {
-                                        // Only yield briefly under extreme stream backpressure so mouse datagrams stay responsive.
-                                        if matches!(
-                                            timeout(Duration::from_millis(50), ord_tx.send(pkt))
-                                                .await,
-                                            Ok(Err(_))
-                                        ) {
-                                            break;
-                                        }
-                                    } else if ord_tx.is_closed() {
+                                    } else if ord_tx.send(state).await.is_err() {
+                                        // A lost key or button release would leave it held on the host. With the queue
+                                        // full, wait: the writer either drains it or ends the session by INPUT_WRITE.
                                         break;
                                     }
                                 }
@@ -2711,9 +2756,7 @@ pub(crate) async fn client_with_status(
             }
             d = c.read_datagram() => {
                 let now_dg = start.elapsed().as_millis() as u64;
-                let mut next = Some(d);
-                for _ in 0..32 {
-                    let Some(res) = next.take() else { break };
+                for res in ready_batch(d, 32, || try_read_ready_datagram(&c)) {
                     let d = match res {
                         Ok(d) => d,
                         Err(quinn::ConnectionError::ApplicationClosed(ref close))
@@ -2724,6 +2767,11 @@ pub(crate) async fn client_with_status(
                             status(&format!("error host-capture-failed {msg}"));
                             crate::session_log::error("client", "host closed with ENC0");
                             anyhow::bail!("host-capture-failed: {msg}");
+                        }
+                        Err(quinn::ConnectionError::LocallyClosed) if input_stalled.load(Relaxed) => {
+                            status(&format!("error input-stalled {InputStalled}"));
+                            crate::session_log::error("client", "input-stalled: ordered channel write timeout");
+                            return Err(InputStalled.into());
                         }
                         Err(err) => return Err(err.into()),
                     };
@@ -2789,7 +2837,6 @@ pub(crate) async fn client_with_status(
                             r.push(&d);
                         }
                     }
-                    next = try_read_ready_datagram(&c);
                 }
             }
             chunk=async {video.as_mut().unwrap().read(&mut video_buf).await},if video.is_some()=>{
@@ -3374,6 +3421,98 @@ async fn client_recognizes_all_ctrl_error_tags_and_emits_structured_errors() -> 
         );
     }
     Ok(())
+}
+
+#[test]
+fn ready_batch_never_discards_a_datagram() {
+    for total in [1usize, 32, 33, 66, 100] {
+        let mut queue: std::collections::VecDeque<usize> = (0..total).collect();
+        let mut seen = Vec::new();
+        while let Some(first) = queue.pop_front() {
+            let before = seen.len();
+            seen.extend(ready_batch(first, 32, || queue.pop_front()));
+            assert!(seen.len() - before <= 32);
+        }
+        assert_eq!(seen, (0..total).collect::<Vec<_>>());
+    }
+    // Leaving the loop early keeps the remaining datagrams queued.
+    let mut queue: std::collections::VecDeque<usize> = (1..10).collect();
+    for d in ready_batch(0, 32, || queue.pop_front()) {
+        if d == 3 {
+            break;
+        }
+    }
+    assert_eq!(queue.front(), Some(&4));
+}
+
+#[tokio::test]
+async fn commands_in_the_middle_of_a_frame_keep_the_pipe_aligned() -> Result<()> {
+    let frames: Vec<Vec<u8>> = (1..=40u8).map(|i| vec![i; 700 + usize::from(i)]).collect();
+    let mut wire = if cfg!(windows) {
+        vec![engine::fec::CODEC_HEVC]
+    } else {
+        [b"R1FR".as_slice(), &[engine::fec::CODEC_HEVC]].concat()
+    };
+    for f in &frames {
+        wire.extend_from_slice(&(f.len() as u32).to_le_bytes());
+        wire.extend_from_slice(f);
+    }
+    let (mut tx, mut pipe) = tokio::io::duplex(97);
+    let writer = tokio::spawn(async move {
+        for piece in wire.chunks(61) {
+            tx.write_all(piece).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    });
+    let mut reader = RawFrameReader::new(engine::fec::CODEC_H264, false);
+    let mut commands = 0;
+    let mut got = Vec::new();
+    loop {
+        let next_item = reader.next_item(&mut pipe);
+        tokio::pin!(next_item);
+        let item = loop {
+            tokio::select! {
+                item = &mut next_item => break item?,
+                () = tokio::task::yield_now() => commands += 1,
+            }
+        };
+        match item {
+            Some(RawStreamItem::Video(codec, data)) => {
+                assert_eq!(codec, engine::fec::CODEC_HEVC);
+                got.push(data);
+            }
+            Some(RawStreamItem::Cursor(_)) => panic!("cursor inesperado"),
+            None => break,
+        }
+    }
+    writer.await?;
+    assert!(commands > frames.len(), "comandos servidos: {commands}");
+    assert!(got == frames);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_input_write_ends_the_channel_instead_of_misaligning_it() {
+    let (mut channel, mut host) = tokio::io::duplex(40);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    for i in 0..3u8 {
+        tx.send([i; 24]).await.unwrap();
+    }
+    // Nobody reads: the second packet stops at 16 of its 24 bytes and nothing may follow it.
+    assert!(!write_ordered(&mut channel, &mut rx, Duration::from_millis(20)).await);
+    drop(channel);
+    let mut seen = Vec::new();
+    host.read_to_end(&mut seen).await.unwrap();
+    assert_eq!(seen, [vec![0; 24], vec![1; 16]].concat());
+    // A channel that drains keeps going until every sender is gone.
+    let (mut channel, mut host) = tokio::io::duplex(1024);
+    drop(tx);
+    assert!(write_ordered(&mut channel, &mut rx, INPUT_WRITE).await);
+    drop(channel);
+    seen.clear();
+    host.read_to_end(&mut seen).await.unwrap();
+    assert_eq!(seen, [2; 24]);
+    assert!(interrupted(&InputStalled.into()));
 }
 
 #[test]
