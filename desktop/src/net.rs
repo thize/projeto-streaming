@@ -1232,8 +1232,9 @@ pub(crate) async fn send_session_with_hello(
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .map_or(500, |v| v.clamp(10, 500));
+    // The last one goes first: the other screens are back before the virtual one is gone.
     #[cfg(windows)]
-    let (mut _vdisplay_guard, virtual_display_key) = {
+    let (mut _vdisplay_guard, virtual_display_key, _alone) = {
         let allow_vdisplay = (perms & crate::pair::PERM_DISPLAY != 0)
             && std::env::var("STREAM_ALLOW_VIRTUAL_DISPLAY").as_deref() != Ok("0");
         let want_vdisplay = mode == "desktop"
@@ -1254,6 +1255,10 @@ pub(crate) async fn send_session_with_hello(
                 None => (1920, 1080, 60.min(host_max_fps)),
             };
             let peer_key: [u8; 32] = hello[4..36].try_into().unwrap_or([0; 32]);
+            // The privacy cover needs the screen it covers.
+            let only = desktop
+                && client_profile.is_some_and(|p| p.only_virtual())
+                && std::env::var_os("STREAM_COVER_KEY").is_none();
             match tokio::task::spawn_blocking(move || {
                 let guard = crate::vdisplay::create(
                     vw,
@@ -1262,36 +1267,50 @@ pub(crate) async fn send_session_with_hello(
                     &peer_key,
                     crate::display::adapter_luid(),
                 )?;
-                let key = crate::display::wait_for_display_ready(
-                    guard.device_name(),
-                    Duration::from_secs(4),
-                )?;
-                Ok::<_, anyhow::Error>((guard, key))
+                let ready = || {
+                    crate::display::wait_for_display_ready(
+                        guard.device_name(),
+                        Duration::from_secs(4),
+                    )
+                };
+                let mut key = ready()?;
+                let alone = only
+                    .then(|| crate::exclusive::alone(guard.device_name()))
+                    .and_then(|started| {
+                        started
+                            .inspect_err(|e| eprintln!("other_screens_stay_on: {e:#}"))
+                            .ok()
+                    });
+                if alone.is_some() {
+                    key = ready()?;
+                }
+                Ok::<_, anyhow::Error>((guard, key, alone))
             })
             .await
             {
-                Ok(Ok((guard, key))) => {
+                Ok(Ok((guard, key, alone))) => {
                     eprintln!(
-                        "virtual_display_ready={} ({}) {}x{}@{}",
+                        "virtual_display_ready={} ({}) {}x{}@{} alone={}",
                         guard.device_name(),
                         guard.backend_name(),
                         vw,
                         vh,
-                        vfps
+                        vfps,
+                        u8::from(alone.is_some())
                     );
-                    (Some(guard), Some(key))
+                    (Some(guard), Some(key), alone)
                 }
                 Ok(Err(err)) => {
                     eprintln!("virtual_display_create_failed: {err:#}");
-                    (None, None)
+                    (None, None, None)
                 }
                 Err(err) => {
                     eprintln!("virtual_display_create_join_failed: {err:#}");
-                    (None, None)
+                    (None, None, None)
                 }
             }
         } else {
-            (None, None)
+            (None, None, None)
         }
     };
     #[cfg(not(windows))]
@@ -1706,6 +1725,16 @@ pub(crate) async fn send_session_with_hello(
         }
     };
     let audio = audio_task.await.context("falha ao inicializar áudio")?;
+    // The sound comes back when this goes away, together with the session.
+    #[cfg(windows)]
+    let _silence = (desktop && audio.capturing() && client_profile.is_some_and(|p| p.mute_host()))
+        .then(|| {
+            tokio::task::spawn_blocking(|| {
+                crate::exclusive::silence()
+                    .inspect(|_| eprintln!("host_silent=1"))
+                    .inspect_err(|e| eprintln!("host_silent=0 {e:#}"))
+            })
+        });
     if panel && microphone && audio.output() {
         println!("voice-ready");
     }

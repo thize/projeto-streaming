@@ -1022,6 +1022,8 @@ async fn approve_password(
 pub async fn host(addr: SocketAddr) -> Result<()> {
     use std::io::BufRead;
     ensure!((routable(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
+    #[cfg(windows)]
+    tokio::task::spawn_blocking(crate::exclusive::recover);
     let (tx, mut commands) = mpsc::channel(4);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {

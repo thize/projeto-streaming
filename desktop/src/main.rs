@@ -7,6 +7,8 @@ mod diagnostic;
 mod discovery;
 #[cfg(windows)]
 mod display;
+#[cfg(windows)]
+mod exclusive;
 mod extras;
 mod flow;
 #[cfg(windows)]
@@ -178,6 +180,8 @@ async fn main() -> Result<()> {
             }
             #[cfg(windows)]
             [a, source] if a == "display-worker" => display::worker(source),
+            #[cfg(windows)]
+            [a, device] if a == "alone-worker" => exclusive::alone_worker(device),
             #[cfg(windows)]
             [a, key] if a == "restore-display" => display::Lease::restore(key),
             [a] if a == "audio-outputs" => audio::outputs(),

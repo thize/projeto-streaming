@@ -717,6 +717,8 @@ pub struct Audio {
     counts: Arc<Reception>,
     microphone: bool,
     output: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    capturing: bool,
 }
 impl Audio {
     /// Never fails: what cannot be opened is reported and left out.
@@ -812,12 +814,18 @@ impl Audio {
             mono: host,
             counts,
             microphone: !host && recorded,
+            capturing: host && recorded,
             output: played,
         }
     }
     /// The microphone of this computer is being recorded.
     pub fn microphone(&self) -> bool {
         self.microphone
+    }
+    /// The sound this computer plays is going to the viewer.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn capturing(&self) -> bool {
+        self.capturing
     }
     /// The sound output of this computer opened.
     pub fn output(&self) -> bool {

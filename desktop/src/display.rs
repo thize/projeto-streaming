@@ -524,12 +524,12 @@ pub fn worker(source: &str) -> Result<()> {
     drop(lease);
     Ok(())
 }
-struct Worker(std::process::Child);
+pub struct Worker(std::process::Child);
 impl Worker {
-    fn launch(exe: PathBuf, args: &[&str]) -> Result<Self> {
+    pub fn launch(exe: PathBuf, args: &[&str]) -> Result<Self> {
         Self::launch_env(exe, args, &[])
     }
-    fn launch_env(exe: PathBuf, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Self> {
+    pub fn launch_env(exe: PathBuf, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Self> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(exe);

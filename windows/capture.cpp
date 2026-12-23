@@ -32,6 +32,7 @@ static void check(int r,const char* op){
 #include "nv12.h"
 #include "nvenc_native.h"
 #include "curtain.h"
+#include "quiet.h"
 #include "gpu_power.h"
 #include <mmsystem.h>
 #pragma comment(lib,"gdi32.lib")
@@ -1495,6 +1496,7 @@ int main(int argc,char** argv){
     if(argc==2&&!strcmp(argv[1],"--outputs"))return outputs();
     if(argc==2&&!strcmp(argv[1],"--adapter-luid"))return adapterLuid();
     if(argc==3&&!strcmp(argv[1],"--cover"))return cover(argv[2]);
+    if(argc==3&&!strcmp(argv[1],"--quiet"))return quiet(argv[2]);
     SetPriorityClass(GetCurrentProcess(),HIGH_PRIORITY_CLASS);
     struct TimerPeriod {
         bool ok;
