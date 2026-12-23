@@ -58,6 +58,8 @@ final class Player: NSObject, MTKViewDelegate {
         context = CIContext(mtlDevice: device)
         queue = device.makeCommandQueue()!
         super.init()
+        // A new session starts without the microphone.
+        try? AudioSession.configure(microphone: false)
         #if DEBUG && targetEnvironment(simulator)
         if probe { node.volume = 0 }
         #endif

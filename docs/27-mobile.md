@@ -48,7 +48,7 @@ Depois de escolher um computador, confira o IP e os recursos na mensagem de conf
 
 ### Ajustes no Android
 
-Em **Computadores**, escolha **Buscar na rede** ou **Adicionar por IP**. As opções de som e toque ficam salvas. **Próxima sessão** reúne biblioteca, troca de texto, câmera e microfone. Essas permissões são independentes e exigem autorização do host. A reprodução usa uma fila separada da recepção de vídeo para evitar que uma mudança de rota de áudio interrompa os pacotes.
+Em **Computadores**, escolha **Buscar na rede** ou **Adicionar por IP**. As opções de som e toque ficam salvas. **Próxima sessão** reúne biblioteca, troca de texto, câmera e microfone. Essas permissões são independentes e exigem autorização do host. A reprodução usa uma fila separada da recepção de vídeo para evitar que uma mudança de rota de áudio interrompa os pacotes. No iPhone, o som da sessão toca mesmo com a chave de silencioso ligada e se mistura ao de outros apps enquanto o microfone está desligado.
 
 Toque no indicador de rede para ver o diagnóstico. Quando a fila de vídeo atrasa, o Android procura um quadro-chave recente e preserva a sequência que ainda pode ser decodificada. **Resgates** conta essas recuperações. Os descartes à espera de um quadro-chave já fazem parte do total de descartes da fila. Não some os dois números. Toque no painel para fechá-lo.
 

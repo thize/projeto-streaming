@@ -6,16 +6,15 @@ final class Microphone {
     private var active = false
 
     func start(_ worker: Worker) throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
         var started = false
         defer {
             if !started {
                 if active { stop() }
-                else { try? session.setCategory(.playback) }
+                else { try? AudioSession.configure(microphone: false) }
             }
         }
-        try session.setActive(true)
+        try AudioSession.configure(microphone: true)
+        try AVAudioSession.sharedInstance().setActive(true)
         let input = engine.inputNode
         let src = input.outputFormat(forBus: 0)
         guard src.sampleRate > 0,
@@ -53,7 +52,7 @@ final class Microphone {
         active = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AudioSession.configure(microphone: false)
     }
     deinit { stop() }
 }
