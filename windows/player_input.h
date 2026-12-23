@@ -4,6 +4,7 @@
 // Ctrl+Alt+Shift+Z release/capture, click-to-recapture, and system shortcut
 // passthrough via a dedicated WH_KEYBOARD_LL thread.
 #include "extra_input.h"
+#include "host_cursor.h"
 #pragma comment(lib, "gdi32.lib")
 #include <algorithm>
 #include <atomic>
@@ -169,6 +170,9 @@ struct PlayerInput {
     bool ink = getenv("STREAM_PEN") && atoi(getenv("STREAM_PEN")) == 1;
     unsigned char keys = 0, buttons = 0;
     unsigned swallowUpMask = 0;
+    HostCursor hostCursor;
+    HostCursorHandles cursorHandles;
+    bool hostShapeApplied = false;
     RECT videoArea{0, 0, 0, 0};
     RECT lastClipRect{0, 0, 0, 0};
     bool hasLastClip = false;
@@ -207,6 +211,9 @@ struct PlayerInput {
     bool (*clipCursorFn)(const RECT*) = nullptr;
     bool (*getClipCursorFn)(RECT*) = nullptr;
     void (*cursorVisibleFn)(bool) = nullptr;
+    // All zeros is the arrow.
+    void (*cursorShapeFn)(uint64_t hash, int width, int height) = nullptr;
+    bool (*pointerOverClientFn)(HWND) = nullptr;
     bool (*rawInputFn)(HWND, bool) = nullptr;
     void (*releaseCaptureFn)() = nullptr;
     void (*titleSinkFn)(HWND, const wchar_t*) = nullptr;
@@ -407,7 +414,78 @@ struct PlayerInput {
     }
 
     bool shouldHideCursor(UINT hitTest) const {
-        return mouseCaptured && hitTest == HTCLIENT;
+        return mouseCaptured && hitTest == HTCLIENT && !hostCursor.shows(relativeMode);
+    }
+
+    bool pointerOverClient(HWND h) const {
+        if (pointerOverClientFn) return pointerOverClientFn(h);
+        POINT pt{};
+        RECT client{};
+        if (!h || !GetCursorPos(&pt) || WindowFromPoint(pt) != h) return false;
+        return ScreenToClient(h, &pt) && GetClientRect(h, &client) && PtInRect(&client, pt);
+    }
+
+    void applyArrow() {
+        hostShapeApplied = false;
+        if (cursorShapeFn) {
+            cursorShapeFn(0, 0, 0);
+        } else if (!cursorVisibleFn) {
+            SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        }
+    }
+
+    void applyHostShape(HWND h) {
+        const CursorShape* shape = hostCursor.shape();
+        if (!shape) {
+            applyArrow();
+            return;
+        }
+        RECT area = videoArea;
+        if (area.right <= area.left || area.bottom <= area.top) {
+            if (!queryClientRect(h, area)) area = RECT{0, 0, 0, 0};
+        }
+        const CursorSize size = fitCursor(*shape, area.right - area.left, area.bottom - area.top);
+        if (cursorShapeFn) {
+            cursorShapeFn(shape->hash, size.width, size.height);
+        } else {
+            const HCURSOR cursor = cursorHandles.get(*shape, size);
+            SetCursor(cursor ? cursor : LoadCursor(nullptr, IDC_ARROW));
+        }
+        hostShapeApplied = true;
+    }
+
+    // Captured, the pointer is hidden unless the host left it out of the video for us to draw.
+    void showCapturedPointer(HWND h) {
+        const bool draw = hostCursor.shows(relativeMode);
+        setLocalCursorVisible(draw);
+        if (draw && pointerOverClient(h)) applyHostShape(h);
+    }
+
+    // Outside the capture the pointer is the usual arrow.
+    void showFreePointer() {
+        setLocalCursorVisible(true);
+        if (hostShapeApplied) applyArrow();
+    }
+
+    // WM_SETCURSOR. False leaves the message to Windows.
+    bool setCapturedCursor(HWND h, UINT hitTest) {
+        if (!mouseCaptured || hitTest != HTCLIENT) return false;
+        if (hostCursor.shows(relativeMode)) {
+            applyHostShape(h);
+        } else {
+            SetCursor(nullptr);
+        }
+        return true;
+    }
+
+    // A message of the cursor channel. An empty one says the pointer is in the video again.
+    void hostCursorMessage(HWND h, const uint8_t* data, size_t size) {
+        if (!size) {
+            hostCursor.forget();
+        } else if (!hostCursor.apply(data, size)) {
+            return;
+        }
+        if (mouseCaptured) showCapturedPointer(h);
     }
 
     void applyMouseCapture(HWND h, bool on) {
@@ -424,7 +502,7 @@ struct PlayerInput {
             lastClipRect = clip;
             hasLastClip = true;
             lastClipCheck = Clock::now();
-            setLocalCursorVisible(false);
+            showCapturedPointer(h);
             setRawInput(h, relativeMode);
             mouseCaptured = true;
             grabbed = true;
@@ -435,7 +513,7 @@ struct PlayerInput {
             }
             hasLastClip = false;
             lastClipRect = RECT{0, 0, 0, 0};
-            setLocalCursorVisible(true);
+            showFreePointer();
             setRawInput(h, false);
             if (buttons != 0 || wasActive) {
                 doReleaseCapture();
@@ -507,7 +585,7 @@ struct PlayerInput {
         applyClipRect(nullptr);
         hasLastClip = false;
         lastClipRect = RECT{0, 0, 0, 0};
-        setLocalCursorVisible(true);
+        showFreePointer();
         setRawInput(h, false);
         doReleaseCapture();
         mouseCaptured = false;
@@ -639,6 +717,8 @@ struct PlayerInput {
         if (h && mouseCaptured) {
             refreshMouseClip(h);
         }
+        // A new size of the video is a new size of the pointer.
+        if (mouseCaptured && hostCursor.shows(relativeMode)) showCapturedPointer(h);
     }
 
     void setRelativeMode(HWND h, bool rel) {
@@ -648,8 +728,9 @@ struct PlayerInput {
         positioned = false;
         x = y = 0;
         if (mouseCaptured) {
-            // Keep ClipCursor active and local cursor hidden; only toggle RAWINPUTDEVICE.
+            // Keep ClipCursor active; only the raw input and the pointer change.
             setRawInput(h, relativeMode);
+            showCapturedPointer(h);
         }
         showToast(h, relativeMode ? L"Mouse: Jogo (Relativo)" : L"Mouse: Desktop (Absoluto)", false, 2500);
         if (h) title(h);

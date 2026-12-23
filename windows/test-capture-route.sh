@@ -14,6 +14,9 @@ clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
     windows/capture_pace_test.cpp -o "$work/pace"
 "$work/pace"
+clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    windows/host_cursor_test.cpp -o "$work/cursor"
+"$work/cursor"
 if [[ -n "${STREAM_FFMPEG_HEADERS:-}" ]]; then
     x86_64-w64-mingw32-g++ -std=c++17 -O2 -c -I"$STREAM_FFMPEG_HEADERS" \
         windows/capture.cpp -o "$work/capture.o"

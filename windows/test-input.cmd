@@ -10,6 +10,10 @@ cl /nologo /Z7 /EHsc /std:c++17 /MT /utf-8 windows\player_input_test.cpp /Fotarg
 if errorlevel 1 exit /b 1
 target\native\player-input-test.exe
 if errorlevel 1 exit /b 1
+cl /nologo /Z7 /EHsc /std:c++17 /MT /utf-8 windows\host_cursor_test.cpp /Fotarget\native\host-cursor-test.obj /link /OUT:target\native\host-cursor-test.exe user32.lib gdi32.lib
+if errorlevel 1 exit /b 1
+target\native\host-cursor-test.exe
+if errorlevel 1 exit /b 1
 python ferramentas\m4-input.py
 if errorlevel 1 exit /b 1
 popd

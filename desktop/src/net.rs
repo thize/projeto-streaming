@@ -943,7 +943,7 @@ fn client_stream_profile_from_env(
         flags |= FLAG_RAW_VIDEO;
         if std::env::var("STREAM_FORCE_RELIABLE").as_deref() != Ok("1") {
             flags |= FLAG_FRAME_DATAGRAM;
-            if cfg!(target_os = "macos")
+            if (cfg!(windows) || cfg!(target_os = "macos"))
                 && std::env::var("STREAM_LOCAL_CURSOR").as_deref() != Ok("0")
                 && std::env::var("STREAM_MOUSE").as_deref() != Ok("off")
             {
@@ -2886,7 +2886,7 @@ async fn client_session(
     let player = slot.as_mut().context("player ausente")?;
     player.playing = None;
     let mut exit = player.exit();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let _cursor_task = player.cursor.clone().map(|cursor| {
         let c = c.clone();
         AbortOnDrop(tokio::spawn(async move {
@@ -3355,7 +3355,7 @@ async fn client_session(
                     block.extend_from_slice(&f.data);
                     match player.frames.try_send(block) {
                         Ok(()) => {
-                            player.codec = Some(f.codec_id);
+                            player.codec_started(f.codec_id);
                             measured
                                 .queued(player.frames.max_capacity() - player.frames.capacity());
                         }
@@ -3581,7 +3581,7 @@ async fn open_player(
     } else {
         (None, None)
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = cursor_sync;
     #[cfg(all(test, unix))]
     if let Some(child) = resume_tests::fake_window(addr) {
@@ -3632,6 +3632,15 @@ async fn open_player(
         if let Some(cursor) = cursor {
             player.cursor_to(cursor);
         }
+    }
+    #[cfg(windows)]
+    if !headless
+        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && purpose.rfd
+        && purpose.desktop
+        && cursor_sync
+    {
+        player.cursor_in_video();
     }
     Ok(player)
 }

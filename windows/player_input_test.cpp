@@ -129,6 +129,11 @@ static void mockActionSink(WPARAM act) {
     gMock.actions.push_back(act);
 }
 
+static std::vector<std::array<uint64_t, 3>> gShapes;
+static bool gPointerOver = true;
+static void mockCursorShape(uint64_t hash, int w, int h) { gShapes.push_back({hash, uint64_t(w), uint64_t(h)}); }
+static bool mockPointerOver(HWND) { return gPointerOver; }
+
 static bool rectEq(const RECT& a, LONG l, LONG t, LONG r, LONG b) {
     return a.left == l && a.top == t && a.right == r && a.bottom == b;
 }
@@ -150,6 +155,8 @@ static void bindMock(PlayerInput& in, bool bindActionSink = false) {
     in.clipCursorFn = mockClipCursor;
     in.getClipCursorFn = mockGetClipCursor;
     in.cursorVisibleFn = mockCursorVisible;
+    in.cursorShapeFn = mockCursorShape;
+    in.pointerOverClientFn = mockPointerOver;
     in.rawInputFn = mockRawInput;
     in.releaseCaptureFn = mockReleaseCapture;
     in.titleSinkFn = mockTitleSink;
@@ -884,6 +891,77 @@ static void testMicShortcut() {
     }
 }
 
+static void testHostPointer() {
+    HWND h = reinterpret_cast<HWND>(140);
+    gMock.reset();
+    gShapes.clear();
+    gPointerOver = true;
+    PlayerInput in;
+    bindMock(in);
+    in.desktop = true;
+    in.enabled = true;
+    in.init(h);
+    in.setVideoArea(h, RECT{0, 0, 1920, 1080});
+    assert(in.mouseCaptured && in.cursorHidden && gMock.cursorHideCount == 1);
+
+    // A 32x32 shape of a 1920x1080 screen
+    std::vector<uint8_t> shape(21 + 32 * 32 * 4);
+    shape[0] = 4;
+    shape[1] = 7;
+    shape[9] = shape[11] = 32;
+    shape[17] = 0x80;
+    shape[18] = 0x07;
+    shape[19] = 0x38;
+    shape[20] = 0x04;
+    in.hostCursorMessage(h, shape.data(), shape.size());
+    assert(!in.cursorHidden && gMock.cursorVisible && gMock.cursorShowCount == 1);
+    assert((gShapes.back() == std::array<uint64_t, 3>{7, 32, 32}));
+    assert(!in.shouldHideCursor(HTCLIENT));
+    assert(in.setCapturedCursor(h, HTCLIENT) && !in.setCapturedCursor(h, HTCAPTION));
+    assert(gMock.clipActive);
+
+    // Half the video, half the pointer
+    in.setVideoArea(h, RECT{0, 0, 960, 540});
+    assert((gShapes.back() == std::array<uint64_t, 3>{7, 16, 16}));
+    assert(gMock.cursorShowCount == 1);
+
+    const uint8_t hidden = 2;
+    in.hostCursorMessage(h, &hidden, 1);
+    assert(in.cursorHidden && gMock.cursorHideCount == 2);
+    const uint8_t known[9] = {3, 7};
+    in.hostCursorMessage(h, known, sizeof(known));
+    assert(!in.cursorHidden && gMock.cursorShowCount == 2);
+
+    in.setRelativeMode(h, true);
+    assert(in.cursorHidden && in.shouldHideCursor(HTCLIENT) && gMock.clipActive);
+    in.setRelativeMode(h, false);
+    assert(!in.cursorHidden);
+
+    in.hostCursorMessage(h, nullptr, 0);
+    assert(in.cursorHidden && in.shouldHideCursor(HTCLIENT));
+
+    // Away from the window the shape is left for the next WM_SETCURSOR
+    gPointerOver = false;
+    const size_t applied = gShapes.size();
+    in.hostCursorMessage(h, known, sizeof(known));
+    assert(!in.cursorHidden && gShapes.size() == applied);
+    gPointerOver = true;
+    assert(in.setCapturedCursor(h, HTCLIENT));
+    assert(gShapes.size() == applied + 1);
+
+    // Released, the arrow comes back
+    in.applyMouseCapture(h, false);
+    assert(!in.cursorHidden && (gShapes.back() == std::array<uint64_t, 3>{0, 0, 0}));
+    assert(!in.setCapturedCursor(h, HTCLIENT));
+    const int hides = gMock.cursorHideCount;
+    in.hostCursorMessage(h, known, sizeof(known));
+    assert(gMock.cursorHideCount == hides && gMock.cursorVisible);
+    in.applyMouseCapture(h, true);
+    assert(!in.cursorHidden && gShapes.back()[0] == 7 && gMock.cursorHideCount == hides);
+    in.releaseMouse(h);
+    assert(gShapes.back()[0] == 0);
+}
+
 static void testHeldMovementBoundsTheWait() {
     PlayerInput in;
     in.enabled = true;
@@ -899,6 +977,7 @@ static void testHeldMovementBoundsTheWait() {
 
 int main() {
     testHeldMovementBoundsTheWait();
+    testHostPointer();
     testExistingSysShortcuts();
     testScenario1_InitDesktopAbsolute();
     testScenario2_InitGameRelative();

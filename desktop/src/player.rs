@@ -173,14 +173,17 @@ pub(crate) struct Player {
     pub feedback: Option<std::os::unix::net::UnixDatagram>,
     #[cfg(target_os = "macos")]
     pub telemetry: Option<std::os::unix::net::UnixDatagram>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub cursor: Option<mpsc::Sender<Vec<u8>>>,
+    /// Told once the codec byte, which the Windows window reads first, is in the pipe.
+    #[cfg(windows)]
+    codec_sent: watch::Sender<bool>,
     writer: JoinHandle<Result<()>>,
     controls: Arc<Controls>,
     exit: watch::Receiver<Option<ExitStatus>>,
     _process: AbortOnDrop,
     _input: Option<AbortOnDrop>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     _cursor: Option<AbortOnDrop>,
     _presence: Option<std::fs::File>,
 }
@@ -231,14 +234,16 @@ impl Player {
             feedback: None,
             #[cfg(target_os = "macos")]
             telemetry: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             cursor: None,
+            #[cfg(windows)]
+            codec_sent: watch::channel(false).0,
             writer,
             controls,
             exit,
             _process: process,
             _input: input,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             _cursor: None,
             _presence: presence,
         }
@@ -257,6 +262,25 @@ impl Player {
                 }
             }
         })));
+    }
+
+    /// Cursor messages go through the video pipe.
+    #[cfg(windows)]
+    pub fn cursor_in_video(&mut self) {
+        let (tx, messages) = mpsc::channel(8);
+        self.cursor = Some(tx);
+        self._cursor = Some(AbortOnDrop(tokio::spawn(forward_cursor(
+            messages,
+            self.codec_sent.subscribe(),
+            self.frames.clone(),
+        ))));
+    }
+
+    /// The first frame, led by its codec byte, is in the pipe.
+    pub fn codec_started(&mut self, codec: u8) {
+        self.codec = Some(codec);
+        #[cfg(windows)]
+        self.codec_sent.send_replace(true);
     }
 
     pub fn exit(&self) -> Exit {
@@ -320,9 +344,14 @@ impl Player {
             exit,
             _process,
             _input,
+            #[cfg(windows)]
+            _cursor,
             ..
         } = self;
         drop(_input);
+        // It holds the video pipe open.
+        #[cfg(windows)]
+        drop(_cursor);
         drop(frames);
         writer.await??;
         timeout(limit, Exit(exit).wait())
@@ -337,6 +366,30 @@ const NOTICE_LOST: u32 = 0x8000_0001;
 /// Matches `kCaptureLost` in windows/native.cpp.
 #[cfg(windows)]
 const NOTICE_CAPTURE: u32 = 0x8000_0002;
+
+/// Matches `kHostCursor` in windows/native.cpp.
+#[cfg(any(windows, test))]
+const NOTICE_CURSOR: u32 = 0x8000_0003;
+
+/// Puts each cursor message in the video pipe as one block, so no frame lands in the middle. The
+/// window reads the codec byte first, so they wait for it.
+#[cfg(any(windows, test))]
+async fn forward_cursor(
+    mut messages: mpsc::Receiver<Vec<u8>>,
+    mut codec_sent: watch::Receiver<bool>,
+    frames: mpsc::Sender<Vec<u8>>,
+) {
+    if codec_sent.wait_for(|sent| *sent).await.is_err() {
+        return;
+    }
+    while let Some(message) = messages.recv().await {
+        let mut block = NOTICE_CURSOR.to_le_bytes().to_vec();
+        block.extend_from_slice(&message);
+        if frames.send(block).await.is_err() {
+            break;
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Exit(watch::Receiver<Option<ExitStatus>>);
@@ -489,4 +542,23 @@ fn video_is_ready_when_the_image_is_on_screen() {
     let mut other = FirstImage::new(false);
     assert!(other.arrived(at(0)));
     assert!(!other.arrived(at(1)) && !other.presented() && !other.overdue(at(9000)));
+}
+
+#[tokio::test]
+async fn cursor_messages_follow_the_codec_byte_in_order() {
+    let (messages, queued) = mpsc::channel(8);
+    let (codec_sent, started) = watch::channel(false);
+    let (frames, mut pipe) = mpsc::channel(8);
+    let task = tokio::spawn(forward_cursor(queued, started, frames.clone()));
+    messages.send(vec![0; 4]).await.unwrap();
+    messages.send(vec![1, 0, 0, 0, 2]).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(pipe.try_recv().is_err(), "nothing before the codec byte");
+    frames.send(vec![2, 9]).await.unwrap();
+    codec_sent.send_replace(true);
+    assert_eq!(pipe.recv().await.unwrap(), [2, 9]);
+    assert_eq!(pipe.recv().await.unwrap(), [3, 0, 0, 0x80, 0, 0, 0, 0]);
+    assert_eq!(pipe.recv().await.unwrap(), [3, 0, 0, 0x80, 1, 0, 0, 0, 2]);
+    drop(messages);
+    task.await.unwrap();
 }

@@ -15,6 +15,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -85,6 +86,31 @@ static AVPixelFormat selectFormat(AVCodecContext* ctx,const AVPixelFormat *p);
 static constexpr unsigned kLinkLost=0x80000001u;
 // The computer cannot capture its screen. Matches NOTICE_CAPTURE there.
 static constexpr unsigned kCaptureLost=0x80000002u;
+// A message of the cursor channel follows: its size and body. Matches NOTICE_CURSOR there.
+static constexpr unsigned kHostCursor=0x80000003u;
+static constexpr UINT WM_APP_HOST_CURSOR=WM_APP+12;
+
+// Cursor messages go from the reading thread to the window thread. They wait here for a window.
+struct CursorInbox {
+    std::mutex lock;
+    std::vector<std::vector<uint8_t>> pending;
+    HWND window=nullptr;
+    void put(std::vector<uint8_t> message){
+        std::lock_guard guard(lock);
+        pending.push_back(std::move(message));
+        if(window)PostMessageW(window,WM_APP_HOST_CURSOR,0,0);
+    }
+    void attach(HWND h){
+        std::lock_guard guard(lock);
+        window=h;
+        if(!pending.empty())PostMessageW(h,WM_APP_HOST_CURSOR,0,0);
+    }
+    std::vector<std::vector<uint8_t>> take(){
+        std::lock_guard guard(lock);
+        return std::exchange(pending,{});
+    }
+};
+static CursorInbox cursorInbox;
 
 struct Input {
     std::atomic<bool> linkLost{false};
@@ -110,6 +136,14 @@ struct Input {
         }
         return true;
     }
+    bool readCursor(){
+        unsigned size=0;
+        if(!exact(&size,4)||size>300000)return false;
+        std::vector<uint8_t> message(size);
+        if(size&&!exact(message.data(),int(size)))return false;
+        cursorInbox.put(std::move(message));
+        return true;
+    }
     int readPacket(){
         if(!raw)return av_read_frame(file,packet);
         unsigned n=0;
@@ -117,7 +151,8 @@ struct Input {
             if(!exact(&n,4))return AVERROR_EOF;
             if(n==kLinkLost)linkLost.store(true,std::memory_order_release);
             if(n==kCaptureLost)captureLost.store(true,std::memory_order_release);
-        }while(n==kLinkLost||n==kCaptureLost);
+            if(n==kHostCursor&&!readCursor())return AVERROR_INVALIDDATA;
+        }while(n==kLinkLost||n==kCaptureLost||n==kHostCursor);
         if(!n||n>8388608)return AVERROR_INVALIDDATA;
         avcheck(av_new_packet(packet,n),"RAW1 allocation");
         if(!exact(packet->data,n))return AVERROR_INVALIDDATA;
@@ -532,10 +567,13 @@ static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
         }
         return 0;
     }
-    if(msg==WM_SETCURSOR && controls.shouldHideCursor(LOWORD(l)) &&
-       !controls.pausedState.load(std::memory_order_acquire)){
-        SetCursor(nullptr);
+    if(msg==WM_SETCURSOR && !controls.pausedState.load(std::memory_order_acquire) &&
+       controls.setCapturedCursor(h,LOWORD(l))){
         return TRUE;
+    }
+    if(msg==WM_APP_HOST_CURSOR){
+        for(const auto& message:cursorInbox.take())controls.hostCursorMessage(h,message.data(),message.size());
+        return 0;
     }
     if(msg==WM_CTLCOLORSTATIC){
         if(auto br=metrics.colorStatic(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l)))return br;
@@ -942,6 +980,7 @@ struct Output{
         metrics.init(hwnd,adapter.Get());
         controls.setFullscreen(hwnd,fullscreen);
         controls.init(hwnd);
+        cursorInbox.attach(hwnd);
         ShowWindow(hwnd,metricsBenchmark?SW_SHOWNOACTIVATE:SW_SHOW);
         if(!metricsBenchmark){
             SetForegroundWindow(hwnd);
