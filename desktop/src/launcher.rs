@@ -1049,6 +1049,10 @@ impl Lobby {
     fn persist_and_apply_host_settings(&mut self) {
         self.devices.sync_to_settings(&mut self.settings.host);
         let _ = self.settings.save();
+        self.restart_idle_host();
+    }
+
+    fn restart_idle_host(&mut self) {
         if !self.host_active_session
             && self.sharing.is_none()
             && self.listener.is_some()
@@ -1057,6 +1061,27 @@ impl Lobby {
         {
             self.available();
         }
+    }
+
+    /// Fills the device lists after the window is up. Listening at launch waits for them, so
+    /// the host starts with everything it can offer.
+    fn load_hardware(&mut self, listen: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { devices::probe_hardware() })
+                .await;
+            let _ = this.update(cx, move |s, cx| {
+                s.devices.apply_hardware(found);
+                if s.listener.is_some() {
+                    s.restart_idle_host();
+                } else if listen && s.sharing.is_none() && s.availability.is_empty() {
+                    s.available();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_host_peers(&mut self, cx: &mut Context<Self>) {
@@ -3676,12 +3701,11 @@ fn main() -> anyhow::Result<()> {
                         copied_ip: None,
                         status: "Informe o IP do Host. Na primeira vez, digite o PIN exibido aqui no Host (ou use a senha permanente).".into(),
                     };
+                    let listen = simple
+                        && cfg!(any(windows, target_os = "macos"))
+                        && lobby.settings.host.auto_listen;
+                    lobby.load_hardware(listen, cx);
                     if simple {
-                        if cfg!(any(windows, target_os = "macos"))
-                            && lobby.settings.host.auto_listen
-                        {
-                            lobby.available();
-                        }
                         lobby.refresh_host_peers(cx);
                     }
                     lobby

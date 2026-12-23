@@ -135,8 +135,65 @@ fn auto_virtual_mic_output(outputs: &[String]) -> Option<usize> {
     None
 }
 
+/// What the system has to offer. Looking it up starts processes and opens the sound system.
+#[derive(Default)]
+pub struct Hardware {
+    registered: bool,
+    outputs: Vec<String>,
+    screens: Vec<(String, String)>,
+    cover_screens: Vec<(String, String)>,
+}
+
+pub fn probe_hardware() -> Hardware {
+    let mut found = Hardware {
+        outputs: cpal::default_host()
+            .output_devices()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.name().ok())
+            .collect(),
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    {
+        let mut reg = Command::new("reg.exe");
+        quick::quiet(&mut reg);
+        found.registered = reg
+            .args([
+                "query",
+                r"HKCR\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance",
+                "/s",
+                "/f",
+                "OBS Virtual Camera",
+                "/d",
+                "/e",
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+    }
+    if let Ok(path) = stream_exe() {
+        let mut cmd = Command::new(path);
+        quick::quiet(&mut cmd);
+        if let Ok(out) = cmd.arg("displays").output() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some((key, name)) = line.split_once(' ') {
+                    found.cover_screens.push((key.into(), name.into()));
+                    if !name.ends_with("indisponível") {
+                        found.screens.push((key.into(), name.into()));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+const SAVED_SCREEN: &str = "Tela salva";
+
 #[derive(Default)]
 pub struct Devices {
+    /// The lists only hold the saved choices until `apply_hardware`.
+    loading: bool,
     clip: bool,
     camera: bool,
     apps: bool,
@@ -200,10 +257,38 @@ impl Devices {
             pending_display_key: s.display_key.clone(),
             pending_cover_key: s.cover_key.clone(),
             display_mode: 0,
+            loading: true,
+            registered: apps,
             ..Default::default()
         };
-        d.refresh_hardware();
+        d.keep_saved_choices();
+        d.refresh_catalog();
         d
+    }
+    /// Lists with only what was saved, so it stays selected and is used while the real ones
+    /// are looked up.
+    fn keep_saved_choices(&mut self) {
+        match self.pending_mic.as_deref() {
+            None => self.mic = 0,
+            Some("") => self.mic = 1,
+            Some(name) => {
+                self.outputs = vec![name.to_owned()];
+                self.mic = 2;
+            }
+        }
+        if let Some(key) = &self.pending_display_key {
+            self.screens = vec![(key.clone(), SAVED_SCREEN.into())];
+            self.screen = 1;
+        }
+        if let Some(key) = &self.pending_cover_key {
+            // A curtain needs a second screen: the captured one, unnamed when it is the default.
+            let captured = self.pending_display_key.clone().unwrap_or_default();
+            self.cover_screens = vec![
+                (captured, SAVED_SCREEN.into()),
+                (key.clone(), SAVED_SCREEN.into()),
+            ];
+            self.cover = 2;
+        }
     }
     pub fn sync_to_settings(&self, s: &mut settings::HostSettings) {
         s.clipboard = self.clip;
@@ -250,6 +335,9 @@ impl Devices {
         }
     }
     pub fn refresh_hardware(&mut self) {
+        self.apply_hardware(probe_hardware());
+    }
+    pub fn apply_hardware(&mut self, found: Hardware) {
         let prev_mic = match self.mic {
             0 => self.pending_mic.clone(),
             1 => Some(String::new()),
@@ -274,47 +362,12 @@ impl Devices {
             .copied()
             .unwrap_or("desligado");
 
-        self.outputs = cpal::default_host()
-            .output_devices()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| d.name().ok())
-            .collect();
-        self.registered = false;
-        #[cfg(windows)]
-        {
-            let mut reg = Command::new("reg.exe");
-            quick::quiet(&mut reg);
-            self.registered = reg
-                .args([
-                    "query",
-                    r"HKCR\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance",
-                    "/s",
-                    "/f",
-                    "OBS Virtual Camera",
-                    "/d",
-                    "/e",
-                ])
-                .output()
-                .is_ok_and(|out| out.status.success());
-        }
+        self.loading = false;
+        self.outputs = found.outputs;
+        self.registered = found.registered;
         self.apps &= self.registered;
-        self.screens.clear();
-        self.cover_screens.clear();
-        if let Ok(path) = stream_exe() {
-            let mut cmd = Command::new(path);
-            quick::quiet(&mut cmd);
-            if let Ok(out) = cmd.arg("displays").output() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((key, name)) = line.split_once(' ') {
-                        self.cover_screens.push((key.into(), name.into()));
-                        if !name.ends_with("indisponível") {
-                            self.screens.push((key.into(), name.into()));
-                        }
-                    }
-                }
-            }
-        }
+        self.screens = found.screens;
+        self.cover_screens = found.cover_screens;
         self.mic = match prev_mic.as_deref() {
             None => 0,
             Some("") => 1,
@@ -363,6 +416,9 @@ impl Devices {
         if self.cover > 0 {
             self.pending_cover_key = None;
         }
+        self.refresh_catalog();
+    }
+    fn refresh_catalog(&mut self) {
         let candidate = self.catalog_path.clone().or_else(default_catalog_path);
         match candidate.and_then(|p| validate_catalog(&p).map(|map| (p, map.len()))) {
             Some((path, count)) => {
@@ -469,6 +525,10 @@ impl Devices {
         self.notice = Some("Catálogo atualizado (allow_stop desligado por padrão).");
     }
     pub(crate) fn restore_display(&mut self) {
+        if self.loading {
+            self.notice = Some("Aguarde a lista de telas.");
+            return;
+        }
         let Some(key) = self
             .captured_screen_key()
             .or_else(|| self.cover_screens.first().map(|(k, _)| k.as_str()))
@@ -609,7 +669,9 @@ impl Devices {
     }
     /// Opções de "Monitor físico padrão" e a selecionada.
     pub(crate) fn screen_choices(&self) -> (Vec<String>, usize) {
-        let mut labels = vec![if self.screens.is_empty() {
+        let mut labels = vec![if self.loading {
+            "Padrão".to_owned()
+        } else if self.screens.is_empty() {
             "Padrão (sem alternativas)".to_owned()
         } else {
             "Padrão".to_owned()
@@ -638,7 +700,7 @@ impl Devices {
         self.cover_screens
             .iter()
             .enumerate()
-            .filter(|(_, (key, _))| Some(key.as_str()) != captured)
+            .filter(|(_, (key, _))| !key.is_empty() && Some(key.as_str()) != captured)
             .map(|(i, (_, name))| (i + 1, name.clone()))
             .collect()
     }
@@ -652,6 +714,7 @@ impl Devices {
     /// Opções de "Saída da voz do cliente" e a selecionada.
     pub(crate) fn mic_choices(&self) -> (Vec<String>, usize) {
         let auto = match auto_virtual_mic_output(&self.outputs) {
+            _ if self.loading => "Auto".to_owned(),
             Some(i) => format!("Auto ({})", self.outputs[i]),
             None => "Auto (instale VB-Cable)".to_owned(),
         };
@@ -690,6 +753,9 @@ impl Devices {
     }
     /// (texto, disponível)
     pub(crate) fn virtual_display_status(&self) -> (&'static str, bool) {
+        if self.loading {
+            return ("Verificando…", false);
+        }
         #[cfg(target_os = "macos")]
         {
             ("Nativo do macOS disponível", true)
@@ -997,6 +1063,48 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cyc.cover_choices(), vec![(2, "D2".to_owned())]);
+    }
+
+    #[test]
+    fn saved_choices_hold_until_the_lists_arrive() {
+        let saved = settings::HostSettings {
+            mic_output: Some("Cabo".into()),
+            display_key: Some("k1".into()),
+            cover_key: Some("k2".into()),
+            ..Default::default()
+        };
+        let choices = |d: &Devices| {
+            let mut s = settings::HostSettings::default();
+            d.sync_to_settings(&mut s);
+            (s.mic_output, s.display_key, s.cover_key)
+        };
+        let expected = (
+            saved.mic_output.clone(),
+            saved.display_key.clone(),
+            saved.cover_key.clone(),
+        );
+        let mut d = Devices::from_settings(&saved);
+        assert_eq!(choices(&d), expected);
+        let used = [
+            ("STREAM_DISPLAY_KEY", "k1".to_owned()),
+            ("STREAM_COVER_KEY", "k2".to_owned()),
+            ("STREAM_MIC_RETURN", "Cabo".to_owned()),
+        ];
+        assert!(used.iter().all(|v| d.options().contains(v)));
+        assert_eq!(d.screen_choices().1, 1);
+        assert_eq!(d.cover_choices(), vec![(2, SAVED_SCREEN.to_owned())]);
+
+        let screens = vec![("k0".into(), "D0".into()), ("k1".into(), "D1".into())];
+        let mut all = screens.clone();
+        all.push(("k2".into(), "D2".into()));
+        d.apply_hardware(Hardware {
+            outputs: vec!["Caixas".into(), "Cabo".into()],
+            screens,
+            cover_screens: all,
+            ..Default::default()
+        });
+        assert_eq!(choices(&d), expected);
+        assert!(used.iter().all(|v| d.options().contains(v)));
     }
 
     #[test]
