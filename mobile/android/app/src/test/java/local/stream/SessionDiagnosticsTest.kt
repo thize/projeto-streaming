@@ -103,4 +103,15 @@ class SessionDiagnosticsTest {
         assertEquals(SessionDiagnostics.Health.BAD, h3)
         assertTrue(third.contains("esp 2 · resg 1"))
     }
+
+    @Test fun decodeTimeFollowsEachFramePts() {
+        val clock = DecodeClock()
+        clock.submit(0, 1_000_000)
+        clock.submit(16667, 5_000_000)
+        assertEquals(8.0, clock.elapsedMs(0, 9_000_000)!!, 0.001)
+        assertEquals(6.0, clock.elapsedMs(16667, 11_000_000)!!, 0.001)
+        assertNull(clock.elapsedMs(33334, 12_000_000))
+        repeat(64) { clock.submit(33334L + it, 0) }
+        assertNull(clock.elapsedMs(16667, 12_000_000))
+    }
 }

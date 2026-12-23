@@ -4,6 +4,7 @@ import androidx.core.content.edit
 
 import android.content.Context
 import android.media.*
+import android.net.wifi.WifiManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -320,7 +321,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         )
     private val params = ParameterSets()
     private var frame = 0L
-    private var lastSubmitNs = 0L
+    private val decodeClock = DecodeClock()
     private val pairing = PairingWrite()
     @Volatile private var invitationToSave: String? = null
     @Volatile private var stopped = false
@@ -338,7 +339,19 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         if (!stopped && !paused) input(handle,x,y,buttons,keys,absolute)
     }
     private fun notify(kind: Int, text: String) = ui.runOnUiThread { ui.event(this, kind, text) }
+    // Keeps the radio from sleeping between frames while the session runs.
+    private fun holdWifi(): WifiManager.WifiLock? = runCatching {
+        @Suppress("DEPRECATION")
+        val mode = if (android.os.Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        ui.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode,"stream:session").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }.getOrNull()
     fun start(token: String, requireSaved: Boolean = false) = Thread {
+        // The nearby search (empty address) is not a session.
+        val wifi = if (ip.isNotEmpty()) holdWifi() else null
         try {
             if (!fixtureAudio && ip.isNotEmpty() && token.isNotEmpty() && !token.startsWith("pw:") && token.contains('.')) {
                 invitationToSave = token
@@ -348,6 +361,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         } catch (_: Exception) {
             notify(8, "Falha ao acessar o registro deste computador.")
         } finally {
+            runCatching { wifi?.release() }
             if (textExchange.requested) {
                 textExchange.revoke()
                 notify(13,"off")
@@ -443,8 +457,8 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     }
     private fun video(data: ByteArray, target: Output) {
         val decoder = codec ?: run {
-            val format = params.format(data) ?: return
-            packets.configure { createDecoder(format,target.surface) }.also {
+            if (params.format(data) == null) return
+            packets.configure { createDecoder({ requireNotNull(params.format(data)) },target.surface) }.also {
                 bound = target
                 if (recreate) { switches++; recreate = false }
             }
@@ -458,8 +472,9 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         }
         if (stopped) return
         decoder.getInputBuffer(slot)!!.apply { clear(); put(data) }
-        lastSubmitNs = System.nanoTime()
-        decoder.queueInputBuffer(slot,0,data.size,frame++ * 16667,0)
+        val pts = frame++ * 16667
+        decodeClock.submit(pts,System.nanoTime())
+        decoder.queueInputBuffer(slot,0,data.size,pts,0)
         pending++
         drain(decoder)
     }
@@ -472,43 +487,53 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                     .isFormatSupported(format) }.getOrDefault(false)
         }?.name
 
-    private fun createDecoder(format: MediaFormat, surface: Surface): MediaCodec {
+    private fun createDecoder(newFormat: () -> MediaFormat, surface: Surface): MediaCodec {
         val start = System.nanoTime()
         val mime = if (params.hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-        val name = if (params.hevc) requireNotNull(hevcDecoder(format)) else null
+        val name = if (params.hevc) requireNotNull(hevcDecoder(newFormat())) else null
         fun allocate() = if (name == null) MediaCodec.createDecoderByType(mime)
             else MediaCodec.createByCodecName(name)
-        fun startDecoder(decoder: MediaCodec): MediaCodec {
+        fun startDecoder(decoder: MediaCodec, format: MediaFormat) {
             try {
                 decoder.configure(format,surface,null,0)
                 decoder.start()
-                return decoder
             } catch (e: Exception) {
                 runCatching { decoder.release() }
                 throw e
             }
         }
         videoCodec = if (params.hevc) "HEVC" else "H.264"
-        val decoder = allocate()
-        val ready = if (preferLowLatency && android.os.Build.VERSION.SDK_INT >= 30 &&
+        var decoder = allocate()
+        val low = preferLowLatency && android.os.Build.VERSION.SDK_INT >= 30 &&
             runCatching { decoder.codecInfo.getCapabilitiesForType(mime)
-                .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) }.getOrDefault(false)) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            try {
-                startDecoder(decoder).also { decoderMode = "low" }
-            } catch (e: Exception) {
-                if (stopped) throw e
-                format.removeKey(MediaFormat.KEY_LOW_LATENCY)
-                decoderMode = "fallback"
-                startDecoder(allocate())
-            }
-        } else {
-            if (preferLowLatency) decoderMode = "unsupported"
-            startDecoder(decoder)
+                .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) }.getOrDefault(false)
+        // A decoder that refuses the set loses one option at a time, in this order.
+        var options = buildList {
+            add(MediaFormat.KEY_PRIORITY to 0)
+            if (low) add(MediaFormat.KEY_LOW_LATENCY to 1)
         }
+        while (true) {
+            // A new format each time: keys cannot be removed before API 29.
+            val format = newFormat()
+            options.forEach { (key,value) -> format.setInteger(key,value) }
+            try {
+                startDecoder(decoder,format)
+                break
+            } catch (e: Exception) {
+                if (stopped || options.isEmpty()) throw e
+                options = options.drop(1)
+                decoder = allocate()
+            }
+        }
+        decoderMode = when {
+            low -> if (options.isEmpty()) "fallback" else "low"
+            preferLowLatency -> "unsupported"
+            else -> "normal"
+        }
+        android.util.Log.i("Stream","Decoder ${decoder.name} options=${options.joinToString { "${it.first}=${it.second}" }.ifEmpty { "none" }}")
         configureMs = (System.nanoTime()-start)/1_000_000L
-        codec = ready
-        return ready
+        codec = decoder
+        return decoder
     }
     // At normal EOF let delayed output reach the surface. Cancel always wins.
     private fun finishVideo(decoder: MediaCodec) {
@@ -531,9 +556,8 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                 notify(9, output.getInteger(MediaFormat.KEY_WIDTH).toString() + "x" + output.getInteger(MediaFormat.KEY_HEIGHT))
             } else if (index >= 0) {
                 val frameAvailable = info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                if (frameAvailable && lastSubmitNs > 0L) {
-                    val elapsedMs = (System.nanoTime() - lastSubmitNs) / 1_000_000.0
-                    diagnostics.recordDecodeMs(elapsedMs.coerceIn(0.0, 250.0))
+                if (frameAvailable) decodeClock.elapsedMs(info.presentationTimeUs,System.nanoTime())?.let {
+                    diagnostics.recordDecodeMs(it.coerceIn(0.0, 250.0))
                 }
                 if (frameAvailable && pending > 0) pending--
                 if (paused && frameAvailable) hiddenFrames++

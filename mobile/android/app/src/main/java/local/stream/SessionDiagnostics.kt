@@ -179,3 +179,21 @@ internal class SessionDiagnostics(private val economy: Boolean) {
         sound?.let { append("\nSom $it") }
     }
 }
+
+/** Decoder thread only. Pairs each output with its input by PTS: a decoder may hold several frames. */
+internal class DecodeClock {
+    private val stamps = LongArray(64) { -1L }
+    private val started = LongArray(64)
+    private var next = 0
+
+    fun submit(ptsUs: Long, now: Long) {
+        stamps[next] = ptsUs
+        started[next] = now
+        next = (next + 1) % stamps.size
+    }
+
+    fun elapsedMs(ptsUs: Long, now: Long): Double? {
+        val i = stamps.indexOf(ptsUs)
+        return if (i < 0) null else (now - started[i]) / 1_000_000.0
+    }
+}
