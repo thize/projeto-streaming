@@ -533,6 +533,93 @@ enum RawStreamMode {
 
 const CURSOR_SENTINEL: u32 = 0xFFFF_FFFE;
 
+const CURSOR_QUEUE: usize = 8;
+const CURSOR_WRITE: Duration = Duration::from_millis(250);
+
+/// Cursor messages leave on their own task, so the video never waits for them. The first one
+/// that cannot go whole ends the channel for the rest of the session.
+#[derive(Default)]
+struct CursorFeed {
+    queue: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+    _writer: Option<AbortOnDrop>,
+}
+
+impl CursorFeed {
+    fn start(c: Connection) -> Self {
+        let (queue, mut messages) = tokio::sync::mpsc::channel::<Vec<u8>>(CURSOR_QUEUE);
+        let writer = tokio::spawn(async move {
+            let Some(first) = messages.recv().await else {
+                return;
+            };
+            let Ok(Ok(mut stream)) = timeout(CURSOR_WRITE, c.open_uni()).await else {
+                return;
+            };
+            let _ = stream.set_priority(i32::MAX - 1);
+            if !write_cursor(&mut stream, first, &mut messages, CURSOR_WRITE).await {
+                let _ = stream.reset(0u32.into());
+            }
+        });
+        Self {
+            queue: Some(queue),
+            _writer: Some(AbortOnDrop(writer)),
+        }
+    }
+
+    /// True when this message ended the channel.
+    fn send(&mut self, message: Vec<u8>) -> bool {
+        let Some(queue) = &self.queue else {
+            return false;
+        };
+        if queue.try_send(message).is_ok() {
+            return false;
+        }
+        self.close();
+        true
+    }
+
+    /// Resolves when the writer gave up.
+    async fn failed(&self) {
+        match &self.queue {
+            Some(queue) => queue.closed().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    fn open(&self) -> bool {
+        self.queue.is_some()
+    }
+}
+
+/// Returns false when a message did not go out in time.
+async fn write_cursor(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    first: Vec<u8>,
+    messages: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+    limit: Duration,
+) -> bool {
+    let mut next = Some(first);
+    let mut header: &[u8] = b"CUR1";
+    while let Some(message) = next {
+        let whole = async {
+            stream.write_all(header).await?;
+            stream
+                .write_all(&(message.len() as u32).to_le_bytes())
+                .await?;
+            stream.write_all(&message).await
+        };
+        if !matches!(timeout(limit, whole).await, Ok(Ok(()))) {
+            return false;
+        }
+        header = b"";
+        next = messages.recv().await;
+    }
+    true
+}
+
 enum RawStreamItem {
     Video(u8, Vec<u8>),
     Cursor(Vec<u8>),
@@ -1692,7 +1779,11 @@ pub(crate) async fn send_session_with_hello(
                 status_seq = status_seq.wrapping_add(1);
                 let _ = c_media.send_datagram(bytes::Bytes::copy_from_slice(&status));
             };
-            let mut cursor_stream: Option<quinn::SendStream> = None;
+            let mut cursor = if cursor_sync {
+                CursorFeed::start(c_media.clone())
+            } else {
+                CursorFeed::default()
+            };
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
             let mut wait = KeyframeWait::default();
@@ -1758,7 +1849,14 @@ pub(crate) async fn send_session_with_hello(
                         }
                         _ = status_tick.tick() => announce(&governor),
                         Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
-                            link.write(if local_abs { b"C0" } else { b"C1" }).await;
+                            // Without the channel the pointer stays in the video.
+                            if !local_abs || cursor.open() {
+                                link.write(if local_abs { b"C0" } else { b"C1" }).await;
+                            }
+                        }
+                        () = cursor.failed() => {
+                            cursor.close();
+                            link.write(b"C1").await;
                         }
                     }
                 };
@@ -1767,21 +1865,8 @@ pub(crate) async fn send_session_with_hello(
                 };
                 match item {
                     RawStreamItem::Cursor(msg) => {
-                        if cursor_stream.is_none()
-                            && let Ok(mut s) = c_media.open_uni().await
-                        {
-                            let _ = s.set_priority(i32::MAX - 1);
-                            if s.write_all(b"CUR1").await.is_ok() {
-                                cursor_stream = Some(s);
-                            }
-                        }
-                        if let Some(s) = cursor_stream.as_mut() {
-                            let len_bytes = (msg.len() as u32).to_le_bytes();
-                            if s.write_all(&len_bytes).await.is_err()
-                                || s.write_all(&msg).await.is_err()
-                            {
-                                cursor_stream = None;
-                            }
+                        if cursor.send(msg) {
+                            link.write(b"C1").await;
                         }
                     }
                     RawStreamItem::Video(codec_id, frame) => {
@@ -2707,6 +2792,10 @@ async fn client_session(
             if stream.read_exact(&mut magic).await.is_err() || &magic != b"CUR1" {
                 return;
             }
+            // An empty message tells the window to forget what the last channel said.
+            if cursor.send(vec![0; 4]).await.is_err() {
+                return;
+            }
             let mut size = [0u8; 4];
             while stream.read_exact(&mut size).await.is_ok() {
                 let len = u32::from_le_bytes(size) as usize;
@@ -2721,6 +2810,7 @@ async fn client_session(
                     break;
                 }
             }
+            let _ = cursor.send(vec![0; 4]).await;
         }))
     });
     if want_mic && !microphone {
@@ -4303,4 +4393,44 @@ mod resume_tests {
         let pauses: Vec<_> = (0..5).map(|n| resume_pause(n).as_millis()).collect();
         assert_eq!(pauses, [250, 500, 1000, 2000, 2000]);
     }
+}
+
+#[tokio::test]
+async fn a_slow_cursor_channel_ends_whole_and_stays_closed() {
+    let (mut stream, mut peer) = tokio::io::duplex(64);
+    let (queue, mut messages) = tokio::sync::mpsc::channel(CURSOR_QUEUE);
+    queue.try_send(vec![2; 8]).unwrap();
+    let writer = write_cursor(
+        &mut stream,
+        vec![1; 8],
+        &mut messages,
+        Duration::from_millis(20),
+    );
+    let mut got = [0; 28];
+    let (wrote, read) = tokio::join!(
+        async {
+            drop(queue);
+            writer.await
+        },
+        peer.read_exact(&mut got)
+    );
+    assert!(wrote && read.is_ok());
+    assert_eq!(&got[..8], b"CUR1\x08\0\0\0");
+    assert_eq!(&got[16..20], &[8, 0, 0, 0]);
+    // Nobody reads: a large message runs out of time.
+    let (_queue, mut messages) = tokio::sync::mpsc::channel(1);
+    let limit = Duration::from_millis(20);
+    assert!(!write_cursor(&mut stream, vec![3; 256], &mut messages, limit).await);
+
+    let (queue, held) = tokio::sync::mpsc::channel(CURSOR_QUEUE);
+    let mut feed = CursorFeed {
+        queue: Some(queue),
+        _writer: None,
+    };
+    for _ in 0..CURSOR_QUEUE {
+        assert!(!feed.send(vec![1]));
+    }
+    assert!(feed.send(vec![1]));
+    assert!(!feed.open() && !feed.send(vec![1]));
+    drop(held);
 }

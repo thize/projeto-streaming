@@ -1339,6 +1339,12 @@ static bool readExactFd(int fd, void *buf, size_t count) {
     return true;
 }
 
+static void forgetHostCursor() {
+    hostCursorSync = false;
+    hostCursorVisible = true;
+    handleCursorStateChanged();
+}
+
 static void readCursorStream(int fd) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     bool loggedActive = false;
@@ -1348,7 +1354,11 @@ static void readCursorStream(int fd) {
         if (!readExactFd(fd, lenBytes, 4)) break;
         const uint32_t len = uint32_t(lenBytes[0]) | (uint32_t(lenBytes[1]) << 8) |
                              (uint32_t(lenBytes[2]) << 16) | (uint32_t(lenBytes[3]) << 24);
-        if (len == 0 || len > 300000) break; // A 256x256 pointer takes 262,165 bytes.
+        if (len == 0) { // The cursor channel is gone: the pointer is in the video again.
+            dispatch_async(dispatch_get_main_queue(), ^{ forgetHostCursor(); });
+            continue;
+        }
+        if (len > 300000) break; // A 256x256 pointer takes 262,165 bytes.
         buf.resize(len);
         if (!readExactFd(fd, buf.data(), len)) break;
         ParsedCursorMsg parsed{};
@@ -1405,6 +1415,7 @@ static void readCursorStream(int fd) {
             handleCursorStateChanged();
         });
     }
+    dispatch_async(dispatch_get_main_queue(), ^{ forgetHostCursor(); });
     close(fd);
 }
 
