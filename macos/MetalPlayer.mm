@@ -2380,6 +2380,15 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 )MSL";
 
+// SDR video is sRGB. STREAM_COLORSPACE=display shows it in the colors of the screen instead.
+static CGColorSpaceRef sdrLayerColorSpace() {
+    static CGColorSpaceRef space = [] {
+        const char *value = getenv("STREAM_COLORSPACE");
+        return value && !strcmp(value, "display") ? nullptr : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    }();
+    return space;
+}
+
 @interface Renderer : NSObject<MTKViewDelegate, NSWindowDelegate>
 @property(strong) CIImage *lastImage;
 @property BOOL needsRedraw;
@@ -2742,6 +2751,16 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
                 layer.wantsExtendedDynamicRangeContent = YES;
                 static CGColorSpaceRef edrSpace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
                 if (edrSpace) layer.colorspace = edrSpace;
+            }
+        });
+    }
+    if (!target && layer && !activeHdr.load(std::memory_order_relaxed) &&
+        layer.pixelFormat == MTLPixelFormatRGBA16Float) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (view && !activeHdr.load(std::memory_order_relaxed)) {
+                view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+                layer.wantsExtendedDynamicRangeContent = NO;
+                layer.colorspace = sdrLayerColorSpace();
             }
         });
     }
@@ -3333,6 +3352,7 @@ int main() {
             ml.maximumDrawableCount = 3;
             ml.presentsWithTransaction = NO;
             ml.allowsNextDrawableTimeout = YES;
+            ml.colorspace = sdrLayerColorSpace();
         }
         __attribute__((objc_precise_lifetime)) Renderer *renderer = [Renderer new];
         renderer.queue = [gpu newCommandQueue];

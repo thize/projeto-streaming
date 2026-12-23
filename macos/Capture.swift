@@ -354,6 +354,7 @@ extension Capture {
         // One more than usual: the last frame is kept for a keyframe on a still screen.
         config.queueDepth = 4
         if !hdr { config.pixelFormat = capture.ten ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange }
+        if !hdr { config.colorSpaceName = CGColorSpace.sRGB }
         try capture.configure(config.width, config.height, fps, rate)
         let stream = SCStream(filter: filter,
                               configuration: config, delegate: capture)
