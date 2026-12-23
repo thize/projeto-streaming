@@ -2,7 +2,10 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Grants {
     View,
@@ -159,6 +162,41 @@ pub(crate) fn seal(_: &[u8], _: bool) -> Result<Vec<u8>> {
     anyhow::bail!("cofre indisponível neste sistema")
 }
 const HOST_PASSWORD_ACCOUNT: &str = "secret-host-password.bin";
+const REVISION_FILE: &str = "revision";
+// Also catches a change that left the revision untouched.
+const CHECK_TTL: Duration = Duration::from_secs(10);
+
+/// Last full check of the vault, so that an unchanged one is not reopened every second.
+#[derive(Default)]
+pub struct Checked(Option<(String, Instant)>);
+impl Checked {
+    pub fn fresh(&self, revision: Option<&str>, now: Instant) -> bool {
+        self.0.as_ref().is_some_and(|(seen, at)| {
+            revision == Some(seen.as_str()) && now.saturating_duration_since(*at) < CHECK_TTL
+        })
+    }
+    /// `revision` must have been read before the check started.
+    pub fn mark(&mut self, revision: Option<String>, now: Instant) {
+        self.0 = revision.map(|revision| (revision, now));
+    }
+}
+
+// The revision is absent while a change is in progress, and a new one is written after it.
+struct Writer {
+    _lock: std::fs::File,
+    revision: Option<PathBuf>,
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Without a revision every check is a full one, so a failed write is safe.
+        if let Some(path) = &self.revision {
+            let _ = std::fs::write(
+                path,
+                format!("{:032x}", u128::from_be_bytes(rand::random())),
+            );
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Vault(PathBuf);
@@ -228,7 +266,16 @@ impl Vault {
             .read_to_end(&mut buf)?;
         seal(&buf, false)
     }
-    fn writer(&self) -> Result<std::fs::File> {
+    /// Changes with every write to the host side. Only macOS keeps one, for its costly vault.
+    pub fn revision(&self) -> Option<String> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        std::fs::read_to_string(self.0.join(REVISION_FILE))
+            .ok()
+            .filter(|revision| revision.len() == 32)
+    }
+    fn writer(&self) -> Result<Writer> {
         std::fs::create_dir_all(&self.0)?;
         let lock = std::fs::File::options()
             .create(true)
@@ -237,7 +284,17 @@ impl Vault {
             .write(true)
             .open(self.0.join("host.lock"))?;
         lock.try_lock()?;
-        Ok(lock)
+        let revision = cfg!(target_os = "macos").then(|| self.0.join(REVISION_FILE));
+        if let Some(path) = &revision
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(Writer {
+            _lock: lock,
+            revision,
+        })
     }
     fn summary(&self, id: &str) -> Result<serde_json::Value> {
         use sha2::{Digest, Sha256};
@@ -619,6 +676,42 @@ fn identity_name_serde_compat_and_password_account_excluded_from_host_prefix() {
     assert!(parse_perms_hex("0x40").is_err());
     assert!(parse_perms_hex("0xff").is_err());
     assert!(parse_perms_hex("bad").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn unchanged_vault_is_not_reopened_for_a_while() {
+    let start = Instant::now();
+    let at = |secs| start + Duration::from_secs(secs);
+    let mut checked = Checked::default();
+    assert!(!checked.fresh(Some("a"), start));
+    assert!(!checked.fresh(None, start));
+    checked.mark(Some("a".into()), start);
+    assert!(checked.fresh(Some("a"), at(9)));
+    assert!(!checked.fresh(Some("a"), at(10)));
+    // A change in progress, a failed write and a finished change all force a full check.
+    assert!(!checked.fresh(None, at(1)));
+    assert!(!checked.fresh(Some("b"), at(1)));
+    checked.mark(None, at(1));
+    assert!(!checked.fresh(Some("a"), at(1)));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn revision_is_absent_during_a_change_and_new_after_it() -> Result<()> {
+    let vault = Vault(std::env::temp_dir().join(format!("pair-rev-{}", rand::random::<u64>())));
+    assert_eq!(vault.revision(), None);
+    drop(vault.writer()?);
+    let first = vault.revision();
+    assert!(first.is_some());
+    let lock = vault.writer()?;
+    assert_eq!(vault.revision(), None);
+    drop(lock);
+    assert!(vault.revision().is_some_and(|next| Some(next) != first));
+    std::fs::write(vault.0.join(REVISION_FILE), "partial")?;
+    assert_eq!(vault.revision(), None);
+    std::fs::remove_dir_all(&vault.0)?;
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

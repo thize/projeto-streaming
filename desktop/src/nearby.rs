@@ -2,7 +2,7 @@
 // of the QUIC channel binding before the host releases its per-device credential.
 use crate::{
     net,
-    pair::{Grants, Identity, Vault},
+    pair::{Checked, Grants, Identity, Vault},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -1304,6 +1304,7 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
         };
         let _open = track_host(&ep, ep_extra.as_ref());
         let mut check = interval(Duration::from_secs(1));
+        let mut checked = Checked::default();
         'sessions: loop {
             println!(
                 "{}",
@@ -1483,13 +1484,26 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                     tokio::select! {
                         result=&mut announce=>return result,
                         _=check.tick()=>{
-                            has_password_flag.store(vault.host_password().ok().flatten().is_some(), Ordering::Relaxed);
-                            if paired && !updating_peer.load(Ordering::Relaxed) {
+                            // Read first: a change made during the check shows up on the next tick.
+                            let revision = vault.revision();
+                            let now = std::time::Instant::now();
+                            if checked.fresh(revision.as_deref(), now) {
+                                continue;
+                            }
+                            let password = vault.host_password();
+                            let mut complete = password.is_ok();
+                            has_password_flag.store(password.ok().flatten().is_some(), Ordering::Relaxed);
+                            if paired && updating_peer.load(Ordering::Relaxed) {
+                                complete = false;
+                            } else if paired {
                                 for (name,previous) in &peers {
                                     if !vault.host(name).is_ok_and(|id|id.key==previous.key){
                                         break 'sessions;
                                     }
                                 }
+                            }
+                            if complete {
+                                checked.mark(revision, now);
                             }
                         }
                         res=&mut session=>{
@@ -1516,6 +1530,8 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                 records = peers.iter().map(|(_, id)| (id.key, id.grants)).collect();
                 paired = true;
                 paired_flag.store(true, Ordering::Relaxed);
+                // The new peer list has not been checked yet.
+                checked = Checked::default();
             }
         }
         ep.close(0u32.into(), b"credentials changed");
