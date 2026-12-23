@@ -26,8 +26,9 @@ use windows_sys::{
             Display::{
                 DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
                 DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-                DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
-                QueryDisplayConfig,
+                DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS,
+                QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+                SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
             },
         },
         Foundation::{
@@ -35,9 +36,9 @@ use windows_sys::{
         },
         Graphics::Gdi::{
             CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
-            DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY,
-            DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
-            EnumDisplaySettingsExW,
+            DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DISPLAYCONFIG_PATH_ACTIVE,
+            DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+            ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsExW,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED,
@@ -337,12 +338,12 @@ pub fn derive_monitor_guid(peer_key: &[u8; 32]) -> (GUID, [u8; 14]) {
     (guid, serial)
 }
 
-fn get_added_display_name(adapter_luid: LUID, target_id: u32) -> Option<String> {
-    let mut path_count = 0u32;
-    let mut mode_count = 0u32;
+/// Paths between desktops and monitors, with the modes they use.
+fn query_paths(which: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    let (mut path_count, mut mode_count) = (0u32, 0u32);
     // SAFETY: Standard QueryDisplayConfig sequence with freshly sized vectors.
     unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != 0
+        if GetDisplayConfigBufferSizes(which, &mut path_count, &mut mode_count) != 0
             || path_count == 0
         {
             return None;
@@ -350,7 +351,7 @@ fn get_added_display_name(adapter_luid: LUID, target_id: u32) -> Option<String> 
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
         if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
+            which,
             &mut path_count,
             paths.as_mut_ptr(),
             &mut mode_count,
@@ -360,20 +361,129 @@ fn get_added_display_name(adapter_luid: LUID, target_id: u32) -> Option<String> 
         {
             return None;
         }
-        for path in &paths[..path_count as usize] {
-            if path.targetInfo.id != target_id {
-                continue;
-            }
-            let mut source_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            source_name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-            source_name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
-            source_name.header.adapterId = adapter_luid;
-            source_name.header.id = path.sourceInfo.id;
-            if DisplayConfigGetDeviceInfo(&mut source_name.header) == 0 {
-                let name = wide_to_string(&source_name.viewGdiDeviceName);
-                if !name.is_empty() {
-                    return Some(name);
-                }
+        paths.truncate(path_count as usize);
+        modes.truncate(mode_count as usize);
+        Some((paths, modes))
+    }
+}
+
+/// Adapter and number of one end of a path.
+type End = (i32, u32, u32);
+fn source_of(path: &DISPLAYCONFIG_PATH_INFO) -> End {
+    let end = &path.sourceInfo;
+    (end.adapterId.HighPart, end.adapterId.LowPart, end.id)
+}
+fn target_of(path: &DISPLAYCONFIG_PATH_INFO) -> End {
+    let end = &path.targetInfo;
+    target_end(end.adapterId, end.id)
+}
+/// Windows uses the high byte of the number while a monitor mirrors another one.
+fn target_end(adapter: LUID, id: u32) -> End {
+    (adapter.HighPart, adapter.LowPart, id & 0x00ff_ffff)
+}
+
+/// Active paths of `ours` that share no desktop with another monitor, and the other active ones.
+fn split_active(
+    paths: &[DISPLAYCONFIG_PATH_INFO],
+    ours: impl Fn(End) -> bool,
+) -> (Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_PATH_INFO>) {
+    let (mut mine, others): (Vec<_>, Vec<_>) = paths
+        .iter()
+        .filter(|path| path.flags & DISPLAYCONFIG_PATH_ACTIVE != 0)
+        .partition(|path| ours(target_of(path)));
+    mine.retain(|path| {
+        others
+            .iter()
+            .all(|other| source_of(other) != source_of(path))
+    });
+    (mine, others)
+}
+
+/// Monitors plugged in, whether they are on or off.
+fn plugged_targets() -> BTreeSet<End> {
+    query_paths(QDC_ALL_PATHS)
+        .map(|(paths, _)| paths)
+        .unwrap_or_default()
+        .iter()
+        .filter(|path| path.targetInfo.targetAvailable != 0)
+        .map(target_of)
+        .collect()
+}
+
+/// The active paths plus one for `ours`, on a desktop nobody uses. `None` when it already has its
+/// own or is not plugged in yet.
+fn with_target_on(
+    paths: &[DISPLAYCONFIG_PATH_INFO],
+    ours: impl Fn(End) -> bool,
+) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    let (mine, mut on) = split_active(paths, &ours);
+    if !mine.is_empty() {
+        return None;
+    }
+    let mut added = *paths.iter().find(|path| {
+        path.targetInfo.targetAvailable != 0
+            && ours(target_of(path))
+            && on.iter().all(|other| source_of(other) != source_of(path))
+    })?;
+    added.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+    added.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    added.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    on.push(added);
+    Some(on)
+}
+
+/// Windows remembers the arrangement of each set of monitors, and in this one ours may be off or
+/// mirroring another. The others stay as they are and nothing is saved.
+fn turn_on(ours: impl Fn(End) -> bool) {
+    let Some((paths, modes)) = query_paths(QDC_ALL_PATHS) else {
+        return;
+    };
+    let Some(on) = with_target_on(&paths, ours) else {
+        return;
+    };
+    // SAFETY: the counts are the lengths of the two buffers.
+    let status = unsafe {
+        SetDisplayConfig(
+            on.len() as u32,
+            on.as_ptr(),
+            modes.len() as u32,
+            modes.as_ptr(),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        )
+    };
+    eprintln!("virtual_display_turned_on status={status}");
+}
+
+/// Waits for Windows to turn the new monitor on, and turns it on when Windows does not.
+fn wait_for_name(find: impl Fn() -> Option<String>, ours: impl Fn(End) -> bool) -> Option<String> {
+    let start = Instant::now();
+    let mut next = Duration::from_millis(500);
+    while start.elapsed() < Duration::from_millis(3000) {
+        if let Some(name) = find() {
+            return Some(name);
+        }
+        if start.elapsed() >= next {
+            turn_on(&ours);
+            next = start.elapsed() + Duration::from_millis(700);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+fn get_added_display_name(ours: impl Fn(End) -> bool) -> Option<String> {
+    let (paths, _) = query_paths(QDC_ONLY_ACTIVE_PATHS)?;
+    for path in split_active(&paths, ours).0 {
+        let mut source_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        source_name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source_name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        source_name.header.adapterId = path.sourceInfo.adapterId;
+        source_name.header.id = path.sourceInfo.id;
+        // SAFETY: the header holds the type and the size of the whole structure.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut source_name.header) } == 0 {
+            let name = wide_to_string(&source_name.viewGdiDeviceName);
+            if !name.is_empty() {
+                return Some(name);
             }
         }
     }
@@ -392,7 +502,7 @@ fn attached_display_names() -> BTreeSet<String> {
             break;
         }
         if d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0 {
-            names.insert(wide_to_string(&d.DeviceName).to_ascii_lowercase());
+            names.insert(wide_to_string(&d.DeviceName));
         }
     }
     names
@@ -616,15 +726,11 @@ fn create_sudovda(
         return Err(err).context("falha ao criar monitor virtual no SudoVDA");
     }
 
-    let deadline = Instant::now() + Duration::from_millis(3500);
-    let mut found = None;
-    while Instant::now() < deadline {
-        if let Some(name) = get_added_display_name(out.adapter_luid, out.target_id) {
-            found = Some(name);
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    let added = target_end(out.adapter_luid, out.target_id);
+    let found = wait_for_name(
+        || get_added_display_name(|target| target == added),
+        |target| target == added,
+    );
     let Some(device_name) = found else {
         stop.store(true, Relaxed);
         if let Some(t) = ping_thread {
@@ -665,6 +771,7 @@ fn create_parsec(
     let handle = open_device_interface(&PARSEC_INTERFACE_GUID, true)
         .context("ParsecVDD não está disponível")?;
     let before = attached_display_names();
+    let plugged = plugged_targets();
     if let Some((high, low)) = render_luid {
         let mut buf = [0u8; 9];
         buf[1..5].copy_from_slice(&low.to_le_bytes());
@@ -692,31 +799,14 @@ fn create_parsec(
             })?,
     );
 
-    let deadline = Instant::now() + Duration::from_millis(3500);
-    let mut found = None;
-    while Instant::now() < deadline {
-        for i in 0..64u32 {
-            let mut d = DISPLAY_DEVICEW {
-                cb: size_of::<DISPLAY_DEVICEW>() as u32,
-                ..Default::default()
-            };
-            if unsafe { EnumDisplayDevicesW(null(), i, &mut d, 0) } == 0 {
-                break;
-            }
-            if d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
-                continue;
-            }
-            let name = wide_to_string(&d.DeviceName);
-            if !before.contains(&name.to_ascii_lowercase()) {
-                found = Some(name);
-                break;
-            }
-        }
-        if found.is_some() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    let found = wait_for_name(
+        || {
+            attached_display_names()
+                .into_iter()
+                .find(|name| !before.contains(name))
+        },
+        |target| !plugged.contains(&target),
+    );
     let Some(device_name) = found else {
         stop.store(true, Relaxed);
         if let Some(t) = ping_thread {
@@ -774,6 +864,46 @@ mod tests {
         assert_eq!(size_of::<VirtualDisplayAddOut>(), 12);
         assert_eq!(size_of::<VirtualDisplaySetRenderAdapterParams>(), 8);
         assert_eq!(size_of::<VirtualDisplayGetWatchdogOut>(), 8);
+    }
+
+    #[test]
+    fn a_monitor_windows_left_off_gets_a_free_desktop() {
+        let path = |source, target, flags, plugged| {
+            let mut path = DISPLAYCONFIG_PATH_INFO::default();
+            (path.sourceInfo.id, path.targetInfo.id) = (source, target);
+            (path.flags, path.targetInfo.targetAvailable) = (flags, plugged);
+            path
+        };
+        let ours = |target: End| target.2 == 9;
+        let mut paths = vec![
+            path(0, 5, DISPLAYCONFIG_PATH_ACTIVE, 1),
+            path(0, 9, 0, 1),
+            path(1, 5, 0, 1),
+            path(1, 9, 0, 1),
+        ];
+        let on = with_target_on(&paths, ours).unwrap();
+        let ends: Vec<_> = on
+            .iter()
+            .map(|p| (source_of(p).2, target_of(p).2))
+            .collect();
+        assert_eq!(ends, [(0, 5), (1, 9)]);
+        assert!(on.iter().all(|p| p.flags & DISPLAYCONFIG_PATH_ACTIVE != 0));
+        // Already on.
+        assert!(with_target_on(&on, ours).is_none());
+        // Mirroring the other one, with the number Windows gives it then.
+        paths[1].flags = DISPLAYCONFIG_PATH_ACTIVE;
+        (paths[1].targetInfo.id, paths[3].targetInfo.id) = (0x0600_0009, 0x0600_0009);
+        assert!(split_active(&paths, ours).0.is_empty());
+        let on = with_target_on(&paths, ours).unwrap();
+        let ends: Vec<_> = on
+            .iter()
+            .map(|p| (source_of(p).2, target_of(p).2))
+            .collect();
+        assert_eq!(ends, [(0, 5), (1, 9)]);
+        // Not plugged in yet.
+        paths[1].targetInfo.targetAvailable = 0;
+        paths[3].targetInfo.targetAvailable = 0;
+        assert!(with_target_on(&paths, ours).is_none());
     }
 
     #[test]
