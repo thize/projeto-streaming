@@ -175,6 +175,8 @@ final class Player: NSObject, MTKViewDelegate {
 
     private func decodeFailed(_ bytes: Data) {
         let keyframe = DecodeBacklog.isKeyframe(bytes)
+        // The system can take the decoder away. The next picture opens another one.
+        if keyframe { format = nil }
         if lock.withLock({ failure.failed(keyframe: keyframe) }) { requestKeyframe?() }
     }
 
