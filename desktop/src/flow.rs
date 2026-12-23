@@ -281,6 +281,18 @@ impl Flow {
             climbed: 0,
         }
     }
+    /// A target at the old maximum follows the new one.
+    pub fn set_maximum(&mut self, maximum: u32) {
+        self.target = if self.target == self.maximum {
+            maximum
+        } else {
+            self.target.min(maximum)
+        };
+        self.maximum = maximum;
+        self.minimum = (maximum / 4).clamp(600, 2_000).min(maximum);
+        self.received = self.received.min(maximum);
+        self.ceiling = self.ceiling.filter(|c| *c < maximum);
+    }
     /// The rate that the packets of a frame spread over, given the one they may use, and whether
     /// they have to keep to it.
     pub fn rhythm(&self, target: u32, limited: bool, now: Instant) -> (u32, bool) {
@@ -654,10 +666,19 @@ impl Governor {
     /// What may go to the network, with parity.
     pub fn target(&self) -> u32 {
         if self.adaptive {
-            self.older.unwrap_or(self.flow.target())
+            self.older.unwrap_or(self.flow.target()).min(self.maximum)
         } else {
             self.maximum
         }
+    }
+    /// Returns true when the maximum changed. `refit` then gives the encoder its new bitrate.
+    pub fn set_maximum(&mut self, maximum: u32) -> bool {
+        if maximum == self.maximum {
+            return false;
+        }
+        self.maximum = maximum;
+        self.flow.set_maximum(maximum);
+        true
     }
     pub fn limited(&self) -> bool {
         self.target() < self.maximum
@@ -1434,4 +1455,16 @@ mod tests {
         flow.received = 1_000;
         assert_eq!(flow.room(60_000, now), Room::Send);
     }
+}
+
+#[test]
+fn a_new_maximum_moves_the_target_and_the_encoder() {
+    let now = Instant::now();
+    let mut governor = Governor::new(30_000, true, 10);
+    assert!(!governor.set_maximum(30_000));
+    assert!(governor.set_maximum(20_000));
+    assert_eq!(governor.target(), 20_000);
+    assert_eq!(governor.refit(10, now), Some(video_kbps(20_000, 10)));
+    governor.older_target(25_000, Reason::Stable);
+    assert_eq!(governor.target(), 20_000);
 }

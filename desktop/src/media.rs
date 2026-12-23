@@ -89,6 +89,50 @@ pub fn capabilities() -> Option<u8> {
     }
     Some(mask)
 }
+/// What the Windows capture says it really produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureFormat {
+    pub yuv444: bool,
+    pub fps: u32,
+}
+
+/// Reads the encoder status line. An older capture.exe says neither value.
+fn capture_format(line: &str) -> Option<CaptureFormat> {
+    if !line.starts_with("gpu_nv12=") {
+        return None;
+    }
+    let value = |key| line.split_whitespace().find_map(|f| f.strip_prefix(key));
+    Some(CaptureFormat {
+        yuv444: value("yuv444=")? == "1",
+        fps: value("fps=")?.parse().ok()?,
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct FormatReport(pub tokio::sync::watch::Sender<Option<CaptureFormat>>);
+impl PartialEq for FormatReport {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+impl Eq for FormatReport {}
+
+#[test]
+fn capture_format_comes_from_the_encoder_line() {
+    assert_eq!(
+        capture_format("gpu_nv12=1 kbps=6000 bframes=0 generation=0 next_frame=1 yuv444=0 fps=60"),
+        Some(CaptureFormat {
+            yuv444: false,
+            fps: 60
+        })
+    );
+    assert_eq!(
+        capture_format("gpu_nv12=1 kbps=6000 bframes=0 generation=0 next_frame=1"),
+        None
+    );
+    assert_eq!(capture_format("native_nvenc=1 yuv444=1 fps=60"), None);
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VideoRequest {
     pub max_width: u16,
@@ -106,6 +150,8 @@ pub struct VideoRequest {
     pub pes_length: bool,
     // RFD1 has its own rate controller in flow.rs.
     pub frame_datagram: bool,
+    // Told the real format once the capture knows it.
+    pub format_report: Option<FormatReport>,
 }
 
 #[cfg(windows)]
@@ -532,7 +578,15 @@ pub fn source(
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        spawn_stderr_drain(child.stderr.take(), "capture", |line| {
+        let report = video_req.format_report.clone();
+        spawn_stderr_drain(child.stderr.take(), "capture", move |line| {
+            if let Some(report) = &report
+                && let Some(format) = capture_format(line)
+            {
+                report
+                    .0
+                    .send_if_modified(|seen| seen.replace(format) != Some(format));
+            }
             if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
                 && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
             {

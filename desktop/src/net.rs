@@ -1398,6 +1398,7 @@ pub(crate) async fn send_session_with_hello(
             target_display_key: virtual_display_key.clone(),
             pes_length: false,
             frame_datagram: rfd,
+            format_report: None,
         }
     } else {
         media::VideoRequest {
@@ -1437,6 +1438,8 @@ pub(crate) async fn send_session_with_hello(
         budget == 0 || (500..=600_000).contains(&budget),
         "limite inválido"
     );
+    let mut auto_screen = None;
+    let mut auto_host_max = 500_000;
     let requested = if let Some(p) = client_profile {
         let host_max_kbps = std::env::var("STREAM_HOST_MAX_KBPS")
             .ok()
@@ -1452,6 +1455,7 @@ pub(crate) async fn send_session_with_hello(
             fps: video_req.fps.map_or(p.fps, |fps| fps as u16),
             ..p
         };
+        (auto_screen, auto_host_max) = (screen, host_max_kbps);
         p.effective_kbps_on(yuv444, screen)
             .min(host_max_kbps)
             .clamp(500, 500_000)
@@ -1500,6 +1504,23 @@ pub(crate) async fn send_session_with_hello(
             p.width, p.height, reported_fps, target, encoder
         );
     }
+    // A bitrate chosen by the person stays. An automatic one follows what the capture produces.
+    let auto_rate = client_profile
+        .filter(|p| p.kbps == 0)
+        .map(|p| crate::policy::AutoRate {
+            profile: stream_access::profile::StreamProfile {
+                fps: video_req.fps.map_or(p.fps, |fps| fps as u16),
+                ..p
+            },
+            yuv444,
+            screen: auto_screen,
+            host_max: auto_host_max,
+            budget,
+            audio: audio_reserve,
+            parity: (!rfd).then_some(parity),
+        });
+    let (format_tx, format_rx) = tokio::sync::watch::channel(None::<media::CaptureFormat>);
+    video_req.format_report = auto_rate.map(|_| media::FormatReport(format_tx));
     // Status is scoped to this connection. Old TS viewers ignore unknown datagrams.
     let report_quality = use_reliable_stream && caps && hello[3] & 64 != 0;
     let mut report_seq = 0u32;
@@ -1645,6 +1666,7 @@ pub(crate) async fn send_session_with_hello(
             mac: mac_ctrl.clone(),
         };
         let is_yuv444 = yuv444;
+        let mut formats = format_rx.clone();
         Some(tokio::spawn(async move {
             let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
             let mut reader = RawFrameReader::new(default_codec, cursor_sync);
@@ -1713,6 +1735,19 @@ pub(crate) async fn send_session_with_hello(
                                 #[cfg(target_os = "macos")]
                                 if std::env::var("STREAM_PANEL").as_deref() == Ok("1") {
                                     println!("quality {kbps} {why}");
+                                }
+                            }
+                        }
+                        Ok(()) = formats.changed() => {
+                            let format = *formats.borrow_and_update();
+                            if let (Some(auto), Some(format)) = (auto_rate, format) {
+                                let kbps = auto.target(format.yuv444, format.fps);
+                                if governor.set_maximum(kbps) {
+                                    eprintln!("encoder_kbps={kbps} motivo=captura real yuv444={} fps={}", u8::from(format.yuv444), format.fps);
+                                    announce(&governor);
+                                    if let Some(kbps) = governor.refit(base_fec(is_yuv444, c_media.rtt()), Instant::now()) {
+                                        link.bitrate(kbps).await;
+                                    }
                                 }
                             }
                         }
@@ -1914,9 +1949,24 @@ pub(crate) async fn send_session_with_hello(
     };
     let mut last_cursor_mode: Option<bool> = None;
     let mut last_cursor_mode_seq: Option<u32> = None;
+    let mut formats = format_rx;
+    let mut direct_maximum = target;
     let priority = async {
         loop {
             tokio::select! {
+                Ok(()) = formats.changed(), if direct => {
+                    let format = *formats.borrow_and_update();
+                    if let (Some(auto), Some(format)) = (auto_rate, format) {
+                        let kbps = auto.target(format.yuv444, format.fps);
+                        if kbps != direct_maximum && let Some(ch) = command.as_mut() {
+                            direct_maximum = kbps;
+                            rate = crate::adaptive::Rate::new(kbps)?;
+                            measured.target_kbps.store(u64::from(kbps), Relaxed);
+                            eprintln!("encoder_kbps={kbps} motivo=captura real yuv444={} fps={}", u8::from(format.yuv444), format.fps);
+                            ch.write_all(format!("B{kbps:06}\n").as_bytes()).await?;
+                        }
+                    }
+                }
                 size=async{ordered.as_mut().unwrap().read(&mut packet[input_used..]).await},if ordered.is_some()=>{
                     input_used+=size?.context("entrada encerrada")?;
                     if input_used==packet.len(){

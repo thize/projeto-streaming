@@ -275,6 +275,63 @@ pub fn link_rate(requested: u32, budget: u32, audio: u32) -> u32 {
     }
     requested.min(budget.saturating_sub(audio) / 100 * 95)
 }
+/// What an automatic bitrate is worked out from, to redo it with what the capture produces.
+#[derive(Clone, Copy)]
+pub(crate) struct AutoRate {
+    pub profile: stream_access::profile::StreamProfile,
+    pub yuv444: bool,
+    pub screen: Option<(u16, u16)>,
+    pub host_max: u32,
+    pub budget: u32,
+    pub audio: u32,
+    /// Parity to take off the budget. None on RFD1, where the target includes it.
+    pub parity: Option<u32>,
+}
+impl AutoRate {
+    pub(crate) fn target(&self, yuv444: bool, fps: u32) -> u32 {
+        let fps = u16::try_from(fps.max(10)).map_or(self.profile.fps, |f| f.min(self.profile.fps));
+        let requested = stream_access::profile::StreamProfile {
+            fps,
+            ..self.profile
+        }
+        .effective_kbps_on(self.yuv444 && yuv444, self.screen)
+        .min(self.host_max)
+        .clamp(500, 500_000);
+        match self.parity {
+            Some(parity) => video_rate(requested, self.budget, parity, self.audio),
+            None => link_rate(requested, self.budget, self.audio),
+        }
+        .max(500)
+    }
+}
+
+#[test]
+fn automatic_rate_follows_the_captured_format() {
+    use stream_access::profile::{StreamProfile, auto_kbps};
+    let mut rate = AutoRate {
+        profile: StreamProfile {
+            width: 1920,
+            height: 1080,
+            fps: 120,
+            kbps: 0,
+            ..StreamProfile::default()
+        },
+        yuv444: true,
+        screen: None,
+        host_max: 500_000,
+        budget: 0,
+        audio: 0,
+        parity: None,
+    };
+    let full = rate.target(true, 120);
+    assert_eq!(full, auto_kbps(1920, 1080, 120) * 3 / 2);
+    assert_eq!(rate.target(false, 120), auto_kbps(1920, 1080, 120));
+    assert_eq!(rate.target(false, 60), auto_kbps(1920, 1080, 60));
+    assert_eq!(rate.target(true, 240), full);
+    rate.budget = 10_000;
+    assert_eq!(rate.target(false, 60), 9_500);
+}
+
 // Five data packets per FEC group. Reserve 12% for framing and control.
 pub fn video_rate(requested: u32, budget: u32, parity: u32, audio: u32) -> u32 {
     if budget == 0 {

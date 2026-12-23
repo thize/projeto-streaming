@@ -12,7 +12,7 @@ COLORS = [(255,255,255), (255,255,0), (0,255,255), (0,255,0),
 RGB_LIMIT = 12  # Same per-channel tolerance as m2-capture.py.
 HEIGHT = 64
 READY = re.compile(r"capture_ready=(\d+) frame=(\d+) gap_ms=(\d+\.\d+) input=(\d+x\d+) output=(\d+x\d+)")
-GPU = re.compile(r"gpu_nv12=1 kbps=\d+ bframes=0 generation=(\d+) next_frame=(\d+)")
+GPU = re.compile(r"gpu_nv12=1 kbps=\d+ bframes=0 generation=(\d+) next_frame=(\d+)(?: yuv444=[01] fps=\d+)?")
 
 
 def require(condition, message):

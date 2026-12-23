@@ -990,6 +990,10 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             recovery.retry();Sleep(150);recover=true;continue;
         }
         DXGI_OUTDUPL_DESC duplDesc{};dupl->GetDesc(&duplDesc);
+        const DXGI_RATIONAL refresh=duplDesc.ModeDesc.RefreshRate;
+        const double sourceHz=refresh.Denominator?double(refresh.Numerator)/refresh.Denominator:0;
+        // A monitor slower than the request caps the frame rate that really goes out.
+        const int effectiveFps=sourceHz>=1?std::min(fps,int(sourceHz+0.5)):fps;
         int srcW=int(duplDesc.ModeDesc.Width),srcH=int(duplDesc.ModeDesc.Height);
         if(srcW<2||srcH<2){recover=true;continue;}
         int tgtW=0,tgtH=0;
@@ -1294,8 +1298,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         if(nativeKey)forceNextIdr=false;
                         double ms=(encDone-capStart)*1000;
                         if(firstPacket){
-                            fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=0 generation=%d next_frame=%d\n",
-                                nativeNvenc.yuv444?0:1,rate,epoch++,count);
+                            fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=0 generation=%d next_frame=%d yuv444=%d fps=%d\n",
+                                nativeNvenc.yuv444?0:1,rate,epoch++,count,int(nativeNvenc.yuv444),effectiveFps);
                             fprintf(stderr,"capture_ready=%d frame=%d gap_ms=%.3f input=%dx%d output=%dx%d\n",
                                 epoch-1,count,lastPacket?(encDone-lastPacket)*1000:0,srcW,srcH,outW,outH);
                         }
@@ -1388,7 +1392,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 ratePace.opened(rate);
             }
             if(firstPacket){
-                fprintf(stderr,"gpu_nv12=1 kbps=%d bframes=%d generation=%d next_frame=%d\n",rate,c->max_b_frames,epoch++,count+1);
+                fprintf(stderr,"gpu_nv12=1 kbps=%d bframes=%d generation=%d next_frame=%d yuv444=0 fps=%d\n",
+                    rate,c->max_b_frames,epoch++,count+1,effectiveFps);
             }
             if(!encoded){
                 check(avcodec_send_frame(c,encFrame),"submit");
@@ -1620,7 +1625,8 @@ int main(int argc,char** argv){
             fresh=false;
         }
         if(firstPacket){
-            fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=%d generation=%d next_frame=%d\n",int(convert),rate,c->max_b_frames,epoch++,count+1);
+            fprintf(stderr,"gpu_nv12=%d kbps=%d bframes=%d generation=%d next_frame=%d yuv444=0 fps=%d\n",
+                int(convert),rate,c->max_b_frames,epoch++,count+1,fps);
         }
         if(frame->width!=c->width||frame->height!=c->height){
             if(desktop&&recovery.available()){recover=true;break;}
