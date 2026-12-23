@@ -1,6 +1,6 @@
 use std::{
     io::{BufRead, BufReader, Write},
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
@@ -483,6 +483,25 @@ pub fn probe_hosts(addrs: &[SocketAddr]) -> Vec<HostProbeResult> {
     serde_json::from_slice(&out.stdout).unwrap_or_default()
 }
 
+/// 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+pub fn tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]),
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+pub fn relayed(ip: IpAddr) -> bool {
+    let Ok(exe) = stream_bin() else {
+        return false;
+    };
+    let mut cmd = Command::new(exe);
+    quiet(&mut cmd);
+    cmd.args(["relay-check", &ip.to_string()])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "relayed")
+}
+
 pub fn host_password_status() -> bool {
     let Ok(exe) = stream_bin() else {
         return false;
@@ -598,4 +617,19 @@ fn scan_clock_follows_window_and_session() {
     assert!(clock.due(at(66), false, true));
     assert!(!clock.due(at(200), true, true));
     assert!(clock.due(at(201), false, true));
+}
+
+#[test]
+fn tailscale_ranges() {
+    for ip in ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1"] {
+        assert!(tailscale_ip(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in [
+        "100.63.0.1",
+        "100.128.0.1",
+        "192.168.1.2",
+        "fd7a:115c:a1e1::1",
+    ] {
+        assert!(!tailscale_ip(ip.parse().unwrap()), "{ip}");
+    }
 }

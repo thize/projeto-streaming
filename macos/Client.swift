@@ -310,6 +310,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var scanning = false
     var lastScanAt: Date?
     var scanWasVisible = true
+    var sessionAddress: StreamAddress?
+    var relayed = false
+    var relayTimer: Timer?
     var process: Process?
     var stage = ""
     var lastErrorLine = ""
@@ -1418,6 +1421,40 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         connectionStartedAt = nil
     }
 
+    /// Asks once on connecting and every 30 s whether the session goes through a relay.
+    func watchRelay() {
+        guard process != nil, relayTimer == nil, let address = sessionAddress, address.isTailscale else { return }
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] timer in self?.checkRelay(address.host, timer) }
+        relayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        checkRelay(address.host, timer)
+    }
+
+    private func checkRelay(_ host: String, _ watch: Timer) {
+        let p = Process(), output = Pipe()
+        p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
+        p.arguments = ["relay-check", host]
+        p.standardOutput = output
+        guard (try? p.run()) != nil else { return }
+        DispatchQueue.global().async {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let answer = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                // An answer for a session that is over is dropped.
+                guard self.relayTimer === watch, self.relayed != (answer == "relayed") else { return }
+                self.relayed = answer == "relayed"
+                self.refreshChrome()
+            }
+        }
+    }
+
+    func stopRelayWatch() {
+        relayTimer?.invalidate()
+        relayTimer = nil
+        relayed = false
+    }
+
     func unseenDiscoveredHosts() -> [String] {
         let savedEndpoints = Set(savedDevices.devices.map(\.endpoint))
         return discoveredHosts.filter { host in
@@ -1786,6 +1823,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         peerCertificate = nil
         process = p
         activeEndpoint = destination.endpoint
+        sessionAddress = destination
+        stopRelayWatch()
         notes.removeAll()
         detail.stringValue = ""
         lastErrorLine = ""
@@ -2177,14 +2216,16 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         case "waiting-video":
             show("5/5 · Aguardando primeiro quadro de vídeo…")
         case "video-ready":
+            watchRelay()
             stopConnectionTimer()
             activeFeedback = nil
             show("Conectado a \(ip.stringValue).")
         case "unsaved": unsaved = true; return
         // The session goes on, so the stage stays as it was.
-        case "reconnecting": show("A rede caiu. Reconectando a \(connectionName())…"); return
-        case "reconnected": show("Conectado a \(ip.stringValue)."); return
+        case "reconnecting": stopRelayWatch(); show("A rede caiu. Reconectando a \(connectionName())…"); return
+        case "reconnected": watchRelay(); show("Conectado a \(ip.stringValue)."); return
         case "connected":
+            watchRelay()
             stopConnectionTimer()
             comparison.isHidden = true
             activeFeedback = nil
@@ -2207,6 +2248,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     func finish(_ success: Bool) {
         stopConnectionTimer()
+        stopRelayWatch()
         let certificate = peerCertificate
         peerCertificate = nil
         let failedEndpoint = nearbyEndpoint

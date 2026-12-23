@@ -436,7 +436,11 @@ extension Client {
         let label = UI.wrapping(text, 11.5, .regular, Theme.muted.color)
         label.frame = NSRect(x: x, y: y, width: width, height: height)
         parent.addSubview(label)
-        return height
+        guard relayed else { return height }
+        let warning = UI.label("Conexão retransmitida: mais atraso", 11.5, .semibold, Theme.warn.color)
+        warning.frame = NSRect(x: x, y: y + height + 4, width: width, height: 16)
+        parent.addSubview(warning)
+        return height + 20
     }
 
     // MARK: - Página Cliente

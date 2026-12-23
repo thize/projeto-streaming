@@ -6,6 +6,16 @@ struct StreamAddress {
     var endpoint: String { host.contains(":") ? "[\(host)]:4343" : host + ":4343" }
     var isLoopback: Bool { host == "::1" || host.hasPrefix("127.") }
     var isV6: Bool { host.contains(":") }
+    /// 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+    var isTailscale: Bool {
+        if isV6 {
+            var v6 = in6_addr()
+            guard inet_pton(AF_INET6, host, &v6) == 1 else { return false }
+            return withUnsafeBytes(of: v6) { Array($0.prefix(6)) } == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
+        }
+        let bytes = host.split(separator: ".").compactMap { UInt8($0) }
+        return bytes.count == 4 && bytes[0] == 100 && (64...127).contains(bytes[1])
+    }
     var isLocal: Bool {
         if isLoopback { return true }
         if isV6 {

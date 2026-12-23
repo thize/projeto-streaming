@@ -857,6 +857,8 @@ struct Lobby {
     connecting_addr: Option<SocketAddr>,
     connecting_cert: Option<String>,
     connecting_name: Option<String>,
+    relayed: bool,
+    relay_watch: Option<gpui::Task<()>>,
     confirm_forget: Option<SocketAddr>,
     focus: gpui::FocusHandle,
     tab: ViewTab,
@@ -1278,6 +1280,7 @@ impl Lobby {
         self.connecting_addr = None;
         self.connecting_cert = None;
         self.connecting_name = None;
+        self.stop_relay_watch();
         self.stage_step = 0;
         self.stage_label.clear();
         self.stage_connected = false;
@@ -1288,6 +1291,46 @@ impl Lobby {
         self.last_stage = "cancelled".into();
         self.status = "Conexão encerrada.".into();
         self.drop_stale_alert();
+    }
+
+    /// Asks once on connecting and every 30 s whether the session goes through a relay.
+    fn watch_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(ip) = self
+            .connecting_addr
+            .map(|a| a.ip())
+            .filter(|ip| quick::tailscale_ip(*ip))
+        else {
+            return;
+        };
+        if self.relay_watch.is_some() {
+            return;
+        }
+        self.relay_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let relayed = cx
+                    .background_executor()
+                    .spawn(async move { quick::relayed(ip) })
+                    .await;
+                let alive = this.update(cx, |s, cx| {
+                    if s.relayed != relayed {
+                        s.relayed = relayed;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+            }
+        }));
+    }
+
+    // Dropping the task cancels it, so a late answer cannot reach the next session.
+    fn stop_relay_watch(&mut self) {
+        self.relay_watch = None;
+        self.relayed = false;
     }
 
     fn connect_client(&mut self, cx: &mut Context<Self>) {
@@ -2566,6 +2609,11 @@ impl Lobby {
                             {
                                 self.client_alert = None;
                             }
+                            if *token == "reconnecting" {
+                                self.stop_relay_watch();
+                            } else {
+                                self.watch_relay(cx);
+                            }
                             self.status = if *token == "reconnecting" {
                                 "A rede caiu. Reconectando… · Ctrl+Alt+Shift+Q encerra.".into()
                             } else {
@@ -2888,6 +2936,7 @@ impl Lobby {
             self.connecting_addr = None;
             self.connecting_cert = None;
             self.connecting_name = None;
+            self.stop_relay_watch();
             self.stage_step = 0;
             self.stage_label.clear();
             self.stage_connected = false;
@@ -3644,6 +3693,8 @@ fn main() -> anyhow::Result<()> {
                         connecting_addr: None,
                         connecting_cert: None,
                         connecting_name: None,
+                        relayed: false,
+                        relay_watch: None,
                         confirm_forget: None,
                         focus,
                         tab: ViewTab::Client,

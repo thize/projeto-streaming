@@ -440,6 +440,36 @@ fn unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Whether traffic to this Tailscale address goes through a relay server. `Relay` alone is
+/// also filled in on a direct connection; an active peer with no current address is not one.
+fn relayed_peer(status: &[u8], ip: std::net::IpAddr) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(status) else {
+        return false;
+    };
+    let Some(peers) = value.get("Peer").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    peers.values().any(|peer| {
+        peer.get("TailscaleIPs")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ips| {
+                ips.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|raw| raw.parse() == Ok(ip))
+            })
+            && peer.get("Active").and_then(serde_json::Value::as_bool) == Some(true)
+            && peer.get("CurAddr").and_then(serde_json::Value::as_str) == Some("")
+    })
+}
+
+pub async fn relay_check(ip: std::net::IpAddr) -> Result<()> {
+    let relayed = tailscale_status()
+        .await
+        .is_some_and(|status| relayed_peer(&status, ip));
+    println!("{}", if relayed { "relayed" } else { "direct" });
+    Ok(())
+}
+
 async fn discover_tailscale_peers(fresh: bool) -> Vec<(std::net::IpAddr, String)> {
     let path = crate::session_state::cache_dir().map(|d| d.join("tailscale-peers.json"));
     if !fresh && let Some(peers) = path.as_deref().and_then(|p| cached_peers(p, unix_secs())) {
@@ -2505,6 +2535,22 @@ mod tests {
         assert!(cached_peers(&path, 1000).is_none());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_needs_an_active_peer_without_current_address() {
+        let status = br#"{"Peer": {
+            "a": {"Active": true, "CurAddr": "192.168.1.2:41641", "Relay": "sao", "TailscaleIPs": ["100.64.0.1"]},
+            "b": {"Active": true, "CurAddr": "", "Relay": "sao", "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"]},
+            "c": {"Active": false, "CurAddr": "", "Relay": "sao", "TailscaleIPs": ["100.64.0.3"]}
+        }}"#;
+        let relayed = |ip: &str| relayed_peer(status, ip.parse().unwrap());
+        assert!(!relayed("100.64.0.1"), "direct");
+        assert!(relayed("100.64.0.2"));
+        assert!(relayed("fd7a:115c:a1e0::2"));
+        assert!(!relayed("100.64.0.3"), "inactive");
+        assert!(!relayed("100.64.0.4"), "absent");
+        assert!(!relayed_peer(b"{invalid", "100.64.0.2".parse().unwrap()));
     }
 
     #[test]

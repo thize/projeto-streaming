@@ -93,6 +93,13 @@ impl Lobby {
                         t,
                         "A imagem aparece na janela do player. Ctrl+Alt+Shift+Z libera o mouse para voltar aqui.",
                     ))
+                    .when(self.relayed, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(t.warn))
+                                .child("Conexão retransmitida: mais atraso"),
+                        )
+                    })
                     .into_any_element()
             } else {
                 group(t)

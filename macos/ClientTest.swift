@@ -226,6 +226,13 @@ enum ClientTest {
         precondition(!Client.scanDue(last: scanned, now: scanned + 59, visible: false))
         precondition(Client.scanDue(last: scanned, now: scanned + 60, visible: false))
 
+        for host in ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1"] {
+            precondition(StreamAddress(host)?.isTailscale == true)
+        }
+        for host in ["100.63.0.1", "100.128.0.1", "192.168.1.2", "fd7a:115c:a1e1::1"] {
+            precondition(StreamAddress(host)?.isTailscale == false)
+        }
+
         precondition(Client.formatPIN("4829") == "4 8 2 9")
         client.update("pin 4829")
         precondition(client.stage == "pin" && !client.comparison.isHidden && client.comparison.stringValue == "4 8 2 9")
