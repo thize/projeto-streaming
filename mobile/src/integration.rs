@@ -149,10 +149,10 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (mut ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
-        assert_eq!(&hello[..4], b"CP1H");
-        assert_eq!(&hello[4..], &[42; 32]);
+        assert_eq!(&hello[..4], b"CP2H");
+        assert_eq!(&hello[4..36], &[42; 32]);
         ctrl.write_all(b"DTP1RTS1\x01").await?;
         let mut request = [0; 2];
         auth.read_exact(&mut request).await?;
@@ -259,9 +259,9 @@ async fn cancel_notifies_host_before_runtime_exits() -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (_ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
-        assert_eq!(&hello[4..], &[37; 32]);
+        assert_eq!(&hello[4..36], &[37; 32]);
         // The client is waiting for a server reply. Leaving must interrupt that wait.
         stop.stop.notify_one();
         let reason = timeout(Duration::from_secs(1), c.closed()).await?;
@@ -462,7 +462,7 @@ async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (mut ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
         ctrl.write_all(b"DTP1RTS1").await?;
         let mut request = [0; 2];
@@ -549,7 +549,7 @@ async fn virtual_camera_delivery_over_ext1() -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (mut ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
         ctrl.write_all(b"RTS1").await?;
         let mut request = [0; 2];
@@ -611,7 +611,7 @@ async fn full_input_queue_releases_everything_and_reports_why() -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (mut ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
         ctrl.write_all(b"DTP1RTS1").await?;
         let mut ordered = c.accept_uni().await?;
@@ -660,7 +660,7 @@ async fn held_keys_are_repeated_until_focus_is_lost() -> Result<()> {
     let host = async {
         let c = server.accept().await.unwrap().await?;
         let (mut ctrl, mut auth) = c.accept_bi().await?;
-        let mut hello = [0; 36];
+        let mut hello = [0; 52];
         auth.read_exact(&mut hello).await?;
         ctrl.write_all(b"DTP1RTS1").await?;
         let mut request = [0; 1];
@@ -718,5 +718,172 @@ async fn held_keys_are_repeated_until_focus_is_lost() -> Result<()> {
         )
     })
     .await??;
+    Ok(())
+}
+
+/// The next client datagram with `length` bytes. Reports and requests share the channel.
+async fn datagram(c: &Connection, length: usize) -> Result<Vec<u8>> {
+    loop {
+        let d = c.read_datagram().await?;
+        if d.len() == length {
+            return Ok(d.to_vec());
+        }
+    }
+}
+
+#[test]
+fn chosen_picture_or_full_hd() {
+    let chosen = chosen_profile(0, 0, 120, 20_000);
+    assert_eq!(
+        (chosen.width, chosen.height, chosen.fps, chosen.kbps),
+        (0, 0, 120, 20_000)
+    );
+    assert_eq!(chosen.flags, default_profile().flags);
+    for (width, height, fps, kbps) in [(100, 1080, 60, 0), (1920, 1080, 5, 0), (0, 0, 60, 1)] {
+        assert_eq!(chosen_profile(width, height, fps, kbps), default_profile());
+    }
+    let full = default_profile();
+    assert_eq!(
+        (full.width, full.height, full.fps, full.kbps),
+        (1920, 1080, 60, 0)
+    );
+}
+
+#[tokio::test]
+async fn datagram_video_recovers_reports_and_asks_for_keyframes() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([99; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    // SAFETY: the session is live and not running yet.
+    unsafe { stream_profile(ptr, 1280, 720, 30, 5_000) };
+    let pictures = std::cell::RefCell::new(Vec::new());
+    let notices = std::cell::RefCell::new(Vec::new());
+    let emit = |kind: i32, data: &[u8]| {
+        match kind {
+            5 => pictures.borrow_mut().push(data.to_vec()),
+            24 | 27 => notices
+                .borrow_mut()
+                .push((kind, String::from_utf8_lossy(data).into_owned())),
+            _ => {}
+        }
+        false
+    };
+    let picture = |n: u8| {
+        (0..5000u32)
+            .map(|i| (i % 251) as u8 ^ n)
+            .collect::<Vec<_>>()
+    };
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 52];
+        auth.read_exact(&mut hello).await?;
+        assert_eq!(&hello[..4], b"CP2@");
+        assert_eq!(
+            StreamProfile::decode(hello[36..].try_into()?)?,
+            chosen_profile(1280, 720, 30, 5_000)
+        );
+        ctrl.write_all(b"DTP1RFD1").await?;
+        auth.read_exact(&mut [0; 1]).await?;
+        let mut ordered = c.accept_uni().await?;
+        ordered.read_exact(&mut [0; 24]).await?;
+        let mut tx = engine::fec::FrameSender::new(15);
+        // Sends frame `n`, without the shards that `lost` picks.
+        let mut send = |n: u8, lost: fn(usize) -> bool| -> Result<()> {
+            let key = matches!(n, 0 | 5 | 7);
+            let packets = tx.encode_frame(engine::fec::CODEC_HEVC, key, &picture(n));
+            for (i, packet) in packets.into_iter().enumerate() {
+                if !lost(i) {
+                    c.send_datagram(packet.into())?;
+                }
+            }
+            Ok(())
+        };
+        let shown = async |count: usize| {
+            while pictures.borrow().len() < count {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        send(0, |_| false)?;
+        // One data shard lost: the parity brings it back.
+        send(1, |i| i == 1)?;
+        send(2, |_| false)?;
+        shown(3).await;
+        // Before the host asks for the long report the client sends the old one.
+        assert_eq!(datagram(&c, 17).await?[4], 12);
+        let link = stream_access::quality::Link {
+            target: stream_access::quality::Target {
+                kbps: 8_000,
+                reason: stream_access::quality::Reason::Initial,
+            },
+            maximum: 10_000,
+            reports: true,
+        };
+        c.send_datagram(link.packet(1).to_vec().into())?;
+        c.send_datagram(link.packet(2).to_vec().into())?;
+        let report = stream_access::quality::Report::parse(&datagram(&c, 29).await?).unwrap();
+        assert_eq!((report.useful, report.lost), (15_000, 0));
+        assert!(report.raw > report.useful);
+        // A whole frame lost: the client asks for a keyframe and resumes from it.
+        send(3, |_| true)?;
+        send(4, |_| false)?;
+        let request = datagram(&c, 5).await?;
+        assert_eq!(engine::fec::decode_idr_request(&request), Some(2));
+        send(5, |_| false)?;
+        shown(4).await;
+        c.send_datagram(vec![0, 0, 0, 0, 25, 1].into())?;
+        c.send_datagram(vec![0, 0, 0, 0, 25, 1].into())?;
+        while notices.borrow().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        send(6, |_| false)?;
+        shown(5).await;
+        // The app dropped pictures.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        while timeout(Duration::from_millis(1), datagram(&c, 5))
+            .await
+            .is_ok()
+        {}
+        // SAFETY: run borrows the live session.
+        unsafe { stream_keyframe(ptr) };
+        let request = datagram(&c, 5).await?;
+        assert_eq!(engine::fec::decode_idr_request(&request), Some(6));
+        send(7, |_| false)?;
+        shown(6).await;
+        ctrl.write_all(&8u32.to_be_bytes()).await?;
+        assert_eq!(auth.read_to_end(1).await?, [1]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async {
+        tokio::try_join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await??;
+    let expected = [0, 1, 2, 5, 6, 7].map(picture);
+    assert_eq!(*pictures.borrow(), expected);
+    assert_eq!(
+        *notices.borrow(),
+        [
+            (24, "8000 initial".to_owned()),
+            (27, "on".to_owned()),
+            (27, "off".to_owned())
+        ]
+    );
     Ok(())
 }

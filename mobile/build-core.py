@@ -59,6 +59,8 @@ def main() -> int:
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
         env["CC_aarch64_linux_android"] = cc
         env["AR_aarch64_linux_android"] = ar
+        # The engine crate also builds a shared library, which has to be linked for the phone.
+        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = cc
         env["CMAKE_TOOLCHAIN_FILE_aarch64_linux_android"] = str(
             ndk / "build" / "cmake" / "android.toolchain.cmake"
         )

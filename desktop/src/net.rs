@@ -3378,7 +3378,7 @@ async fn client_session(
                 raw: arrived,
                 clock_ms: now as u32,
             };
-            c.send_datagram(full.packet())?;
+            c.send_datagram(bytes::Bytes::copy_from_slice(&full.packet()))?;
         }
         if now >= report {
             let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };

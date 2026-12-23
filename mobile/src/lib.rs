@@ -1,5 +1,6 @@
 mod input;
 mod opus_ts;
+mod rfd;
 mod ts;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -31,6 +32,8 @@ struct Control {
     stop: Notify,
     revoked: std::sync::atomic::AtomicU8,
     keys: std::sync::Mutex<input::Keys>,
+    profile: std::sync::Mutex<Option<StreamProfile>>,
+    keyframe: Notify,
 }
 impl Control {
     fn allowed(&self, sensor: u8) -> bool {
@@ -49,8 +52,44 @@ pub struct Session {
 }
 use stream_access::{
     lan::{bind_for, destination, local},
+    profile::{FLAG_ADAPTIVE, FLAG_FRAME_DATAGRAM, FLAG_LOW_LATENCY, StreamProfile},
     sequence::Arrival,
 };
+/// Full HD at 60, automatic rate.
+fn default_profile() -> StreamProfile {
+    StreamProfile {
+        width: 1920,
+        height: 1080,
+        flags: FLAG_ADAPTIVE | FLAG_LOW_LATENCY | FLAG_FRAME_DATAGRAM,
+        ..Default::default()
+    }
+}
+fn chosen_profile(width: u16, height: u16, fps: u16, kbps: u32) -> StreamProfile {
+    StreamProfile {
+        width,
+        height,
+        fps,
+        kbps,
+        ..default_profile()
+    }
+    .validate()
+    .unwrap_or_else(|_| default_profile())
+}
+/// The parts of the desktop client transport that matter to receive video in datagrams.
+fn transport() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    transport.congestion_controller_factory(Arc::new(bbr));
+    transport.initial_mtu(1200);
+    transport.min_mtu(1200);
+    let mut mtu = quinn::MtuDiscoveryConfig::default();
+    mtu.upper_bound(1400);
+    transport.mtu_discovery_config(Some(mtu));
+    transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
+    transport.keep_alive_interval(Some(Duration::from_secs(1)));
+    transport
+}
 async fn discover(emit: &Emit<'_>) -> Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.set_broadcast(true)?;
@@ -81,7 +120,9 @@ async fn dial(addr: SocketAddr, cert: Vec<u8>) -> Result<(Endpoint, Connection)>
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.into())?;
     let mut ep = Endpoint::client(bind_for(addr))?;
-    ep.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots))?);
+    let mut config = ClientConfig::with_root_certificates(Arc::new(roots))?;
+    config.transport_config(Arc::new(transport()));
+    ep.set_default_client_config(config);
     let c = timeout(WAIT, ep.connect(addr, "stream.local")?).await??;
     Ok((ep, c))
 }
@@ -278,9 +319,18 @@ async fn exchange_media(
     let mic = password.is_none() && live.control.allowed(MICROPHONE) && emit(10, b"");
     // Bit 6 requests TS. Clients can independently opt into HEVC Main.
     let hevc = emit(21, b"");
-    auth.write_all(&[b'C', b'P', b'1', 64 | (u8::from(mic) << 3) | u8::from(hevc)])
-        .await?;
+    // Guests keep CP1: only a paired device chooses the picture.
+    let profile = password.is_none().then(|| {
+        let chosen = *live.control.profile.lock().unwrap();
+        chosen.unwrap_or_else(default_profile)
+    });
+    let version = if profile.is_some() { b'2' } else { b'1' };
+    let caps = 64 | (u8::from(mic) << 3) | u8::from(hevc);
+    auth.write_all(&[b'C', b'P', version, caps]).await?;
     auth.write_all(&key).await?;
+    if let Some(profile) = profile {
+        auth.write_all(&profile.encode()).await?;
+    }
     let mut header = [0; 4];
     timeout(WAIT, ctrl.read_exact(&mut header)).await??;
     let desktop = &header == b"DTP1";
@@ -292,8 +342,9 @@ async fn exchange_media(
         !shared || (!desktop && password.is_none()),
         "Sala exige vínculo"
     );
+    let rfd = profile.is_some() && &header == b"RFD1";
     ensure!(
-        matches!(&header, b"RTS1" | b"RAU1" | b"OBS1"),
+        rfd || matches!(&header, b"RTS1" | b"RAU1" | b"OBS1"),
         "Ative STREAM_RELIABLE=1 no host"
     );
     let mut encoder = if mic {
@@ -376,7 +427,20 @@ async fn exchange_media(
         },
     );
     let _ = live.media.set(c.clone());
-    let mut video = timeout(Duration::from_secs(15), c.accept_uni()).await??;
+    let mut video = if rfd {
+        None
+    } else {
+        Some(timeout(Duration::from_secs(15), c.accept_uni()).await??)
+    };
+    let mut frames = rfd.then(rfd::Video::new);
+    // RFD1 has no video stream to close: the host ends by sending how many frames it sent.
+    let mut done = Box::pin(async {
+        let mut count = [0; 4];
+        ctrl.read_exact(&mut count)
+            .await
+            .map(|_| u32::from_be_bytes(count))
+    });
+    let mut total = None;
     let mut buf = [0; 32768];
     let mut ts = ts::Demux::default();
     let play = |pcm: &[i16]| {
@@ -412,7 +476,13 @@ async fn exchange_media(
             }
         }
         let repeat = pads.wake();
+        let wake = frames.as_ref().map(rfd::Video::wake);
         tokio::select! {
+            ()=async{tokio::time::sleep_until(wake.unwrap()).await},if wake.is_some()=>{}
+            count=&mut done,if rfd&&total.is_none()=>{total=Some(count?);}
+            ()=live.control.keyframe.notified(),if rfd&&total.is_none()=>{
+                if let Some(frames)=frames.as_mut() { frames.lost_place(&c); }
+            }
             ()=async{tokio::time::sleep_until(repeat.unwrap().into()).await},if repeat.is_some()&&(!shared||ticket!=[0;16])=>{}
             grant=async{roles.as_mut().unwrap().1.read(&mut incoming[offset..]).await},if roles.is_some()=>{
                 if let Some(n)=grant? {
@@ -433,14 +503,15 @@ async fn exchange_media(
                 emit(22,if ticket==[0;16]{b"Observador"}else{b"Controle"});
             }
             result=&mut text=>{result?;anyhow::bail!("Canal de texto encerrado")}
-            n=video.read(&mut buf)=>{
+            n=async{video.as_mut().unwrap().read(&mut buf).await},if video.is_some()=>{
                 let Some(n)=n? else{break};
                 video_bytes+=n as u64;
                 ts.push(&buf[..n],|f|{emit(5,f);},play)?;
             }
             d=c.read_datagram()=>{
                 let d=d?;
-                if let Some(target) = quality.accept(&d) {
+                if frames.as_mut().is_some_and(|frames| frames.datagram(&d, emit)) {
+                } else if let Some(target) = quality.accept(&d) {
                     emit(24, target.event().as_bytes());
                 } else if d.len() == 8 && d[4] == 8 && d[5] < 4 {
                     emit(25, &d[5..]);
@@ -527,6 +598,7 @@ async fn exchange_media(
             _=stats.tick()=>{
                 emit(7,c.rtt().as_millis().to_string().as_bytes());
                 if sound.received>0 {emit(26,sound.summary().as_bytes());}
+                if let Some(frames)=frames.as_mut() { video_bytes+=frames.take_bytes(); }
                 let ms=sample_start.elapsed().as_millis();
                 if ms>=500 {
                     let kbps=u128::from(video_bytes)*8/ms;
@@ -536,11 +608,19 @@ async fn exchange_media(
                 }
             }
         }
+        if let Some(frames) = frames.as_mut()
+            && frames.turn(&c, total, emit)?
+        {
+            break;
+        }
     }
-    ts.finish(|f| {
-        emit(5, f);
-    })?;
-    timeout(WAIT, ctrl.read_exact(&mut header)).await??;
+    drop(done);
+    if !rfd {
+        ts.finish(|f| {
+            emit(5, f);
+        })?;
+        timeout(WAIT, ctrl.read_exact(&mut header)).await??;
+    }
     auth.write_all(&[1]).await?;
     auth.finish()?;
     let _ = timeout(Duration::from_millis(500), auth.stopped()).await;
@@ -600,6 +680,38 @@ pub unsafe extern "C" fn stream_run(
     if let Err(e) = result {
         emit(8, e.to_string().as_bytes());
     }
+}
+/// Choose the picture, before `stream_run`. Width or height 0 asks for the size of the computer
+/// and `kbps` 0 for the automatic rate. Without this call, or with an invalid value, the session
+/// asks for 1920x1080 at 60 fps.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_profile(
+    ptr: *mut Session,
+    width: u16,
+    height: u16,
+    fps: u16,
+    kbps: u32,
+) {
+    if ptr.is_null() {
+        return;
+    }
+    let s = unsafe { &*ptr };
+    *s.control.profile.lock().unwrap() = Some(chosen_profile(width, height, fps, kbps));
+}
+/// The app dropped pictures or its decoder started over: ask the computer for a keyframe.
+/// Does nothing while the video comes in a reliable stream.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_keyframe(ptr: *mut Session) {
+    if ptr.is_null() {
+        return;
+    }
+    unsafe { &*ptr }.control.keyframe.notify_one();
 }
 /// # Safety
 /// Pointer must refer to a live session.

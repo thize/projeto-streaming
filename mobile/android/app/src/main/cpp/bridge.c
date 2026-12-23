@@ -31,6 +31,13 @@ JNIEXPORT void JNICALL Java_local_stream_Worker_runSession(JNIEnv *env, jobject 
     if (a) (*env)->ReleaseStringUTFChars(env, addr, a);
     if (t) (*env)->ReleaseStringUTFChars(env, token, t);
 }
+JNIEXPORT void JNICALL Java_local_stream_Worker_profile(JNIEnv *env, jobject obj, jlong handle, jint width, jint height, jint fps, jint kbps) {
+    if (!handle || width < 0 || width > 65535 || height < 0 || height > 65535 || fps < 0 || fps > 65535 || kbps < 0) return;
+    stream_profile((Session *)handle, (uint16_t)width, (uint16_t)height, (uint16_t)fps, (uint32_t)kbps);
+}
+JNIEXPORT void JNICALL Java_local_stream_Worker_keyframe(JNIEnv *env, jobject obj, jlong handle) {
+    if (handle) stream_keyframe((Session *)handle);
+}
 JNIEXPORT void JNICALL Java_local_stream_Worker_input(JNIEnv *env, jobject obj, jlong handle, jint x, jint y, jint buttons, jint keys, jboolean absolute) {
     stream_input((Session *)handle,x,y,buttons,keys,absolute);
 }

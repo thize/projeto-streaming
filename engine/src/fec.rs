@@ -781,6 +781,11 @@ impl FrameReceiver {
         self.need_idr
     }
 
+    /// Something is still open: a frame not delivered yet or a keyframe not received.
+    pub fn pending(&self) -> bool {
+        self.need_idr || !self.frames.is_empty()
+    }
+
     pub fn push(&mut self, pkt: &[u8], now_ms: u64) -> bool {
         if pkt.len() < HEADER_LEN {
             return false;

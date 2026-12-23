@@ -3,59 +3,13 @@
 //! other transports. `STREAM_RATE_CONTROL=legacy` on the host keeps everyone on it.
 use std::collections::VecDeque;
 use stream_access::quality::Reason;
+pub use stream_access::quality::{REPORT_STEP_MS, Report};
 use tokio::time::{Duration, Instant};
 
-pub const REPORT_STEP_MS: u64 = 150;
 const WINDOW: Duration = Duration::from_millis(300);
 const MEMORY: Duration = Duration::from_millis(1200);
 const FLOOR_MEMORY: Duration = Duration::from_secs(30);
 const SECOND: Duration = Duration::from_secs(1);
-
-/// What the client received so far. Totals only grow, so a lost report costs nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Report {
-    pub seq: u32,
-    /// Bytes of complete frames.
-    pub useful: u64,
-    /// Frames given up.
-    pub lost: u32,
-    /// Bytes of every video datagram, with parity and unfinished frames.
-    pub raw: u64,
-    pub clock_ms: u32,
-}
-impl Report {
-    /// Starts like the 17-byte report of `adaptive::feedback`.
-    pub fn packet(self) -> bytes::Bytes {
-        let mut p = Vec::with_capacity(29);
-        p.extend_from_slice(&self.seq.to_be_bytes());
-        p.push(12);
-        p.extend_from_slice(&self.useful.to_be_bytes());
-        p.extend_from_slice(&self.lost.to_be_bytes());
-        p.extend_from_slice(&self.raw.to_be_bytes());
-        p.extend_from_slice(&self.clock_ms.to_be_bytes());
-        p.into()
-    }
-    /// The first 17 bytes, all that an older client sends.
-    pub fn older(p: &[u8]) -> Self {
-        let mut full = [0; 29];
-        let known = p.len().min(17);
-        full[..known].copy_from_slice(&p[..known]);
-        full[4] = 12;
-        Self::parse(&full).unwrap_or_default()
-    }
-    pub fn parse(p: &[u8]) -> Option<Self> {
-        if p.len() != 29 || p[4] != 12 {
-            return None;
-        }
-        Some(Self {
-            seq: u32::from_be_bytes(p[..4].try_into().ok()?),
-            useful: u64::from_be_bytes(p[5..13].try_into().ok()?),
-            lost: u32::from_be_bytes(p[13..17].try_into().ok()?),
-            raw: u64::from_be_bytes(p[17..25].try_into().ok()?),
-            clock_ms: u32::from_be_bytes(p[25..].try_into().ok()?),
-        })
-    }
-}
 
 /// Encoder bitrate that fits `target` together with `fec` percent of repair data.
 pub fn video_kbps(target: u32, fec: u8) -> u32 {
@@ -1317,30 +1271,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn report_round_trip_and_the_old_prefix() {
+    fn report_starts_like_the_old_one() {
         let r = Report {
             seq: 7,
             useful: 1 << 40,
             lost: 3,
-            raw: (1 << 40) + 9,
-            clock_ms: u32::MAX,
+            ..Report::default()
         };
-        let p = r.packet();
-        assert_eq!(Report::parse(&p), Some(r));
         let stats = engine::packet::Stats {
             bytes: r.useful,
             lost: r.lost,
             ..Default::default()
         };
-        assert_eq!(p[..17], crate::adaptive::feedback(7, &stats)[..]);
-        assert_eq!(Report::parse(&p[..17]), None);
-        let older = Report {
-            raw: 0,
-            clock_ms: 0,
-            ..r
-        };
-        assert_eq!(Report::older(&p[..17]), older);
-        assert_eq!(Report::parse(&[p.as_ref(), &[0]].concat()), None);
+        assert_eq!(r.packet()[..17], crate::adaptive::feedback(7, &stats)[..]);
     }
 
     #[test]

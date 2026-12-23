@@ -8,11 +8,17 @@ typedef struct Session Session;
 // 23 ("retry") precedes error 8 only for transport timeout/reset after event 4.
 // 20 measured video rate, 24 optional session target "<kbps> <initial|congestion|stable>".
 // 25 gamepad rumble feedback [slot, left, right] (3 bytes).
+// 27 computer capture interrupted ("on") and back ("off"), only on change.
 // 21 queries HEVC Main support (return 0 for H.264 only).
 // 4 session, 5 Annex B access unit, 6 stereo PCM16 48 kHz, 7 RTT, 8 error.
 typedef int32_t (*StreamEvent)(void *, int32_t, const uint8_t *, int32_t);
 int32_t stream_wake(const char *mac);
 Session *stream_new(void);
+// Choose the picture before stream_run. width or height 0: the size of the computer. kbps 0: automatic.
+// Without this call, or with an invalid value: 1920x1080, 60 fps, automatic. Guests ignore it.
+void stream_profile(Session *, uint16_t width, uint16_t height, uint16_t fps, uint32_t kbps);
+// Ask for a keyframe once after dropping pictures or restarting the decoder. No effect on reliable video.
+void stream_keyframe(Session *);
 void stream_run(Session *, const char *address, const char *credential, void *, StreamEvent);
 void stream_input(Session *, int32_t x, int32_t y, uint8_t buttons, uint8_t keys, uint8_t absolute);
 // Queue Xbox 360 gamepad state (packet type 7) for slot 0..3. attached == 0 unplugs it from the host.
