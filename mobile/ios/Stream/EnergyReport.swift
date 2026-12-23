@@ -8,7 +8,6 @@ final class EnergyRecording: ObservableObject {
     private var log = EnergyLog(economy:false)
     private weak var player: Player?
     private var timer: Timer?
-    private var restoreIdle = false
     private var restoreBattery = false
     private var showingMetrics = false
 
@@ -34,8 +33,7 @@ final class EnergyRecording: ObservableObject {
         player = source
         recording = true
         log = EnergyLog(economy:UserDefaults.standard.bool(forKey:"economy"))
-        restoreIdle = !UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
+        MainActor.assumeIsolated { ScreenAwake.set(.energyReport, true) }
         updateBattery()
         capture()
         let clock = Timer(timeInterval:30,repeats:true) { [weak self] _ in self?.capture() }
@@ -74,7 +72,7 @@ final class EnergyRecording: ObservableObject {
         #endif
         player = nil
         recording = false
-        if restoreIdle { UIApplication.shared.isIdleTimerDisabled = false }
+        MainActor.assumeIsolated { ScreenAwake.set(.energyReport, false) }
         updateBattery()
     }
     func clear() {

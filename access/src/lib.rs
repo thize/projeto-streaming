@@ -1,6 +1,7 @@
 //! Guest authentication. A fresh SPAKE2 exchange is scoped to one QUIC connection.
 //! Nothing derived from the password is persisted by the protocol.
 pub mod lan;
+pub mod pad;
 pub mod profile;
 pub mod quality;
 use anyhow::{Result, ensure};

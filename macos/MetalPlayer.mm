@@ -2378,7 +2378,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     }
     syncMouseCaptureForWindow(w);
     syncSysKeyTap(w);
-    if (desktopInput) inputTitle(w);
+    if (desktopInput) { padsInput(NSApp.active && !paused); inputTitle(w); }
     handleCursorStateChanged();
 }
 -(void)windowDidResignKey:(NSNotification *)notification {

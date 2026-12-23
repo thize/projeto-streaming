@@ -584,11 +584,24 @@ struct SessionView: View {
         stopAiming()
         controls = false
         virtualGamepad = false
+        clearVirtualGamepad()
         diagnostics = false
         immersive = false
         model.pauseSession()
     }
+    // The wrapper appears and disappears once per session; the Group's branches swap on pause and focus loss.
     var body: some View {
+        ZStack { sessionContent }
+            .onAppear { ScreenAwake.set(.session, phase == .active && !model.isPaused) }
+            .onChange(of: phase) { _, state in ScreenAwake.set(.session, state == .active && !model.isPaused) }
+            .onChange(of: model.isPaused) { _, paused in ScreenAwake.set(.session, phase == .active && !paused) }
+            .onDisappear {
+                ScreenAwake.set(.session, false)
+                model.inputBridge.detachControllers()
+                model.inputBridge.releaseGamepads(worker: model.worker)
+            }
+    }
+    private var sessionContent: some View {
         Group {
             if phase != .active {
                 Color.black.ignoresSafeArea()
@@ -623,8 +636,11 @@ struct SessionView: View {
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect).receive(on: RunLoop.main)) { note in
             model.inputBridge.keyboardDisconnected(note.object as? GCKeyboard, model: model)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect).receive(on: RunLoop.main)) { _ in
+            model.inputBridge.controllerConnected(model: model)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect).receive(on: RunLoop.main)) { note in
-            model.inputBridge.controllerDisconnected(note.object as? GCController, worker: model.worker, canSend: model.canAcceptInput)
+            model.inputBridge.controllerDisconnected(note.object as? GCController, worker: model.worker)
         }
     }
     private var liveSession: some View {
@@ -655,7 +671,7 @@ struct SessionView: View {
                     Button("Pausar neste aparelho",systemImage:"pause.fill") { pause() }
                         .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                     Button("Tela cheia",systemImage:"arrow.up.left.and.arrow.down.right") {
-                        neutralize(); controls = false; virtualGamepad = false; immersive = true
+                        neutralize(); controls = false; virtualGamepad = false; clearVirtualGamepad(); immersive = true
                     }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                 }
                 Button(model.role.isEmpty ? "Cancelar" : "Sair") { model.stop() }.frame(minHeight: 44)
@@ -760,7 +776,8 @@ struct SessionView: View {
                         }
                         Button(virtualGamepad ? "Ocultar gamepad" : "Gamepad") {
                             virtualGamepad.toggle()
-                            if !virtualGamepad { clearVirtualGamepad() }
+                            if virtualGamepad { model.inputBridge.attachVirtualGamepad(worker: model.worker) }
+                            else { clearVirtualGamepad() }
                         }
                         .font(.caption)
                         .frame(minHeight: 32)
@@ -824,7 +841,7 @@ struct SessionView: View {
             }
         }
         .onChange(of: model.role) { _, role in
-            if role == "Observador" || role == "Controle" { immersive = false; controls = false; virtualGamepad = false; neutralize() }
+            if role == "Observador" || role == "Controle" { immersive = false; controls = false; virtualGamepad = false; neutralize(); clearVirtualGamepad() }
         }
         .onChange(of: controls) { _, shown in
             if !shown {

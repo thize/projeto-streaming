@@ -15,8 +15,9 @@ int32_t stream_wake(const char *mac);
 Session *stream_new(void);
 void stream_run(Session *, const char *address, const char *credential, void *, StreamEvent);
 void stream_input(Session *, int32_t x, int32_t y, uint8_t buttons, uint8_t keys, uint8_t absolute);
-// Queue Xbox 360 gamepad state (packet type 7) for slot 0..3. Returns 1 if queued, 0 otherwise.
-int32_t stream_gamepad(Session *, uint8_t slot, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
+// Queue Xbox 360 gamepad state (packet type 7) for slot 0..3. attached == 0 unplugs it from the host.
+// Report changes only: the session repeats held controls and keep-alives. Returns 1 if queued, 0 otherwise.
+int32_t stream_gamepad(Session *, uint8_t slot, uint8_t attached, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 // Queue Set 1 scancode (packet type 16) for desktop (DTP1) sessions; dropped on non-desktop sessions.
 // scan must be 1..0x70; extended != 0 sets E0 (0x80); pressed != 0 for key down. Returns 1 if queued, 0 otherwise.
 int32_t stream_key_scancode(Session *, uint16_t scan, uint8_t extended, uint8_t pressed);

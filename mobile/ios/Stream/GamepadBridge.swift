@@ -12,13 +12,14 @@ struct GamepadSnapshot: Equatable {
     let ly: Int16
     let rx: Int16
     let ry: Int16
-
-    var isNeutral: Bool {
-        buttons == 0 && lt == 0 && rt == 0 && lx == 0 && ly == 0 && rx == 0 && ry == 0
-    }
+    var attached = true
 
     static func neutral(slot: UInt8) -> GamepadSnapshot {
         GamepadSnapshot(slot: slot, buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0)
+    }
+
+    static func detached(slot: UInt8) -> GamepadSnapshot {
+        GamepadSnapshot(slot: slot, buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0, attached: false)
     }
 }
 
@@ -160,7 +161,7 @@ struct GamepadSlots<Device: AnyObject> {
         for i in slots.indices {
             if case .physical(let state) = slots[i], !available.contains(where: { $0 === state.device }) {
                 let slot = UInt8(i)
-                snapshots.append(.neutral(slot: slot))
+                snapshots.append(.detached(slot: slot))
                 detachedSlots.append(slot)
                 slots[i] = nil
             }
@@ -193,7 +194,7 @@ struct GamepadSlots<Device: AnyObject> {
                 rx: RawGamepadState.toStick(raw.rightX),
                 ry: RawGamepadState.toStick(raw.rightY)
             )
-            if state.lastSent != snap || !snap.isNeutral {
+            if state.lastSent != snap {
                 snapshots.append(snap)
                 state.lastSent = snap
             }
@@ -206,7 +207,7 @@ struct GamepadSlots<Device: AnyObject> {
     mutating func disconnect(_ device: Device) -> (snapshot: GamepadSnapshot, slot: UInt8)? {
         guard let slot = slot(of: device) else { return nil }
         slots[Int(slot)] = nil
-        return (.neutral(slot: slot), slot)
+        return (.detached(slot: slot), slot)
     }
 
     mutating func virtualButton(_ bit: UInt16, down: Bool) -> GamepadSnapshot? {
@@ -242,19 +243,59 @@ struct GamepadSlots<Device: AnyObject> {
         return state.snapshot(slot: UInt8(index))
     }
 
+    // Claims a slot as soon as the on-screen pad is shown, before any press.
+    mutating func attachVirtual() -> GamepadSnapshot? {
+        if let slot = virtualSlot, case .virtual(let state) = slots[Int(slot)] {
+            return state.snapshot(slot: slot)
+        }
+        guard let free = firstFreeIndex() else { return nil }
+        slots[free] = .virtual(VirtualSlot())
+        return .neutral(slot: UInt8(free))
+    }
+
     mutating func releaseVirtual() -> GamepadSnapshot? {
         guard let slot = virtualSlot else { return nil }
         slots[Int(slot)] = nil
-        return .neutral(slot: slot)
+        return .detached(slot: slot)
     }
 
+    // Session end only: every pad is unplugged from the host.
     mutating func releaseAll() -> [GamepadSnapshot] {
-        var neutrals: [GamepadSnapshot] = []
+        var detached: [GamepadSnapshot] = []
         for i in slots.indices where slots[i] != nil {
-            neutrals.append(.neutral(slot: UInt8(i)))
+            detached.append(.detached(slot: UInt8(i)))
             slots[i] = nil
         }
+        return detached
+    }
+
+    // Focus loss: pads stay plugged in, and controls still held are blocked until released.
+    mutating func neutralizeAll() -> [GamepadSnapshot] {
+        var neutrals: [GamepadSnapshot] = []
+        for i in slots.indices {
+            let neutral = GamepadSnapshot.neutral(slot: UInt8(i))
+            switch slots[i] {
+            case .physical(var state):
+                state.gate.reset()
+                state.lastSent = neutral
+                slots[i] = .physical(state)
+            case .virtual:
+                slots[i] = .virtual(VirtualSlot())
+            case nil:
+                continue
+            }
+            neutrals.append(neutral)
+        }
         return neutrals
+    }
+
+    // A new session knows no pads, so unchanged state has to be announced again.
+    mutating func forgetSent() {
+        for i in slots.indices {
+            guard case .physical(var state) = slots[i] else { continue }
+            state.lastSent = nil
+            slots[i] = .physical(state)
+        }
     }
 }
 

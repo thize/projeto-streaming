@@ -11,10 +11,12 @@ internal data class GamepadSnapshot(
     val lx: Int,
     val ly: Int,
     val rx: Int,
-    val ry: Int
+    val ry: Int,
+    val attached: Boolean = true
 ) {
     companion object {
         fun neutral(slot: Int) = GamepadSnapshot(slot, 0, 0, 0, 0, 0, 0, 0)
+        fun detached(slot: Int) = neutral(slot).copy(attached = false)
     }
 }
 
@@ -215,17 +217,27 @@ internal class GamepadSlots {
         return state.snapshot()
     }
 
+    fun connect(deviceId: Int): GamepadSnapshot? = acquire(deviceId)?.snapshot()
+
+    fun neutralize(deviceId: Int): GamepadSnapshot? {
+        val slot = devices[deviceId]?.slot ?: return null
+        return DeviceState(slot).also { devices[deviceId] = it }.snapshot()
+    }
+
+    fun neutralizeAll(): List<GamepadSnapshot> =
+        devices.keys.toList().mapNotNull(::neutralize).sortedBy { it.slot }
+
     fun disconnect(deviceId: Int): GamepadSnapshot? {
         val removed = devices.remove(deviceId) ?: return null
         slotUsed[removed.slot] = false
-        return GamepadSnapshot.neutral(removed.slot)
+        return GamepadSnapshot.detached(removed.slot)
     }
 
     fun releaseAll(): List<GamepadSnapshot> {
-        val neutrals = devices.values.map { GamepadSnapshot.neutral(it.slot) }.sortedBy { it.slot }
+        val detached = devices.values.map { GamepadSnapshot.detached(it.slot) }.sortedBy { it.slot }
         devices.clear()
         slotUsed.fill(false)
-        return neutrals
+        return detached
     }
 }
 

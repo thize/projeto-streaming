@@ -119,7 +119,8 @@ class GamepadBridgeTest {
         assertEquals(3, slots.slotOf(104))
 
         val neutral = slots.disconnect(102)!!
-        assertEquals(GamepadSnapshot.neutral(1), neutral)
+        assertFalse(neutral.attached)
+        assertEquals(GamepadSnapshot.detached(1), neutral)
         assertNull(slots.slotOf(102))
         assertNull(slots.disconnect(102))
 
@@ -128,7 +129,7 @@ class GamepadBridgeTest {
         assertEquals(105, slots.deviceIdForSlot(1))
     }
 
-    @Test fun virtualPadAndReleaseAllEmitNeutralForActiveSlots() {
+    @Test fun virtualPadAndReleaseAllDetachActiveSlots() {
         val slots = GamepadSlots()
         slots.onKey(20, GamepadBridge.KEYCODE_BUTTON_A, true)
         val vDown = slots.virtualButton(GamepadBridge.X, true)!!
@@ -144,11 +145,53 @@ class GamepadBridgeTest {
         assertEquals(0, vUp.buttons)
         assertEquals(255, vUp.lt)
 
-        val neutrals = slots.releaseAll()
-        assertEquals(listOf(GamepadSnapshot.neutral(0), GamepadSnapshot.neutral(1)), neutrals)
+        val detached = slots.releaseAll()
+        assertEquals(listOf(GamepadSnapshot.detached(0), GamepadSnapshot.detached(1)), detached)
         assertTrue(slots.releaseAll().isEmpty())
         assertNull(slots.slotOf(20))
         assertNull(slots.slotOf(GamepadBridge.VIRTUAL_DEVICE_ID))
+    }
+
+    @Test fun neutralizeAllKeepsSlotsAndZeroesState() {
+        val slots = GamepadSlots()
+        slots.onKey(30, GamepadBridge.KEYCODE_BUTTON_A, true)
+        slots.onMotion(31, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f)
+        slots.onKey(31, GamepadBridge.KEYCODE_BUTTON_L2, true)
+
+        assertEquals(listOf(GamepadSnapshot.neutral(0), GamepadSnapshot.neutral(1)), slots.neutralizeAll())
+        assertEquals(0, slots.slotOf(30))
+        assertEquals(1, slots.slotOf(31))
+        assertEquals(GamepadSnapshot.neutral(1), slots.connect(31))
+
+        slots.onKey(30, GamepadBridge.KEYCODE_BUTTON_B, true)
+        assertEquals(GamepadSnapshot.neutral(0), slots.neutralize(30))
+        assertNull(slots.neutralize(99))
+        assertNull(slots.slotOf(99))
+    }
+
+    @Test fun connectAnnouncesNeutralPadOnceAndRespectsSlotLimit() {
+        val slots = GamepadSlots()
+        val first = slots.connect(40)!!
+        assertEquals(GamepadSnapshot.neutral(0), first)
+        assertTrue(first.attached)
+        assertEquals(first, slots.connect(40))
+        for (id in 41..43) assertEquals(id - 40, slots.connect(id)!!.slot)
+        assertNull(slots.connect(44))
+        assertNull(slots.slotOf(44))
+
+        val pressed = slots.onKey(40, GamepadBridge.KEYCODE_BUTTON_A, true)
+        assertEquals(pressed, slots.connect(40))
+    }
+
+    @Test fun virtualPadAttachesWhenShownAndDetachesWhenHidden() {
+        val slots = GamepadSlots()
+        assertEquals(GamepadSnapshot.neutral(0), slots.connect(GamepadBridge.VIRTUAL_DEVICE_ID))
+        slots.virtualButton(GamepadBridge.A, true)
+        assertEquals(GamepadSnapshot.detached(0), slots.disconnect(GamepadBridge.VIRTUAL_DEVICE_ID))
+        // A late touch release after hiding must not plug the pad back in.
+        assertNull(slots.virtualButton(GamepadBridge.A, false))
+        assertNull(slots.slotOf(GamepadBridge.VIRTUAL_DEVICE_ID))
+        assertEquals(GamepadSnapshot.neutral(0), slots.connect(GamepadBridge.VIRTUAL_DEVICE_ID))
     }
 
     @Test fun rumbleParserHandlesUnsignedBytesAndValidation() {

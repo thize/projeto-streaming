@@ -129,7 +129,7 @@ final class Worker {
     func sendGamepad(_ snapshot: GamepadSnapshot) -> Bool {
         guard snapshot.slot < UInt8(GamepadSlots<AnyObject>.maxSlots) else { return false }
         return stream_gamepad(
-            ptr, snapshot.slot, snapshot.buttons, snapshot.lt, snapshot.rt,
+            ptr, snapshot.slot, snapshot.attached ? 1 : 0, snapshot.buttons, snapshot.lt, snapshot.rt,
             snapshot.lx, snapshot.ly, snapshot.rx, snapshot.ry
         ) == 1
     }

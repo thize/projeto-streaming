@@ -377,8 +377,22 @@ async fn exchange_media(
     let mut quality = stream_access::quality::Receiver::default();
     let mut mic_seq = 0u32;
     let mut held = 0u8;
+    // The phone only reports changes; repeats and keep-alives are timed here.
+    let mut pads = stream_access::pad::Sender::default();
     loop {
+        if !shared || ticket != [0; 16] {
+            for state in pads.poll(std::time::Instant::now()) {
+                let mut packet = Vec::with_capacity(35);
+                if shared {
+                    packet.extend_from_slice(&ticket);
+                }
+                packet.extend_from_slice(&state);
+                c.send_datagram(packet.into())?;
+            }
+        }
+        let repeat = pads.wake();
         tokio::select! {
+            ()=async{tokio::time::sleep_until(repeat.unwrap().into()).await},if repeat.is_some()&&(!shared||ticket!=[0;16])=>{}
             grant=async{roles.as_mut().unwrap().1.read(&mut incoming[offset..]).await},if roles.is_some()=>{
                 if let Some(n)=grant? {
                     offset+=n;
@@ -392,6 +406,7 @@ async fn exchange_media(
                 }
                 // Discard snapshots queued before the host transferred control.
                 for _ in 0..input.len(){let _=input.try_recv();}
+                pads.restart();
                 emit(22,if ticket==[0;16]{b"Observador"}else{b"Controle"});
             }
             result=&mut text=>{result?;anyhow::bail!("Canal de texto encerrado")}
@@ -421,19 +436,12 @@ async fn exchange_media(
                 mic_seq=mic_seq.wrapping_add(1);
             }
             Some(mut p)=input.recv()=>{
-                seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
                 if p[4] == 7 {
-                    if shared {
-                        if ticket != [0; 16] {
-                            let mut packet = Vec::with_capacity(35);
-                            packet.extend_from_slice(&ticket);
-                            packet.extend_from_slice(&p[..19]);
-                            c.send_datagram(packet.into())?;
-                        }
-                    } else {
-                        c.send_datagram(p[..19].to_vec().into())?;
-                    }
-                } else if shared {
+                    pads.set(usize::from(p[5]), p[6..19].try_into()?);
+                    continue;
+                }
+                seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
+                if shared {
                     if ticket!=[0;16] && p[4]==10 {
                         let mut packet=Vec::with_capacity(40);
                         packet.extend_from_slice(&ticket);
@@ -560,7 +568,9 @@ pub unsafe extern "C" fn stream_input(
     }
 }
 
-/// Queue a virtual Xbox 360 gamepad state snapshot (packet type 7) for `slot < 4`.
+/// Queue the state of a virtual Xbox 360 gamepad (packet type 7) for `slot < 4`.
+/// `attached == 0` unplugs it from the host and ignores the other fields. Report changes only:
+/// the session repeats held controls, releases and keep-alives by itself.
 /// Returns 1 if queued, 0 if invalid, full, or disconnected.
 ///
 /// # Safety
@@ -570,6 +580,7 @@ pub unsafe extern "C" fn stream_input(
 pub unsafe extern "C" fn stream_gamepad(
     ptr: *mut Session,
     slot: u8,
+    attached: u8,
     buttons: u16,
     lt: u8,
     rt: u8,
@@ -584,14 +595,16 @@ pub unsafe extern "C" fn stream_gamepad(
     let mut p = [0u8; 24];
     p[4] = 7;
     p[5] = slot;
-    p[6] = 1;
-    p[7..9].copy_from_slice(&buttons.to_be_bytes());
-    p[9] = lt;
-    p[10] = rt;
-    p[11..13].copy_from_slice(&lx.to_be_bytes());
-    p[13..15].copy_from_slice(&ly.to_be_bytes());
-    p[15..17].copy_from_slice(&rx.to_be_bytes());
-    p[17..19].copy_from_slice(&ry.to_be_bytes());
+    if attached != 0 {
+        p[6] = 1;
+        p[7..9].copy_from_slice(&buttons.to_be_bytes());
+        p[9] = lt;
+        p[10] = rt;
+        p[11..13].copy_from_slice(&lx.to_be_bytes());
+        p[13..15].copy_from_slice(&ly.to_be_bytes());
+        p[15..17].copy_from_slice(&rx.to_be_bytes());
+        p[17..19].copy_from_slice(&ry.to_be_bytes());
+    }
     let s = unsafe { &*ptr };
     i32::from(s.input.try_send(p).is_ok())
 }

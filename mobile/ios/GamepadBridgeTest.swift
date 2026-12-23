@@ -85,17 +85,18 @@ import Foundation
         // Virtual pad cannot evict when all 4 slots are occupied.
         precondition(slots.virtualButton(GamepadButton.x, down: true) == nil)
 
-        // Replacing pad4 with pad5 detaches slot 1 with neutral before reusing it.
+        // Replacing pad4 with pad5 unplugs slot 1 before reusing it.
         pad5.state = RawGamepadState(buttons: GamepadButton.start)
         let replaced = slots.syncPhysical([pad1, pad2, pad3, pad5]) { $0.state }
         precondition(replaced.detachedSlots == [1])
-        precondition(replaced.snapshots.contains(.neutral(slot: 1)))
+        precondition(replaced.snapshots.contains(.detached(slot: 1)))
         precondition(slots.slot(of: pad5) == 1)
         precondition(slots.device(forSlot: 1) === pad5)
 
-        // Explicit disconnect returns neutral and frees slot.
+        // Explicit disconnect unplugs and frees the slot.
         let disconnected = slots.disconnect(pad3)!
-        precondition(disconnected.slot == 3 && disconnected.snapshot == .neutral(slot: 3))
+        precondition(disconnected.slot == 3 && disconnected.snapshot == .detached(slot: 3))
+        precondition(!disconnected.snapshot.attached && GamepadSnapshot.neutral(slot: 3).attached)
         precondition(slots.disconnect(pad3) == nil)
 
         // 5. Virtual gamepad acquires free slot 3, combines buttons/triggers, and releases cleanly.
@@ -109,13 +110,52 @@ import Foundation
         let vUp = slots.virtualButton(GamepadButton.x, down: false)!
         precondition(vUp.buttons == 0 && vUp.lt == 255 && vUp.rt == 255)
 
-        let neutrals = slots.releaseAll()
-        precondition(neutrals == [.neutral(slot: 0), .neutral(slot: 1), .neutral(slot: 2), .neutral(slot: 3)])
+        let detached = slots.releaseAll()
+        precondition(detached == [.detached(slot: 0), .detached(slot: 1), .detached(slot: 2), .detached(slot: 3)])
         precondition(slots.releaseAll().isEmpty)
         precondition(slots.virtualSlot == nil)
         precondition(slots.virtualButton(GamepadButton.a, down: false) == nil)
 
-        // 6. Rumble binary event 25 parser: unsigned bytes, slot bounds, 500 ms cap, stop on (0,0).
+        // 6. Unchanged state is not resent, even while held; only changes go out.
+        var focus = GamepadSlots<FakePad>()
+        let held = FakePad()
+        _ = focus.syncPhysical([held]) { $0.state }
+        held.state = RawGamepadState(buttons: GamepadButton.a, leftTrigger: 1, leftX: 1)
+        let pressed = focus.syncPhysical([held]) { $0.state }.snapshots
+        precondition(pressed == [GamepadSnapshot(slot: 0, buttons: GamepadButton.a, lt: 255, rt: 0, lx: 32767, ly: 0, rx: 0, ry: 0)])
+        precondition(focus.syncPhysical([held]) { $0.state }.snapshots.isEmpty)
+
+        // forgetSent announces the same state again for a new session.
+        focus.forgetSent()
+        precondition(focus.syncPhysical([held]) { $0.state }.snapshots == pressed)
+
+        // neutralizeAll keeps the slot and blocks what stays held until it is released.
+        held.state.leftX = 0
+        precondition(focus.attachVirtual() == .neutral(slot: 1))
+        _ = focus.virtualButton(GamepadButton.b, down: true)
+        _ = focus.virtualTrigger(left: false, down: true)
+        precondition(focus.neutralizeAll() == [.neutral(slot: 0), .neutral(slot: 1)])
+        precondition(focus.slot(of: held) == 0 && focus.virtualSlot == 1)
+        precondition(focus.attachVirtual() == .neutral(slot: 1))
+        precondition(focus.syncPhysical([held]) { $0.state }.snapshots.isEmpty)
+        held.state.buttons = GamepadButton.a | GamepadButton.x
+        let fresh = focus.syncPhysical([held]) { $0.state }.snapshots
+        precondition(fresh.first?.buttons == GamepadButton.x && fresh.first?.lt == 0)
+        held.state = RawGamepadState()
+        precondition(focus.syncPhysical([held]) { $0.state }.snapshots == [.neutral(slot: 0)])
+        held.state.buttons = GamepadButton.a
+        precondition(focus.syncPhysical([held]) { $0.state }.snapshots.first?.buttons == GamepadButton.a)
+
+        // 7. attachVirtual returns the current state; releaseVirtual unplugs.
+        let current = focus.virtualButton(GamepadButton.y, down: true)!
+        precondition(focus.attachVirtual() == current && current.buttons == GamepadButton.y)
+        precondition(focus.releaseVirtual() == .detached(slot: 1))
+        precondition(focus.releaseVirtual() == nil && focus.virtualSlot == nil)
+        var full = GamepadSlots<FakePad>()
+        _ = full.syncPhysical([FakePad(), FakePad(), FakePad(), FakePad()]) { $0.state }
+        precondition(full.attachVirtual() == nil)
+
+        // 8. Rumble binary event 25 parser: unsigned bytes, slot bounds, 500 ms cap, stop on (0,0).
         precondition(RumbleParser.parse(Data()) == nil)
         precondition(RumbleParser.parse(Data([0, 10])) == nil)
         precondition(RumbleParser.parse(Data([0, 10, 20, 30])) == nil)
@@ -137,6 +177,6 @@ import Foundation
         precondition(abs(lowOnly.intensity - (200.0 / 255.0)) < 0.001)
         precondition(lowOnly.sharpness == 0)
 
-        print("OK gamepad slots, latch, virtual buttons/triggers, disconnect and 500ms rumble parser")
+        print("OK gamepad slots, latch, virtual buttons/triggers, focus loss, disconnect and 500ms rumble parser")
     }
 }

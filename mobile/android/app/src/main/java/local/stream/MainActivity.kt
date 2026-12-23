@@ -298,7 +298,8 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         held.clear()
         val active = worker
         for (sc in heldScancodes.releaseAll()) active?.sendKeyScancode(sc, false)
-        for (snap in gamepadSlots.releaseAll()) active?.sendGamepad(snap)
+        // Controllers stay plugged in on the computer: losing focus is not unplugging.
+        for (snap in gamepadSlots.neutralizeAll()) active?.sendGamepad(snap)
         buttons = 0
         pointerActive = false
         touchpad?.cancel()
@@ -309,23 +310,54 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             for (index in 0 until strip.childCount) strip.getChildAt(index).isPressed = false
         }
     }
+    private fun releasePads() {
+        for (snap in gamepadSlots.releaseAll()) worker?.sendGamepad(snap)
+    }
+    private fun connectPad(deviceId: Int) {
+        val device = InputDevice.getDevice(deviceId) ?: return
+        // Some built-in sensors claim to be gamepads. Without sticks, wait for the first press.
+        if (device.isVirtual || !device.supportsSource(InputDevice.SOURCE_JOYSTICK) ||
+            device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) == null) return
+        gamepadSlots.connect(deviceId)?.let { worker?.sendGamepad(it) }
+    }
+    private fun connectPads() {
+        if (surface != null && !paused && !observing && hasWindowFocus())
+            InputDevice.getDeviceIds().forEach(::connectPad)
+    }
+    private fun showGamepadStrip(show: Boolean) {
+        val strip = gamepadStrip ?: return
+        strip.isVisible = show
+        val snap = if (show) {
+            gamepadSlots.connect(GamepadBridge.VIRTUAL_DEVICE_ID)
+        } else {
+            for (index in 0 until strip.childCount) strip.getChildAt(index).isPressed = false
+            gamepadSlots.disconnect(GamepadBridge.VIRTUAL_DEVICE_ID)
+        }
+        snap?.let { worker?.sendGamepad(it) }
+    }
     override fun onStart() {
         stopped = false
         super.onStart()
         getSystemService(InputManager::class.java).registerInputDeviceListener(this,null)
     }
-    override fun onInputDeviceAdded(deviceId: Int) {}
-    override fun onInputDeviceChanged(deviceId: Int) = releaseDevice(deviceId)
-    override fun onInputDeviceRemoved(deviceId: Int) = releaseDevice(deviceId)
-    private fun releaseDevice(deviceId: Int) {
+    override fun onInputDeviceAdded(deviceId: Int) {
+        if (surface != null && !paused && !observing && hasWindowFocus()) connectPad(deviceId)
+    }
+    override fun onInputDeviceChanged(deviceId: Int) =
+        releaseDevice(deviceId, gamepadSlots.neutralize(deviceId))
+    override fun onInputDeviceRemoved(deviceId: Int) =
+        releaseDevice(deviceId, gamepadSlots.disconnect(deviceId))
+    private fun releaseDevice(deviceId: Int, pad: GamepadSnapshot?) {
         held.disconnect(deviceId)
         val releasedScans = heldScancodes.disconnect(deviceId)
-        val neutralPad = gamepadSlots.disconnect(deviceId)
-        if (neutralPad != null) stopRumble()
+        if (pad != null) {
+            stopRumble()
+            // Sent without focus too: the controller is still attached on the computer.
+            worker?.sendGamepad(pad)
+        }
         if (surface != null && !paused && !observing && hasWindowFocus()) {
             worker?.send(x,y,buttons,keys,absolute)
             for (sc in releasedScans) worker?.sendKeyScancode(sc, false)
-            if (neutralPad != null) worker?.sendGamepad(neutralPad)
         }
     }
     private var buttons = 0
@@ -415,6 +447,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         pauseButton = null
         resumeAudio = null
         resetInput(); gyro = null
+        releasePads()
         diagnosticsPanel = null
         surface = null
         touchpad = null
@@ -710,6 +743,8 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             if (background) resume.interrupted(vault.hosts) else resume.clear()
         }
         resetInput()
+        // Unplug while the worker still accepts input.
+        releasePads()
         worker?.let { it.cancel(); finishReport(it) }
         worker = null
         home()
@@ -720,6 +755,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         resetInput()
         active.send(x,y,0,0,absolute)
         paused = true
+        surface?.keepScreenOn = false
         active.pause(true)
         refreshText()
         sound?.pause(true)
@@ -756,6 +792,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                 if (worker === active && paused && activityForeground) {
                     active.pause(false)
                     paused = false
+                    surface?.keepScreenOn = true
                     refreshText()
                     sound?.pause(false)
                     sheet.dismiss()
@@ -850,13 +887,15 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             }.also { it.visibility = View.GONE; addView(it) }
             textButton = action("Texto") { review() }.also { it.visibility = View.GONE; addView(it) }
             gamepadToggle = action("Controle") {
-                gamepadStrip?.let { strip -> strip.isVisible = !strip.isVisible }
+                gamepadStrip?.let { strip -> showGamepadStrip(!strip.isVisible) }
             }.also { it.isVisible = false; addView(it) }
             overlayToggle = action("Overlay") { toggleOverlay() }.also { it.isVisible = false; addView(it) }
         }) })
         val container = FrameLayout(this)
         root.addView(container, LinearLayout.LayoutParams(-1,0,1f))
         val view = SurfaceView(this)
+        // Watching or playing with a controller does not touch the screen.
+        view.keepScreenOn = true
         surface = view
         container.addView(view,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
         diagnosticsPanel = label("", 11.5f).apply {
@@ -1126,7 +1165,8 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                     renderOverlay(source)
                     diagnosticsPanel?.isVisible = true
                 }
-                if (observing) gamepadStrip?.isVisible = false
+                if (observing) showGamepadStrip(false)
+                else connectPads()
                 status.text = text
                 if (!absolute && desktopSession && sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)!=null) gyro?.visibility=View.VISIBLE
                 status.setOnClickListener { toggleOverlay() }
@@ -1234,6 +1274,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             resetInput(); worker?.send(x,y,0,0,absolute)
             worker?.suspendCapture(); micButton?.visibility = View.GONE
         }
+        if (hasFocus) connectPads()
     }
     override fun onPause() {
         activityForeground = false

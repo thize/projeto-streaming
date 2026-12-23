@@ -293,16 +293,16 @@ fn gamepad_encoding_and_slot_validation() {
     // SAFETY: synchronous calls with a live session pointer (or explicit null check).
     unsafe {
         assert_eq!(
-            stream_gamepad(std::ptr::null_mut(), 0, 0, 0, 0, 0, 0, 0, 0),
+            stream_gamepad(std::ptr::null_mut(), 0, 1, 0, 0, 0, 0, 0, 0, 0),
             0
         );
         for invalid in 4..=u8::MAX {
-            assert_eq!(stream_gamepad(ptr, invalid, 1, 2, 3, 4, 5, 6, 7), 0);
+            assert_eq!(stream_gamepad(ptr, invalid, 1, 1, 2, 3, 4, 5, 6, 7), 0);
         }
         assert!(rx.is_empty());
         for slot in 0..4 {
             assert_eq!(
-                stream_gamepad(ptr, slot, 0x1234, 45, 67, -32768, 99, -345, 32767),
+                stream_gamepad(ptr, slot, 1, 0x1234, 45, 67, -32768, 99, -345, 32767),
                 1
             );
             let p = rx.try_recv().unwrap();
@@ -316,13 +316,21 @@ fn gamepad_encoding_and_slot_validation() {
             assert_eq!(&p[13..15], &99i16.to_be_bytes());
             assert_eq!(&p[15..17], &(-345i16).to_be_bytes());
             assert_eq!(&p[17..19], &32767i16.to_be_bytes());
+            // Unplugging carries nothing else.
+            assert_eq!(
+                stream_gamepad(ptr, slot, 0, 0x1234, 45, 67, -32768, 99, -345, 32767),
+                1
+            );
+            let p = rx.try_recv().unwrap();
+            assert_eq!(&p[4..7], &[7, slot, 0]);
+            assert_eq!(&p[7..], &[0; 17]);
         }
         for _ in 0..128 {
-            assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 1);
+            assert_eq!(stream_gamepad(ptr, 0, 1, 0, 0, 0, 0, 0, 0, 0), 1);
         }
-        assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 0);
+        assert_eq!(stream_gamepad(ptr, 0, 1, 0, 0, 0, 0, 0, 0, 0), 0);
         drop(rx);
-        assert_eq!(stream_gamepad(ptr, 0, 0, 0, 0, 0, 0, 0, 0), 0);
+        assert_eq!(stream_gamepad(ptr, 0, 1, 0, 0, 0, 0, 0, 0, 0), 0);
     }
 }
 
@@ -418,7 +426,7 @@ async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
     // SAFETY: session stays alive through the synchronous FFI calls and run().
     unsafe {
         assert_eq!(
-            stream_gamepad(ptr, 2, 0x1000, 123, 45, -32768, 99, -345, 32767),
+            stream_gamepad(ptr, 2, 1, 0x1000, 123, 45, -32768, 99, -345, 32767),
             1
         );
         assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 1), 1);
@@ -478,6 +486,10 @@ async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
         assert_eq!(&pad[13..15], &99i16.to_be_bytes());
         assert_eq!(&pad[15..17], &(-345i16).to_be_bytes());
         assert_eq!(&pad[17..19], &32767i16.to_be_bytes());
+        // The phone reported it once. The session repeats it while it is held.
+        let repeated = c.read_datagram().await?;
+        assert_eq!(repeated[4..], pad[4..]);
+        assert!(repeated[..4] > pad[..4]);
 
         let mut scan_pkts = [0; 48];
         ordered.read_exact(&mut scan_pkts).await?;

@@ -252,32 +252,51 @@ int main(){
         GCController *c=[GCController controllerWithExtendedGamepad];
         [a.extendedGamepad.buttonA setValue:1];
         [a.extendedGamepad.buttonB setValue:1];
-        updatePads(@[a,b],true);pad(0,1,true,0x3000);pad(1,1,true);
-        updatePads(@[b,a],true);pad(0,2,true,0x3000);pad(1,2,true);
+        double t=100;
+        auto update=[&](NSArray<GCController *> *list,bool active){updatePads(list,active,t);};
+        auto quiet=[&]{uint8_t p;assert(read(channel[0],&p,1)==-1&&errno==EAGAIN);};
+        update(@[a,b],true);pad(0,1,true,0x3000);pad(1,1,true);
+        update(@[b,a],true);quiet(); // Nothing changed and no repeat is due.
+        t+=.034; // Held controls and the first copies of a neutral state repeat every 33 ms.
+        update(@[b,a],true);pad(0,2,true,0x3000);pad(1,2,true);
         [c.extendedGamepad.buttonY setValue:1];
-        updatePads(@[b,c],true);pad(0,3,false);pad(0,4,true);pad(1,3,true);
-        updatePads(@[b,c],false);pad(0,5,false);pad(1,4,false);
-        updatePads(@[b,c],false);
-        updatePads(@[b],true);pad(1,5,true);
-        updatePads(@[],true);pad(1,6,false);
-        updatePads(@[a],true);pad(0,6,true);
+        update(@[b,c],true);pad(0,3,false);pad(0,4,true);quiet();
+        // Losing the focus keeps both attached with nothing pressed.
+        [b.extendedGamepad.buttonA setValue:1];
+        update(@[b,c],true);pad(1,3,true,0x1000);
+        update(@[b,c],false);pad(1,4,true);quiet();
+        for(unsigned n=0;n<3;n++){t+=.034;update(@[b,c],false);pad(0,5+n,true);pad(1,5+n,true);}
+        t+=.5;update(@[b,c],false);quiet();
+        t+=.51;update(@[b,c],false);pad(0,8,true);pad(1,8,true);
+        // Back in focus, A is ignored until it is released once.
+        update(@[b,c],true);quiet();
+        [b.extendedGamepad.buttonA setValue:0];update(@[b,c],true);quiet();
+        [b.extendedGamepad.buttonA setValue:1];update(@[b,c],true);pad(1,9,true,0x1000);
+        // Unplugging is repeated three times and then the slot goes silent.
+        update(@[],true);pad(0,9,false);pad(1,10,false);
+        for(unsigned n=0;n<3;n++){t+=.034;update(@[],true);pad(0,10+n,false);pad(1,11+n,false);}
+        t+=5;update(@[],true);quiet();
+        update(@[a],true);pad(0,13,true);
         [a.extendedGamepad.buttonA setValue:0];
         [a.extendedGamepad.buttonB setValue:0];
-        updatePads(@[a],true);pad(0,7,true);
+        update(@[a],true);quiet();
         [a.extendedGamepad.buttonA setValue:1];
         [a.extendedGamepad.buttonB setValue:1];
         [a.extendedGamepad.leftTrigger setValue:1];
-        updatePads(@[a],true);pad(0,8,true,0x3000,255);
-        updatePads(@[a],false);pad(0,9,false);
-        updatePads(@[a],true);pad(0,10,true);
-        [a.extendedGamepad.buttonA setValue:0];
-        updatePads(@[a],true);pad(0,11,true);
-        [a.extendedGamepad.buttonA setValue:1];
-        updatePads(@[a],true);pad(0,12,true,0x1000);
-        [a.extendedGamepad.leftTrigger setValue:0];
-        updatePads(@[a],true);pad(0,13,true,0x1000);
-        [a.extendedGamepad.leftTrigger setValue:1];
-        updatePads(@[a],true);pad(0,14,true,0x1000,255);
+        update(@[a],true);pad(0,14,true,0x3000,255);
+        // Analog movement alone is grouped in 4 ms. A button does not wait for it.
+        t+=.001;[a.extendedGamepad.leftTrigger setValue:.2];
+        update(@[a],true);quiet();
+        assert(fabs(padCadence[0].wake-(t+.003))<1e-6);
+        t+=.003;update(@[a],true);pad(0,15,true,0x3000,51);
+        t+=.001;[a.extendedGamepad.leftTrigger setValue:1];[a.extendedGamepad.buttonB setValue:0];
+        update(@[a],true);pad(0,16,true,0x1000,255);
+        update(@[a],false);pad(0,17,true);
+        update(@[a],true);quiet();
+        [a.extendedGamepad.buttonA setValue:0];update(@[a],true);quiet();
+        [a.extendedGamepad.buttonA setValue:1];update(@[a],true);pad(0,18,true,0x1000);
+        t+=.01;[a.extendedGamepad.leftTrigger setValue:0];update(@[a],true);quiet();
+        [a.extendedGamepad.leftTrigger setValue:1];update(@[a],true);pad(0,19,true,0x1000,255);
         auto simple=[](GCController *controller,int keys,int buttons){
             uint8_t packet[24]={};
             packet[5]=1;packet[15]=1; // Independent physical W and mouse button.

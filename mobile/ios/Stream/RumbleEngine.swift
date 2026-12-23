@@ -156,6 +156,7 @@ final class SessionInputController {
     private var heldScancodes = HeldScancodes()
     private let rumbleEngine = RumbleEngine()
     private weak var attachedKeyboard: GCKeyboard?
+    private weak var lastWorker: Worker?
 
     static func readExtendedGamepad(_ g: GCExtendedGamepad) -> RawGamepadState {
         var buttons: UInt16 = 0
@@ -186,7 +187,15 @@ final class SessionInputController {
     }
 
     func pollPhysicalGamepads(worker: Worker) {
+        if lastWorker !== worker {
+            lastWorker = worker
+            gamepadSlots.forgetSent()
+            if gamepadSlots.virtualSlot != nil { attachVirtualGamepad(worker: worker) }
+        }
         let controllers = GCController.controllers().filter { $0.extendedGamepad != nil }
+        if let model = worker.model {
+            for controller in controllers { observe(controller, model: model) }
+        }
         let update = gamepadSlots.syncPhysical(controllers) { controller in
             guard let pad = controller.extendedGamepad else { return RawGamepadState() }
             return Self.readExtendedGamepad(pad)
@@ -199,12 +208,47 @@ final class SessionInputController {
         }
     }
 
-    func controllerDisconnected(_ controller: GCController?, worker: Worker?, canSend: Bool) {
-        guard let controller, let removed = gamepadSlots.disconnect(controller) else { return }
-        rumbleEngine.stop(slot: removed.slot, detachEngine: true)
-        if canSend {
-            worker?.sendGamepad(removed.snapshot)
+    // Sends changes as they happen; the session timer remains the safety net.
+    private func observe(_ controller: GCController, model: Model) {
+        guard let pad = controller.extendedGamepad, pad.valueChangedHandler == nil else { return }
+        pad.valueChangedHandler = { [weak self, weak model] _, _ in
+            let handle = {
+                guard let self, let model, model.canAcceptInput, let worker = model.worker else { return }
+                self.pollPhysicalGamepads(worker: worker)
+            }
+            if Thread.isMainThread { handle() } else { DispatchQueue.main.async(execute: handle) }
         }
+    }
+
+    func controllerConnected(model: Model) {
+        guard model.canAcceptInput, let worker = model.worker else { return }
+        pollPhysicalGamepads(worker: worker)
+    }
+
+    // Unplugging is reported even without focus, or the host would keep the pad.
+    func controllerDisconnected(_ controller: GCController?, worker: Worker?) {
+        guard let controller else { return }
+        controller.extendedGamepad?.valueChangedHandler = nil
+        guard let removed = gamepadSlots.disconnect(controller) else { return }
+        rumbleEngine.stop(slot: removed.slot, detachEngine: true)
+        worker?.sendGamepad(removed.snapshot)
+    }
+
+    func detachControllers() {
+        for controller in GCController.controllers() {
+            controller.extendedGamepad?.valueChangedHandler = nil
+        }
+    }
+
+    func releaseGamepads(worker: Worker?) {
+        for snapshot in gamepadSlots.releaseAll() {
+            worker?.sendGamepad(snapshot)
+        }
+    }
+
+    func attachVirtualGamepad(worker: Worker?) {
+        guard let snapshot = gamepadSlots.attachVirtual() else { return }
+        worker?.sendGamepad(snapshot)
     }
 
     func setVirtualButton(_ bit: UInt16, down: Bool, worker: Worker?) {
@@ -218,9 +262,9 @@ final class SessionInputController {
     }
 
     func releaseVirtualGamepad(worker: Worker?) {
-        guard let neutral = gamepadSlots.releaseVirtual() else { return }
-        rumbleEngine.stop(slot: neutral.slot, detachEngine: false)
-        worker?.sendGamepad(neutral)
+        guard let detached = gamepadSlots.releaseVirtual() else { return }
+        rumbleEngine.stop(slot: detached.slot, detachEngine: false)
+        worker?.sendGamepad(detached)
     }
 
     func playRumble(_ command: RumbleCommand) {
@@ -281,7 +325,7 @@ final class SessionInputController {
     func neutralize(worker: Worker?, sendDesktopRelease: Bool, teardownHaptics: Bool) {
         rumbleEngine.stopAll(teardownEngines: teardownHaptics)
         let releasedScans = heldScancodes.releaseAll()
-        let neutralPads = gamepadSlots.releaseAll()
+        let neutralPads = gamepadSlots.neutralizeAll()
         guard let worker else { return }
         if sendDesktopRelease {
             for scancode in releasedScans {

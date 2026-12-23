@@ -3,29 +3,30 @@ use anyhow::{Context, Result, ensure};
 use quinn::Connection;
 use std::{
     pin::Pin,
+    sync::mpsc,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
+use stream_access::pad::{self, Silence};
 use vigem_client::{Client, TargetId, XButtons, XGamepad, XRequestNotification, Xbox360Wired};
 use windows_sys::Win32::UI::Input::XboxController::*;
-type Pad = Xbox360Wired<Client>;
-struct Slot {
+
+/// A plugged virtual controller. Dropping it releases everything and unplugs it.
+struct Virtual {
     notification: Option<Pin<Box<XRequestNotification>>>,
-    pad: Pad,
-    last: Instant,
-    neutral: bool,
-    ready: Instant,
+    target: Xbox360Wired<Client>,
 }
-impl Slot {
+impl Virtual {
     fn connect() -> Result<Self> {
-        let mut pad = Pad::new(
+        let mut target = Xbox360Wired::new(
             Client::connect().context("ViGEm connect")?,
             TargetId::XBOX360_WIRED,
         );
-        pad.plugin().context("ViGEm plug")?;
-        pad.wait_ready().context("ViGEm ready")?;
+        target.plugin().context("ViGEm plug")?;
+        target.wait_ready().context("ViGEm ready")?;
         // Some drivers report readiness before the first XUSB report can be submitted.
         for attempt in 0..25 {
-            match pad.update(&XGamepad::default()) {
+            match target.update(&XGamepad::default()) {
                 Ok(()) => break,
                 Err(vigem_client::Error::WinError(259) | vigem_client::Error::TargetNotReady)
                     if attempt < 24 =>
@@ -35,30 +36,104 @@ impl Slot {
                 Err(e) => return Err(e).context("ViGEm initial state"),
             }
         }
-        let notification = pad.request_notification().ok().map(|v| {
+        let notification = target.request_notification().ok().map(|v| {
             let mut request = Box::pin(v);
             request.as_mut().request();
             request
         });
         Ok(Self {
             notification,
-            pad,
-            last: Instant::now(),
-            neutral: true,
-            ready: Instant::now() + Duration::from_millis(300),
+            target,
         })
     }
 }
-impl Drop for Slot {
+impl Drop for Virtual {
     fn drop(&mut self) {
-        let _ = self.pad.update(&XGamepad::default());
-        let _ = self.pad.unplug();
+        let _ = self.target.update(&XGamepad::default());
+        let _ = self.target.unplug();
     }
 }
+
+type Report = (pad::State, Instant);
+enum Event {
+    Rumble(usize, u8, u8),
+    Failed(usize, anyhow::Error),
+}
+
+/// Plugging a controller takes up to half a second and every report is a driver call, so each
+/// one lives in its own thread and never holds up the keyboard and mouse loop.
+struct Slot {
+    reports: mpsc::Sender<Report>,
+    worker: JoinHandle<()>,
+}
+impl Slot {
+    fn open(
+        i: usize,
+        first: Report,
+        previous: Option<JoinHandle<()>>,
+        events: mpsc::Sender<Event>,
+    ) -> Self {
+        let (reports, queue) = mpsc::channel();
+        let _ = reports.send(first);
+        let worker = std::thread::spawn(move || {
+            // Unplug the controller that left before its slot is used again.
+            if let Some(previous) = previous {
+                let _ = previous.join();
+            }
+            if let Err(e) = serve(i, &queue, &events) {
+                let _ = events.send(Event::Failed(i, e));
+            }
+        });
+        Self { reports, worker }
+    }
+}
+
+/// Runs until the controller is detached or stays silent for too long.
+fn serve(i: usize, queue: &mpsc::Receiver<Report>, events: &mpsc::Sender<Event>) -> Result<()> {
+    let mut pad = Virtual::connect()?;
+    let mut watch = pad::Watch::new(Instant::now());
+    // Only the latest state still matters after the time spent connecting.
+    let mut waiting = queue.try_iter().last();
+    loop {
+        let next = match waiting.take() {
+            Some(report) => Ok(report),
+            None => queue.recv_timeout(Duration::from_millis(15)),
+        };
+        match next {
+            Ok((state, at)) => {
+                if watch.report(&state, at, Instant::now()) {
+                    pad.target
+                        .update(&gamepad(&state))
+                        .context("ViGEm report")?;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        match watch.check(Instant::now()) {
+            Silence::Fine => {}
+            Silence::Release => pad
+                .target
+                .update(&XGamepad::default())
+                .context("ViGEm release")?,
+            Silence::Remove => return Ok(()),
+        }
+        if let Some(request) = &mut pad.notification
+            && let Some(event) = request.as_mut().poll(false).context("ViGEm feedback")?
+        {
+            let _ = events.send(Event::Rumble(i, event.large_motor, event.small_motor));
+            request.as_mut().request();
+        }
+    }
+}
+
 pub struct Pads {
     slots: [Option<Slot>; 4],
+    leaving: [Option<JoinHandle<()>>; 4],
+    events: (mpsc::Sender<Event>, mpsc::Receiver<Event>),
     seq: [u32; 4],
     active: [bool; 4],
+    sender: pad::Sender,
     allowed: bool,
     desktop: bool,
     unavailable: bool,
@@ -70,37 +145,36 @@ pub struct Pads {
 fn newer(id: u32, old: u32) -> bool {
     (id.wrapping_sub(old) as i32) > 0
 }
-fn wire(seq: u32, slot: usize, g: XINPUT_GAMEPAD, attached: bool) -> [u8; 19] {
-    let mut p = [0; 19];
-    p[..4].copy_from_slice(&seq.to_be_bytes());
-    p[4] = 7;
-    p[5] = slot as u8;
-    p[6] = u8::from(attached);
-    p[7..9].copy_from_slice(&g.wButtons.to_be_bytes());
-    p[9] = g.bLeftTrigger;
-    p[10] = g.bRightTrigger;
+fn encode(g: &XINPUT_GAMEPAD) -> pad::State {
+    let mut state = pad::NEUTRAL;
+    state[1..3].copy_from_slice(&g.wButtons.to_be_bytes());
+    state[3] = g.bLeftTrigger;
+    state[4] = g.bRightTrigger;
     for (i, v) in [g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY]
         .into_iter()
         .enumerate()
     {
-        p[11 + 2 * i..13 + 2 * i].copy_from_slice(&v.to_be_bytes())
+        state[5 + 2 * i..7 + 2 * i].copy_from_slice(&v.to_be_bytes())
     }
-    p
+    state
 }
-fn parse(p: &[u8]) -> Option<XGamepad> {
+fn parse(p: &[u8]) -> Option<pad::State> {
     if p.len() != 19 || p[4] != 7 || p[5] >= 4 || p[6] > 1 {
         return None;
     }
-    let s = |i: usize| i16::from_be_bytes([p[i], p[i + 1]]);
-    Some(XGamepad {
-        buttons: XButtons(u16::from_be_bytes([p[7], p[8]])),
-        left_trigger: p[9],
-        right_trigger: p[10],
-        thumb_lx: s(11),
-        thumb_ly: s(13),
-        thumb_rx: s(15),
-        thumb_ry: s(17),
-    })
+    p[6..].try_into().ok()
+}
+fn gamepad(state: &pad::State) -> XGamepad {
+    let s = |i: usize| i16::from_be_bytes([state[i], state[i + 1]]);
+    XGamepad {
+        buttons: XButtons(u16::from_be_bytes([state[1], state[2]])),
+        left_trigger: state[3],
+        right_trigger: state[4],
+        thumb_lx: s(5),
+        thumb_ly: s(7),
+        thumb_rx: s(9),
+        thumb_ry: s(11),
+    }
 }
 fn read(i: usize) -> Option<XINPUT_STATE> {
     let mut state = XINPUT_STATE::default();
@@ -121,8 +195,11 @@ impl Pads {
     pub fn new(client: bool, pid: u32, allow: bool) -> Self {
         Self {
             slots: Default::default(),
+            leaving: Default::default(),
+            events: mpsc::channel(),
             seq: [0; 4],
             active: [false; 4],
+            sender: Default::default(),
             desktop: false,
             unavailable: false,
             allowed: allow && pid != 0 && std::env::var("STREAM_VIRTUAL_PAD").as_deref() == Ok("1"),
@@ -149,50 +226,44 @@ impl Pads {
                     self.last_rumble[i] = Some(Instant::now());
                 }
             }
-        } else if let Some(g) = parse(p) {
+        } else if let Some(state) = parse(p) {
             let i = p[5] as usize;
             let seq = u32::from_be_bytes(p[..4].try_into()?);
             if !newer(seq, self.seq[i]) {
                 return Ok(());
             }
             self.seq[i] = seq;
-            if p[6] == 0 {
-                self.slots[i] = None;
+            if state[0] == 0 {
+                if let Some(slot) = self.slots[i].take() {
+                    self.leaving[i] = Some(slot.worker);
+                }
                 return Ok(());
             }
-            if self.unavailable || (!self.desktop && !crate::controls::foreground(self.pid)) {
+            if self.unavailable {
                 return Ok(());
             }
-            if self.slots[i].is_none() {
-                match Slot::connect() {
-                    Ok(slot) => self.slots[i] = Some(slot),
-                    Err(e) if self.desktop => {
-                        self.unavailable = true;
-                        println!("pad-unavailable");
-                        eprintln!("Controle Xbox indisponível: {e:#}");
-                        return Ok(());
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if let Some(s) = &mut self.slots[i] {
-                if Instant::now() < s.ready {
-                    return Ok(());
-                }
-                if let Err(e) = s.pad.update(&g) {
-                    if self.desktop {
-                        self.slots[i] = None;
-                        self.unavailable = true;
-                        println!("pad-unavailable");
-                        return Ok(());
-                    }
-                    return Err(e).context("ViGEm report");
-                }
-                s.last = Instant::now();
-                s.neutral = false;
+            if self.desktop || crate::controls::foreground(self.pid) {
+                self.apply(i, state);
+            } else if self.slots[i].is_some() {
+                // The game lost the focus on the host: release, but keep the controller plugged.
+                self.apply(i, pad::NEUTRAL);
             }
         }
         Ok(())
+    }
+    fn apply(&mut self, i: usize, state: pad::State) {
+        let mut report = (state, Instant::now());
+        if let Some(slot) = &self.slots[i] {
+            match slot.reports.send(report) {
+                Ok(()) => return,
+                Err(mpsc::SendError(unsent)) => report = unsent,
+            }
+        }
+        let previous = self.slots[i]
+            .take()
+            .map(|slot| slot.worker)
+            .or_else(|| self.leaving[i].take());
+        self.slots[i] = Some(Slot::open(i, report, previous, self.events.0.clone()));
     }
     pub fn tick(&mut self, c: &Connection, ticket: Option<[u8; 16]>) -> Result<()> {
         if !self.allowed {
@@ -200,55 +271,49 @@ impl Pads {
         }
         let focus = (self.desktop && !self.client) || crate::controls::foreground(self.pid);
         if self.client {
-            if self.last_sample.elapsed() < Duration::from_millis(4) {
+            let now = Instant::now();
+            if now.duration_since(self.last_sample) < Duration::from_millis(4) {
                 return Ok(());
             }
-            self.last_sample = Instant::now();
+            self.last_sample = now;
             for i in 0..4 {
-                let state = if focus { read(i) } else { None };
-                if self.last_rumble[i]
-                    .is_some_and(|t| state.is_none() || t.elapsed() > Duration::from_millis(500))
-                {
+                let state = read(i);
+                self.active[i] = state.is_some();
+                if self.last_rumble[i].is_some_and(|t| {
+                    !focus || state.is_none() || t.elapsed() > Duration::from_millis(500)
+                }) {
                     rumble(i, 0, 0);
                     self.last_rumble[i] = None
                 }
-                if state.is_none() && !self.active[i] {
-                    continue;
-                }
-                self.active[i] = state.is_some();
-                self.seq[i] = self.seq[i].wrapping_add(1);
-                crate::room::input(
-                    c,
-                    ticket,
-                    &wire(
-                        self.seq[i],
-                        i,
-                        state.unwrap_or_default().Gamepad,
-                        self.active[i],
-                    ),
-                )?;
+                // Without focus the controller stays attached with nothing pressed, so switching
+                // windows does not unplug it from the game.
+                self.sender.set(
+                    i,
+                    match state {
+                        Some(state) if focus => encode(&state.Gamepad),
+                        Some(_) => pad::NEUTRAL,
+                        None => [0; 13],
+                    },
+                );
+            }
+            for packet in self.sender.poll(now) {
+                crate::room::input(c, ticket, &packet)?;
             }
         } else {
-            for (i, item) in self.slots.iter_mut().enumerate() {
-                if let Some(s) = item {
-                    if s.last.elapsed() > Duration::from_secs(2) {
-                        *item = None;
-                        continue;
+            while let Ok(event) = self.events.1.try_recv() {
+                match event {
+                    Event::Rumble(i, large, small) if focus => {
+                        c.send_datagram(vec![0, 0, 0, 0, 8, i as u8, large, small].into())?;
                     }
-                    if (!focus || s.last.elapsed() > Duration::from_millis(120)) && !s.neutral {
-                        s.pad.update(&XGamepad::default())?;
-                        s.neutral = true;
-                    }
-                    if let Some(req) = &mut s.notification
-                        && let Some(event) = req.as_mut().poll(false).context("ViGEm feedback")?
-                    {
-                        if focus {
-                            c.send_datagram(
-                                vec![0, 0, 0, 0, 8, i as u8, event.large_motor, event.small_motor]
-                                    .into(),
-                            )?;
+                    Event::Rumble(..) => {}
+                    Event::Failed(i, e) => {
+                        self.slots[i] = None;
+                        if !self.desktop {
+                            return Err(e);
                         }
-                        req.as_mut().request();
+                        self.unavailable = true;
+                        println!("pad-unavailable");
+                        eprintln!("Controle Xbox indisponível: {e:#}");
                     }
                 }
             }
@@ -263,6 +328,17 @@ impl Drop for Pads {
                 rumble(i, 0, 0)
             }
         }
+        // Closing every queue first lets the workers unplug at the same time.
+        let mut workers: Vec<_> = self.leaving.iter_mut().filter_map(Option::take).collect();
+        workers.extend(
+            self.slots
+                .iter_mut()
+                .filter_map(Option::take)
+                .map(|slot| slot.worker),
+        );
+        for worker in workers {
+            let _ = worker.join();
+        }
     }
 }
 pub fn check(count: usize) -> Result<()> {
@@ -273,15 +349,16 @@ pub fn check(count: usize) -> Result<()> {
     );
     let mut pads = Vec::new();
     for i in 0..count {
-        let mut s = Slot::connect()?;
-        std::thread::sleep(s.ready.saturating_duration_since(Instant::now()));
+        let mut s = Virtual::connect()?;
+        // XInput takes a while to list the new controller.
+        std::thread::sleep(Duration::from_millis(300));
         let g = XGamepad {
             buttons: XButtons(0x1000),
             left_trigger: 123,
             thumb_lx: 12000 + i as i16,
             ..Default::default()
         };
-        s.pad.update(&g).context("ViGEm report")?;
+        s.target.update(&g).context("ViGEm report")?;
         std::thread::sleep(Duration::from_millis(180));
         let found = (0..4)
             .find(|j| {
@@ -328,8 +405,11 @@ fn roundtrip() {
             sThumbRX: -345,
             sThumbRY: 32767,
         };
-        let p = wire(1, i, g, true);
-        let s = parse(&p).unwrap();
+        let mut sender = pad::Sender::default();
+        sender.set(i, encode(&g));
+        let p = sender.poll(Instant::now()).next().unwrap();
+        assert_eq!(p[5] as usize, i);
+        let s = gamepad(&parse(&p).unwrap());
         assert_eq!(
             (s.thumb_lx, s.thumb_ry, s.left_trigger, s.buttons.raw),
             (-32768, 32767, 45, 123)

@@ -68,7 +68,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private external fun stop(handle: Long)
     private external fun release(handle: Long)
     private external fun input(handle: Long,x: Int,y: Int,buttons: Int,keys: Int,absolute: Boolean)
-    private external fun gamepad(handle: Long, slot: Int, buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
+    private external fun gamepad(handle: Long, slot: Int, attached: Boolean, buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
     private external fun keyScancode(handle: Long, scan: Int, extended: Boolean, pressed: Boolean): Boolean
     private external fun cameraVirtual(handle: Long, jpeg: ByteArray): Boolean
     private external fun closeApp(handle: Long, index: Int): Boolean
@@ -92,10 +92,11 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         return queued
     }
     internal fun sendGamepad(snap: GamepadSnapshot): Boolean {
-        if (stopped || paused || snap.slot !in 0 until GamepadBridge.MAX_SLOTS) return false
+        // Unplugging goes through while paused, or the computer would keep the controller.
+        if (stopped || (paused && snap.attached) || snap.slot !in 0 until GamepadBridge.MAX_SLOTS) return false
         var queued = false
         capture.submit(0) { h ->
-            queued = gamepad(h, snap.slot, snap.buttons, snap.lt, snap.rt, snap.lx, snap.ly, snap.rx, snap.ry)
+            queued = gamepad(h, snap.slot, snap.attached, snap.buttons, snap.lt, snap.rt, snap.lx, snap.ly, snap.rx, snap.ry)
         }
         return queued
     }

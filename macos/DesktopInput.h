@@ -584,15 +584,43 @@ static void simplePad(GCExtendedGamepad *g,uint8_t *packet){
     if(!absolute){posX+=(int)(g.rightThumbstick.xAxis.value*12);posY-=(int)(g.rightThumbstick.yAxis.value*12);}
 }
 
-static void reportPad(unsigned i,GCExtendedGamepad *g){
-    if(!g&&attached[i])padGates[i].resume=true;
-    if(!g&&!attached[i])return;
-    if(!g)stopFeedback(i);
+// Same timing as access/src/pad.rs. Every change goes at once, except stick and trigger movement,
+// grouped in 4 ms. Held controls repeat every 33 ms, a release or a detach has three more copies,
+// and an idle controller reports once per second so the host keeps it attached.
+struct PadCadence {
+    static constexpr double kAxes=.004,kResend=.033,kIdle=1;
+    uint8_t sent[13]={};
+    double at=0,wake=INFINITY; // wake: when this slot has to be looked at again
+    int copies=0;
+    static bool held(const uint8_t *state){
+        for(int i=1;i<13;i++)if(state[i])return state[0];
+        return false;
+    }
+    bool take(const uint8_t *state,double now){
+        if(memcmp(sent,state,13)){
+            // Bytes 0 to 2 are the attached flag and the buttons.
+            if(!memcmp(sent,state,3)&&now<at+kAxes){wake=at+kAxes;return false;}
+            copies=held(state)?0:3;
+        }else{
+            if(now<wake)return false;
+            if(copies)--copies;
+        }
+        memcpy(sent,state,13);
+        at=now;
+        wake=held(state)||copies?now+kResend:state[0]?now+kIdle:INFINITY;
+        return true;
+    }
+};
+static PadCadence padCadence[4];
+static bool padFocus=false;
+static dispatch_source_t padTimer;
+
+static void reportPad(unsigned i,double now){
+    GCExtendedGamepad *g=controllers[i].extendedGamepad;
+    attached[i]=g!=nil;
     uint8_t p[24]={};
-    uint32_t seq=htonl(++padSequence[i]);
-    memcpy(p,&seq,4);
-    p[4]=7;p[5]=i;p[6]=attached[i]=g!=nil;
-    if(g){
+    p[4]=7;p[5]=i;p[6]=g!=nil;
+    if(g&&padFocus){
         uint16_t buttons=g.dpad.up.pressed|(g.dpad.down.pressed<<1)|(g.dpad.left.pressed<<2)|
             (g.dpad.right.pressed<<3)|(g.buttonMenu.pressed<<4)|(g.buttonOptions.pressed<<5)|
             (g.leftThumbstickButton.pressed<<6)|(g.rightThumbstickButton.pressed<<7)|
@@ -609,17 +637,34 @@ static void reportPad(unsigned i,GCExtendedGamepad *g){
             memcpy(p+11+2*j,&v,2);
         }
     }
+    if(!padCadence[i].take(p+6,now))return;
+    uint32_t seq=htonl(++padSequence[i]);
+    memcpy(p,&seq,4);
     report(p);
 }
 
-static void updatePads(NSArray<GCController *> *list,bool active){
+static double padNow(){return NSProcessInfo.processInfo.systemUptime;}
+static void armPadTimer(){
+    if(!padTimer)return;
+    double wake=INFINITY;
+    for(auto &c:padCadence)wake=fmin(wake,c.wake);
+    dispatch_source_set_timer(padTimer,
+        isfinite(wake)?dispatch_time(DISPATCH_TIME_NOW,(int64_t)(fmax(0,wake-padNow())*NSEC_PER_SEC)):DISPATCH_TIME_FOREVER,
+        DISPATCH_TIME_FOREVER,NSEC_PER_MSEC);
+}
+// Without focus the controller stays attached with nothing pressed: switching windows must not
+// unplug it from the game. Only the physical controller leaving, or the session ending, does.
+static void updatePads(NSArray<GCController *> *list,bool active,double now){
+    padFocus=active;
     for(unsigned i=0;i<4;i++){
         GCController *current=controllers[i];
         if(!current||[list indexOfObjectIdenticalTo:current]==NSNotFound||!current.extendedGamepad){
             // A replacement can arrive between two polls. Detach before slot reuse.
-            reportPad(i,nil);
+            if(current||attached[i])padGates[i].resume=true;
             if(engines[i]){stopFeedback(i);[engines[i] stopWithCompletionHandler:nil];engines[i]=nil;}
+            current.extendedGamepad.valueChangedHandler=nil;
             controllers[i]=nil;
+            reportPad(i,now);
         }
     }
     // Consume queued vibration while vacated slots are still detached.
@@ -631,17 +676,56 @@ static void updatePads(NSArray<GCController *> *list,bool active){
             if(controllers[i]==pad){slot=-1;break;}
             if(!controllers[i] && slot<0)slot=i;
         }
-        if(slot>=0)controllers[slot]=pad;
+        if(slot<0)continue;
+        controllers[slot]=pad;
+        if(!padTimer)continue;
+        pad.extendedGamepad.valueChangedHandler=^(GCExtendedGamepad *g,GCControllerElement *){
+            if(controllers[slot].extendedGamepad!=g)return;
+            reportPad(slot,padNow());
+            armPadTimer();
+        };
     }
     for(unsigned i=0;i<4;i++){
-        if(!active)padGates[i].resume=true;
-        reportPad(i,active?controllers[i].extendedGamepad:nil);
+        if(!active){
+            padGates[i].resume=true;
+            stopFeedback(i);
+        }
+        reportPad(i,now);
     }
+    armPadTimer();
 }
 
+static void startPads(){
+    padTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+    dispatch_source_set_event_handler(padTimer,^{
+        const double now=padNow();
+        for(unsigned i=0;i<4;i++)reportPad(i,now);
+        armPadTimer();
+    });
+    dispatch_resume(padTimer);
+    for(NSNotificationName name in @[GCControllerDidConnectNotification,GCControllerDidDisconnectNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *){updatePads(GCController.controllers,padFocus,padNow());}];
+    const char *value=getenv("STREAM_RUMBLE_FD");
+    const int fd=value?atoi(value):-1;
+    if(fd<3)return;
+    static dispatch_source_t rumble;
+    rumble=dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,fd,0,dispatch_get_main_queue());
+    dispatch_source_set_event_handler(rumble,^{
+        uint8_t next;
+        const ssize_t n=recv(fd,&next,1,MSG_PEEK|MSG_DONTWAIT);
+        // A closed socket stays readable forever.
+        if(n==0||(n<0&&errno!=EAGAIN&&errno!=EINTR))dispatch_source_cancel(rumble);
+        else feedbackInput(padFocus);
+    });
+    dispatch_resume(rumble);
+}
 static void padsInput(bool active){
     static const bool enabled=enabledFlag("STREAM_VIRTUAL_PAD");
-    if(enabled)updatePads(GCController.controllers,active);
+    if(!enabled)return;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{startPads();});
+    updatePads(GCController.controllers,active,padNow());
 }
 // Explicit commands for shortcuts intercepted by macOS before the window sees them.
 @interface RemoteCommands : NSObject
