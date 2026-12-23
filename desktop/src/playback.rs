@@ -23,8 +23,9 @@ const PRIME_MIN: usize = 3;
 const PRIME_MAX: usize = 8;
 /// ~1.33 ms micro fade-out/fade-in at 48 kHz eliminates clicks/pops on underruns.
 const FADE_FRAMES: usize = 64;
-/// Step adaptive jitter bonus back down after 4 s of clean playback without underruns.
-const STABLE_DECAY_FRAMES: u64 = 48_000 * 4;
+/// Step adaptive jitter bonus back down after 10 s of clean playback without underruns. Internet
+/// links repeat their late bursts every few seconds, so a shorter wait runs dry again each time.
+const STABLE_DECAY_FRAMES: u64 = 48_000 * 10;
 /// Blocks above the target that never get used for this long are only delay: trim one.
 const HIGH_WATER_TRIM_FRAMES: u64 = 48_000;
 const SPARE_BLOCKS: usize = 1;
@@ -244,7 +245,9 @@ impl Samples {
             if self.pending_blocks() == 0 {
                 self.dry = Some(silent + cb_frames as u64);
             } else if silent < LATE_FRAMES {
-                self.jitter_bonus = (self.jitter_bonus + 1).min(PRIME_MAX - PRIME_MIN);
+                // Grow by as much as the sound was late, not one step per interruption.
+                let late = (silent as usize / mix::FRAMES).max(1);
+                self.jitter_bonus = (self.jitter_bonus + late).min(PRIME_MAX - PRIME_MIN);
                 self.stable_frames = 0;
             }
         }
@@ -712,7 +715,7 @@ fn adaptive_prime_handles_512_frame_callbacks_and_decays_when_stable() {
     s.fill(&mut out);
     assert_eq!(out[0], 0.5);
     assert_eq!(counters.underruns.load(Relaxed), 0);
-    // Simulate underrun -> target bumps to 5, then 4s of clean playback decays back to 4.
+    // Simulate underrun -> target bumps to 5, then 10s of clean playback decays back to 4.
     s.jitter_bonus = 1;
     assert_eq!(s.target_prime(512), 5);
     let callbacks = (STABLE_DECAY_FRAMES / 240) + 1;
@@ -818,8 +821,8 @@ fn mute_clears_partial_and_pending_blocks() {
 }
 
 #[test]
-fn only_a_quick_return_of_sound_adds_slack() {
-    for (silent_callbacks, bonus) in [(1, 1), (25, 0)] {
+fn a_quick_return_of_sound_adds_as_much_slack_as_it_was_late() {
+    for (silent_callbacks, bonus) in [(0, 1), (1, 2), (8, PRIME_MAX - PRIME_MIN), (25, 0)] {
         let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
         let mut s = Samples::new(ring.clone(), Arc::default(), 2, true);
         for _ in 0..PRIME_MIN {
