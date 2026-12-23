@@ -462,6 +462,7 @@ async fn exchange_media(
     let mut mic_seq = 0u32;
     let mut held = 0u8;
     let mut pointer = [0u8; 24];
+    let mut mouse = input::Pointer::default();
     // The phone only reports changes; repeats and keep-alives are timed here.
     let mut pads = stream_access::pad::Sender::default();
     loop {
@@ -477,7 +478,14 @@ async fn exchange_media(
         }
         let repeat = pads.wake();
         let wake = frames.as_ref().map(rfd::Video::wake);
+        let again = mouse.deadline();
         tokio::select! {
+            ()=async{tokio::time::sleep_until(again.unwrap().into()).await},if again.is_some()=>{
+                if let Some(mut p)=mouse.take() {
+                    seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
+                    let _=c.send_datagram(p.to_vec().into());
+                }
+            }
             ()=async{tokio::time::sleep_until(wake.unwrap()).await},if wake.is_some()=>{}
             count=&mut done,if rfd&&total.is_none()=>{total=Some(count?);}
             ()=live.control.keyframe.notified(),if rfd&&total.is_none()=>{
@@ -566,7 +574,7 @@ async fn exchange_media(
                     }
                 } else if let Some(tx)=ordered.as_mut(){
                     // The computer releases everything, so the next snapshot presses again.
-                    if p[4]==16 && p[5]==2 {held=0;}
+                    if p[4]==16 && p[5]==2 {held=0;mouse.cancel();}
                     // Windows desktop mode separates scan codes from pointer snapshots.
                     if p[4]==10 {
                         for (i,key) in [17,30,31,32,57,18,33].into_iter().enumerate(){
@@ -581,7 +589,13 @@ async fn exchange_media(
                             timeout(WAIT,tx.write_all(&keep)).await??;
                         }
                     }
-                    timeout(WAIT,tx.write_all(&p)).await??;
+                    let mut ordered=true;
+                    if p[4]==10 {
+                        ordered=mouse.send(&mut p,std::time::Instant::now());
+                        // A stalled stream does not hold the movement back.
+                        let _=c.send_datagram(p.to_vec().into());
+                    }
+                    if ordered {timeout(WAIT,tx.write_all(&p)).await??;}
                 }
                 else if p[4]==10 {c.send_datagram(p.to_vec().into())?}
             }

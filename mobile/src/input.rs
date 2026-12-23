@@ -9,6 +9,8 @@ use tokio::sync::Notify;
 const LIMIT: usize = 128;
 /// The computer releases every key after 500 ms without news.
 pub const KEEPALIVE: Duration = Duration::from_millis(150);
+/// A pointer position that only went by datagram is sent once more after this long.
+const AGAIN: Duration = Duration::from_millis(40);
 // The interface renews this from its own thread: a frozen or hidden one stops holding keys.
 const LEASE: Duration = Duration::from_millis(500);
 type Packet = [u8; 24];
@@ -141,6 +143,38 @@ impl Overflow {
         while !self.0.state.lock().unwrap().full {
             self.0.full.notified().await;
         }
+    }
+}
+
+/// How pointer packets travel on the desktop: always by datagram, and also by the ordered
+/// channel when focus, buttons or mode change, as in the desktop client.
+#[derive(Default)]
+pub struct Pointer {
+    edges: engine::control::EdgeStamp,
+    ordered: Option<[u8; 4]>,
+    again: Option<(Instant, Packet)>,
+}
+
+impl Pointer {
+    /// Numbers the button change. True when the packet also goes by the ordered channel.
+    pub fn send(&mut self, p: &mut Packet, now: Instant) -> bool {
+        self.edges.stamp(p);
+        let held = [p[14], p[15], p[16], p[18]];
+        let ordered = self.ordered.replace(held) != Some(held);
+        // What goes by the ordered channel arrives, and it is newer than a pending repeat.
+        self.again = (!ordered).then(|| (now + AGAIN, *p));
+        ordered
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.again.map(|(at, _)| at)
+    }
+    /// The last position, once. The caller gives it a new sequence number.
+    pub fn take(&mut self) -> Option<Packet> {
+        self.again.take().map(|(_, p)| p)
+    }
+    /// Everything was released: an older position must not follow.
+    pub fn cancel(&mut self) {
+        self.again = None;
     }
 }
 
@@ -282,6 +316,33 @@ mod tests {
         overflow.wait().await;
         assert_eq!(rx.recv().await, None);
         assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn only_button_and_mode_changes_use_the_ordered_channel() {
+        let now = Instant::now();
+        let mut pointer = Pointer::default();
+        let mut down = mouse(0, 1, 5, 0);
+        assert!(pointer.send(&mut down, now));
+        assert_eq!(pointer.deadline(), None);
+        // Dragging keeps the button and its number, and the last position is repeated once.
+        let mut drag = mouse(0, 1, 9, 0);
+        assert!(!pointer.send(&mut drag, now));
+        assert_eq!(drag[19..], down[19..]);
+        assert_eq!(pointer.deadline(), Some(now + AGAIN));
+        assert_eq!(pointer.take(), Some(drag));
+        assert_eq!(pointer.take(), None);
+        // Keys inside the snapshot travel on their own.
+        assert!(!pointer.send(&mut mouse(1, 1, 9, 0), now));
+        // A release carries the position: nothing older may follow it.
+        let mut up = mouse(1, 0, 12, 0);
+        assert!(pointer.send(&mut up, now));
+        assert_ne!(up[20..], down[20..]);
+        assert_eq!(pointer.deadline(), None);
+        assert!(pointer.send(&mut mouse(1, 0, 12, 1), now));
+        assert!(!pointer.send(&mut mouse(1, 0, 13, 1), now));
+        pointer.cancel();
+        assert_eq!(pointer.take(), None);
     }
 
     #[test]

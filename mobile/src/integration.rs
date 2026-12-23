@@ -203,13 +203,12 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
         c.send_datagram(buf.into())?;
         if revoke {
             assert!(
-                timeout(Duration::from_millis(150), c.read_datagram())
+                timeout(Duration::from_millis(150), microphone(&c))
                     .await
                     .is_err()
             );
         } else {
-            let voice = c.read_datagram().await?;
-            assert_eq!(voice[4], 3);
+            let voice = microphone(&c).await?;
             let mut pcm = [0; 240];
             assert_eq!(
                 opus::Decoder::new(48000, opus::Channels::Mono)?.decode(
@@ -220,7 +219,8 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
                 240
             );
         }
-        let mut reports = [0; 120];
+        // The second pointer packet changes only a key, so it travels by datagram alone.
+        let mut reports = [0; 96];
         ordered.read_exact(&mut reports).await?;
         assert_eq!(&reports[4..7], &[16, 1, 17]);
         assert_eq!(&reports[76..79], &[16, 0, 17]);
@@ -729,6 +729,96 @@ async fn datagram(c: &Connection, length: usize) -> Result<Vec<u8>> {
             return Ok(d.to_vec());
         }
     }
+}
+
+/// The next microphone datagram. Pointer packets share the channel.
+async fn microphone(c: &Connection) -> Result<Vec<u8>> {
+    loop {
+        let d = c.read_datagram().await?;
+        if d[4] == 3 {
+            return Ok(d.to_vec());
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_pointer_packets_are_made_up_for() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([11; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let emit = |_: i32, _: &[u8]| false;
+    // SAFETY: the session outlives every call.
+    let point = |x: i32, buttons: u8| unsafe { stream_input(ptr, x, 0, buttons, 0, 0) };
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 52];
+        auth.read_exact(&mut hello).await?;
+        ctrl.write_all(b"DTP1RTS1").await?;
+        auth.read_exact(&mut [0; 1]).await?;
+        let mut ordered = c.accept_uni().await?;
+        ordered.read_exact(&mut [0; 24]).await?;
+        let mut video = c.open_uni().await?;
+        let mut p = [0; 188];
+        p[..8].copy_from_slice(&[71, 65, 0, 16, 0, 0, 1, 224]);
+        video.write_all(&p).await?;
+        let seq = |p: &[u8]| u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+        let mut edges = engine::control::Edges::default();
+        let mut click = [0; 24];
+        // The datagram of the press is taken as lost: the ordered copy brings it.
+        point(0, 1);
+        let lost = datagram(&c, 24).await?;
+        ordered.read_exact(&mut click).await?;
+        assert_eq!(lost, click);
+        assert!(edges.take(&click, true));
+        assert_eq!(edges.held(), 1);
+        // A drag keeps the button. Its first datagram is lost, the repeat corrects it.
+        point(100, 1);
+        let lost = datagram(&c, 24).await?;
+        let again = datagram(&c, 24).await?;
+        assert_eq!(seq(&again), seq(&lost) + 1);
+        assert_eq!(again[4..], lost[4..]);
+        assert_eq!((&again[6..10], again[15]), (&100i32.to_be_bytes()[..], 1));
+        assert!(!edges.take(&again, false));
+        assert_eq!(edges.held(), 1);
+        assert!(
+            timeout(Duration::from_millis(150), datagram(&c, 24))
+                .await
+                .is_err()
+        );
+        point(100, 0);
+        ordered.read_exact(&mut click).await?;
+        // Nothing but the release followed the press on the ordered channel.
+        assert_eq!((seq(&click), click[15]), (seq(&again) + 1, 0));
+        assert!(edges.take(&click, true));
+        assert!(!edges.take(&datagram(&c, 24).await?, false));
+        video.finish()?;
+        ctrl.write_all(&1u32.to_be_bytes()).await?;
+        assert_eq!(auth.read_to_end(1).await?, [1]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async {
+        tokio::try_join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await??;
+    Ok(())
 }
 
 #[test]
