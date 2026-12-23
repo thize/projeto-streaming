@@ -1,0 +1,1046 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="color-scheme" content="light dark">
+<title>Stream · Auditoria</title>
+<meta name="claude:search" content="Relatório da auditoria de desempenho, atraso e comandos do Stream: o que foi feito, o que foi medido antes e depois, o que falta ver em uso e a lista completa das 103 ideias.">
+<script>try { var t = localStorage.getItem("ms-insights-theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Casca padrão dos artefatos do usuário, sempre compacto. Não mudar tokens nem componentes: só o conteúdo. */
+:root {
+  --bg: #f6f7fb; --surface: #ffffff; --sunken: #eef1f7; --fg: #151a26; --muted: #5a6579; --line: #dfe3ec;
+  --accent: #4560e8; --accent-soft: #e8ecff;
+  --good: #13795b; --good-soft: #e0f4ec; --warn: #a35f00; --warn-soft: #fff1d6; --bad: #c93a40; --bad-soft: #fdeceb; --info: #2f6bd6; --info-soft: #e6efff;
+  --liquid-1: #e5484d; --liquid-2: #f5a524; --liquid-3: #30a46c; --liquid-4: #3e63dd;
+  --d-n: #b7bccd;
+  --st-aguardando: #8b95a8;
+  --shadow: 0 1px 2px rgba(20, 26, 40, .06), 0 8px 24px rgba(20, 26, 40, .06);
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sp-sec: 30px; --pad: 12px 16px; --gap: 10px; --gap-big: 12px; --lh: 1.5; --top: 30px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1218; --surface: #171c27; --sunken: #1e2432; --fg: #e8ebf2; --muted: #a2abbb; --line: #2a3242;
+    --accent: #8aa0ff; --accent-soft: #232c4d; --good: #59d2a3; --good-soft: #16332b; --warn: #f2b152; --warn-soft: #352a14;
+    --bad: #ff8a8f; --bad-soft: #3a1f23; --info: #8db4ff; --info-soft: #1d2a46;
+    --d-n: #4a5070;
+    --st-aguardando: #7a849a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35); color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1218; --surface: #171c27; --sunken: #1e2432; --fg: #e8ebf2; --muted: #a2abbb; --line: #2a3242;
+  --accent: #8aa0ff; --accent-soft: #232c4d; --good: #59d2a3; --good-soft: #16332b; --warn: #f2b152; --warn-soft: #352a14;
+  --bad: #ff8a8f; --bad-soft: #3a1f23; --info: #8db4ff; --info-soft: #1d2a46;
+  --d-n: #4a5070;
+  --st-aguardando: #7a849a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35); color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html.lock { overflow: hidden; }
+[hidden] { display: none !important; }
+html { scroll-padding-top: calc(var(--barh, 56px) + 12px); }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/var(--lh) var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-bottom: 64px; }
+a { color: var(--accent); }
+button, select, input { font-family: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
+
+/* Barra do topo */
+.bar { position: sticky; top: 0; z-index: 20; margin: 0 calc(50% - 50vw); padding: 8px max(16px, env(safe-area-inset-left, 0px));
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  background: color-mix(in srgb, var(--bg) 93%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.bar .in { max-width: none; margin: 0; display: flex; align-items: center; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 9px; flex: none; text-decoration: none; color: inherit; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.brand b { font: 700 15px var(--font-display); white-space: nowrap; }
+.cup { width: 15px; height: 22px; border: 2px solid var(--fg); border-top: 0; border-radius: 0 0 6px 6px; overflow: hidden; display: grid; grid-template-rows: repeat(4, 1fr); flex: none; padding: 1px; gap: 1px; }
+.cup i { display: block; border-radius: 2px; }
+.cup i:nth-child(1) { background: var(--liquid-1); } .cup i:nth-child(2) { background: var(--liquid-2); }
+.cup i:nth-child(3) { background: var(--liquid-3); } .cup i:nth-child(4) { background: var(--liquid-4); }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px 4px; flex: 1 1 auto; min-width: 0; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { font: 500 14px var(--font-body); color: var(--muted); background: none; border: 0; border-radius: 999px; padding: 7px 13px; cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.tab:hover { background: var(--sunken); color: var(--fg); }
+.tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.right { display: flex; align-items: center; gap: 8px; flex: none; }
+.tema { flex: none; display: inline-flex; align-items: center; gap: 8px; background: var(--sunken); color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px 4px 5px; font: 500 13px var(--font-body); cursor: pointer; }
+.tema-track { position: relative; width: 42px; height: 24px; border-radius: 999px; background: var(--line); transition: background .2s; flex: none; }
+.tema-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--surface); color: var(--fg); display: grid; place-items: center; transition: transform .2s; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); }
+.tema-knob svg { width: 13px; height: 13px; }
+.tema .ic-moon { display: none; }
+.tema[aria-checked="true"] .tema-track { background: var(--accent); }
+.tema[aria-checked="true"] .tema-knob { transform: translateX(18px); }
+.tema[aria-checked="true"] .ic-sun { display: none; }
+.tema[aria-checked="true"] .ic-moon { display: block; }
+@media (max-width: 759px) {
+  .bar .in { flex-wrap: wrap; row-gap: 6px; }
+  .right { margin-left: auto; }
+  .tema { padding-right: 6px; }
+  .tema-lbl { display: none; }
+  .tabs { order: 3; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+}
+
+/* Página */
+main { max-width: 1280px; margin: 0 auto; }
+.doc { max-width: 1180px; margin: 0 auto; padding-top: var(--top); }
+.doc h1, .doc h2, .doc h3 { font-family: var(--font-display); letter-spacing: -.01em; text-wrap: balance; }
+.doc h1 { font-size: clamp(28px, 4.6vw, 40px); line-height: 1.08; font-weight: 700; margin: 8px 0 14px; }
+.doc h2 { font-size: 19px; line-height: 1.2; font-weight: 700; margin: var(--sp-sec) 0 10px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.doc h2 small { font: 500 13px var(--font-body); color: var(--muted); }
+.doc h3 { font-size: 16px; line-height: 1.3; font-weight: 600; margin: 20px 0 8px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.doc h3 small { font: 500 12.5px var(--font-body); color: var(--muted); font-variant-numeric: tabular-nums; }
+.doc .sub { color: var(--muted); margin: 0 0 12px; max-width: 80ch; }
+.eyebrow { font: 600 12px var(--font-body); text-transform: uppercase; letter-spacing: .09em; color: var(--muted); margin: 0; }
+code, .mono { font-family: var(--font-mono); font-size: .86em; }
+code { background: var(--sunken); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+.num, .kpi .v { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.aviso { max-width: 1180px; margin: 12px auto 0; }
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--gap-big); margin: 14px 0; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; min-width: 0; position: relative; }
+button.kpi { font: inherit; color: inherit; text-align: left; cursor: pointer; width: 100%; }
+button.kpi:hover { border-color: var(--accent); }
+.kpi::before { content: ""; position: absolute; left: 14px; top: 0; width: 28px; height: 3px; border-radius: 0 0 3px 3px; background: var(--line); }
+.kpi.good::before { background: var(--good); } .kpi.warn::before { background: var(--warn); } .kpi.bad::before { background: var(--bad); } .kpi.acc::before { background: var(--accent); }
+.kpi .k { font-size: 12.5px; color: var(--muted); }
+.kpi .v { font: 700 26px/1.1 var(--font-display); margin: 4px 0 0; overflow-wrap: anywhere; }
+.kpi .s { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--gap-big); margin: 14px 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: var(--pad); min-width: 0; box-shadow: var(--shadow); }
+.card h3 { margin: 0 0 6px; font-size: 16px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-big); }
+@media (max-width: 759px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); margin: 12px 0; box-shadow: var(--shadow); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; vertical-align: middle; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+th { font: 700 11px var(--font-body); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; background: var(--sunken); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+table.rtab { min-width: 1160px; }
+table.ptab { min-width: 640px; }
+.stk1 { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line); }
+th.stk1 { background: var(--sunken); }
+td.c { text-align: center; padding: 0; min-width: 104px; }
+.ecell { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; font: 600 12.5px var(--font-body); color: var(--fg); cursor: pointer; text-align: center; }
+.ecell:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ecell .gl { font-weight: 700; font-style: normal; }
+.rn { font: 600 14px var(--font-body); color: var(--fg); text-align: left; }
+/* Tabelas ordenáveis: o título de cada coluna é um botão */
+th.so { padding: 0; }
+.sorth { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 8px 12px; background: none; border: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.sorth:hover { color: var(--fg); }
+.sorth .si { font-size: 10px; opacity: .45; }
+th[aria-sort] .sorth { color: var(--accent); }
+th[aria-sort] .sorth .si { opacity: 1; }
+#drawer th.so { padding: 0; }
+#drawer .sorth { padding: 6px 9px; min-height: 32px; }
+.tcap { font-size: 12.5px; margin: 4px 0 0; }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; font: 700 11.5px/1.5 var(--font-body); padding: 2px 9px; border-radius: 999px; white-space: nowrap; background: var(--sunken); color: var(--muted); letter-spacing: .02em; max-width: 100%; }
+.chip.good { background: var(--good-soft); color: var(--good); } .chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); } .chip.info { background: var(--info-soft); color: var(--info); }
+.chip.acc { background: var(--accent-soft); color: var(--accent); }
+.chip.st { background: color-mix(in srgb, var(--c) 16%, var(--surface)); color: var(--fg); }
+.chip.st .gl { color: var(--c); font-style: normal; font-weight: 700; }
+.chip.area { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 150px; }
+button.chip { border: 0; cursor: pointer; font-family: var(--font-body); }
+button.chip:hover { outline: 1px solid var(--accent); }
+
+.note { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 12px 0; font-size: 14px; box-shadow: var(--shadow); }
+.note.warn { background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); }
+.note.bad { background: color-mix(in srgb, var(--bad-soft) 55%, var(--surface)); }
+.note p { margin: 0; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); margin: 6px 0 2px; }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.legend .dt { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.legend .gl { font-style: normal; font-weight: 700; margin-right: 5px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); flex-wrap: wrap; }
+.seg button { font: 500 13px var(--font-body); color: var(--muted); background: none; border: 0; padding: 5px 12px; cursor: pointer; }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tip { position: fixed; pointer-events: none; z-index: 70; background: var(--fg); color: var(--bg); font-size: 12.5px; line-height: 1.45; padding: 6px 10px; border-radius: 8px; max-width: 280px; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); opacity: 0; white-space: pre-line; }
+
+/* Controles */
+.fbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.fbar input[type="search"] { font: 14px var(--font-body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; min-width: 0; width: min(220px, 100%); }
+.fbar select { font: 13px var(--font-body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; max-width: 100%; }
+.fbar .cnt { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.btn { font: 600 13px var(--font-body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.prim { background: var(--accent); color: #fff; border-color: var(--accent); }
+html:not([data-theme="dark"]) .btn.prim { color: #fff; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.mini { font-size: 12px; padding: 2px 9px; }
+.dt { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.linkbtn { font: 600 13px var(--font-body); color: var(--accent); background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; }
+.linkbtn:hover { text-decoration: underline; }
+.rn.linkbtn { color: var(--fg); }
+
+/* Linhas, raias e cartões */
+.rows { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.rows li + li { border-top: 1px solid var(--line); }
+.row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.row:hover { background: color-mix(in srgb, var(--sunken) 55%, transparent); }
+.row.static { cursor: default; }
+.row.static:hover { background: none; }
+.row .tt { font-weight: 600; font-size: 14px; flex: 0 1 auto; min-width: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .rs { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .rt { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+.row .st-col { flex: none; min-width: 0; }
+.row .tt.w { max-width: none; }
+.row .tt.grow { flex: 1 1 0; }
+.row .tt.w.grow { white-space: normal; line-height: 1.35; }
+.row.evr { align-items: flex-start; padding: 8px 12px; }
+.row .ev { flex: 1 1 0; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.row .evd { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; flex: none; }
+.evg { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 700 13px/1 var(--font-body); color: var(--c); background: color-mix(in srgb, var(--c) 14%, var(--surface)); flex: none; }
+.row.ert { flex-wrap: wrap; row-gap: 2px; align-items: center; padding: 8px 12px; }
+.row.ert .rs { flex: 1 1 100%; order: 3; display: block; white-space: normal; overflow: visible; font-size: 12.5px; }
+@media (max-width: 639px) {
+  .row { flex-wrap: wrap; row-gap: 4px; }
+  .row .tt { max-width: none; white-space: normal; flex: 1 1 60%; }
+  .row .rs { display: none; }
+  .row.ert .rs { display: block; }
+  .row .tt.grow { flex: 1 1 50%; }
+  .row.evr .ev { flex: 1 1 100%; order: 3; }
+  .row .rt { margin-left: 0; flex-wrap: wrap; }
+}
+.lane { margin: 18px 0 8px; }
+.lane-h { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; box-shadow: var(--shadow); margin-bottom: 10px; }
+.lane-h .l1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.lane-h .nm { font: 700 28px/1.1 var(--font-display); }
+.lane-h .ct { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lane-h p { margin: 4px 0 0; color: var(--muted); font-size: 13.5px; max-width: 90ch; }
+.lane-h.cp { padding: 8px 14px; border-left: 4px solid var(--c); }
+.lane-h.cp .nm { font-size: 18px; }
+.lane-h.cp .ct { margin-left: 0; }
+.lane-h.cp p { margin: 2px 0 0; }
+.rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.rcard { display: flex; flex-direction: column; gap: 8px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: pointer; min-width: 0; box-shadow: var(--shadow); }
+.rcard:hover { border-color: var(--accent); }
+.rcard .r1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
+.rcard .rt { font: 600 14.5px/1.3 var(--font-body); min-width: 0; overflow-wrap: anywhere; }
+.rcard .rec { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.rcard .chk { font-size: 12px; color: var(--muted); line-height: 1.3; font-variant-numeric: tabular-nums; }
+.rcard .chk.old { color: var(--warn); }
+.tema-seg { flex: none; }
+.tema-seg button { padding: 5px 11px; }
+@media (max-width: 759px) { .tema-seg button { padding: 4px 8px; font-size: 12px; } }
+.etds { display: flex; gap: 7px; align-items: center; }
+.etd { width: 12px; height: 12px; border-radius: 50%; background: var(--c); display: block; flex: none; }
+.etd.na { background: transparent; border: 2px solid var(--line); }
+details.fe > summary { cursor: pointer; font: 600 14px var(--font-body); color: var(--muted); padding: 8px 0; }
+
+/* Agora */
+.trail { display: flex; overflow-x: auto; padding: 2px 2px 6px; }
+.node { position: relative; flex: 1 0 128px; padding: 20px 12px 0 0; min-width: 0; text-align: left; }
+button.node { background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
+button.node:hover .ver { color: var(--accent); }
+.node::before { content: ""; position: absolute; top: 0; left: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--fg); }
+.node::after { content: ""; position: absolute; top: 5px; left: 18px; right: 6px; height: 2px; background: var(--line); }
+.node:last-child::after { display: none; }
+.node.next::before { background: transparent; border: 2px dashed var(--accent); }
+.node .ver { font: 700 20px/1.1 var(--font-display); font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+.node .nt { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+.pb { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px 28px; align-items: center; }
+.pb .blk { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.pb .lgd { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pb .lgd b { color: var(--fg); font-weight: 700; margin-right: 4px; }
+.pb .lgd i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; background: var(--c); }
+.pb .big { font: 700 24px/1.2 var(--font-display); margin: 0 0 6px; text-wrap: balance; }
+.pb .big b { color: var(--accent); }
+.pb .sub { margin: 0; }
+@media (max-width: 899px) { .pb { grid-template-columns: minmax(0, 1fr); } .pb .blk { flex-wrap: wrap; } }
+.cols2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-big); align-items: start; }
+@media (max-width: 759px) { .cols2 { grid-template-columns: minmax(0, 1fr); } }
+.cols2 h2 { margin-top: var(--sp-sec); }
+
+/* Gráfico de dinheiro */
+.chart { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px 12px; margin: 12px 0; position: relative; box-shadow: var(--shadow); }
+.chart h3 { margin: 0 0 2px; }
+.chart .cap { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
+.hrow { display: grid; grid-template-columns: minmax(120px, 230px) minmax(0, 1fr) minmax(90px, 150px); align-items: center; gap: 10px; width: 100%; padding: 4px 6px; border: 0; background: none; font: inherit; color: inherit; text-align: left; border-radius: 8px; }
+button.hrow { cursor: pointer; }
+button.hrow:hover { background: var(--sunken); }
+.hrow .nm { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.hrow .vl { font-size: 12.5px; color: var(--fg); font-variant-numeric: tabular-nums; }
+.track { position: relative; height: 16px; border-left: 1px solid var(--muted); }
+.track .fill { position: absolute; left: 0; top: 0; bottom: 0; display: flex; gap: 0; }
+.track .fill > i { display: block; height: 100%; flex: var(--v) 1 0; min-width: 2px; background: var(--c); border-radius: 3px; }
+.tk-wrap { display: flex; align-items: center; min-width: 0; }
+@media (max-width: 599px) {
+  .hrow { grid-template-columns: minmax(0, 1fr) auto; }
+  .hrow .nm { grid-column: 1 / -1; }
+}
+
+/* Decisão no item */
+.opts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.opt { display: block; width: 100%; text-align: left; font: inherit; font-size: 13.5px; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 7px 12px; }
+button.opt { cursor: pointer; } button.opt:hover { border-color: var(--accent); }
+.opt .on { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.opt .nota { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.opt.sel { background: var(--good-soft); border-color: transparent; font-weight: 600; }
+.opt.dim { opacity: .55; }
+.conf { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; background: var(--accent-soft); border-radius: 10px; padding: 6px 10px; margin-top: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.errmsg { color: var(--bad); font-size: 12.5px; }
+
+/* Esqueleto e vazio */
+.sk { display: grid; gap: 10px; margin: 20px 0; }
+.sk i { display: block; height: 18px; border-radius: 8px; background: var(--sunken); }
+.sk i:nth-child(2) { width: 82%; } .sk i:nth-child(3) { width: 64%; }
+.vazio { text-align: center; padding: 36px 16px; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; margin: 12px 0; }
+.vazio .vz-g { font: 700 30px/1 var(--font-display); color: var(--line); margin-bottom: 8px; }
+.vazio p { margin: 0; max-width: 52ch; margin-inline: auto; }
+.vazio p.vz-t { font-weight: 600; color: var(--fg); margin-bottom: 2px; }
+
+/* Gaveta */
+#veil { position: fixed; inset: 0; z-index: 40; background: rgba(8, 10, 16, .55); }
+#drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 45; width: min(460px, 100vw); background: var(--surface); border-left: 1px solid var(--line); box-shadow: -8px 0 32px rgba(0, 0, 0, .25); display: flex; flex-direction: column; animation: dr-in .18s ease-out; }
+@keyframes dr-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+#drawer .dh { display: flex; justify-content: flex-end; padding: 10px 14px 0; flex: none; }
+#drawer .db { overflow-y: auto; padding: 6px 18px 28px; flex: 1 1 auto; }
+#drawer h2 { font: 700 21px/1.25 var(--font-display); margin: 12px 0 4px; outline: none; }
+#drawer h4 { font: 700 12px var(--font-body); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 20px 0 8px; }
+#drawer .note h4 { margin: 0 0 4px; }
+#drawer .chips { margin-bottom: 4px; }
+#drawer .res { color: var(--muted); margin: 0; font-size: 14.5px; }
+#drawer .rec { color: var(--muted); margin: 6px 0 0; font-size: 13px; }
+.fatos { margin: 12px 0 0; font-size: 13px; color: var(--muted); display: grid; gap: 2px; }
+.fatos p { margin: 0; }
+pre.anx { font: 12.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border-radius: 10px; padding: 10px 12px; max-height: 340px; overflow: auto; margin: 0 0 8px; }
+.stline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.expl p { margin: 0 0 10px; font-size: 14px; max-width: 70ch; }
+.expl ul { margin: 0 0 10px; padding-left: 20px; font-size: 14px; display: grid; gap: 4px; }
+.lk { display: flex; width: 100%; gap: 8px; align-items: center; justify-content: space-between; text-align: left; font: 600 13.5px var(--font-body); color: var(--fg); background: var(--sunken); border: 0; border-radius: 10px; padding: 8px 12px; cursor: pointer; margin-top: 12px; text-decoration: none; }
+.lk:hover { outline: 1px solid var(--accent); }
+.refs { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.stsel { font: 13.5px var(--font-body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; }
+#drawer .tbl-wrap { margin: 0; box-shadow: none; }
+#drawer table { font-size: 12.5px; }
+#drawer th, #drawer td { padding: 6px 9px; }
+#drawer td.vv { min-width: 150px; }
+#drawer td.vv code { margin-right: 6px; }
+#drawer tr.gstart td { border-top: 2px solid var(--line); }
+dl.termos { margin: 8px 0 0; }
+dl.termos dt { font: 700 14px var(--font-display); margin: 14px 0 2px; }
+dl.termos dd { margin: 0; color: var(--muted); font-size: 14px; }
+@media (max-width: 639px) {
+  #drawer { top: auto; left: 0; width: 100vw; height: 88vh; border-left: 0; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; animation-name: dr-up; }
+  @keyframes dr-up { from { transform: translateY(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+}
+.toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 80; display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 32px)); background: var(--fg); color: var(--bg); font-size: 13.5px; padding: 8px 8px 8px 14px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
+.toast .tm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast .tu { flex: none; font: 600 13px var(--font-body); color: var(--bg); background: color-mix(in srgb, var(--bg) 18%, transparent); border: 0; border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.toast .tu:hover { background: color-mix(in srgb, var(--bg) 30%, transparent); }
+/* Componentes desta página (só tokens da casca) */
+.cap { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; }
+.imp { display: inline-flex; align-items: flex-end; gap: 2px; flex: none; height: 14px; }
+.imp i { width: 4px; border-radius: 2px; background: var(--line); }
+.imp i:nth-child(1) { height: 6px; } .imp i:nth-child(2) { height: 10px; } .imp i:nth-child(3) { height: 14px; }
+.imp.n1 i, .imp.n2 i:nth-child(-n+2), .imp.n3 i:nth-child(1) { background: var(--accent); }
+.dest { display: flex; gap: 3px; margin: 14px 0 6px; }
+.dest button { flex: var(--v) 1 0; min-width: 92px; text-align: left; font: inherit; color: var(--fg); background: color-mix(in srgb, var(--c) 16%, var(--surface)); border: 0; border-top: 4px solid var(--c); border-radius: 10px; padding: 9px 12px 10px; cursor: pointer; }
+.dest button:hover { background: color-mix(in srgb, var(--c) 26%, var(--surface)); }
+.dest b { display: block; font: 700 26px/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.dest span { font-size: 13px; color: var(--fg); }
+.hd { display: grid; grid-template-columns: minmax(210px, 330px) minmax(0, 1fr) 120px; gap: 4px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.hd:first-of-type { border-top: 0; }
+.hd .nm { font-weight: 600; font-size: 14px; line-height: 1.3; }
+.hd .nm small { display: block; font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.hd .bs { display: grid; gap: 4px; }
+.hd .bb { display: flex; align-items: center; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hd .bb i { display: block; height: 14px; border-radius: 3px; background: var(--c); width: calc((100% - 130px) * var(--w)); min-width: 3px; flex: none; }
+.hd .bb b { font-weight: 700; white-space: nowrap; }
+.hd > .chip { justify-self: start; }
+.legend .imp i { margin: 0; width: 4px; vertical-align: 0; border-radius: 2px; }
+.legend .imp i:nth-child(1) { height: 6px; } .legend .imp i:nth-child(2) { height: 10px; } .legend .imp i:nth-child(3) { height: 14px; }
+.legend .imp { margin-right: 5px; }
+.row .chip.tr { width: 128px; justify-content: center; flex: none; }
+.pbs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap-big); margin: 12px 0; }
+.pcard { display: flex; flex-direction: column; gap: 6px; text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; cursor: pointer; box-shadow: var(--shadow); }
+.pcard:hover { border-color: var(--accent); }
+.pcard b { font: 600 16px/1.25 var(--font-display); }
+.pcard p { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.pcard p strong { color: var(--good); font-weight: 600; }
+.pcard .pe { margin-top: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 4px; }
+.bl { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 0 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 12px; margin: 12px 0; box-shadow: var(--shadow); }
+.bl .bn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font: 700 18px/1 var(--font-display); }
+.bl h2 { margin: 0; font-size: 19px; }
+.bl .bg { margin: 2px 0 8px; color: var(--muted); font-size: 14px; }
+.bl .rows { box-shadow: none; }
+.bl .bc { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.bl .bc b { color: var(--fg); }
+.row .tw { flex: 1 1 0; min-width: 0; font-weight: 600; font-size: 14px; line-height: 1.35; }
+.row .tw small { display: block; font-weight: 400; font-size: 13px; color: var(--muted); }
+.row .ond { width: 176px; flex: none; font-size: 12.5px; color: var(--muted); text-align: right; }
+.cod { font: 500 12px var(--font-mono); color: var(--muted); }
+.ok { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--good-soft); color: var(--good); font: 700 14px/1 var(--font-body); }
+.no { color: var(--muted); }
+td.ce, th.ce { text-align: center; }
+th.ce .sorth { justify-content: center; }
+.passos { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--gap-big); margin: 14px 0; }
+.passo { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+.passo b { display: block; font: 700 24px/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.passo span { font-size: 13px; color: var(--muted); }
+#drawer dl.vt { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 13px; }
+#drawer dl.vt dt { font-weight: 600; } #drawer dl.vt dd { margin: 0; color: var(--muted); }
+#drawer .fz { font-size: 14.5px; margin: 0; }
+#drawer .tec { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+#tb-itens tbody tr { cursor: pointer; }
+#tb-itens tbody tr:hover td { background: color-mix(in srgb, var(--sunken) 55%, transparent); }
+#tb-itens .linkbtn { color: var(--fg); font-weight: 600; font-size: 13.5px; padding: 0; line-height: 1.35; }
+@media (max-width: 1000px) { .pbs { grid-template-columns: repeat(2, minmax(0, 1fr)); } .passos { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dest { flex-wrap: wrap; } .row .ond { display: none; } .hd { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header class="bar" id="bar">
+  <div class="in">
+    <button class="brand" type="button" aria-label="Stream · Auditoria, início">
+      <span class="cup" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <b>Stream · Auditoria</b>
+    </button>
+    <!-- Os botões das abas são montados pelo script a partir de cada section.view[data-tab]. -->
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Seções"></nav>
+    <div class="right">
+      <button class="btn" id="bt-termos" type="button" data-termos>Termos</button>
+      <div class="seg tema-seg" id="tema" role="group" aria-label="Tema"><button type="button" data-tema="system" aria-pressed="false">Sistema</button><button type="button" data-tema="light" aria-pressed="false">Claro</button><button type="button" data-tema="dark" aria-pressed="false">Escuro</button></div>
+    </div>
+  </div>
+</header>
+<main id="main">
+<section class="view" id="view-resultado" data-tab="Resultado" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · 23/12/2026 · versão 589eaf6 · medido entre o PC com Windows e o Mac, pela internet</p>
+  <h1>Resultado</h1>
+  <div class="note bad">
+    <p><b>Problema no PC:</b> no teste, a sessão saía sem som. A saída padrão do Windows é "Voicemeeter AUX Input", e o Voicemeeter estava fechado.</p>
+    <p><b>Correção:</b> abrir o Voicemeeter ou escolher outra saída de som no Windows.</p>
+  </div>
+
+  <h2>Situação de cada ideia <small>103 itens</small></h2>
+  <div class="dest" id="sit"></div>
+  <p class="cap">Toque num grupo para ver a lista na Tabela.</p>
+
+  <div class="chart">
+    <h3>O que mudou, medido</h3>
+    <p class="cap">Cada linha tem a própria escala. Menos é melhor em todas.</p>
+    <div id="res"></div>
+    <div class="legend"><span><i style="background:var(--bad)"></i>Antes</span><span><i style="background:var(--good)"></i>Agora</span></div>
+    <details class="fe"><summary>Detalhe técnico</summary>
+      <p class="muted">Rede: limitador UDP entre os dois, sem janela, 60 quadros. A 12 Mbps por 6 a 18 s: maior pausa de 8,36 s numa sessão antiga contra 0,28 a 0,74 s em 13 sessões das versões novas. A 4 Mbps por 10 s, na versão atual: 4 pausas de 0,3 a 0,5 s só nos 2 primeiros segundos, 30 a 15 quadros por segundo durante o aperto, 60 de novo 12 s depois e 53 Mbps em cerca de 24 s. Corte total de 3 s: a imagem volta 0,15 s depois. Codificação: HEVC 2880×1808 a 60, típico de 5,15 a 5,54 ms contra 2,64 ms, p95 de 10 a 12 ms contra 2,75 ms; vem do perfil de energia da NVIDIA, criado só para o programa de captura e desligado com STREAM_GPU_POWER=normal. Sessões de 10 minutos: versão que só mede contra b30bbb7, uma sessão de cada. Som: 7 a 9 blocos de 5 ms contra 5. Celular, uma sessão de cada: núcleo do app no Mac, 1920×1080 a 60, 5 Mbps dos 6 aos 16 s; antes, taxa fixa de 6 Mbps e pausas de até 0,69 s; agora, uma pausa de 0,42 s, 60 quadros durante o aperto e 20 Mbps de alvo de novo em 10 s. Navegador: 4 convites, 3 deles sem terminar a busca de rota.</p>
+    </details>
+  </div>
+
+  <div class="note warn">
+    <p><b>O toque não ficou mais rápido de forma provada.</b> A 60 quadros, o clique foi de 190 para 168 ms, diferença que cabe na variação entre sessões. A 120, ficou igual: 163 e 166 ms. Cerca de 59 ms são só da internet.</p>
+  </div>
+
+  <h2>O que depende de você</h2>
+  <div class="cards">
+    <div class="card"><h3>Mouse e controle de verdade</h3><p class="muted">Roda do mouse, mira no modo jogo e vibração longa.</p></div>
+    <div class="card"><h3>Janela do Stream aberta no Mac</h3><p class="muted">Se as cores estão iguais às do PC, se o ritmo suave funciona e se o som está sem estalos.</p></div>
+    <div class="card"><h3>Situações do Windows</h3><p class="muted">Sessão com o HDR ligado e aviso quando ele pede senha.</p></div>
+    <div class="card"><h3>Mac sendo controlado</h3><p class="muted">Duplo clique, botões extras, clique na tela certa e se ele entrega 60 quadros.</p></div>
+  </div>
+
+  <h2>Medido, sem mudança</h2>
+  <div class="tbl-wrap"><table id="tb-semmud" data-chave="semmud"><thead></thead><tbody></tbody></table></div>
+
+  <h2>Em andamento</h2>
+  <ul class="rows" id="sobrou"></ul>
+</div>
+</section>
+
+<section class="view" id="view-resumo" data-tab="Auditoria" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · auditoria de 22/12/2026 · versão 0b209e9 · Opus 5.6, Sonnet 5.6, Astra 6.3 e Gemini Neon</p>
+  <h1>O que a auditoria achou</h1>
+  <div class="note bad">
+    <p><b>Problema:</b> capturar e mostrar a imagem já era rápido. O que estragava o uso era a rede e os comandos: a sessão podia cair sozinha, a imagem parava quando a internet piorava, arrastar no Mac podia soltar no meio e o controle esperava até 50 ms.</p>
+    <p><b>Correção:</b> 43 itens na 1ª leva, em 11 blocos. 32 deles são pequenos.</p>
+  </div>
+
+  <h2>Onde cada ideia ficou <small>103 itens</small></h2>
+  <div class="dest" id="dest"></div>
+  <p class="cap">Toque num grupo para ver a lista.</p>
+
+  <h2>O que mais atrapalhava</h2>
+  <div class="pbs" id="pbs"></div>
+  <p class="cap">Toque num cartão para ver o detalhe.</p>
+
+  <div class="chart">
+    <h3>O que a auditoria previa</h3>
+    <p class="cap">Previsão feita antes de mudar o código. Os números medidos estão em Resultado.</p>
+    <div id="hd"></div>
+    <div class="legend"><span><i style="background:var(--bad)"></i>Versão auditada</span><span><i style="background:var(--good)"></i>Previsto</span></div>
+    <details class="fe"><summary>Detalhe técnico</summary>
+      <p class="muted">Simulado: modelo simples em Python, vídeo com alvo de 40 Mbps a 60 quadros, RTT de 57 ms, 10 repetições, fila de 200 ms no roteador. A rede cai aos 10 s e volta aos 20 s. "Parada" é a soma dos quadros que não puderam ser mostrados em 60 s. Serve para comparar regras, não para prever o valor exato na sua rede. Contrapartida: depois de 1 s sem rede nenhuma, a regra nova deixa a qualidade abaixo de 60% por cerca de 10 s; a de hoje não baixa tanto nesse caso. Medido no Mac: RfdPacer com um quadro cheio a 53 Mbps@60, 12,63 ms contra 5,09 ms com 3 ms de crédito; no Windows ainda não foi medido. Conta: período de leitura de 50 ms dividido por 2; 1000 ÷ 60; tabela auto_kbps de access/src/profile.rs.</p>
+    </details>
+  </div>
+</div>
+</section>
+
+<section class="view" id="view-leva" data-tab="1ª leva" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · 43 itens em 11 blocos, na ordem de fazer</p>
+  <h1>1ª leva</h1>
+  <div class="legend"><span><span class="imp n1" aria-hidden="true"><i></i><i></i><i></i></span> Impacto alto</span><span><span class="imp n2" aria-hidden="true"><i></i><i></i><i></i></span> Médio</span><span><span class="imp n3" aria-hidden="true"><i></i><i></i><i></i></span> Pequeno</span></div>
+  <div id="blocos"></div>
+</div>
+</section>
+
+<section class="view" id="view-depois" data-tab="2ª leva e depois" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · 31 itens da 2ª leva e 9 sem data</p>
+  <h1>2ª leva e depois</h1>
+  <h2>2ª leva <small>31 itens, por área</small></h2>
+  <div id="leva2"></div>
+  <h2>Sem data <small>9 itens</small></h2>
+  <ul class="rows" id="leva3"></ul>
+</div>
+</section>
+
+<section class="view" id="view-medir" data-tab="Medir" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · 14 perguntas que um teste responde</p>
+  <h1>Medir</h1>
+  <div class="tbl-wrap"><table id="tb-medir" data-chave="medir"><thead></thead><tbody></tbody></table></div>
+  <p class="cap">Toque no título da coluna para ordenar e na pergunta para ver o detalhe.</p>
+</div>
+</section>
+
+<section class="view" id="view-descartar" data-tab="Não fazer" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · ideias descartadas e o motivo</p>
+  <h1>Não fazer</h1>
+  <div class="tbl-wrap"><table id="tb-nao" data-chave="nao"><thead></thead><tbody></tbody></table></div>
+  <h2>Já testado ou sem sentido aqui</h2>
+  <div class="cards" id="nao2"></div>
+</div>
+</section>
+
+<section class="view" id="view-concorrentes" data-tab="Concorrentes" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · código aberto de Sunshine, Apollo, Moonlight, Artemis e TailRemote</p>
+  <h1>O que trazer deles</h1>
+  <div class="tbl-wrap"><table id="tb-conc" data-chave="conc"><thead></thead><tbody></tbody></table></div>
+  <p class="cap">✓ = visto no código deles. Traço = não foi conferido, e não quer dizer que falta. O Apollo nasceu do Sunshine, e o Artemis, do Moonlight.</p>
+  <div class="note"><p><b>TailRemote:</b> só as ideias podem ser usadas. A licença dele (AGPL) não combina com a do Stream (GPL), então nenhum trecho de código entra.</p></div>
+</div>
+</section>
+
+<section class="view" id="view-consenso" data-tab="Consenso" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · como os modelos chegaram à lista</p>
+  <h1>Consenso</h1>
+  <div class="passos">
+    <div class="passo"><b>148</b><span>achados em 4 leituras separadas</span></div>
+    <div class="passo"><b>89</b><span>temas depois de juntar os repetidos</span></div>
+    <div class="passo"><b>+14</b><span>itens que surgiram no debate</span></div>
+    <div class="passo"><b>103</b><span>itens decididos</span></div>
+    <div class="passo"><b>3 de 3</b><span>assinaram a lista final</span></div>
+  </div>
+  <div class="tbl-wrap"><table id="tb-part" data-chave="part"><thead></thead><tbody></tbody></table></div>
+  <p class="cap">O login do Google expirou antes da rodada 3. O Gemini ficou fora do fechamento, mas os achados e votos dele contaram.</p>
+  <h2>Onde eles discordaram</h2>
+  <div class="tbl-wrap"><table id="tb-div" data-chave="div"><thead></thead><tbody></tbody></table></div>
+</div>
+</section>
+
+<section class="view" id="view-itens" data-tab="Tabela" hidden>
+<div class="doc">
+  <p class="eyebrow">Stream · todos os itens</p>
+  <h1>Tabela</h1>
+  <div class="fbar">
+    <input type="search" id="it-busca" placeholder="Buscar" aria-label="Buscar nos itens" autocomplete="off">
+    <select id="it-sit" aria-label="Situação"><option value="">Situação: todas</option></select>
+    <select id="it-leva" aria-label="Grupo"><option value="">Grupo: todos</option><option value="1">1ª leva</option><option value="2">2ª leva</option><option value="3">Sem data</option><option value="M">Medir</option><option value="X">Não fazer</option></select>
+    <select id="it-area" aria-label="Área"><option value="">Área: todas</option></select>
+    <span class="cnt" id="it-cnt" aria-live="polite"></span>
+  </div>
+  <div class="tbl-wrap" id="it-wrap"><table id="tb-itens" data-chave="itens"><thead></thead><tbody></tbody></table></div>
+  <div class="vazio" id="it-vazio" hidden><div class="vz-g" aria-hidden="true">○</div><p class="vz-t">Nada encontrado</p><p>Tire o filtro ou tente outra palavra.</p></div>
+  <p class="cap">Toque num item para ver o detalhe. O impacto vem da prioridade média dada pelos modelos.</p>
+</div>
+</section>
+</main>
+<div id="veil" hidden></div>
+<aside id="drawer" role="dialog" aria-modal="true" aria-labelledby="dr-t" hidden></aside>
+<div id="tip" class="tip" role="tooltip"></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script type="application/json" id="data">{"itens":[{"id":"T86","l":"1","g":"Medição","on":"Todos","t":"Não dá para saber onde o atraso nasce","h":"O log do PC não mostra tempo de envio, tamanho dos quadros nem espaço na fila. Hoje se corrige no escuro.","f":"Gravar no log, uma vez por segundo, tempo de envio, tamanho dos quadros e espaço na fila. É o primeiro passo da leva.","im":1,"es":"M","o":"Latência por quadro no protocolo, no HUD e no log do host","p":"É o primeiro da leva. Etapa 1, sem mudar protocolo: log de 1 Hz com bytes úteis e brutos enviados, tamanho de P e de keyframe, tempo de envio, espaço mínimo da fila, janela, RTT, FEC, IDR e RFI separados, AccumulatedFrames da captura e, no cliente, a profundidade da fila do player. Contadores no caminho crítico, texto fora dele. Etapa 2 (leva 2): datagrama negociado por quadro e HUD com p50/p95 por etapa.","q":["opus-21","sonnet-13","gemini-21","astra-22"],"ev":["engine/src/fec.rs:418 — cabeçalho de 16 bytes sem tempo","macos/MetalPlayer.mm:2806 — linhas do HUD: fps, decode, RTT, perda, FEC, IDR, fila","desktop/src/net.rs:1726-1731 — retorno antes do policy_tick), 1394-1612 (envio sem métricas), 1736 (único envio do status","desktop/src/net.rs:206-208 — comentário sobre BBR) e 279-294 (BBR 512 KiB, AckFrequency 2 / 2 ms","engine/src/fec.rs:1-40,420-430 — cabeçalho RFD1 tem byte reservado/0 e não carrega host_proc_100us nem last_input_seq"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":1,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T88","l":"1","g":"Medição","on":"Mac","t":"O resumo da sessão mostra quadros por segundo errados","h":"Depois de 4.096 quadros (68 s a 60), a conta para de somar. Numa sessão de 10 min aparecem 7 quadros por segundo.","f":"Contar o total à parte e gravar o resumo também ao fechar a janela.","im":2,"es":"P","o":"O resumo do player erra os FPS após 4.096 quadros e se perde ao fechar","p":"Contadores totais separados das amostras, histograma por etapa, linha a cada 60 s e resumo também ao fechar a janela.","q":["astra-10","sonnet-22"],"ev":["macos/MetalPlayer.mm:1057 — atualiza lastDecodeAt sem limite e limita amostras na linha 1058","macos/MetalPlayer.mm:1063 — mesmo padrão no render","macos/MetalPlayer.mm:1058 e 1064-1065 (tetos), 1078-1090 (rx_fps), 2583 (único chamador), 2358-2369 (windowWillClose sem resumo)","macos/MetalPlayer.mm:806 e macos/DesktopInput.h:388 (atalho fecha a janela)"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":1,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T87","l":"1","g":"Medição","on":"Todos","t":"Falta medir o atraso do botão até a tela","h":"Nenhum número atual inclui o caminho inteiro.","f":"Filmar a 240 quadros por segundo, 50 toques por situação, antes e depois da leva.","im":2,"es":"M","o":"Medir de botão a pixel e provar 120 fps reais em 2880×1800","p":"Só o passo sem código: câmera a 240 fps, 50 acionamentos por condição, antes e depois da leva 1, em LAN e Tailscale, como triagem. Fonte externa em tela cheia, com o host em 2880×1800@120. A tela deste MacBook é de 60 Hz (conferido pelo coordenador): provar 120 fps exige um monitor de 120 Hz; sem ele, contar só quadros decodificados.","q":["sonnet-14","astra-09","astra-22"],"ev":["docs/16-latencia.md (fim de \"Antes e depois\"): o ensaio não cobre dois computadores nem comando físico até a tela","docs/17-raw1.md:11-21 e docs/19-estado.md:11: medições em loopback, software","evidencias/benchmark/live_after.json:3 — versão anterior","evidencias/benchmark/live_after.json:8 — carga de 60 Hz","docs/16-latencia.md:26 — loopback por software"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":1,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: não filmar. Vale a medida por programa."},{"id":"T89","l":"1","g":"Medição","on":"Site do projeto","t":"A página de comparação mostra uma vantagem que não existe","h":"O gráfico dá cerca de 4 vezes de vantagem porque o Stream usa 0,8 ms de rede e o Artemis, 28. Com a mesma rede: 35,6 contra 34,0 ms.","f":"Mostrar só o que foi medido, com versão e data.","im":2,"es":"P","o":"benchmark.html mostra uma vantagem que vem da conta, não dos dados","p":"Tirar o radar, as barras 'Ref' e as constantes; mostrar só o que foi medido, com commit e data; regenerar a página e ajustar o teste.","q":["sonnet-34"],"ev":["ferramentas/benchmark.py:1045-1063 — rttBase 0.8, dec 2.4, streamEnc+0.5 e +1.1","ferramentas/benchmark.py:144-151 — RADAR_AXES) e 671 (\"verificada nos binários e código-fonte\""],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":1,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T48","l":"1","g":"Mouse, teclado e controle","on":"Mac","t":"Arrastar pode soltar o botão no meio","h":"Durante o arraste, o Mac manda eventos que o programa lê como “botão solto”. Arrastar janela ou selecionar texto falha.","f":"Só mudar o botão nos eventos de apertar e soltar.","im":1,"es":"P","o":"Arrastar no Mac pode soltar o botão no meio","p":"Só eventos Down ligam o bit e só eventos Up desligam; movimento e arraste usam NSEvent.pressedMouseButtons. Teste com os três tipos de arraste.","q":["astra-03"],"ev":["macos/MetalPlayer.mm:871 — inclui os três tipos de arraste","macos/MetalPlayer.mm:913 — chama sendInputCoalesced"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":2,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"N02","l":"1","g":"Mouse, teclado e controle","on":"Mac","t":"No modo jogo, a mira pode girar sozinha","h":"Mover ou redimensionar a janela com o mouse preso zera a contagem, e o PC recebe um salto para trás.","f":"Não zerar a contagem do mouse ao prendê-lo de novo. São três linhas.","im":2,"es":"P","o":"Modo jogo no Mac: recapturar o mouse zera os contadores e o host recebe um salto para trás","p":"Apagar o zeramento da captura (macos/DesktopInput.h:273-275) e manter o da troca de modo. Sobe para a leva 1, no commit do T48 e do N03.","q":["sonnet (rodada 2)"],"ev":[],"b":2,"v3":{"Opus":"pediu ajuste","Sonnet":"objetou","Astra":"aceitou"},"s":"F"},{"id":"N03","l":"1","g":"Mouse, teclado e controle","on":"Mac","t":"Abrir um menu do Mac interrompe o controle e as teclas","h":"O aviso periódico ao PC para enquanto há menu aberto ou janela sendo redimensionada.","f":"Manter o aviso ao PC, com teclado e mouse soltos enquanto o menu estiver aberto.","im":2,"es":"P","o":"O heartbeat do Mac para com menu aberto ou janela sendo redimensionada","p":"Registrar o timer em NSRunLoopCommonModes, mas durante menu ou redimensionamento enviar teclado e ponteiro soltos; só o controle continua com o estado real. Mesmo commit de T48 e N02.","q":["sonnet (rodada 2)"],"ev":[],"b":2,"v3":{"Opus":"aceitou","Sonnet":"objetou","Astra":"aceitou"},"s":"F"},{"id":"T51","l":"1","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Soltar um Ctrl solta também o outro","h":"Esquerdo e direito dividem o mesmo registro. Vale também para o Alt.","f":"Guardar cada tecla separadamente.","im":2,"es":"P","o":"Ctrl/Alt esquerdo e direito dividem o mesmo bit e a tecla segurada é solta","p":"held_scans com 256 bits, indexado pelo código completo. Teste com Ctrl/Alt esquerdo e direito.","q":["gemini-12","astra-21"],"ev":["desktop/src/net.rs:110,136,145 — held_scans: u128 usa 1u128 << (state[6] & 127), colidindo teclas normais (0x00..0x7F) com estendidas E0 (0x80..0xFF)","desktop/src/net.rs:138-167 — eventos tipo 16 (teclado) e tipo 17 (scroll) sempre têm datagram_len: None, dependendo apenas do stream confiável","mobile/src/lib.rs:445 — held deriva apenas do tipo 10","mobile/src/lib.rs:453 — condição do keepalive"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":2,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T01","l":"1","g":"Rede e recuperação","on":"PC Windows e host Mac","t":"A sessão pode cair sozinha quando chega um pedido no meio de um quadro","h":"O host larga pela metade o quadro que estava lendo quando chega um pedido do cliente. A leitura sai do lugar e a sessão cai. Em teste isolado: 1 queda a cada 110 a 453 pedidos.","f":"Terminar a leitura do quadro antes de atender o pedido.","im":1,"es":"P","o":"O select! do host cancela a leitura do quadro pela metade e derruba a sessão","p":"Fixar o futuro de next_item (tokio::pin!) num laço interno do select! até a leitura terminar; processar o item fora. Teste com pipe fragmentado (duplex) e comandos no meio do quadro. (gemini, opus e astra; o sonnet passou a defender a tarefa com reserve().)","q":["opus-01","sonnet-01","astra-02"],"ev":["desktop/src/net.rs:1429 — tokio::select! sem biased, com os braços idr_rx (1430), rfi_rx (1446), rate_rx (1462) e cursor_mode_rx (1472)","desktop/src/net.rs:1477 — reader.next_item(&mut pipe) é criado dentro do select a cada volta; 1478 propaga o erro com ?","desktop/src/net.rs:1429 — select! sem biased) e 1477 (item_res = reader.next_item(&mut pipe) recriado a cada volta); 1430-1476 (braços idr_rx, rfi_rx, rate_rx, cursor_mode_rx","desktop/src/net.rs:490-526 — next_item: len_buf local, read_exact na linha 504, ensure na 523); 513-520 (mesma leitura em etapas para o cursor","desktop/src/net.rs:420 — Windows usa comprimento e o Mac reconhece R1FR na linha 424"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":3,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F","r":"A versão antiga caiu duas vezes nos testes. A nova, nenhuma."},{"id":"T02","l":"1","g":"Rede e recuperação","on":"Mac e Windows (cliente)","t":"O cliente joga fora um pacote bom quando chega um lote cheio","h":"Quando chegam mais de 32 pacotes de uma vez, o seguinte é retirado da fila e perdido. A imagem fica com um buraco que a internet não causou.","f":"Só retirar o próximo pacote quando ele for ser usado.","im":1,"es":"P","o":"O cliente tira e joga fora o 33º datagrama de um lote cheio","p":"Só puxar o próximo datagrama quando houver próxima volta. Teste com 33, 66 e 100 datagramas prontos.","q":["astra-01"],"ev":["desktop/src/net.rs:267 — try_read_ready_datagram executa poll em read_datagram e devolve o item consumido","desktop/src/net.rs:2679 — limite de 32 iterações, next.take no início"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":3,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T53","l":"1","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Uma travada na rede pode embaralhar todas as teclas seguintes","h":"Se o envio de um comando para no meio, o programa segue como se nada tivesse acontecido e o PC lê tudo fora do lugar.","f":"Encerrar com tudo solto e reconectar sozinho.","im":3,"es":"P","o":"Um timeout de escrita pode desalinhar todo o canal de entrada","p":"Ao estourar o prazo de escrita, registrar, neutralizar a entrada e encerrar a conexão com motivo próprio, que o T77 trata como 'tentar de novo' (o host aceita um único canal de entrada por sessão, net.rs:1144). Tratar também o vencimento de 50 ms ao enfileirar evento obrigatório.","q":["astra-26"],"ev":["desktop/src/net.rs:2459 — canal ordenado de 256 registros","desktop/src/net.rs:2463 — timeout sobre write_all"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"agora"},"b":3,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T03","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"O vídeo sai do PC mais devagar do que deveria","h":"O envio de cada quadro usa só 43% a 70% do ritmo permitido, porque o tempo perdido nas pausas não é recuperado. No teste feito no Mac, o quadro leva 12,6 ms para sair e poderia levar 5,1 ms.","f":"Recuperar até 3 ms de atraso a cada pausa e manter um ritmo mínimo. Se piorar em rede fraca, uma chave volta ao ritmo antigo.","im":1,"es":"P","o":"O RfdPacer perde o crédito quando o sleep atrasa e envia perto da metade do ritmo","p":"delay_for guarda até 3 ms de crédito (piso em agora − 3 ms) e dorme até o prazo absoluto. O ritmo mínimo de 1,5× o bitrate é aplicado depois do clamp de for_frame. Variável de ambiente volta ao ritmo antigo. Comparar 2 e 3 ms no Windows com o log do T86.","q":["sonnet-02","opus-11","astra-18","gemini-02"],"ev":["desktop/src/net.rs:216-233 — ritmos, tetos de 220/400 Mbps e rajada livre de 14/24 KiB","desktop/src/net.rs:249-255 — reset de next_send e sleep só a partir de 1 ms","desktop/src/net.rs:1547 — laço de envio dentro do braço do select; 1549 sleep","desktop/src/net.rs:250 — if next_send < now { next_send = now } perde o crédito","desktop/src/net.rs:219 — chave em WAN a duas vezes a meta com limites"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":3,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T11","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"A recuperação rápida de imagem pode mostrar quadros com defeito","h":"Depois de uma perda no modo jogo, o cliente continua mostrando quadros que dependem do que faltou, sem saber qual já veio corrigido.","f":"Desligar a recuperação rápida agora e pedir um quadro completo. Na leva seguinte, religar com uma marca no quadro corrigido.","im":1,"es":"P","o":"RFI: entrega quadros dependentes do perdido, não repete o pedido, faixa incompleta e poucas referências","p":"Agora: RFI desligado por padrão (STREAM_RFI=1 continua) e comando V no ddagrab vira IDR. Leva 2, com o tamanho do keyframe medido: marca de recuperação negociada no RFD1, descarte até a marca, repetição do pedido, IDR se passar do DPB, até 7 referências em HEVC.","q":["opus-10","opus-18","sonnet-08","astra-04","gemini-01"],"ev":["engine/src/fec.rs:1126 — pede RFI uma vez; 1152 avança last_delivered","engine/src/fec.rs:798 — rejeita qualquer flag além de keyframe","windows/nvenc_native.h:628 — refCount = 8 em AV1 e 5 nos outros; STREAM_NVENC_REFS muda","windows/nvenc_native.h:829 — invalidateRefFrames não compara com o tamanho do DPB","engine/src/fec.rs:1126-1154 — ramo RFI: laço até newest_id, incompleto conta como lost, last_delivered = newest_id, sem need_idr"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":4,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T13","l":"1","g":"Rede e recuperação","on":"Mac e Windows (cliente)","t":"Quando a fila de vídeo enche, a imagem fica com defeito ou acumula atraso","h":"Até 64 quadros podem esperar. Se um é jogado fora, os seguintes continuam sendo mostrados mesmo dependendo dele.","f":"Agora: ao encher, parar e pedir um quadro completo uma vez só. Depois: limitar a espera a 133 ms, com o tamanho da fila já medido.","im":1,"es":"M","o":"Fila de 64 quadros antes do decoder, e descarte por contrapressão que não marca a cadeia como quebrada","p":"Leva 1: manter a fila de 64; ao encher, quebrar a cadeia na hora (preservando keyframe em curso) e parar de entregar dependentes. Uma função única decide todo pedido de IDR (drain, watchdog de 500 ms, fila cheia e player): sem espaço na fila não pede; mínimo de 500 ms só quando a causa é fila cheia. Leva 2: limite por tempo de 133 ms (8 quadros a 60 fps, 16 a 120) depois do primeiro render, com a profundidade medida no T86 e o sinal do T78 pronto no Mac e no Windows.","q":["opus-09","sonnet-28","astra-06","gemini-02"],"ev":["desktop/src/net.rs:2849 — só chama force_idr se passou 1000 ms; 2857 faz break e perde o restante do lote","desktop/src/net.rs:2405 — fila de 64 quadros entre rede e player","desktop/src/net.rs:2845-2857 — Full: force_idr depois de `now - last_backpressure_idr_ms >= 1000`; break perde também o resto do lote","desktop/src/net.rs:2591 — inicia em 0) e 2405 (canal de 64 quadros no RFD","desktop/src/net.rs:2405 — canal de 64 e write_all com timeout de 10 s"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":4,"v3":{"Opus":"pediu ajuste","Sonnet":"objetou","Astra":"pediu ajuste"},"s":"F"},{"id":"T14","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"Um quadro grande demais some e ninguém pede outro","h":"O quadro acima do limite é pulado sem aviso e os seguintes ficam sem a base de que precisam. É raro.","f":"Avisar no log, segurar os quadros que dependem dele e pedir um quadro completo.","im":2,"es":"P","o":"Quadro maior que o limite do RFD1 é pulado sem pedir IDR nem avançar o número","p":"Ao passar do limite: registrar tamanho e limite, avançar o número do quadro, suprimir os dependentes e pedir IDR (no máximo um por segundo). Se a própria chave não couber, avisar e baixar a taxa por um tempo.","q":["astra-32","opus-09"],"ev":["desktop/src/net.rs:523 — aceita até 8 MiB no pipe","desktop/src/net.rs:1528 — log e continue na linha 1536","desktop/src/net.rs:2849 — só chama force_idr se passou 1000 ms; 2857 faz break e perde o restante do lote","desktop/src/net.rs:2405 — fila de 64 quadros entre rede e player"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":4,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"F"},{"id":"N01","l":"1","g":"Rede e recuperação","on":"Mac e Windows (cliente)","t":"O cliente pede a imagem de novo enquanto ela ainda está chegando","h":"O pedido repetido faz o PC mandar outro quadro grande, o que atrasa mais.","f":"Esperar enquanto os pedaços continuarem chegando.","im":2,"es":"P","o":"O receptor repete o pedido de IDR enquanto o keyframe pedido ainda está chegando","p":"Não repetir o pedido só enquanto houver keyframe incompleto com fragmento recente (menos de max(gap, 30 ms)) e idade abaixo de clamp(4 × RTT, 200, 450 ms); em qualquer outro caso, inclusive sem nenhum fragmento, pedir. Vale para o drain e o watchdog, na função única do T13. Alerta do decoder não descarta a chave em curso.","q":["opus (rodada 2)"],"ev":[],"b":4,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T20","l":"1","g":"Captura e encode","on":"PC Windows","t":"Com a tela parada, pode aparecer uma imagem antiga","h":"O PC guarda uma cópia da tela só a cada 12 quadros. Se a tela para e o cliente pede a imagem de novo, vem a cópia velha: as últimas letras digitadas podem sumir.","f":"Guardar todo quadro. O custo na placa de vídeo é medido antes de publicar.","im":1,"es":"P","o":"IDR ou troca de bitrate com a tela parada mostra uma imagem antiga (desktopTex velha)","p":"Copiar todo quadro zero-copy para desktopTex depois do encode e antes do ReleaseFrame (sai o count%12). Conferir o custo com STREAM_TRACE.","q":["opus-07","sonnet-03","astra-07"],"ev":["windows/capture.cpp:1221 — só copia o quadro zero-copy quando count%12==0 (com cursor local ativo)","windows/capture.cpp:1185 — sem quadro novo, a fonte é compositor.desktopTex","windows/capture.cpp:1050-1054 — condição do zero-copy","windows/capture.cpp:1156-1163 — copia para desktopTex só se o pacing pular","windows/capture.cpp:1050 — superfície direta sem copiar para o cache"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":5,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T22","l":"1","g":"Captura e encode","on":"PC Windows","t":"Ligar o HDR ou girar a tela no meio da sessão derruba a conexão","h":"Ao trocar de forma de captura, o PC repete um dado de abertura que só pode ir uma vez, e o outro lado encerra.","f":"Enviar o dado de abertura uma única vez por sessão e recomeçar com um quadro completo.","im":2,"es":"P","o":"Voltar ao caminho reserva no meio da sessão reescreve o byte de codec e derruba a conexão (ligar HDR, girar a tela)","p":"headerWritten compartilhado pelos três pontos que gravam o byte de codec (capture.cpp:1257, 1353 e 1583), no lugar do teste count==1. A reserva mantém o codec, começa com keyframe e só emite emitHide se o cursor separado estiver ativo. Se o codec mudar, reabrir o fluxo.","q":["sonnet-09","opus-20"],"ev":["windows/capture.cpp:838, 973 e 1381 (formatChecked dentro do laço de recuperação)","windows/capture.cpp:859, 879, 899, 957 e 1046 (retornos 100 alcançáveis com count>0)","windows/capture.cpp:1041 — formato diferente de B8G8R8A8: return 100, mesmo com count > 0","windows/capture.cpp:973 — formatChecked recomeça a cada recuperação"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":5,"v3":{"Opus":"pediu ajuste","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"F"},{"id":"N14","l":"1","g":"Captura e encode","on":"PC Windows","t":"O ponteiro do Windows no tamanho máximo pode encerrar o vídeo","h":"A imagem de um cursor de 256×256 passa do limite por 21 bytes, e o PC trata como erro.","f":"Aumentar o limite nos três pontos que leem o cursor.","im":3,"es":"P","o":"Ponteiro do Windows no tamanho máximo passa do limite e encerra o vídeo","p":"Subir para 300.000 bytes o limite da mensagem de cursor nos três leitores: desktop/src/net.rs:517 e 2358 e macos/MetalPlayer.mm:1264. Um cursor de 256×256 ocupa 21 + 262.144 = 262.165 bytes (windows/capture.cpp:371 e 490-502); o host recusa acima de 262.144 com erro que encerra a leitura do vídeo, e o player do Mac fecha o canal do cursor. Manter as verificações de dimensão e tamanho exato. Conta conferida no código; não executado.","q":["opus (rodada 3)"],"ev":[],"b":5,"v4":["Sonnet","Astra"],"s":"F"},{"id":"T23","l":"1","g":"Captura e encode","on":"PC Windows","t":"Com o HDR do Windows ligado, o PC sai do caminho mais rápido","h":"A captura recebe um formato que o codificador direto não aceita. Você perde o caminho rápido, o cursor instantâneo e as cores completas.","f":"Pedir ao Windows o formato comum de cor. Só vale se a cor ficar certa na comparação lado a lado.","im":2,"es":"P","o":"Host com HDR ligado sai do NVENC nativo e perde cursor local, RFI e 4:4:4","p":"Pedir só B8G8R8A8_UNORM ao DuplicateOutput1 em sessão SDR, mantendo a verificação da linha 1041. Aceite: comparar a cor com HDR ligado; se ficar lavada, shader FP16→SDR.","q":["sonnet-10","opus-20","gemini-07"],"ev":["windows/capture.cpp:882-895 — lista de três formatos","windows/capture.cpp:1039-1046 — formato diferente de BGRA8 retorna 100","windows/capture.cpp:1041 — formato diferente de B8G8R8A8: return 100, mesmo com count > 0","windows/capture.cpp:973 — formatChecked recomeça a cada recuperação","windows/capture.cpp:1038-1047 — aborta DXGI direto (return 100) se td.Format != DXGI_FORMAT_B8G8R8A8_UNORM"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"medir"},"b":5,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T08","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"A qualidade cai sem motivo com a tela parada ou uma perda isolada","h":"O controle compara o que chegou com a meta, e não com o que foi enviado. Com a tela parada se envia pouco, e isso parece rede ruim.","f":"Comparar enviado com recebido na mesma janela de tempo. Uma perda isolada só segura a subida, não corta.","im":1,"es":"M","o":"O bitrate adaptativo confunde tela parada ou mudança de rota com congestionamento","p":"Corte imediato (pelo T07): (2 ou mais quadros não recuperados em 1 s OU RTT − piso > max(20 ms, piso/2) em 2 amostras) E recebido bruto < 0,9 × enviado bruto. Corte de prova: se a perda ou o atraso durar 1 s com o enviado ≥ 80% do alvo e a razão em 0,9 ou mais, cortar uma vez para 0,85 × alvo e avaliar 2 s depois; se o atraso não caiu, é mudança de rota e o piso de RTT é refeito; se a perda não caiu, não repetir a prova por 10 s. As duas contas incluem paridade e cobrem a mesma janela deslizante de 300–500 ms, deslocada pelo RTT. Uma perda isolada só suspende a subida. Não comparar com a meta, salvo para saber se há envio suficiente (80%). Piso de RTT = mínimo dos últimos 30 s. Testes: tela parada, histerese, atraso persistente, sobrecarga de 5%, apagão de 0,3, 0,7, 1, 2 e 4 s, e apagão de 1 e 2 s com a rede voltando a 25 e a 10 Mbps (aqui, congelar menos que a regra de hoje; se a fila crescer na volta, testar um corte provisório pela vazão medida desde a volta, sem mexer no teto guardado).","q":["sonnet-05","gemini-15","astra-19"],"ev":["desktop/src/adaptive.rs:39 — mínimo max/4","desktop/src/adaptive.rs:57, 69-74 e 82 (piso só reinicia com silêncio maior que 3 s)","desktop/src/adaptive.rs:86-90 — self.floor nunca decai (min permanente) e delayed && smoothed < current*0.9 dispara falso positivo em desktop ocioso (application-limited)","desktop/src/net.rs:285-302 — ack_eliciting_threshold(2) envia 1 ACK a cada 2 pacotes; MTU upper_bound fixo em 1400; sem marcação DSCP/QoS em nenhum socket","desktop/src/adaptive.rs:7 — formato do retorno"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":6,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"v4":["Opus","Sonnet"],"s":"F"},{"id":"T07","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"A imagem para mais de 2 segundos quando a internet piora","h":"A qualidade automática demora para baixar e, depois da queda, sobe de novo até o ponto que já tinha travado.","f":"Medir o que chega a cada 150–200 ms, cortar em um ou dois passos até o que a rede aguenta, lembrar o limite e voltar rápido só até perto dele.","im":1,"es":"M","o":"O bitrate adaptativo demora cerca de 2 s para reagir a uma queda e esquece o teto","p":"Um desenho só com T08 e T10, no mesmo commit. O cliente conta os bytes brutos de todo datagrama de vídeo que chega (com paridade e quadros incompletos) e envia relatório a cada 150–200 ms; campo novo só para host que o anuncia, e quem manda o relatório antigo de 17 bytes continua no controlador antigo. O host tira o filtro de 400 ms e conta estabilidade por tempo. Com congestão confirmada: se o enviado na janela for ≥ 80% do alvo, alvo de rede = 0,85 × recebido bruto; senão, 0,85 × alvo atual. O primeiro corte (nenhum outro nos últimos 1,5 s) tira no máximo 30%. O seguinte só vale com uma janela inteira posterior ao anterior, descontado o RTT, e aí pode ir direto a 0,85 × recebido. Apagão (um relatório sem nenhum byte recebido enquanto o host enviava): no máximo um corte de 30% enquanto a janela ainda contiver o buraco; a decisão seguinte só vale com uma janela inteira depois da volta. Teto guardado: o alvo de antes do primeiro corte; nos cortes seguintes, o recebido. Após 2 s sem sinal de congestão, sobe cerca de 20% por segundo até 95% do teto guardado; acima dele, espera 10 s e sobe 5% por segundo. Piso = min(máximo/4, 2 Mbps), nunca abaixo do que garante 500 kbps ao encoder. No caminho reserva, no máximo uma troca de taxa a cada 2 s. Chave para voltar ao controlador antigo.","q":["opus-02","astra-19"],"ev":["desktop/src/net.rs:2599 — relatório de 500 ms no RFD","desktop/src/adaptive.rs:83 — limiar de atraso max(15 ms, piso/2); 85 exige também vazão < 90%","desktop/src/adaptive.rs:7 — formato do retorno","desktop/src/adaptive.rs:82 — piso e limiar"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":6,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"v4":["Opus","Sonnet"],"v5":["Sonnet"],"s":"F","r":"Com a rede em 12 Mbps, a maior pausa caiu de 8,4 s para 0,3 a 0,7 s."},{"id":"T10","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"A proteção contra perdas ocupa mais internet do que o combinado","h":"Os pacotes de reserva entram por cima da qualidade escolhida e aumentam a cada pedido de recuperação, justamente quando a rede está cheia.","f":"Descontar a reserva da taxa do vídeo, uma vez só, e aumentá-la apenas quando há perda sem fila na rede.","im":2,"es":"P","o":"O FEC entra por cima do bitrate e sobe a cada pedido de recuperação","p":"O alvo do T07 é vídeo bruto com paridade. Quando há teto global, descontar áudio e margem dele uma vez, antes de limitar esse alvo (video_rate, em policy.rs:276, já desconta áudio, margem e também a paridade: não reaproveitar como está, para não descontar duas vezes). Taxa do encoder = alvo ÷ (1 + FEC/100), uma única vez, nunca abaixo de 500 kbps, que é o mínimo aceito pelo capture.exe (capture.cpp:1412) e pelo host Mac; reaplicar com mudança de 5% ou mais. Se um teto explícito não couber, reduzir os reparos ajustáveis ou avisar. Rate::observe trabalha só com bytes brutos. O FEC só sobe quando as perdas do relatório aumentam e o RTT não está inflado; pedido de IDR sozinho não mexe nele. Teto de 20% nos quadros comuns; o mínimo da chave (25% e 3 reparos) é contado à parte.","q":["opus-06","astra-14","sonnet-27"],"ev":["desktop/src/net.rs:1239 — parity = 0 no RFD, então video_rate não reserva nada","desktop/src/policy.rs:272 — video_rate devolve o pedido inteiro quando não há orçamento","desktop/src/net.rs:1239 — parity zero em RFD1","desktop/src/policy.rs:276 — reserva fixa de 12% quando parity é zero","desktop/src/net.rs:1239-1247 e 1258 (parity 0 no RFD)"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":6,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"objetou"},"v4":["Astra"],"s":"F"},{"id":"N05","l":"1","g":"Rede e recuperação","on":"PC Windows, Mac e Windows (cliente)","t":"O cliente não sabe qual qualidade está em uso","h":"No modo principal, essa informação nunca é enviada.","f":"Enviar a cada segundo, com o motivo. A tela de informações passa a mostrar.","im":2,"es":"M","o":"No RFD1, a taxa em uso nunca chega ao cliente","p":"Enviar 1 vez por segundo e a cada mudança a taxa aplicada e o motivo, também no RFD1; os clientes Mac e Windows passam a ler o tipo 24 e a repassar ao HUD; o limite de 100.000 kbps do leitor (access/src/quality.rs:45) sobe para 500.000. Máximo escolhido, alvo atual e vazão recebida ficam separados.","q":["sonnet (rodada 2)"],"ev":[],"b":6,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T09","l":"1","g":"Rede e recuperação","on":"Mac e PC Windows","t":"Com qualidade manual, o vídeo trava se a internet cair","h":"Escolher um valor fixo desliga a adaptação. Em simulação, com 40 Mbps escolhidos e a rede em 25, a imagem ficou parada 9,9 s.","f":"O valor manual vira o máximo, e a tela mostra “limitado pela rede: X de Y”. Quem quiser o jeito de hoje escolhe “Taxa fixa”.","im":2,"es":"P","o":"Bitrate manual desliga a adaptação e o vídeo para quando o link cai","p":"O valor manual vira o máximo da adaptação e o HUD mostra 'limitado pela rede: X de Y'. Opção explícita 'Taxa fixa' para quem quiser o comportamento de hoje, preservando a escolha salva. Usa o piso do T07 e depende do N05.","q":["opus-03"],"ev":["macos/Client.swift:1707 — STREAM_CLIENT_ADAPT = brKbps == 0 ? \"1\" : \"0\"","desktop/src/net.rs:631 — a variável liga ou desliga a flag do perfil"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"depois"},"b":6,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T16","l":"1","g":"Rede e recuperação","on":"PC Windows","t":"Na resolução do monitor, a qualidade automática é calculada para uma tela Full HD","h":"Com a resolução em “nativa”, que é o padrão, o PC usa 20 Mbps numa tela 2880×1800 a 60 quadros. A tabela do próprio projeto pede 53.","f":"Usar o tamanho real do monitor na conta. Entra por último no bloco, para não sobrecarregar rede fraca.","im":2,"es":"M","o":"Na resolução nativa do host (padrão), o bitrate automático é calculado como 1080p","p":"Só com bitrate automático e resolução 0×0: usar a resolução real do monitor e o fps já limitado pelo host; com tela virtual, o tamanho da tela do cliente; sem resposta do monitor, 1080p como hoje. Devolver o valor pelo N05. Entra por último no bloco da taxa, depois do piso novo do T07, com aceite num link limitado a 8–10 Mbps.","q":["opus-16"],"ev":["access/src/profile.rs:177 — 0×0 vira 1920×1080 em auto_kbps","macos/Client.swift:678 — client.resolution padrão é host_native; desktop/src/settings.rs:9 idem"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":6,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T44","l":"1","g":"Mouse, teclado e controle","on":"Mac","t":"O controle é lido só 20 vezes por segundo","h":"Cada botão espera até 50 ms, 25 em média, antes de sair do Mac. Toques curtos podem se perder.","f":"Enviar o botão na hora em que muda.","im":1,"es":"P","o":"O controle no Mac é lido só 20 vezes por segundo","p":"valueChangedHandler por controle na fila principal: botão sai na hora, eixos agrupados em 4 ms. Reenvio a cada 33 ms enquanto não neutro; ao voltar ao neutro, repetir mais 3 vezes, a cada 33 ms, e depois a cada 1 s. Amostrar ao conectar e ao recuperar o foco. Vibração lida por dispatch source.","q":["opus-04","sonnet-04","astra-05","gemini-04"],"ev":["macos/MetalPlayer.mm:964 — keyReport e padsInput só com desktopInput && heartbeat","macos/MetalPlayer.mm:3233 — NSTimer de 0,05 s é o único que passa heartbeat=true","macos/MetalPlayer.mm:964-966 — padsInput só quando heartbeat) e :3233-3234 (NSTimer 0.05","macos/DesktopInput.h:600-629 — updatePads amostra o estado atual; feedbackInput é chamado dali","macos/Client.swift:745 — controles ligados por padrão"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":7,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"v4":["Opus"],"s":"F"},{"id":"T45","l":"1","g":"Mouse, teclado e controle","on":"PC Windows e clientes","t":"O PC solta botões cedo demais e esquece o controle","h":"Com 120 ms sem notícia ele solta tudo. Com 2 s, desconecta o controle do jogo.","f":"Soltar em 250 ms, remover só em 30 s ou quando o controle sair, e os clientes avisam sempre que ele continua ali.","im":1,"es":"P","o":"O host solta botões após 120 ms, remove o controle após 2 s e ignora os primeiros 300 ms","p":"Host: neutro em 250 ms, remoção em 30 s ou com attached=0. Clientes (Mac, Windows, iOS, Android e controles na tela): anunciar o controle ao conectar, mandar toda mudança na hora, reenviar a cada 33 ms enquanto não neutro, repetir o neutro mais 3 vezes a cada 33 ms ao soltar tudo e depois a cada 1 s; attached=0 enviado 3 vezes ao sair, com o parâmetro novo na FFI móvel. Durante a preparação, aplicar só o estado mais recente, com menos de 250 ms.","q":["opus-05","sonnet-06","astra-11","gemini-04"],"ev":["desktop/src/gamepads.rs:238 — zera se s.last.elapsed() > 120 ms; 234 remove o slot após 2 s; 48 e 179 ignoram relatórios por 300 ms","desktop/src/net.rs:116 — tipo 7 vai só por datagrama (ordered: false)","desktop/src/gamepads.rs:234-240 — remove após 2 s; neutraliza após 120 ms","desktop/src/gamepads.rs:48 e :179-181 (ready = agora + 300 ms; o pacote é descartado, não guardado)","desktop/src/gamepads.rs:166 — criação ao receber"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":7,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"v4":["Opus"],"s":"F"},{"id":"T46","l":"1","g":"Mouse, teclado e controle","on":"PC Windows","t":"Ligar um controle trava teclado e mouse por até meio segundo","h":"A criação do controle virtual acontece na mesma fila que recebe o teclado e o mouse.","f":"Conectar o controle à parte e aplicar o último estado quando ficar pronto.","im":2,"es":"M","o":"Conectar o controle virtual (ViGEm) trava teclado e mouse por até 0,5 s","p":"Conexão do ViGEm fora do laço de entrada (thread dona dos handles ou spawn_blocking com estado Connecting), aplicando o último estado ao ficar pronta. Mesmo trabalho do T45.","q":["astra-29","opus-22","gemini-04"],"ev":["desktop/src/net.rs:1624 — laço de prioridade","desktop/src/net.rs:1649 — watchdog","macos/DesktopInput.h:623 — reportPad(i, active ? … : nil) manda attached=0 sem foco","desktop/src/gamepads.rs:207 — o cliente Windows faz o mesmo; 159 o host remove o slot","macos/MetalPlayer.mm:966 — padsInput(active) só executa dentro de if (desktopInput && heartbeat)"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":7,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T47","l":"1","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Trocar de janela desconecta o controle do jogo","h":"Um Alt+Tab ou Cmd+Tab tira o controle, e muitos jogos pausam ou perdem a configuração.","f":"Sem foco, manter o controle ligado e parado. Só remover quando ele sair de verdade.","im":2,"es":"P","o":"Trocar de janela desconecta o controle do jogo","p":"Sem foco: continuar com attached=1 em estado neutro pelo menos a cada 1 s (Mac e Windows) e vibração parada; attached=0 só quando o controle físico sai ou a sessão acaba. Ajustar DesktopInputTest.","q":["opus-22","sonnet-23"],"ev":["macos/DesktopInput.h:623 — reportPad(i, active ? … : nil) manda attached=0 sem foco","desktop/src/gamepads.rs:207 — o cliente Windows faz o mesmo; 159 o host remove o slot","macos/DesktopInput.h:572-579 — g==nil produz p[6]=0) e :621-624 (nil quando !active","macos/DesktopInput.h:355 — pausa) e macos/MetalPlayer.mm:770, :2334, :2366 (perda de foco e fechamento"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":7,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"N04","l":"1","g":"Conexão e aplicativo","on":"Mac","t":"Clicar em Desconectar deixa o PC ocupado","h":"O programa é fechado à força, sem avisar o outro lado.","f":"Avisar o PC antes de sair.","im":2,"es":"P","o":"Desconectar no app do Mac mata o cliente sem fechar a conexão e o host fica ocupado","p":"Esperar SIGTERM numa tarefa separada, que cancela a sessão (inclusive conexão e novas tentativas), fecha o QUIC, espera o envio por prazo curto e sai à força após 500 ms.","q":["sonnet (rodada 2)"],"ev":[],"b":8,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T77","l":"1","g":"Conexão e aplicativo","on":"Todos","t":"Uma queda curta de internet encerra a sessão, e voltar dá “ocupado”","h":"Com o PC aberto pelo app, 4 s sem rede encerram tudo, sem aviso. Ao tentar voltar, ele ainda está preso à sessão antiga.","f":"Tolerar 10 s, avisar “Reconectando…”, tentar de novo sozinho por até 60 s e deixar o mesmo aparelho retomar o lugar.","im":1,"es":"M","o":"Queda curta de rede: sem aviso, sem volta automática e com 'host ocupado'","p":"Tolerância de 10 s. Aviso 'Reconectando…' após 2,5 s sem nenhum pacote UDP recebido (keep-alive e ACK contam; tela parada não acende o aviso), mantendo o último quadro e soltando a entrada. Novas tentativas em 0,25, 0,5, 1 e 2 s, depois a cada 2 s até 60 s, canceláveis, inclusive para connect-timeout, host-unreachable e BSY0, com erro tipado. O host valida a chave antes de responder ocupado: a mesma chave autenticada substitui a própria sessão pelo encerramento normal; qualquer outra recebe BSY0. Não insistir após recusa, revogação ou saída. Entra depois do N04.","q":["opus-13","sonnet-11","astra-36","gemini-23"],"ev":["desktop/src/net.rs:568 — max_idle_timeout de 4 s com STREAM_UI_VIEW=1; desktop/src/quick.rs:129 e macos/Host.swift:2089 definem a variável","desktop/src/net.rs:1908 — laço de retomada só com resume_enabled (53)","macos/MetalPlayer.mm:3291-3293 — curCompleted > 0 esconde o banner","desktop/src/net.rs:2886-2908 — aviso só com !first_video_frame_received","macos/Client.swift:423 — inicia connect-artemis"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":8,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T41","l":"1","g":"Imagem no cliente","on":"Todos os clientes","t":"A tela do seu aparelho apaga no meio da sessão","h":"Quem só assiste ou joga com controle não mexe no teclado nem no mouse, e o sistema entende que não há ninguém.","f":"Manter a tela acesa durante a sessão e soltar na pausa e no fim.","im":2,"es":"P","o":"A tela do cliente apaga no meio da sessão","p":"Manter a tela acesa com sessão visível: beginActivity (userInitiated + idleDisplaySleepDisabled) no Mac, SetThreadExecutionState no Windows, keepScreenOn no Android, isIdleTimerDisabled no iOS. Soltar em pausa e no fim.","q":["opus-08","sonnet-15","gemini-10"],"ev":["windows/capture.cpp:707 — SetThreadExecutionState existe só no host; 1419 DisplayAwakeGuard","windows/native.cpp:1034 — o player Windows ajusta prioridade, mas não chama SetThreadExecutionState","macos/MetalPlayer.mm:3150-3366: main sem beginActivity nem IOPMAssertion; grep sem resultado em macos/, desktop/src, engine/src e linux/","windows/capture.cpp:706-727: só o host Windows chama SetThreadExecutionState (DisplayAwakeGuard); windows/native.cpp (player) não chama","windows/capture.cpp — ausência total de SetPriorityClass, timeBeginPeriod/NtSetTimerResolution, D3DKMTSetProcessSchedulingPriorityClass, SetGPUThreadPriority, MMCSS e SetThreadExecutionState"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":9,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T39","l":"1","g":"Imagem no cliente","on":"Mac","t":"Em tela cheia, o recorte da câmera esconde o topo da imagem","h":"Em Mac com recorte na tela, as primeiras linhas do PC ficam atrás da câmera e não dá para clicar nelas.","f":"Desenhar a imagem abaixo do recorte, com o mouse seguindo a mesma medida.","im":2,"es":"P","o":"Tela cheia em Mac com notch esconde o topo da imagem","p":"videoBounds(view) desconta safeAreaInsets.top em tela cheia, no render, no cursor e no mouse; exceção quando a proporção for a do painel inteiro. Caso novo no VideoLayoutTest.","q":["sonnet-07"],"ev":["macos/MetalPlayer.mm:2926-2944 — tela cheia própria com screen.frame","macos/VideoLayout.h:6-11 — videoRect só centraliza"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":9,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"N06","l":"1","g":"Imagem no cliente","on":"Mac e Windows (cliente)","t":"A opção “HDR / 10 bits” promete HDR e não entrega","h":"A imagem sai em 10 bits, mas com cor comum.","f":"Mudar o nome para “10 bits” até existir HDR de verdade.","im":3,"es":"P","o":"A opção \"HDR / 10 bits\" promete HDR e entrega SDR","p":"Renomear para '10 bits' em todas as telas até o T24: macos/Client.swift:285 e 643, ClientViews.swift:1123, ui/config.rs:498, ui/search.rs:42 e launcher.rs:2967.","q":["sonnet (rodada 2)"],"ev":[],"b":9,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T64","l":"1","g":"Áudio","on":"Mac e Windows (cliente)","t":"Com aparelho de som ausente ou incomum, a sessão nem abre","h":"O erro no som ou no microfone encerra também o vídeo.","f":"Avisar qual parte falhou e manter a imagem.","im":2,"es":"P","o":"Falha ao abrir som ou microfone derruba a sessão","p":"Captura de som, microfone e reprodução viram serviços opcionais e independentes: a falha avisa qual parou e o vídeo segue. Nova tentativa com recuo só em falha passageira de dispositivo já autorizado, preservando o mudo e a escolha da pessoa.","q":["sonnet-16"],"ev":["desktop/src/net.rs:1305-1312 — inspect_err e '?'","desktop/src/net.rs:2265-2271"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":10,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"F"},{"id":"T65","l":"1","g":"Áudio","on":"Mac e Windows (cliente)","t":"Alguns aparelhos de som podem fechar o programa","h":"Se o aparelho pede um bloco de som muito grande, uma conta fica invertida e o programa fecha.","f":"Limitar a conta e dividir o bloco.","im":2,"es":"P","o":"Callback de áudio acima de 1.920 quadros pode dar panic","p":"Limitar os dois extremos do clamp e fatiar callbacks grandes. Teste com 1920, 1921, 2048 e 4096.","q":["astra-30"],"ev":["desktop/src/rate.rs:48 — encaminha out inteiro a 48 kHz com canais iguais","desktop/src/playback.rs:93 — arredonda para cima"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"agora","Astra":"agora"},"b":10,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T61","l":"1","g":"Áudio","on":"Todos","t":"A “Proteção de áudio” não protege nada","h":"A opção liga um recurso que não funciona no modo de som usado aqui. Cada pacote perdido vira uma falha no som.","f":"Agora: corrigir o texto e contar as falhas. Se passarem de 0,5%, criar uma proteção que funcione.","im":2,"es":"M","o":"'Proteção de áudio (Opus FEC)' não faz nada: criar redundância de verdade","p":"Agora: corrigir o rótulo e o teste enganoso, tirar set_inband_fec e contar lacunas e pacotes atrasados, também no celular. Leva 2, se a perda passar de 0,5%: redundância negociada, em tipo de datagrama novo; receptor antigo continua no formato atual (o celular lê d[5..] como um pacote só, mobile/src/lib.rs:409).","q":["opus-15","sonnet-30","astra-15","gemini-05"],"ev":["desktop/src/audio.rs:216 — Application::LowDelay; 218 set_inband_fec(true); desktop/src/mix.rs:18 idem no surround","access/src/profile.rs:95 — audio_fec() só é chamado em testes","desktop/src/audio.rs:46 — SAMPLES=240), :216-220 (LowDelay + set_inband_fec","desktop/src/mix.rs:18-22 — surround, igual","macos/Client.swift:292 — oferece proteção Opus FEC"],"v2":{"Gemini":"agora","Opus":"medir","Sonnet":"medir","Astra":"agora"},"b":10,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T66","l":"1","g":"Áudio","on":"Mac e Windows (cliente)","t":"Você acha que silenciou o microfone, mas sua voz continua saindo","h":"No modo de trabalho a tecla mostrada não silencia, e a voz que já estava na fila ainda é enviada.","f":"Mostrar o atalho certo, jogar fora a voz pendente e indicar na tela que está mudo.","im":2,"es":"P","o":"O atalho de silenciar diverge no Mac e a voz pendente continua saindo","p":"Rótulo com o atalho que silencia de verdade em cada modo, no Mac e no Windows. Estado de mudo atual com geração, que invalida a voz enfileirada mesmo se a pessoa religar logo, conferido antes de enviar. Indicação no player.","q":["astra-13"],"ev":["macos/DesktopInput.h:406 — alterna mute","windows/player_input.h:1354 — sinal no byte 17"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":10,"v3":{"Opus":"pediu ajuste","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"F"},{"id":"N13","l":"1","g":"Celular e navegador","on":"Celular","t":"No celular, uma travada curta encerra a sessão sem aviso","h":"Se a fila de comandos enche, o app desconecta.","f":"Trocar movimentos velhos pelos novos e nunca perder um aperto ou uma soltura.","im":2,"es":"M","o":"No celular, a fila de entrada cheia encerra a sessão sem aviso","p":"Fila própria no lugar do try_send do mpsc: só movimento puro é trocado pelo mais novo; aperto e soltura de botão ou tecla e troca de modo nunca são descartados. Se ainda encher, soltar tudo e encerrar com motivo. Vale também para teclas e controle.","q":["opus (rodada 2)"],"ev":[],"b":11,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"C"},{"id":"T73","l":"1","g":"Celular e navegador","on":"Celular","t":"No celular, Shift, Ctrl e setas soltam depois de meio segundo","h":"O PC solta a tecla se não recebe confirmação, e o app do celular nunca confirma.","f":"Confirmar a cada 150 ms enquanto a tecla estiver apertada.","im":2,"es":"P","o":"Celular em desktop remoto: Shift, Ctrl, setas etc. soltam após 500 ms","p":"O núcleo móvel guarda 256 scancodes, atualizados na própria chamada stream_key_scancode, e manda o keepalive (16,3) a cada 150 ms só com tecla mantida e interface viva e em foco; (16,2) ao perder o foco, pausar, trocar de controle ou se uma borda não couber na fila. Depois do N13; junto do T51 e do N11.","q":["sonnet-20","astra-21"],"ev":["mobile/android/app/src/main/java/local/stream/ScancodeMap.kt:12-20 e 123-127 (LEGACY_HELD_KEYS excluídas de mapExtendedPhysicalKey)","mobile/ios/Stream/ScancodeMap.swift:18 e 145-147 (mesma exclusão no iOS)","mobile/src/lib.rs:445 — held deriva apenas do tipo 10","mobile/src/lib.rs:453 — condição do keepalive"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"agora"},"b":11,"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"C"},{"id":"N11","l":"1","g":"Celular e navegador","on":"Celular","t":"As teclas / ? e o ponto do teclado numérico não funcionam no celular","h":"O app recusa os códigos do teclado brasileiro, mesmo com teclado físico.","f":"Aceitar esses códigos e criar as teclas nos mapas do iPhone e do Android.","im":2,"es":"P","o":"O app móvel recusa teclas ABNT2 (como / ? e o ponto do teclado numérico)","p":"Aceitar scancodes de 1 a 0x7E nos cinco lugares (mobile/src/lib.rs:612, bridge.c:49, Worker.kt:103, ScancodeMap.kt:6 e ScancodeMap.swift:9) e criar as teclas ABNT2: iOS HID 0x87 → 0x73 e 0x85 → 0x7E; Android KEYCODE_RO → 0x73 e NUMPAD_COMMA → 0x7E. O host recusa 0x7F.","q":["gemini (rodada 2)"],"ev":[],"b":11,"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"objetou"},"s":"C"},{"id":"T72","l":"1","g":"Celular e navegador","on":"iPhone e iPad","t":"O iPhone fica sem som na chave de silencioso","h":"Sem o microfone ligado, o iPhone trata o som como toque e respeita a chave lateral.","f":"Usar o modo de reprodução, como em apps de vídeo.","im":2,"es":"P","o":"iPhone mudo no modo silencioso e fila de áudio de 80 ms","p":"Um só lugar decide a categoria de áudio do iOS: .playback com mixWithOthers sem microfone (ao iniciar, ao desligar e se ele falhar) e .playAndRecord com .voiceChat enquanto ele estiver ativo. A fila de 80 ms fica para a leva 2.","q":["sonnet-21"],"ev":["mobile/ios/Stream/Microphone.swift:10, 15, 56 — únicos setCategory","mobile/ios/Stream/Player.swift:56-66 e 93-100 (AVAudioEngine sem configurar a sessão)"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"agora","Astra":"depois"},"b":11,"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"C"},{"id":"T26","l":"2","g":"Captura e encode","on":"PC Windows","t":"Com monitor de 120 ou 144 Hz, o PC captura em ritmo irregular","h":"Saem até 66 quadros por segundo quando se pedem 60, e a sobra é jogada fora em intervalos desiguais.","f":"Seguir um relógio fixo quando o monitor for mais rápido.","im":2,"es":"M","o":"Com monitor acima de 60 Hz, o host captura cerca de 66 fps em ritmo irregular","p":"Agendador híbrido do sonnet: fonte perto do fps pedido fica como hoje; fonte mais rápida usa prazo com fase e tolerância de 1,5 ms, com histerese.","q":["opus-29","sonnet-24"],"ev":["windows/capture.cpp:975 — desktopMinInterval = 0,90/fps; 1175 lastCapStart = tNow, sem acumulador","windows/nvenc_native.h:634 — orçamento por quadro calculado para o fps nominal","windows/capture.cpp:975-977 — 0,90 e 0,95 do período","windows/capture.cpp:1016-1022 — espera curta até o vencimento"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"agora","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T30","l":"2","g":"Captura e encode","on":"PC Windows","t":"O PC diz que mudou a resolução mesmo quando não mudou","h":"Se o Windows recusar o modo pedido, a sessão envia até 1,6 vez mais pontos do que o combinado.","f":"Ler de volta o modo em uso e informar o valor real.","im":2,"es":"P","o":"Criar o monitor virtual é tratado como confirmar resolução e Hz","p":"Reler o modo ativo depois de aplicar; só tratar como compatível se tamanho e Hz baterem; senão manter o limite de tamanho e informar o modo real.","q":["astra-23"],"ev":["desktop/src/vdisplay.rs:401 — ajuste sem retorno","desktop/src/vdisplay.rs:409 — falha de consulta sai silenciosamente"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T32","l":"2","g":"Captura e encode","on":"Host Mac","t":"Com a tela do Mac parada, a imagem perdida não volta","h":"A recuperação só acontece quando algo se mexe na tela.","f":"Reenviar a última imagem como quadro completo.","im":2,"es":"M","o":"Host Mac: pedido de IDR com tela parada, corrida em forceNextKeyFrame e consulta a cada 15 ms","p":"Comandos e encode na mesma fila serial, com DispatchSource. Recodificar o último CVPixelBuffer como keyframe só se o último quadro real tiver mais de 1,5 intervalo, com PTS = último PTS + 1 unidade.","q":["opus-24","sonnet-37","astra-33","gemini-18"],"ev":["macos/Capture.swift:78 — encode só é chamado com quadro novo; 83 aplica o IDR no próximo encode","macos/Capture.swift:334 — consulta a cada 15 ms; 104 escreve a variável fora da fila de captura","macos/Capture.swift:75-79 — sai sem imageBuffer","macos/Capture.swift:80-86 e 103-105 (u32::MAX só liga a flag)","desktop/src/apple.rs:87 — serializa ForceIdr"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T35","l":"2","g":"Imagem no cliente","on":"Mac","t":"No Mac, o vídeo AV1 é aberto pelo processador","h":"O decodificador escolhido não usa a placa de vídeo. Só afeta quem liga a opção experimental AV1.","f":"Preferir o decodificador da placa e deixar o outro como reserva.","im":2,"es":"M","o":"AV1 no Mac é decodificado pelo processador","p":"Preferir 'av1' com VideoToolbox, conferir AV_PIX_FMT_VIDEOTOOLBOX na saída e deixar o libdav1d (várias threads) como reserva. Depois do primeiro quadro em hardware, erro pede IDR; após 3 chaves íntegras sem imagem, cair para software. Passa para a leva 2: o automático escolhe HEVC (media.rs:275-280) e AV1 só entra quando a pessoa marca a opção experimental.","q":["sonnet-17","gemini-03"],"ev":["macos/MetalPlayer.mm:1588 — avcodec_find_decoder AV1","macos/MetalPlayer.mm:1604-1612 — ramo HW com thread_count=1, que o libdav1d aceita","macos/MetalPlayer.mm:1588 — avcodec_find_decoder(AV_CODEC_ID_AV1) seleciona libdav1d em vez do decodificador nativo \"av1\" compatível com VideoToolbox","macos/MetalPlayer.mm:1640-1649 — fallback permanente para software (openCodec(false)) após consecutiveErrs >= 2, sem guarda de sucesso prévio em HW"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"objetou","Astra":"pediu ajuste"},"s":"F"},{"id":"T36","l":"2","g":"Imagem no cliente","on":"Windows (cliente)","t":"No Windows, um erro de vídeo passa tudo para o processador","h":"Depois de alguns erros, ele nunca mais volta para a placa de vídeo.","f":"Pedir um quadro completo e continuar na placa.","im":2,"es":"M","o":"Cliente Windows cai para o processador de vez após erros, sem pedir IDR, e recria a view a cada quadro","p":"No erro, pedir IDR (tipo 22, com intervalo mínimo) e continuar no hardware; software só se falhar com keyframe íntegro. A view por quadro só com medição.","q":["gemini-08","astra-28"],"ev":["windows/native.cpp:318-325,342-349 — chama input.reopenSoftware() permanentemente com consecutiveErrs >= 12 sem guarda hwProven e sem enviar pedido de IDR","windows/native.cpp:950-954 — CreateVideoProcessorInputView() alocado e liberado a cada chamada de Output::show()","windows/native.cpp:130 — copia parâmetros só com demux","windows/native.cpp:146 — marca softwareFallback"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T49","l":"2","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Um clique rápido pode sumir se o pacote se perder","h":"A soltura chega antes do aperto, e o aperto atrasado é descartado.","f":"Numerar cada aperto e aplicar todos, em ordem.","im":2,"es":"M","o":"Clique curto some quando o pacote do aperto se perde","p":"Contador próprio por borda de botão. O datagrama só aplica a borda seguinte à última aplicada; se faltar uma, as bordas vêm do canal ordenado, todas e em ordem, uma vez só. Invalidar pendências ao perder o foco. Junto do N07.","q":["astra-16","sonnet-29"],"ev":["desktop/src/net.rs:123 — decide duplicar com base na assinatura","desktop/src/net.rs:1643 — entrega a cópia ordenada ao mesmo Game","desktop/src/net.rs:122-133 — ordered quando a assinatura muda) e :2519-2531 (datagrama e cópia","desktop/src/net.rs:1643 e :1692-1706 (as duas vias chamam o mesmo game.ordered)"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T50","l":"2","g":"Mouse, teclado e controle","on":"Mac","t":"No modo jogo, o mouse não responde de forma igual","h":"O Mac acelera o movimento, frações se perdem e há um limite por envio.","f":"Guardar as frações, soltar o limite e oferecer “sem aceleração do Mac”.","im":2,"es":"M","o":"Mouse relativo no Mac: aceleração do sistema, fração perdida e limite de 512 por pacote","p":"Guardar a fração por eixo e escoar o saldo válido (até 4096) na mesma passagem. Opção 'sem aceleração do macOS' no modo relativo, usando os dois eixos da mesma fonte e voltando à atual só se ela não existir. Limpar os restos ao trocar de modo.","q":["opus-19","sonnet-36","astra-17","gemini-13"],"ev":["macos/MetalPlayer.mm:892 — posX += (int)round(e.deltaX); 910 repete o cálculo no outro caminho","macos/Client.swift:1076 — o modo jogo seleciona mouse relativo","macos/MetalPlayer.mm:891-893 e :909-911 (posX += round(e.deltaX))","desktop/src/controls.rs:266-278 — MOUSEEVENTF_MOVE relativo","macos/MetalPlayer.mm:892 — arredonda por evento e repete na linha 910"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"C"},{"id":"T62","l":"2","g":"Áudio","on":"Todos","t":"O som tem atraso e pequenos estalos","h":"O aparelho usa um bloco grande, e o excesso é cortado sem suavizar.","f":"Cortar com transição e pedir blocos menores.","im":2,"es":"M","o":"Atraso e cortes no áudio: buffer do aparelho, corte sem transição, fila que incha e relógios diferentes","p":"Nesta ordem: bônus só se o próximo bloco chegar em menos de 100 ms; corte com transição; BufferSize::Fixed(240) com volta ao padrão. Deriva de relógio só com medição.","q":["opus-32","sonnet-31","gemini-09"],"ev":["desktop/src/playback.rs:227 — corte só acima de target + 4; 142 drop_one_pending sem transição","desktop/src/rate.rs:9 — conversão com razão fixa","desktop/src/playback.rs:242-252 — underrun soma jitter_bonus e zera stable_frames","desktop/src/playback.rs:295-301 — decaimento exige 4 s contínuos","desktop/src/playback.rs:322-345 — default_output_config() sem cpal::BufferSize::Fixed(240) mantém CoreAudio em 512 frames"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C","r":"A fila de som caiu de 35 a 45 ms para 25 ms."},{"id":"T68","l":"2","g":"Celular e navegador","on":"Celular","t":"No celular, cada quadro espera o seguinte para aparecer","h":"O app só entrega a imagem quando o próximo quadro começa: 16,7 ms a mais a 60.","f":"Entregar assim que o quadro terminar. No Windows a mesma mudança deu 15,5 ms.","im":2,"es":"M","o":"No celular, cada quadro espera o começo do seguinte","p":"As três mudanças juntas: envio imediato para cliente TS, comprimento no PES e emissão ao completar em ts.rs.","q":["opus-26","sonnet-18","astra-20"],"ev":["mobile/src/ts.rs:30 — emite só no próximo PUSI; não lê PES_packet_length","desktop/src/net.rs:1762 — sem immediate, só envia bloco cheio","desktop/src/net.rs:1346-1354 e 1762 (immediate falso para RTS1; só escreve com buf cheio)","engine/src/packet.rs:3 — SIZE = 188 * 6","mobile/src/lib.rs:264 — solicita TS"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T69","l":"2","g":"Celular e navegador","on":"Celular","t":"O celular não escolhe qualidade nem se adapta à rede","h":"Resolução, quadros e taxa são fixos, e o vídeo usa o caminho antigo.","f":"Levar o caminho novo para o celular, em etapas. É o maior trabalho da lista.","im":2,"es":"G","o":"Levar o celular para CP2/RFD1: qualidade escolhida, adaptação, FEC","p":"Projeto próprio, em etapas: CP2 com resolução, fps e bitrate; depois RFD1 com FrameReceiver; por fim adaptação. TS fica como reserva por uma versão.","q":["opus-35","sonnet-19","gemini-19"],"ev":["mobile/src/lib.rs:264 — hello CP1, sem perfil; 278 só aceita o stream confiável; 398 leitura em ordem","desktop/src/net.rs:1236 — sem perfil: STREAM_KBPS ou 6000; 1366 adaptação só em direct ou rfd","mobile/src/lib.rs:264-281 — CP1 bit 64; aceita só RTS1/RAU1/OBS1) e 74-80 (dial sem TransportConfig","desktop/src/net.rs:824-831 e 1192-1237 (perfil só com CP2; 6000 por padrão)","mobile/src/lib.rs:74-77,264-281 — Endpoint::client() sem BBR/tuning e handshake legado CP1 exigindo MPEG-TS confiável"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C","r":"Com a internet em 5 Mbps por 10 s, as pausas caíram de 27 para 1. Testado com o PC de verdade, no iPhone e no Android virtuais."},{"id":"T70","l":"2","g":"Celular e navegador","on":"iPhone e iPad","t":"No iPhone, o controle é lido 25 vezes por segundo","h":"Cada comando espera até 40 ms, e abrir o vídeo trava a rede do app.","f":"Enviar na hora e abrir o vídeo em separado.","im":2,"es":"M","o":"iPhone e iPad: controle lido 25 vezes por segundo e decode que bloqueia a rede","p":"valueChangedHandler com as regras de T44/T45; decode em fila serial própria; proteger lastDrawn.","q":["opus-27","sonnet-04","astra-34","gemini-19"],"ev":["mobile/ios/Stream/App.swift:563 — Timer de 0,04 s; 532 pollInput","mobile/ios/Stream/Player.swift:213 — VTDecompressionSessionDecodeFrame com flags vazias","macos/MetalPlayer.mm:964-966 — padsInput só quando heartbeat) e :3233-3234 (NSTimer 0.05","macos/DesktopInput.h:600-629 — updatePads amostra o estado atual; feedbackInput é chamado dali","mobile/src/lib.rs:527 — runtime current_thread"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T71","l":"2","g":"Celular e navegador","on":"Android","t":"No Android, faltam as opções de baixo atraso do sistema","h":"O app pede só uma delas, e o tempo mostrado está errado.","f":"Corrigir a medida primeiro e ligar as opções uma a uma.","im":2,"es":"M","o":"Android: opções de baixa latência do sistema e métrica errada de decode","p":"Corrigir a métrica pelo PTS; depois WifiLock de baixa latência, KEY_PRIORITY e KEY_OPERATING_RATE em cascata, medindo cada um.","q":["opus-31","astra-35","gemini-19"],"ev":["mobile/android/app/src/main/java/local/stream/Worker.kt:487 — só KEY_LOW_LATENCY; 269 thread de decode sem prioridade","mobile/android/app/src/main/java/local/stream/ParameterSets.kt:136 — MediaFormat só com csd e tamanho máximo","mobile/android/app/src/main/java/local/stream/Worker.kt:247 — drena em timeout","mobile/android/app/src/main/java/local/stream/Worker.kt:270 — espera de 4 ms com pendências","mobile/src/lib.rs:74-77,264-281 — Endpoint::client() sem BBR/tuning e handshake legado CP1 exigindo MPEG-TS confiável"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T79","l":"2","g":"Conexão e aplicativo","on":"Host Mac","t":"O Mac abre um programa por segundo só para ler senhas","h":"Gasta processador o tempo todo.","f":"Reler só quando algo mudar. Um aparelho removido continua caindo em até 2 s.","im":2,"es":"M","o":"O host Mac abre um processo por segundo para ler o Keychain","p":"Sob a trava do cofre: apagar o arquivo de revisão, fazer a mudança e só então gravar a revisão nova (Vault::writer só pega a trava, pair.rs:231). O laço de 1 s relê o Keychain quando a revisão muda e só a marca como lida depois de reler; por segurança, relê a cada 10 s. Arquivo ausente ou ilegível: conferência direta a cada segundo, como hoje. Assim, uma falha no meio cai na conferência direta, e a revogação nunca depende do arquivo. Aceite: aparelho revogado cai em até 2 s, inclusive com leitura no meio da escrita ou falha ao gravar.","q":["opus-25"],"ev":["desktop/src/nearby.rs:1347 — check.tick a cada 1 s (definido em 1186); 1348 lê a senha; 1351 lê cada par","desktop/src/apple.rs:29 — vault abre peer-vault e usa wait_with_output"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"objetou"},"v4":["Sonnet","Astra"],"v5":["Astra"],"s":"F"},{"id":"N07","l":"2","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Uma cópia atrasada do mouse pode soltar botões","h":"A mensagem antiga volta o modo do mouse.","f":"Ignorar o que for mais velho. Junto do clique rápido.","im":3,"es":"P","o":"Uma cópia atrasada do mouse pode reverter o modo e soltar botões","p":"last_mode_seq só avança com sequência mais nova, sem sair antes de tratar a borda atrasada do T49. desktop/src/controls.rs:242-257.","q":["astra (rodada 2)"],"ev":[],"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"N08","l":"2","g":"Rede e recuperação","on":"PC Windows","t":"Um cursor lento pode travar o envio do vídeo","h":"Os dois dividem a mesma fila, e o canal não reabre.","f":"Dar ao cursor uma fila própria.","im":3,"es":"M","o":"O canal do cursor local pode travar o envio de vídeo e não reabrir","p":"Cursor em tarefa própria com canal limitado. Fila cheia ou prazo estourado encerra o CUR1, fixa o cursor no vídeo (C1) até o fim da sessão e ignora novos C0; nunca descartar uma mensagem e seguir. No Mac, ao perder o canal, limpar hostCursorSync e hostCursorVisible na fila principal, para não sobrar um segundo ponteiro. O limite de tamanho virou o N14.","q":["astra (rodada 2)"],"ev":[],"v3":{"Opus":"pediu ajuste","Sonnet":"pediu ajuste","Astra":"aceitou"},"v4":["Astra"],"s":"F"},{"id":"N09","l":"2","g":"Rede e recuperação","on":"Host Mac","t":"Dois controles de qualidade podem brigar no Mac","h":"Só acontece com uma opção de teste ligada.","f":"Deixar um só por tipo de conexão.","im":3,"es":"P","o":"No host Mac, dois controladores mandam na mesma taxa do encoder","p":"Em RFD1, não iniciar o controlador de apple.rs; nos outros transportes ele continua sendo o único. Hoje só liga com STREAM_ADAPT=1.","q":["astra (rodada 2)"],"ev":[],"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"F"},{"id":"T17","l":"2","g":"Rede e recuperação","on":"PC Windows","t":"O PC promete uma qualidade antes de saber se consegue entregar","h":"Se a placa não aceita cores completas ou os quadros pedidos, a taxa continua calculada para eles.","f":"Refazer a conta quando a captura informar o que está realmente usando.","im":3,"es":"M","o":"O host fixa taxa e perfil de 4:4:4 e fps antes de saber se consegue produzir","p":"Quando o capture.exe informar o formato e os fps efetivos, recalcular a taxa. Sem sondagem prévia nem cache por driver.","q":["astra-25"],"ev":["desktop/src/media.rs:148 — sondagem H.264","desktop/src/media.rs:251 — escolha de codec e automático na linha 277"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T25","l":"2","g":"Captura e encode","on":"PC Windows","t":"No modo trabalho, um quadro grande a cada 5 s sem necessidade","h":"Esses quadros periódicos gastam banda e podem engasgar a rede.","f":"Mandar quadro completo só quando o cliente pedir.","im":3,"es":"M","o":"GOP infinito no modo desktop (hoje há um keyframe a cada 5 s)","p":"GOP infinito só no modo desktop, em RFD1 e com cliente que atende a pedido de IDR do decoder: hoje, perfil com FRAME_DATAGRAM e CURSOR_SYNC (Mac). O pedido de IDR do player deixa de depender de emitInput. Intra-refresh e os demais fluxos ficam como estão; Windows entra depois do T36. Depende de T13 e T14.","q":["opus-28","sonnet-26","gemini-11"],"ev":["windows/nvenc_native.h:617 — gopLength infinito só com intra-refresh; senão fps*5","windows/nvenc_native.h:553 — VBV de 100% ou 125% de um quadro; 638 lowDelayKeyFrameScale=1","windows/nvenc_native.h:617 — gopLength) e 654, 683, 711 (idrPeriod","windows/nvenc_native.h:551-557 — VBV) e 638 (lowDelayKeyFrameScale=1","windows/nvenc_native.h:603 — intraRefreshActive = gameMode && capIr"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"F"},{"id":"T27","l":"2","g":"Captura e encode","on":"PC Windows","t":"O PC não pede prioridade na placa de vídeo","h":"Com jogo pesado, a captura disputa a placa em igualdade.","f":"Pedir prioridade alta, com registro no log e chave para desligar.","im":3,"es":"M","o":"Prioridade HIGH no agendador da GPU e perfil de energia da NVIDIA para o capture.exe","p":"D3DKMTSetProcessSchedulingPriorityClass(HIGH) antes de criar o device, com o resultado no log e chave para desligar; nunca REALTIME. O perfil de energia NvAPI só depois de um ensaio com a GPU em repouso.","q":["opus-17","gemini-10"],"ev":["windows/capture.cpp:157 — só SetGPUThreadPriority(7); 1404 HIGH_PRIORITY_CLASS","docs/22-rede.md:55 — 1,500 ms em P0 e 5,347 ms em P8","windows/capture.cpp — ausência total de SetPriorityClass, timeBeginPeriod/NtSetTimerResolution, D3DKMTSetProcessSchedulingPriorityClass, SetGPUThreadPriority, MMCSS e SetThreadExecutionState","macos/MetalPlayer.mm:3191 vs :3361 — gRenderThread usa QOS_CLASS_USER_INTERACTIVE, mas decodeRaw e readCursorStream rodam na classe QoS padrão"],"v2":{"Gemini":"agora","Opus":"agora","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T28","l":"2","g":"Captura e encode","on":"Mac","t":"A decodificação no Mac não tem prioridade garantida","h":"Outros programas podem atrasar essas tarefas.","f":"Uma linha de prioridade na decodificação e no cursor.","im":3,"es":"P","o":"Prioridade de threads: MMCSS no host Windows, QoS na thread de decode do Mac, Wi-Fi de baixa latência","p":"Uma linha de QoS USER_INTERACTIVE na thread de decode e na leitura do cursor do Mac. MMCSS só se o log mostrar picos com jogo. WlanSetInterface não.","q":["gemini-10"],"ev":["windows/capture.cpp — ausência total de SetPriorityClass, timeBeginPeriod/NtSetTimerResolution, D3DKMTSetProcessSchedulingPriorityClass, SetGPUThreadPriority, MMCSS e SetThreadExecutionState","macos/MetalPlayer.mm:3191 vs :3361 — gRenderThread usa QOS_CLASS_USER_INTERACTIVE, mas decodeRaw e readCursorStream rodam na classe QoS padrão"],"v2":{"Gemini":"medir","Opus":"agora","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T40","l":"2","g":"Imagem no cliente","on":"Mac","t":"As cores ficam mais fortes no Mac do que no PC","h":"A tela do Mac interpreta a cor do PC como se fosse a dela.","f":"Informar a cor certa nos dois lados ao mesmo tempo.","im":3,"es":"P","o":"Cores saturadas no Mac por falta de colorspace na camada","p":"colorspace sRGB na camada em SDR e colorSpaceName sRGB na captura do host Mac, no mesmo commit; conferir com cartela de cor e presentedTime, e reverter se custar mais de 0,5 ms.","q":["sonnet-25"],"ev":["macos/MetalPlayer.mm:3162-3181 — view e layer sem colorspace","macos/MetalPlayer.mm:2596-2608 — única atribuição de layer.colorspace, no ramo EDR"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"agora","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T54","l":"2","g":"Mouse, teclado e controle","on":"Windows (cliente)","t":"No Windows, o fim do movimento do mouse espera até 13 ms","h":"O último pedaço só sai quando outra coisa acorda o programa.","f":"Acordar no prazo certo.","im":3,"es":"P","o":"Cliente Windows segura o último movimento do mouse e escreve de forma síncrona na thread da janela","p":"Usar o prazo pendente (último envio + 2 ms) como tempo máximo da espera do laço. _write em outra thread só se medir bloqueio.","q":["opus-34","gemini-17"],"ev":["windows/player_input.h:1323 — retorna sem enviar se passaram menos de 2 ms","windows/native.cpp:1104 — espera de até 15 ms","windows/player_input.h:1323 — if (now - last < 2 ms) return sem agendar flush do estado pendente","windows/player_input.h:1357 — _write(1, packet, sizeof(packet)) bloqueante na thread principal Win32"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T55","l":"2","g":"Mouse, teclado e controle","on":"Host Mac","t":"Controlando um Mac: sem duplo clique, sem botões extras e arraste que solta","h":"O Mac recebe cliques sem contagem, e a rolagem fina se perde.","f":"Contar os cliques, aceitar os botões extras e guardar o resto da rolagem.","im":3,"es":"M","o":"Host Mac: sem duplo clique, sem botões extras, rolagem fina perdida e arraste solto em 120 ms","p":"clickState de 1 a 3; p[18] até o Swift como otherMouse 2 a 4, com a máscara do gate alargada; resto da rolagem acumulado; 250 ms nos dois lados (apple.rs:307 e GameInputGate.swift:25). Ajustar GameInputGateTest.","q":["opus-23","sonnet-33"],"ev":["macos/GameInput.swift:124 — laço só com os botões 0 e 1; 127 cria o evento sem mouseEventClickState","desktop/src/apple.rs:312 — não repassa p[18]; macos/GameInputGate.swift:35 mascara com 3","macos/GameInput.swift:99-103 — divisão inteira sem resto","macos/GameInput.swift:115-128 — sem clickState; for i in 0...1"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"s":"C"},{"id":"T56","l":"2","g":"Mouse, teclado e controle","on":"Host Mac","t":"Controlando um Mac, o clique pode cair em outra tela","h":"A tela virtual é criada depois de o mouse já ter escolhido o monitor.","f":"Só aceitar o mouse depois de saber qual tela está sendo mostrada.","im":3,"es":"P","o":"Host Mac: o mouse absoluto pode agir em outra tela","p":"A captura publica o displayID efetivo e a entrada só aceita o absoluto depois disso.","q":["astra-12"],"ev":["macos/Host.swift:2079 — exporta a escolha original","desktop/src/net.rs:869 — inicia Input antes de media::source na linha 1284"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C"},{"id":"T57","l":"2","g":"Mouse, teclado e controle","on":"Todos os clientes","t":"Vibração longa morre em meio segundo","h":"A proteção contra vibração presa corta também as contínuas.","f":"O PC renova a vibração enquanto o jogo pedir, com parada garantida.","im":3,"es":"P","o":"Vibração contínua morre em meio segundo","p":"Host guarda a vibração no slot conectado e com foco e reenvia a cada 150 ms enquanto não for zero; para após 10 s sem notificação nova. Parada enviada 3 vezes no zero, na perda de foco e na desconexão. No Mac, efeito sustentado com prazo de segurança de 500 ms renovado a cada mensagem válida, inclusive de mesma amplitude; a amplitude só muda quando o valor muda. Teste: 2 s de amplitude constante e depois sem renovação.","q":["opus-14"],"ev":["macos/DesktopInput.h:537 — duration:0.5","desktop/src/gamepads.rs:210 — cliente Windows zera após 500 ms"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"agora","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"pediu ajuste"},"v4":["Astra"],"s":"C"},{"id":"T60","l":"2","g":"Mouse, teclado e controle","on":"Mac","t":"Quem usa atalhos do Mac erra no Windows","h":"Cmd e Ctrl ficam em lugares diferentes.","f":"Opção “Command funciona como Control”, desligada por padrão.","im":3,"es":"M","o":"Texto Unicode/IME e troca opcional Cmd↔Ctrl","p":"Só a opção 'Command funciona como Control', desligada por padrão. Texto Unicode/IME fica sem data.","q":["gemini-28"],"ev":["windows/player_input.h:60-115 e desktop/src/controls.rs — injeção baseada exclusivamente em scancodes Set 1, sem KEYEVENTF_UNICODE","macos/DesktopInput.h — mapeamento fixo de modificadores sem modo opcional Cmd↔Ctrl"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T78","l":"2","g":"Conexão e aplicativo","on":"Todos os clientes","t":"“Vídeo pronto” aparece antes da primeira imagem","h":"O aviso sai quando o quadro chega, não quando aparece.","f":"Avisar só com a imagem na tela. Também destrava a segunda parte da fila de vídeo.","im":3,"es":"P","o":"O cliente anuncia vídeo pronto antes da primeira imagem","p":"Continua na leva 2: com o T13 da leva 1 mantendo a fila de 64, nada da leva 1 depende desse sinal. É pré-requisito do limite de 133 ms: Windows e Mac sinalizam a primeira apresentação visível, e só então vale 'vídeo pronto'.","q":["astra-24"],"ev":["desktop/src/net.rs:2334 — interpreta sinais de stderr","desktop/src/net.rs:2556 — connected antes da recepção"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"objetou"},"s":"C"},{"id":"T80","l":"2","g":"Conexão e aplicativo","on":"Mac e Windows (cliente)","t":"A busca de aparelhos abre cerca de 36 programas por minuto","h":"No Windows e no Linux isso continua durante o jogo.","f":"Parar durante a sessão e buscar menos com a janela escondida.","im":3,"es":"P","o":"A busca de aparelhos abre dezenas de processos por minuto","p":"Nada de busca durante a sessão; 5 s com a janela visível e 60 s oculta; cache de 30 s do tailscale status.","q":["opus-36","astra-39","gemini-20"],"ev":["desktop/src/launcher.rs:3503 — repete a cada 4 s, sem condição de sessão ou janela","desktop/src/quick.rs:420 — scan_info cria um processo; 436 probe_hosts cria outro","macos/Client.swift:1539 — agenda scan e timer de 5 s","macos/Client.swift:1547 — guardas","macos/Client.swift:1531,1538-1585 — Timer de 5 s faz fork/exec de stream nearby-info + stream probe-hosts continuamente enquanto ocioso"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T81","l":"2","g":"Conexão e aplicativo","on":"Windows e Linux (cliente)","t":"O programa demora a abrir esperando o hardware","h":"Ele procura som, telas e programas antes de mostrar a janela.","f":"Mostrar a janela primeiro e preencher depois.","im":3,"es":"M","o":"Abertura do launcher e início de sessão travados por consultas síncronas de hardware","p":"Abrir a janela com o que está salvo e preencher os dispositivos depois, em segundo plano.","q":["astra-38","gemini-20"],"ev":["desktop/src/launcher.rs:3510 — inicializa dispositivos","desktop/src/launcher.rs:3538 — aba inicial Cliente","macos/Client.swift:1531,1538-1585 — Timer de 5 s faz fork/exec de stream nearby-info + stream probe-hosts continuamente enquanto ocioso","macos/Host.swift:2122,2395 — timers recorrentes de 0,5 s e 1 s no painel do host"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T82","l":"2","g":"Conexão e aplicativo","on":"Mac e Windows (cliente)","t":"Você não sabe quando a conexão passa por um servidor intermediário","h":"Nesse caso o atraso é maior, e nada avisa.","f":"Mostrar “Conexão retransmitida: mais atraso”.","im":3,"es":"M","o":"Preferir a rede local e avisar quando o Tailscale passa por servidor intermediário (DERP)","p":"Primeiro o aviso 'Conexão retransmitida: mais atraso', só com o par ativo e CurAddr vazio no tailscale status (o campo Relay aparece também em conexão direta). Preferir a LAN fica sem data.","q":["opus-37"],"ev":["desktop/src/settings.rs:174 — preferred_route declarado e nunca usado","desktop/src/nearby.rs:508 — ordena por IP; 487 remove repetidos só por IP"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"pediu ajuste","Sonnet":"aceitou","Astra":"aceitou"},"s":"F"},{"id":"T83","l":"2","g":"Conexão e aplicativo","on":"PC Windows","t":"Quando o Windows pede senha, a imagem para sem explicação","h":"A tela de administrador e a de bloqueio não podem ser capturadas.","f":"Mostrar que o Windows pode estar bloqueado ou pedindo autorização.","im":3,"es":"P","o":"Avisar quando o Windows está em UAC ou tela de bloqueio","p":"Após 2 s sem captura, o host manda um estado e o cliente mostra 'A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização.', separado do aviso de rede e apagado na primeira imagem.","q":["opus-38","sonnet-39"],"ev":["windows/capture.cpp:901 — E_ACCESSDENIED/ACCESS_LOST: repete com Sleep(200), sem avisar o cliente","desktop/src/controls.rs:399 — SendInput sem tratamento da área segura","windows/capture.cpp:901-925 — E_ACCESSDENIED com quadros já enviados: Sleep(200) e tenta de novo","desktop/src/media.rs:515-520 — capture_status= só vai para LAST_CAPTURE_ERROR"],"v2":{"Gemini":"depois","Opus":"agora","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"C"},{"id":"T24","l":"3","g":"Captura e encode","on":"Mac e PC Windows","t":"HDR de verdade, do PC até a tela","h":"Hoje não existe em nenhuma etapa.","f":"Começar por Windows para Mac, depois das correções de cor.","im":3,"es":"G","o":"HDR de ponta a ponta","p":"Só depois de T23 e T40, começando por Windows→Mac em HEVC Main10. Até lá a interface não promete HDR (ver N06).","q":["gemini-07"],"ev":["windows/capture.cpp:1038-1047 — aborta DXGI direto (return 100) se td.Format != DXGI_FORMAT_B8G8R8A8_UNORM","desktop/src/net.rs:1027 — STREAM_SOURCE_PQ=1 desativa can_capture_raw e derruba a sessão para fora do RFD1"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: não agora. A tela deste MacBook tem HDR limitado."},{"id":"T29","l":"3","g":"Captura e encode","on":"PC Windows","t":"Placas AMD e Intel no caminho rápido","h":"Só NVIDIA usa o modo principal.","f":"Fazer quando houver uma máquina dessas para testar. AMD primeiro.","im":3,"es":"G","o":"AMD (AMF) e Intel (QSV) no caminho rápido RFD1","p":"Quando houver máquina AMD ou Intel para testar, AMF primeiro, com IDR sob demanda.","q":["gemini-22"],"ev":["windows/nvenc_native.h:656,684 — H.264 usa numRefL0 = NV_ENC_NUM_REF_FRAMES_AUTOSELECT; HEVC não limita numRefL0 a 1","desktop/src/net.rs:1025-1028 — can_capture_raw exige encoder.ends_with(\"_nvenc\"), excluindo h264_amf/hevc_amf/av1_amf e *_qsv do RFD1"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: só NVIDIA. Não há máquina AMD ou Intel para testar."},{"id":"T31","l":"3","g":"Captura e encode","on":"PC Windows","t":"Usar só o monitor virtual","h":"As telas físicas continuam ligadas.","f":"Opção que desliga as outras e restaura tudo depois.","im":3,"es":"M","o":"Monitor virtual como o do Apollo: só o virtual ligado, HDR automático, taxas fracionárias, Hz dobrado","p":"Só a opção 'somente monitor virtual', com a topologia gravada e restaurada após queda. Hz dobrado, HDR automático e frações, não.","q":["gemini-24"],"ev":["desktop/src/vdisplay.rs:80-89 — VirtualDisplayAddParams usa refresh_rate: u32 simples sem modo isolado de topologia nem toggle automático de HDR","desktop/src/display.rs:350-420 — não salva/restaura topologia DisplayConfig para desativar monitores físicos durante sessão virtual"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"A","r":"Vira uma opção, desligada de início. As telas voltam mesmo se a sessão cair."},{"id":"T34","l":"3","g":"Captura e encode","on":"Linux","t":"Escolher a placa sozinho e copiar menos no Linux","h":"Ainda exige configuração à mão.","f":"Primeiro a escolha automática. O resto quando o Linux sair de teste.","im":3,"es":"G","o":"Host e player Linux: escolher GPU sozinho e trocar a cópia crua por DMA-BUF","p":"Primeiro a escolha automática da GPU no encode; DMA-BUF e RFD1 só quando o Linux sair de alpha.","q":["opus-40","astra-40","gemini-26"],"ev":["desktop/src/media.rs:170 — libx264 no Linux; 232 backend cpu","desktop/src/linux.rs:108 — GStreamer → I420 → pipe → ffmpeg","desktop/src/linux.rs:106 — restringe o portal à sessão selecionada","desktop/src/linux.rs:117 — fila de dois e conversões","desktop/src/linux.rs:106-131,195-210 — pipe gst-launch-1.0 videoconvert ! y4menc → ffmpeg yuv4mpegpipe → hwupload (dupla cópia CPU↔GPU)"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: o foco é Windows e macOS."},{"id":"T42","l":"3","g":"Imagem no cliente","on":"Host Mac","t":"Cursor instantâneo ao controlar um Mac","h":"O cursor vem dentro do vídeo, com atraso.","f":"Só se o Mac informar a forma do cursor de modo confiável.","im":3,"es":"G","o":"Cursor local quando o host é um Mac","p":"Só se a API pública der forma e visibilidade do cursor de forma confiável (o sonnet recebeu imagem transparente neste macOS).","q":["opus-30"],"ev":["desktop/src/net.rs:1168 — cursor_sync exige cfg!(windows)","macos/Capture.swift:286 — a configuração não define showsCursor (padrão: cursor no vídeo)"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: não fazer. O macOS pode devolver a imagem do cursor transparente."},{"id":"T43","l":"3","g":"Imagem no cliente","on":"Windows (cliente)","t":"Cursor instantâneo no cliente Windows","h":"Só o cliente Mac tem.","f":"Levar o mesmo recurso, com volta ao modo antigo se falhar.","im":3,"es":"M","o":"Cursor local no cliente Windows (CUR1)","p":"Ler CUR1 no player Windows com SetCursor, voltando ao cursor no vídeo se o canal cair.","q":["gemini-17"],"ev":["windows/player_input.h:1323 — if (now - last < 2 ms) return sem agendar flush do estado pendente","windows/player_input.h:1357 — _write(1, packet, sizeof(packet)) bloqueante na thread principal Win32"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"A","r":"O Windows usado como cliente ganha o mesmo cursor do Mac."},{"id":"T74","l":"3","g":"Celular e navegador","on":"Celular","t":"No celular, o ponteiro para quando um pacote se perde","h":"Cada posição espera a anterior.","f":"Mandar o movimento pelo canal rápido.","im":3,"es":"M","o":"No celular, o ponteiro vai por canal ordenado e congela na perda","p":"Movimento por datagrama e bordas no canal ordenado, reaproveitando o T49, com reenvio final da posição.","q":["sonnet-32"],"ev":["mobile/src/lib.rs:331-337 — open_uni) e 443-459 (write_all de todo pacote","mobile/src/lib.rs:351-362 — evento 4 antes do accept_uni de até 15 s"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C","r":"O movimento não espera mais um pacote perdido. A última posição vai de novo após 40 ms."},{"id":"T76","l":"3","g":"Celular e navegador","on":"Navegador","t":"No navegador, um convidado lento atrasa os outros","h":"As conexões são feitas uma por vez.","f":"Fazer todas ao mesmo tempo.","im":3,"es":"P","o":"Navegador: um convidado lento pode esgotar o prazo dos outros (ICE em série)","p":"Negociar os convidados em paralelo.","q":["astra-37"],"ev":["desktop/src/web.rs:76 — até quatro convidados","desktop/src/web.rs:152 — sinalização por oferta e resposta únicas"],"v2":{"Gemini":"depois","Opus":"não","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F","r":"Com três convidados lentos, o quarto entra em 1,1 s. Antes levava 19,9 s."},{"id":"T85","l":"3","g":"Conexão e aplicativo","on":"Mac","t":"Ligar o PC pelo app","h":"É preciso ir até ele.","f":"Botão “Acordar” na rede de casa.","im":3,"es":"P","o":"Acordar o computador (Wake-on-LAN) pelo app do Mac","p":"Campo de MAC no computador salvo e botão 'Acordar' na rede local.","q":["sonnet-40"],"ev":["access/src/lib.rs:168 — `pub fn wake(mac)` já existe","desktop/src/ui/client.rs:402 — botão na interface GPUI"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"A","r":"O sinal vai também direto para o endereço do PC na internet, como o Artemis faz. A placa de rede do PC está pronta para isso."},{"id":"T04","l":"M","g":"Rede e recuperação","on":"PC Windows","t":"Pedidos esperam o quadro grande terminar de sair?","h":"Separar o envio dos pedidos pode reduzir a espera, mas a correção do ritmo talvez já resolva.","f":"Medir o tempo entre receber e aplicar um pedido. Só mexer se passar de um quadro.","im":2,"es":"M","o":"IDR, RFI e bitrate esperam o quadro grande terminar de sair: separar leitura, envio e controle","p":"Depois de T01 e T03, medir no log o tempo entre receber e aplicar IDR/bitrate. Só separar envio e controle se o p99 passar de um intervalo de quadro.","q":["opus-11","gemini-02","astra-18"],"ev":["desktop/src/net.rs:1547 — laço de envio dentro do braço do select; 1549 sleep","desktop/src/net.rs:250 — if next_send < now { next_send = now } perde o crédito","desktop/src/net.rs:206-256 — RfdPacer calcula pace_kbps = base*2 (WAN keyframe) e dorme 1+ ms por passo dentro da task de mídia","desktop/src/net.rs:1549-1595 — tokio::time::sleep(wait).await bloqueia rfd_media_task; c_media.send_datagram() usa evicção silenciosa tornando send_datagram_wait inalcançável por backpressure","desktop/src/net.rs:219 — chave em WAN a duas vezes a meta com limites"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"depois","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"M","r":"Um quadro comum sai do PC em 3 a 5 ms. Não vale separar o envio."},{"id":"T05","l":"M","g":"Rede e recuperação","on":"PC Windows","t":"O vídeo está empurrando o som para fora da fila?","h":"A fila de envio joga fora o mais antigo em silêncio.","f":"Agora, só registrar o espaço livre. Mudar se ela encher de verdade.","im":2,"es":"M","o":"A fila de datagramas do quinn descarta em silêncio (vídeo pode expulsar áudio) e o ramo com send_datagram_wait é código morto","p":"Já, junto do T03: apagar a espera usada como resposta a fila cheia; tratar Disabled e UnsupportedByPeer; preservar TooLarge e ConnectionLost; registrar o menor espaço livre durante o envio e quantas vezes o próximo datagrama não caberia. Admissão por quadro só se o log mostrar pressão.","q":["astra-08","sonnet-12","gemini-02","opus-12"],"ev":["desktop/src/net.rs:294 — buffer de envio de 1 MiB","desktop/src/net.rs:1554 — envio imediato de cada fragmento","desktop/src/net.rs:294 — buffer de 1 MiB) e 205-208 (comentário incorreto sobre o BBR","desktop/src/net.rs:1554-1600 — send_datagram; ramo Err(_) com send_datagram_wait e rfd_send_timeout inalcançável","desktop/src/net.rs:206-256 — RfdPacer calcula pace_kbps = base*2 (WAN keyframe) e dorme 1+ ms por passo dentro da task de mídia"],"v2":{"Gemini":"agora","Opus":"depois","Sonnet":"medir","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"pediu ajuste"},"s":"M","r":"A fila sempre teve pelo menos 778 KB livres de 1.024. O vídeo não empurra o som."},{"id":"T06","l":"M","g":"Rede e recuperação","on":"PC Windows","t":"A biblioteca de rede manda dados demais de uma vez?","h":"Há um erro de uma linha nela: compara duas grandezas diferentes, e o limite nunca age no começo. A medida chegou a 40 MB.","f":"Testar a correção de uma linha pelo Tailscale antes de escrever um controle próprio.","im":2,"es":"M","o":"O BBR do quinn não limita a janela: escrever um controlador próprio","p":"Medir no Tailscale a janela contra taxa × RTT (log do T86). Primeiro ensaio: patch de uma linha no quinn-proto 0.11.19 (bbr/mod.rs:327 compara cwnd_gain, e não cwnd, com target_window, conferido pelo coordenador). Só se a janela continuar muito acima do necessário, testar o invólucro com teto.","q":["opus-12"],"ev":["desktop/src/net.rs:280 — BBR com janela inicial de 512 KiB, sem teto","desktop/src/net.rs:1554 — send_datagram; 1571 ramo Err(_) com send_datagram_wait e rfd_send_timeout"],"v2":{"Gemini":"agora","Opus":"medir","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"objetou","Astra":"aceitou"},"s":"M","r":"Ela manda mesmo, mas o controle de qualidade novo já segura o envio. Não mexer na biblioteca."},{"id":"T15","l":"M","g":"Rede e recuperação","on":"Mac e Windows (cliente)","t":"Uma pausa de 60 ms na rede é tratada como perda?","h":"Se os pacotes só atrasaram, pedir tudo de novo é desperdício.","f":"Contar os que chegam depois. Esperar mais se forem mais de 20%.","im":2,"es":"P","o":"Uma pausa de 60–75 ms sem pacotes vira perda declarada e custa um IDR","p":"Contar no log os fragmentos que chegam depois de o quadro ser dado como perdido. Se passarem de 20% dos casos, subir o prazo para 120–250 ms só quando não há quadro mais novo.","q":["sonnet-28","gemini-02"],"ev":["desktop/src/net.rs:2845-2857 — Full: force_idr depois de `now - last_backpressure_idr_ms >= 1000`; break perde também o resto do lote","desktop/src/net.rs:2591 — inicia em 0) e 2405 (canal de 64 quadros no RFD","desktop/src/net.rs:206-256 — RfdPacer calcula pace_kbps = base*2 (WAN keyframe) e dorme 1+ ms por passo dentro da task de mídia","desktop/src/net.rs:1549-1595 — tokio::time::sleep(wait).await bloqueia rfd_media_task; c_media.send_datagram() usa evicção silenciosa tornando send_datagram_wait inalcançável por backpressure"],"v2":{"Gemini":"agora","Opus":"medir","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"M","r":"Quase nenhum pacote chega atrasado nessa conexão. O limite de 60 ms fica."},{"id":"N10","l":"M","g":"Áudio","on":"Todos","t":"A qualidade do som está baixa?","h":"Os modelos discordaram: um falou em 64 kbps, outro calculou 108.","f":"Comparar 108 e 160 kbps de ouvido.","im":3,"es":"P","o":"O bitrate do som não é definido (fica no automático do Opus)","p":"Conflito de fato: gemini diz 64 kbps; opus mostra 108 kbps no automático com quadros de 5 ms (opus_encoder.c:739). Comparar 108 e 160 kbps de ouvido antes de mudar.","q":["gemini (rodada 2)"],"ev":[],"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"F","r":"Estava. Subiu de 108 para 160 kbps, com cerca de 4 dB a menos de distorção por 0,05 Mbps a mais."},{"id":"N12","l":"M","g":"Celular e navegador","on":"Android","t":"O som no Android falha?","h":"Ele é enviado de um jeito que pode travar.","f":"Registrar as falhas antes de trocar o método.","im":3,"es":"P","o":"No Android, o som é escrito de forma bloqueante em vez de callback","p":"Registrar getXRunCount e a latência do Oboe na linha de log de Playback.kt:109; só trocar por callback se houver falhas ou atraso alto.","q":["gemini (rodada 2)"],"ev":[],"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"X","r":"Decidido em 23/12: o foco é Windows e macOS. Celular fica para depois."},{"id":"T12","l":"M","g":"Rede e recuperação","on":"PC Windows","t":"Codificar usando só um quadro de referência é mais rápido?","h":"O Sunshine faz assim.","f":"Adotar se ganhar 0,3 ms sem perder qualidade.","im":3,"es":"P","o":"numRefL0 = 1 no NVENC (HEVC e H.264)","p":"Ensaio AUTOSELECT × 1 referência L0: adotar só se o encode cair 0,3 ms ou mais sem perder qualidade.","q":["gemini-22"],"ev":["windows/nvenc_native.h:656,684 — H.264 usa numRefL0 = NV_ENC_NUM_REF_FRAMES_AUTOSELECT; HEVC não limita numRefL0 a 1","desktop/src/net.rs:1025-1028 — can_capture_raw exige encoder.ends_with(\"_nvenc\"), excluindo h264_amf/hevc_amf/av1_amf e *_qsv do RFD1"],"v2":{"Gemini":"medir","Opus":"medir","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"M","r":"Com 1 ou 5 quadros de referência, o tempo foi igual."},{"id":"T21","l":"M","g":"Captura e encode","on":"PC Windows","t":"A captura perde quadros com o jogo no limite?","h":"Soltar a tela mais cedo ajudaria, mas complica a correção da imagem antiga.","f":"Contar os quadros acumulados. Só mexer se houver perda.","im":3,"es":"M","o":"Zero-copy desligado quando o mouse se move, ReleaseFrame preso durante o encode e leitura do stdin por polling","p":"Medir primeiro: somar AccumulatedFrames ao STREAM_TRACE. Só com quadros perdidos comprovados, testar a ordem conversão → cópia para desktopTex → ReleaseFrame → encode. O resto não.","q":["gemini-06"],"ev":["windows/capture.cpp:1050 — condição fi.LastMouseUpdateTime.QuadPart == 0 bloqueia zero-copy mesmo quando localCursorActive == true","windows/capture.cpp:1221 — (count % 12) == 0 força CopyResource de 20,74 MB periodicamente"],"v2":{"Gemini":"medir","Opus":"não","Sonnet":"não","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"pediu ajuste","Astra":"aceitou"},"s":"M","r":"Com a placa a 99%, a captura perdeu no máximo 1 quadro. Quem fica lento é o jogo."},{"id":"T33","l":"M","g":"Captura e encode","on":"Host Mac","t":"O Mac entrega mesmo 60 quadros?","h":"O Sunshine usa um intervalo um pouco menor por causa disso.","f":"Comparar as duas configurações e adotar se render mais de 1%.","im":3,"es":"P","o":"Host Mac: intervalo de captura 9/10, mais buffers, DataRateLimits, GOP e 4:4:4","p":"Contar os quadros entregues com 1/fps e 9/(10·fps) e com 3 e 6 buffers; mudar só o que render mais de 1%.","q":["opus-33","gemini-18"],"ev":["macos/Capture.swift:315 — minimumFrameInterval = 1/fps; 316 queueDepth = 3","macos/Capture.swift:24 — propriedades do encoder: sem DataRateLimits","macos/Capture.swift:22-30 — falta kVTCompressionPropertyKey_DataRateLimits e usa MaxKeyFrameInterval = fps * 10","macos/Capture.swift:14,83-86,105 — data race em forceNextKeyFrame entre fila \"screen\" e Task principal"],"v2":{"Gemini":"depois","Opus":"medir","Sonnet":"depois","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"V","r":"Precisa da janela aberta e de um Mac sendo controlado."},{"id":"T37","l":"M","g":"Imagem no cliente","on":"Mac","t":"O Mac está mostrando um quadro já velho?","h":"Ele escolhe a imagem antes de esperar a tela ficar livre.","f":"Medir a espera. Mudar a ordem só se passar de 1–2 ms.","im":3,"es":"P","o":"MetalPlayer escolhe o quadro antes de esperar pela superfície","p":"Medir o tempo preso em nextDrawable; reordenar só se o p95 passar de 1–2 ms.","q":["astra-31"],"ev":["macos/MetalPlayer.mm:2557 — limite de comandos","macos/MetalPlayer.mm:2564 — retira latest"],"v2":{"Gemini":"medir","Opus":"medir","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C","r":"Quando a espera pela tela era longa, sim. Corrigido no código, sem medir na tela."},{"id":"T38","l":"M","g":"Imagem no cliente","on":"Mac","t":"O ritmo suave funciona sem a sincronia da tela?","h":"A documentação da Apple diz que um depende do outro.","f":"Registrar o horário real de cada quadro nas combinações.","im":3,"es":"M","o":"Mac: frame pacing com VSync desligado e suporte a ProMotion/VRR","p":"Registrar presentedTime nas combinações de pacing e VSync a 60 e 120 Hz; se a duração for ignorada sem VSync, ligar os dois juntos.","q":["gemini-14"],"ev":["macos/MetalPlayer.mm:3171-3176 — ml.displaySyncEnabled = vsyncOn (ignora STREAM_FRAME_PACING)","macos/MetalPlayer.mm:2721-2732 — chama presentDrawable:surface afterMinimumDuration:pacingMinDur quando pacingOn && frame"],"v2":{"Gemini":"depois","Opus":"medir","Sonnet":"medir","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"V","r":"Precisa da janela do Stream visível no Mac."},{"id":"T58","l":"M","g":"Mouse, teclado e controle","on":"Mac","t":"A roda do mouse manda passos quebrados?","h":"Pode trocar de arma duas vezes ou rolar demais.","f":"Registrar 50 giros lentos e 50 rápidos.","im":3,"es":"P","o":"Roda do mouse no Mac manda passos fracionados ou múltiplos","p":"Registrar 50 entalhes lentos e 50 rápidos com mouse comum; se variar, mandar um passo de 120 por entalhe.","q":["sonnet-35"],"ev":["macos/DesktopInput.h:493-496 — factor = precise ? 3 : 120","macos/DesktopInput.h:471-491 — envia unidades inteiras fracionárias de WHEEL_DELTA e guarda o resto"],"v2":{"Gemini":"depois","Opus":"medir","Sonnet":"depois","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"C","r":"Mandava. Agora cada passo da roda sai inteiro."},{"id":"T63","l":"M","g":"Áudio","on":"Todos","t":"O som chega fora de ordem?","h":"Hoje, o que chega fora de ordem conta como perdido.","f":"Contar primeiro. Criar uma espera curta só se for comum.","im":3,"es":"P","o":"Pacote de áudio fora de ordem é tratado como perdido","p":"Contar atrasados junto do T61; criar a janela de 3 pacotes só se o número justificar.","q":["astra-27","gemini-09"],"ev":["mobile/src/lib.rs:403 — ramo de datagramas","mobile/src/lib.rs:409 — decodifica a partir do byte 5","desktop/src/playback.rs:322-345 — default_output_config() sem cpal::BufferSize::Fixed(240) mantém CoreAudio em 512 frames","desktop/src/playback.rs:142-156,232 — drop_one_pending() descarta 240 amostras sem crossfade ao atingir high_water_frames"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"depois","Astra":"agora"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"M","r":"Quase nenhum pacote de som chega fora de ordem."},{"id":"T67","l":"M","g":"Áudio","on":"PC Windows","t":"Dá para ouvir só no cliente?","h":"O PC continua tocando o som na sala.","f":"Silenciar a saída do Windows e ver se o cliente ainda ouve. Se sim, vira opção.","im":3,"es":"M","o":"Opção de tocar o som só no cliente","p":"Ensaio de 1 minuto: silenciar a saída do Windows durante a sessão. Se o cliente continuar ouvindo, vira opção (leva 3).","q":["sonnet-38"],"ev":["desktop/src/audio.rs:81-93 — output(None) = dispositivo padrão) e 114-126 (fonte em loopback","busca por SetMute, IPolicyConfig, virtual sink e Steam Streaming em desktop/src, windows e macos sem resultado"],"v2":{"Gemini":"depois","Opus":"medir","Sonnet":"depois","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"A","r":"Dá: com o Windows no mudo, o som continua sendo capturado em 4 das 5 saídas do PC. Vira uma opção, desligada de início."},{"id":"T18","l":"X","g":"Rede e recuperação","on":"Todos","t":"Ajustes finos do protocolo de rede","h":"Marcar prioridade, mudar confirmações e aumentar pacotes.","f":"O Tailscale não garante que a marca chegue à rede, e ninguém achou ganho medido.","im":3,"es":"P","o":"Ajustes do QUIC: DSCP/QoS, ack_eliciting_threshold de 2 para 6–10, MTU maior","p":"Não mexer em DSCP, ACK nem MTU. Rever o ACK só se um perfil mostrar custo de CPU relevante no cliente.","q":["gemini-15"],"ev":["desktop/src/adaptive.rs:86-90 — self.floor nunca decai (min permanente) e delayed && smoothed < current*0.9 dispara falso positivo em desktop ocioso (application-limited)","desktop/src/net.rs:285-302 — ack_eliciting_threshold(2) envia 1 ACK a cada 2 pacotes; MTU upper_bound fixo em 1400; sem marcação DSCP/QoS em nenhum socket"],"v2":{"Gemini":"medir","Opus":"não","Sonnet":"não","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"},{"id":"T19","l":"X","g":"Rede e recuperação","on":"Todos","t":"Reduzir o uso de memória na proteção contra perdas","h":"Muitas reservas de memória por quadro.","f":"O custo é pequeno perto do resto. Rever se um teste mostrar mais de 0,3 ms.","im":3,"es":"M","o":"Muitas alocações por quadro no FEC","p":"Não fazer; rever só se um perfil mostrar o FEC acima de 0,3–1 ms por quadro.","q":["gemini-16"],"ev":["engine/src/fec.rs:393,409,418,446,470 — aloca Vec<u8> individual para cada shard de dado e paridade + per_block + out a cada quadro","engine/src/fec.rs:521,539,741-747 — aloca Vec<u8> por shard recebido e faz alocação + cópia dupla ao remontar quadros multi-bloco em take_frame()"],"v2":{"Gemini":"depois","Opus":"não","Sonnet":"não","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"},{"id":"T52","l":"X","g":"Mouse, teclado e controle","on":"Mac e Windows (cliente)","t":"Enviar o teclado por dois caminhos","h":"Evitaria esperar quando um pacote se perde.","f":"Traz risco de tecla repetida para uma perda que ninguém mediu.","im":3,"es":"M","o":"Enviar teclado também por datagrama para não esperar 1 RTT na perda","p":"Não duplicar teclado em datagrama. Rever só se a perda na subida se mostrar relevante, e com contador próprio.","q":["gemini-12"],"ev":["desktop/src/net.rs:110,136,145 — held_scans: u128 usa 1u128 << (state[6] & 127), colidindo teclas normais (0x00..0x7F) com estendidas E0 (0x80..0xFF)","desktop/src/net.rs:138-167 — eventos tipo 16 (teclado) e tipo 17 (scroll) sempre têm datagram_len: None, dependendo apenas do stream confiável"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"não","Astra":"não"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"},{"id":"T59","l":"X","g":"Mouse, teclado e controle","on":"PC Windows","t":"Emular o controle de PlayStation com giroscópio","h":"O Sunshine tem.","f":"A biblioteca usada não oferece isso. Seria preciso manter uma versão própria dela.","im":3,"es":"G","o":"Emular DualShock 4 com giroscópio e touchpad","p":"Não agora: a biblioteca travada (vigem-client 0.1.4) não expõe o relatório estendido, então exigiria manter um fork.","q":["opus-39","gemini-25"],"ev":["desktop/src/gamepads.rs:22 — sempre XBOX360_WIRED","desktop/src/gamepads.rs:65 — formato de 19 bytes sem sensores","desktop/src/gamepads.rs:8-10,20 — apenas Xbox360Wired<Client> suportado no ViGEm","macos/MetalPlayer.mm:935-958 — gyro e touchpad só emulam mouse no cliente e ficam desativados em modo absoluto"],"v2":{"Gemini":"depois","Opus":"depois","Sonnet":"não","Astra":"depois"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"},{"id":"T75","l":"X","g":"Celular e navegador","on":"Navegador","t":"Canal próprio para o mouse no navegador","h":"Diminuiria o atraso do ponteiro.","f":"O navegador ainda não controla um computador de verdade no projeto.","im":3,"es":"P","o":"Navegador: buffer de vídeo menor e canal próprio para o mouse","p":"Não fazer enquanto o navegador não controlar um computador de verdade.","q":["gemini-27"],"ev":["web/app.ts:581-591 — pc.ontrack não ajusta receiver.jitterBufferTarget / playoutDelayHint; createDataChannel(\"control\") sem ordered:false / maxRetransmits:0","web/app.ts:610-613 — todo input no canal \"control\" usa JSON.parse() em string"],"v2":{"Gemini":"depois","Opus":"não","Sonnet":"não","Astra":"medir"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"},{"id":"T84","l":"X","g":"Conexão e aplicativo","on":"PC Windows","t":"Controlar a tela de bloqueio e a de administrador","h":"Sunshine e TailRemote têm um serviço para isso.","f":"Já está fora do escopo do projeto: exige um serviço com poder total no Windows. Fica o aviso na tela.","im":3,"es":"G","o":"Serviço do Windows para controlar UAC, tela de bloqueio e Ctrl+Alt+Del","p":"Não fazer: é não-objetivo documentado; fica o aviso do T83.","q":["gemini-28"],"ev":["windows/player_input.h:60-115 e desktop/src/controls.rs — injeção baseada exclusivamente em scancodes Set 1, sem KEYEVENTF_UNICODE","macos/DesktopInput.h — mapeamento fixo de modificadores sem modo opcional Cmd↔Ctrl"],"v2":{"Gemini":"não","Opus":"não","Sonnet":"não","Astra":"não"},"v3":{"Opus":"aceitou","Sonnet":"aceitou","Astra":"aceitou"},"s":"X"}],"blocos":[{"n":1,"nome":"Medir antes de mexer","g":"Sem esses números, nenhum ganho dos outros blocos pode ser provado.","c":"Uma sessão de 10 min a 60 e outra a 120: o resumo bate com a filmagem e o log traz uma linha por segundo.","i":["T86","T88","T87","T89"]},{"n":2,"nome":"Mouse e teclado no Mac","g":"Arrastar, selecionar texto e mirar param de falhar.","c":"Arrastar por 10 s com cada botão, abrir um menu com tecla apertada e redimensionar a janela no modo jogo: nada solta nem salta.","i":["T48","N02","N03","T51"]},{"n":3,"nome":"Rede que não perde dados sozinha","g":"A sessão para de cair do nada e cada quadro sai do PC mais rápido.","c":"Ler em pedaços de 1 byte e receber lotes de 33, 66 e 100 pacotes sem perder nenhum. No Windows, comparar o tempo de envio antes e depois.","i":["T01","T02","T53","T03"]},{"n":4,"nome":"Recuperar a imagem com um pedido só","g":"Depois de uma perda, a imagem volta limpa e sem engasgar a rede de novo.","c":"Derrubar um quadro a cada 5 s: um pedido e um quadro completo por perda.","i":["T11","T13","T14","N01"]},{"n":5,"nome":"Imagem certa no PC com Windows","g":"A tela mostrada é sempre a atual, e mudar HDR ou girar o monitor não derruba.","c":"Parar a tela e pedir a imagem de novo: vem a última. Ligar o HDR e girar o monitor com a sessão aberta.","i":["T20","T22","N14","T23"]},{"n":6,"nome":"Qualidade que acompanha a rede","g":"Quando a internet piora, a imagem fica mais simples em vez de parar.","c":"Limitar a rede de 40 para 25 Mbps e voltar, cortar a rede por 1 s, deixar a tela parada por 5 min e usar uma rede de 8 a 10 Mbps: a imagem continua andando.","i":["T08","T07","T10","N05","T09","T16"]},{"n":7,"nome":"Controle de jogo","g":"O botão chega na hora e o controle não some.","c":"200 toques de 10 ms, todos vistos. Botão segurado por 30 s com 2% de perda. Outra janela por 40 s sem o jogo perder o controle.","i":["T44","T45","T46","T47"]},{"n":8,"nome":"Queda curta de rede","g":"A sessão espera e volta sozinha.","c":"Desligar o Wi-Fi por 3, 8 e 20 s: aviso e volta automática. Desconectar e reconectar na hora, sem “ocupado”.","i":["N04","T77"]},{"n":9,"nome":"Tela do cliente","g":"A tela não apaga e nada fica atrás da câmera.","c":"20 min só com o controle sem a tela apagar. Em tela cheia, os quatro cantos visíveis e clicáveis.","i":["T41","T39","N06"]},{"n":10,"nome":"Som","g":"Um problema no áudio não derruba mais a sessão, e mudo é mudo.","c":"Abrir sem saída de som. Silenciar no meio da fala: nada chega ao PC depois.","i":["T64","T65","T61","T66"]},{"n":11,"nome":"Celular","g":"Teclas, som e conexão do celular passam a funcionar como no computador.","c":"Shift por 5 s, / e ? num teclado brasileiro, 5 s sem rede com o dedo na tela e som com a chave de silencioso.","i":["N13","T73","N11","T72"]}]}</script>
+<script>
+(function () {
+  "use strict";
+  var CONFIG = { nome: "Stream · Auditoria" };
+  var TERMOS = [{"t": "Host", "d": "O computador que está sendo controlado. Aqui, quase sempre o PC com Windows."}, {"t": "Cliente", "d": "O aparelho onde você vê a imagem e usa o teclado, o mouse ou o controle."}, {"t": "Quadro", "d": "Cada imagem do vídeo. A 60 quadros por segundo, há um a cada 16,7 ms."}, {"t": "Quadro completo", "d": "Uma imagem que não depende das anteriores. É grande, mas serve para recomeçar depois de uma perda."}, {"t": "Atraso", "d": "O tempo entre você apertar algo e ver o resultado na tela."}, {"t": "ms", "d": "Milissegundo: um segundo dividido por mil."}, {"t": "Mbps", "d": "Quantidade de dados por segundo. Mais dados permitem imagem mais nítida, se a internet aguentar."}, {"t": "Qualidade automática", "d": "O programa escolhe quantos dados enviar e muda conforme a internet."}, {"t": "Proteção contra perdas", "d": "Pacotes de reserva que permitem refazer o que se perdeu no caminho."}, {"t": "Fila", "d": "Dados esperando a vez. Se cresce, o atraso cresce junto."}, {"t": "Leva", "d": "Um conjunto de mudanças feitas e testadas juntas."}, {"t": "Impacto", "d": "Quanto a pessoa percebe. Vem da prioridade média dada pelos modelos; nos itens que surgiram no debate, foi definido por quem coordenou."}, {"t": "Trabalho", "d": "Tamanho estimado da mudança: pequeno, médio ou grande."}, {"t": "Tailscale", "d": "O programa que liga seus aparelhos pela internet como se estivessem na mesma casa."}, {"t": "HDR", "d": "Imagem com brilho e cores mais fortes, quando a tela aceita."}, {"t": "Host Mac", "d": "O Mac quando é ele que está sendo controlado."}, {"t": "Simulado", "d": "Resultado de um modelo no computador, não de uso real."}];
+  var PARTICIPA = [["Opus 5.6", 40, 89, 87, 15, 0, 4, true], ["Sonnet 5.6", 40, 89, 65, 32, 5, 4, true], ["Astra 6.3", 40, 89, 74, 24, 4, 5, true], ["Gemini Neon", 28, 89, "", "", "", "", false]];
+  var $ = function (id) { return document.getElementById(id); };
+  function add(e, kids) {
+    kids.forEach(function (c) {
+      if (c == null || c === false) return;
+      if (Array.isArray(c)) add(e, c);
+      else e.appendChild(typeof c === "object" ? c : document.createTextNode(String(c)));
+    });
+  }
+  // el("div", { class: "x", text: "oi", on: { click: fn } }, filhos...)
+  function el(tag, a) {
+    var e = document.createElement(tag);
+    a = a || {};
+    Object.keys(a).forEach(function (k) {
+      var v = a[k];
+      if (v == null || v === false) return;
+      if (k === "text") e.textContent = v;
+      else if (k === "on") Object.keys(v).forEach(function (ev) { e.addEventListener(ev, v[ev]); });
+      else e.setAttribute(k, v === true ? "" : v);
+    });
+    add(e, Array.prototype.slice.call(arguments, 2));
+    return e;
+  }
+  function fold(s) { return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
+  function plural(n, um, varios) { return n + " " + (n === 1 ? um : varios); }
+
+  /* ---------- Abas ---------- */
+  var views = Array.prototype.slice.call(document.querySelectorAll("section.view[data-tab]"));
+  var tabsEl = $("tabs"), bar = $("bar");
+  var ids = views.map(function (v) { return v.id.replace(/^view-/, ""); });
+  views.forEach(function (v, n) {
+    tabsEl.appendChild(el("button", {
+      class: "tab",
+      type: "button",
+      role: "tab",
+      "data-id": ids[n],
+      "aria-controls": v.id,
+      "aria-selected": "false",
+      tabindex: "-1",
+      text: v.getAttribute("data-tab")
+    }));
+  });
+  var tabAtual = null;
+  function lerHash() {
+    var hs = "";
+    try { hs = decodeURIComponent((location.hash || "").replace(/^#/, "")); } catch (e) { hs = ""; }
+    return ids.indexOf(hs) >= 0 ? hs : ids[0];
+  }
+  function ativarAba(id, atualizarUrl) {
+    if (ids.indexOf(id) < 0) id = ids[0];
+    views.forEach(function (v, n) { v.hidden = ids[n] !== id; });
+    Array.prototype.forEach.call(tabsEl.querySelectorAll(".tab"), function (b) {
+      var on = b.getAttribute("data-id") === id;
+      b.setAttribute("aria-selected", String(on));
+      b.setAttribute("tabindex", on ? "0" : "-1");
+    });
+    var rot = views[ids.indexOf(id)].getAttribute("data-tab");
+    document.title = (id === ids[0] ? "" : rot + " · ") + CONFIG.nome;
+    if (id !== tabAtual && tabAtual !== null) window.scrollTo(0, 0);
+    tabAtual = id;
+    if (atualizarUrl) {
+      try {
+        var alvo = "#" + encodeURIComponent(id);
+        if (location.protocol !== "about:" && location.hash !== alvo) {
+          if (history && history.pushState) history.pushState(null, "", alvo);
+          else location.hash = id;
+        }
+      } catch (e) {}
+    }
+  }
+  function irParaAba(id) {
+    ativarAba(typeof id === "string" ? id : lerHash(), false);
+  }
+  tabsEl.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".tab[data-id]");
+    if (!b) return;
+    e.preventDefault();
+    ativarAba(b.getAttribute("data-id"), true);
+  });
+  var brandEl = bar && bar.querySelector(".brand");
+  if (brandEl) {
+    brandEl.addEventListener("click", function (e) {
+      e.preventDefault();
+      ativarAba(ids[0], true);
+    });
+  }
+  window.addEventListener("hashchange", function () { irParaAba(); });
+  window.addEventListener("popstate", function () { irParaAba(); });
+  tabsEl.addEventListener("keydown", function (e) {
+    var cur = ids.indexOf(document.activeElement && document.activeElement.getAttribute("data-id"));
+    if (cur < 0) return;
+    var nx = null;
+    if (e.key === "ArrowRight") nx = ids[(cur + 1) % ids.length];
+    else if (e.key === "ArrowLeft") nx = ids[(cur + ids.length - 1) % ids.length];
+    else if (e.key === "Home") nx = ids[0];
+    else if (e.key === "End") nx = ids[ids.length - 1];
+    if (!nx) return;
+    e.preventDefault();
+    ativarAba(nx, true);
+    var b = tabsEl.querySelector('[data-id="' + nx + '"]');
+    if (b) b.focus();
+  });
+  irParaAba();
+
+  /* ---------- Altura da barra (para o rolar até âncora não ficar atrás dela) ---------- */
+  function barH() { document.documentElement.style.setProperty("--barh", bar.offsetHeight + "px"); }
+  barH();
+  window.addEventListener("resize", barH);
+  window.addEventListener("load", barH);
+
+  /* ---------- Tema: Sistema / Claro / Escuro ---------- */
+  var TKEY = "ms-insights-theme";
+  function savedTheme() { try { var t = localStorage.getItem(TKEY); return t === "light" || t === "dark" ? t : "system"; } catch (e) { return "system"; } }
+  var darkMq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function applyTheme(t) {
+    var root = document.documentElement;
+    if (t === "light" || t === "dark") root.setAttribute("data-theme", t); else { root.removeAttribute("data-theme"); t = "system"; }
+    var sw = $("tema");
+    if (sw) Array.prototype.forEach.call(sw.querySelectorAll("[data-tema]"), function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-tema") === t)); });
+  }
+  applyTheme(savedTheme());
+  if (darkMq) { var onMq = function () { if (savedTheme() === "system") applyTheme("system"); }; if (darkMq.addEventListener) darkMq.addEventListener("change", onMq); else if (darkMq.addListener) darkMq.addListener(onMq); }
+
+  /* ---------- Aviso (toast) ---------- */
+  var toastT = 0;
+  function aviso(texto) {
+    var t = $("toast");
+    t.textContent = "";
+    add(t, [el("span", { class: "tm", text: texto })]);
+    t.hidden = false;
+    clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, 6000);
+  }
+
+  /* ---------- Gaveta ---------- */
+  // abrirGaveta("Título", conteudo): conteudo é um nó, uma lista de nós ou uma string de HTML escrita por você.
+  var gavetaOrigem = null;
+  function abrirGaveta(titulo, conteudo) {
+    var dr = $("drawer"), veil = $("veil");
+    if (dr.hidden) gavetaOrigem = document.activeElement;
+    dr.textContent = "";
+    dr.appendChild(el("div", { class: "dh" }, el("button", { class: "btn", id: "dr-x", type: "button", text: "Fechar", on: { click: fecharGaveta } })));
+    var db = el("div", { class: "db" }, el("h2", { id: "dr-t", tabindex: "-1", text: titulo }));
+    if (typeof conteudo === "string") { var tmp = el("div"); tmp.innerHTML = conteudo; while (tmp.firstChild) db.appendChild(tmp.firstChild); }
+    else if (conteudo) add(db, [conteudo]);
+    dr.appendChild(db);
+    dr.hidden = false; veil.hidden = false;
+    document.documentElement.classList.add("lock");
+    $("dr-t").focus({ preventScroll: true });
+  }
+  function fecharGaveta() {
+    var dr = $("drawer");
+    if (dr.hidden) return;
+    dr.hidden = true; $("veil").hidden = true;
+    document.documentElement.classList.remove("lock");
+    var o = gavetaOrigem; gavetaOrigem = null;
+    if (o && o.isConnected && o.focus) o.focus({ preventScroll: true });
+  }
+  $("veil").addEventListener("click", fecharGaveta);
+  document.addEventListener("keydown", function (e) {
+    var dr = $("drawer");
+    if (dr.hidden) return;
+    if (e.key === "Escape") { e.preventDefault(); fecharGaveta(); return; }
+    if (e.key === "Tab") { // mantém o foco dentro da gaveta
+      var f = Array.prototype.filter.call(dr.querySelectorAll("button, select, a[href], input, [tabindex='-1']"), function (n) { return !n.disabled && n.offsetParent !== null; });
+      if (!f.length) return;
+      var first = f[0], last = f[f.length - 1], ac = document.activeElement;
+      if (!dr.contains(ac)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && ac === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && ac === last) { e.preventDefault(); first.focus(); }
+    }
+  });
+
+  // Termos: gaveta com o glossário.
+  function abrirTermos() {
+    var dl = el("dl", { class: "termos" });
+    TERMOS.forEach(function (x) { dl.appendChild(el("dt", { text: x.t })); dl.appendChild(el("dd", { text: x.d })); });
+    abrirGaveta("Termos", dl);
+  }
+
+
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest ? e.target.closest.bind(e.target) : null; if (!c) return;
+    var t = c("[data-tema]");
+    if (t) {
+      var v = t.getAttribute("data-tema");
+      try { if (v === "light" || v === "dark") localStorage.setItem(TKEY, v); else localStorage.removeItem(TKEY); } catch (err) {}
+      applyTheme(v); barH(); return;
+    }
+    if (c("[data-termos]")) { abrirTermos(); return; }
+    var ir = c("[data-ir]"); if (ir) { ativarAba(ir.getAttribute("data-ir"), true); return; }
+    var o = c("[data-item]"); if (o) abrir(o.getAttribute("data-item"));
+  });
+
+  /* ---------- Tooltip (qualquer elemento com data-tip) ---------- */
+  var tip = $("tip");
+  document.addEventListener("pointerover", function (e) {
+    if (e.pointerType === "touch") return;
+    var t = e.target.closest && e.target.closest("[data-tip]"); if (!t) return;
+    tip.textContent = t.getAttribute("data-tip"); tip.style.opacity = 1;
+  });
+  document.addEventListener("pointermove", function (e) {
+    if (tip.style.opacity !== "1") return;
+    var r = tip.getBoundingClientRect(), x = e.clientX + 14, y = e.clientY - r.height - 12;
+    if (x + r.width > window.innerWidth - 8) x = e.clientX - r.width - 14;
+    if (y < 8) y = e.clientY + 18;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  });
+  document.addEventListener("pointerout", function (e) { if (e.target.closest && e.target.closest("[data-tip]")) tip.style.opacity = 0; });
+
+
+  /* ---------- Dados da auditoria ---------- */
+  var DADOS = JSON.parse($("data").textContent), IT = DADOS.itens, POR = {};
+  IT.forEach(function (x) { POR[x.id] = x; });
+  var LEVA = {
+    "1": { n: "1ª leva", c: "var(--accent)", k: "acc", o: 1, aba: "leva" },
+    "2": { n: "2ª leva", c: "var(--info)", k: "info", o: 2, aba: "depois" },
+    "3": { n: "Sem data", c: "var(--st-aguardando)", k: "", o: 3, aba: "depois" },
+    "M": { n: "Medir", c: "var(--warn)", k: "warn", o: 4, aba: "medir" },
+    "X": { n: "Não fazer", c: "var(--bad)", k: "bad", o: 5, aba: "descartar" }
+  };
+  var SIT = {
+    F: { n: "Feito", c: "var(--good)", k: "good", o: 1 },
+    C: { n: "Feito, falta ver em uso", c: "var(--info)", k: "info", o: 2 },
+    M: { n: "Medido, sem mudança", c: "var(--st-aguardando)", k: "", o: 3 },
+    A: { n: "Em andamento", c: "var(--accent)", k: "acc", o: 4 },
+    V: { n: "Depende de você", c: "var(--warn)", k: "warn", o: 5 },
+    P: { n: "Para decidir", c: "var(--muted)", k: "", o: 6 },
+    X: { n: "Não fazer", c: "var(--bad)", k: "bad", o: 7 }
+  };
+  function chipSit(x) { return el("span", { class: "chip " + SIT[x.s].k, text: SIT[x.s].n }); }
+  var IMPN = { 1: "Alto", 2: "Médio", 3: "Pequeno" }, ESFN = { P: "Pequeno", M: "Médio", G: "Grande" }, ESFO = { P: 1, M: 2, G: 3 };
+  function imp(n) { return el("span", { class: "imp n" + n, role: "img", "aria-label": "Impacto " + IMPN[n].toLowerCase(), "data-tip": "Impacto " + IMPN[n].toLowerCase() }, el("i"), el("i"), el("i")); }
+  function chipLeva(l) { return el("span", { class: "chip " + LEVA[l].k, text: LEVA[l].n }); }
+  function linha(x) {
+    return el("li", null, el("button", { class: "row", type: "button", "data-item": x.id }, imp(x.im), el("span", { class: "tw" }, x.t, el("small", { text: x.s === "A" && x.r ? x.r : x.f })), el("span", { class: "ond", text: x.on }), chipSit(x)));
+  }
+  function abrir(id) {
+    var x = POR[id]; if (!x) return;
+    var c = [el("div", { class: "chips" }, chipSit(x), chipLeva(x.l), el("span", { class: "chip", text: "Impacto " + IMPN[x.im].toLowerCase() }), el("span", { class: "chip", text: "Trabalho " + ESFN[x.es].toLowerCase() }), el("span", { class: "chip", text: x.on }))];
+    var nao = x.l === "X", med = x.l === "M", ja = x.s === "F" || x.s === "C";
+    if (x.r) c.push(el("h4", { text: "Resultado" }), el("p", { class: "fz", text: x.r }));
+    c.push(el("h4", { text: nao ? "A ideia" : med ? "Por que a dúvida" : ja ? "Como era" : "Hoje" }), el("p", { class: "fz", text: x.h }));
+    c.push(el("h4", { text: nao ? "Por que não" : med ? "O teste que decide" : ja ? "O que mudou" : "O que fazer" }), el("p", { class: "fz", text: x.f }));
+    if (x.b) c.push(el("p", { class: "rec", text: "Bloco " + x.b + " da 1ª leva: " + DADOS.blocos[x.b - 1].nome + "." }));
+    var vt = el("dl", { class: "vt" });
+    function lin(t, d) { vt.appendChild(el("dt", { text: t })); vt.appendChild(el("dd", { text: d })); }
+    function junta(o) { return Object.keys(o).map(function (k) { return k + ": " + o[k]; }).join(" · "); }
+    if (x.v2) lin("1º voto", junta(x.v2));
+    if (x.v3) lin("Proposta", junta(x.v3));
+    if (x.v4) lin("Texto final", x.v4.join(" e ") + (x.v4.length > 1 ? " pediram" : " pediu") + " correção, já incluída");
+    if (vt.childNodes.length) c.push(el("h4", { text: "Como votaram" }), vt);
+    c.push(el("details", { class: "fe" }, el("summary", { text: "Detalhe técnico" }),
+      el("p", { class: "tec" }, el("b", { text: x.id + " · " }), x.o),
+      el("p", { class: "tec", text: x.p }),
+      x.ev.length ? el("p", { class: "tec muted", text: "Onde foi visto:" }) : null,
+      x.ev.length ? el("ul", { class: "refs" }, x.ev.map(function (e) { return el("li", { text: e }); })) : null,
+      el("p", { class: "tec muted", text: "Achado por: " + x.q.join(", ") })));
+    abrirGaveta(x.t, c);
+  }
+
+  /* ---------- Resultado ---------- */
+  Object.keys(SIT).forEach(function (k) {
+    var n = IT.filter(function (x) { return x.s === k; }).length;
+    $("it-sit").appendChild(el("option", { value: k, text: SIT[k].n }));
+    if (n) $("sit").appendChild(el("button", { type: "button", style: "--v:" + n + ";--c:" + SIT[k].c, "data-sit": k }, el("b", { text: n }), el("span", { text: SIT[k].n })));
+  });
+  $("sit").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-sit]"); if (!b) return;
+    $("it-busca").value = ""; $("it-leva").value = ""; $("it-area").value = ""; $("it-sit").value = b.getAttribute("data-sit");
+    filtrar(); ativarAba("itens", true);
+  });
+  [
+    ["Imagem parada quando a internet cai para 12 Mbps", "Maior pausa da sessão", 8.36, "8,4 s", 0.5, "0,3 a 0,7 s"],
+    ["Quedas da sessão em 10 minutos, a 120 quadros", "O mesmo erro já tinha derrubado uma sessão sua", 1, "1", 0, "nenhuma"],
+    ["Segundos com imagem engasgada em 10 minutos", "A 60 quadros, com menos de 90% deles chegando", 9, "9", 1, "1"],
+    ["Tempo do PC para preparar os quadros mais lentos", "A 60 quadros. No quadro típico, de 5,3 para 2,6 ms", 11, "10 a 12 ms", 2.75, "2,8 ms"],
+    ["Pausas no celular com a internet em 5 Mbps", "Aperto de 10 segundos, Full HD a 60 quadros", 27, "27", 1, "1"],
+    ["Entrada no navegador junto com três convidados lentos", "Tempo até o convidado normal conectar", 19.9, "19,9 s", 1.1, "1,1 s"],
+    ["Som esperando para tocar", "No Mac, com a sessão estável", 40, "35 a 45 ms", 25, "25 ms"]
+  ].forEach(function (r) {
+    var mx = Math.max(r[2], r[4]);
+    function b(v, t, c) { return el("div", { class: "bb", style: "--w:" + v / mx + ";--c:" + c }, el("i"), el("b", { text: t })); }
+    $("res").appendChild(el("div", { class: "hd" }, el("div", { class: "nm" }, r[0], el("small", { text: r[1] })), el("div", { class: "bs" }, b(r[2], r[3], "var(--bad)"), b(r[4], r[5], "var(--good)")), el("span", { class: "chip good", text: "medido" })));
+  });
+  IT.filter(function (x) { return x.s === "A"; }).forEach(function (x) { $("sobrou").appendChild(linha(x)); });
+
+  /* ---------- Auditoria ---------- */
+  ["1", "2", "3", "M", "X"].forEach(function (l) {
+    var n = IT.filter(function (x) { return x.l === l; }).length;
+    $("dest").appendChild(el("button", { type: "button", style: "--v:" + n + ";--c:" + LEVA[l].c, "data-ir": LEVA[l].aba }, el("b", { text: n }), el("span", { text: LEVA[l].n })));
+  });
+  ["T01", "T07", "T03", "T48", "T44", "T45", "T20", "T77", "T16"].forEach(function (i) {
+    var x = POR[i];
+    $("pbs").appendChild(el("button", { class: "pcard", type: "button", "data-item": i }, el("b", { text: x.t }), el("p", { text: x.h }), el("p", null, el("strong", { text: "Correção: " }), x.f), el("span", { class: "pe" }, imp(x.im), el("span", { class: "chip acc", text: "Bloco " + x.b }), el("span", { class: "chip", text: x.on }), el("span", { class: "chip", text: "Trabalho " + ESFN[x.es].toLowerCase() }))));
+  });
+  [
+    ["Imagem parada quando a rede cai de 100 para 25 Mbps", "Durante 10 segundos, com qualidade automática", 2.6, 1.2, "s", "simulado"],
+    ["Imagem parada quando a rede cai para 10 Mbps", "Mesma situação, queda maior", 10, 1.3, "s", "simulado"],
+    ["O mesmo com qualidade manual", "Queda para 25 Mbps", 9.7, 1.2, "s", "simulado"],
+    ["Tempo para um quadro sair do PC", "Quadro cheio, 2880×1800 a 60", 12.6, 5.1, "ms", "medido no Mac"],
+    ["Espera média do botão do controle no Mac", "Direcionais e gatilhos: até 4 ms", 25, 0, "ms", "conta"],
+    ["Espera de cada quadro no celular", "Só na 2ª leva", 16.7, 0, "ms", "conta"],
+    ["Qualidade automática na tela 2880×1800", "A 60 quadros. Aqui, mais é melhor", 20, 53, "Mbps", "conta"]
+  ].forEach(function (r) {
+    var mx = Math.max(r[2], r[3]);
+    function b(v, c, n) { return el("div", { class: "bb", style: "--w:" + v / mx + ";--c:" + c }, el("i"), el("b", { text: v === 0 ? "quase 0" : String(v).replace(".", ",") + " " + r[4] }), el("span", { class: "muted", text: n })); }
+    $("hd").appendChild(el("div", { class: "hd" }, el("div", { class: "nm" }, r[0], el("small", { text: r[1] })), el("div", { class: "bs" }, b(r[2], "var(--bad)", "versão auditada"), b(r[3], "var(--good)", "previsto")), el("span", { class: "chip" + (r[5] === "simulado" ? " warn" : r[5] === "conta" ? "" : " good"), text: r[5] })));
+  });
+
+  /* ---------- Próxima leva e depois ---------- */
+  DADOS.blocos.forEach(function (b) {
+    $("blocos").appendChild(el("section", { class: "bl", id: "bloco" + b.n }, el("span", { class: "bn", text: b.n }), el("div", null, el("h2", { text: b.nome }), el("p", { class: "bg", text: b.g }), el("ul", { class: "rows" }, b.i.map(function (i) { return linha(POR[i]); })), el("p", { class: "bc" }, el("b", { text: "Como conferir: " }), b.c))));
+  });
+  var areas = [];
+  IT.forEach(function (x) { if (areas.indexOf(x.g) < 0) areas.push(x.g); });
+  areas.forEach(function (g) {
+    var l = IT.filter(function (x) { return x.l === "2" && x.g === g; });
+    if (l.length) $("leva2").appendChild(el("div", null, el("h3", null, g, el("small", { text: plural(l.length, "item", "itens") })), el("ul", { class: "rows" }, l.map(linha))));
+    $("it-area").appendChild(el("option", { value: g, text: g }));
+  });
+  IT.filter(function (x) { return x.l === "3"; }).forEach(function (x) { $("leva3").appendChild(linha(x)); });
+
+  /* ---------- Tabelas ordenáveis ---------- */
+  // 1º toque ordena, 2º inverte, 3º volta à ordem padrão. Vazios no fim. A escolha fica no navegador.
+  var OKEY = "stream-auditoria-ordem";
+  function lerOrdem() { try { return JSON.parse(localStorage.getItem(OKEY)) || {}; } catch (e) { return {}; } }
+  function gravarOrdem(k, v) { try { var o = lerOrdem(); if (v) o[k] = v; else delete o[k]; localStorage.setItem(OKEY, JSON.stringify(o)); } catch (e) {} }
+  // cols: [título, classe]; linhas: { tr, v: [valores] }
+  function tabela(id, cols, linhas) {
+    var t = $(id), k = t.getAttribute("data-chave"), sv = lerOrdem()[k], est = sv && cols[sv.c] ? { c: sv.c, d: sv.d } : { c: -1, d: null };
+    var ths = cols.map(function (c, i) {
+      var b = el("button", { class: "sorth", type: "button", title: "Ordenar por " + c[0] }, el("span", { text: c[0] }), el("span", { class: "si", "aria-hidden": "true", text: "↕" }));
+      b.addEventListener("click", function () {
+        if (est.c !== i) est = { c: i, d: "asc" }; else if (est.d === "asc") est.d = "desc"; else est = { c: -1, d: null };
+        gravarOrdem(k, est.d ? est : null); por();
+      });
+      return el("th", { class: "so " + (c[1] || ""), scope: "col" }, b);
+    });
+    t.tHead.appendChild(el("tr", null, ths));
+    function vazio(v) { return v === "" || v == null; }
+    function por() {
+      var l = linhas.slice();
+      if (est.d) {
+        var s = est.d === "asc" ? 1 : -1;
+        l = linhas.map(function (r, n) { return { r: r, n: n }; }).sort(function (a, b) {
+          var x = a.r.v[est.c], y = b.r.v[est.c];
+          if (vazio(x) || vazio(y)) return vazio(x) && vazio(y) ? a.n - b.n : vazio(x) ? 1 : -1;
+          var q = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "pt-BR", { sensitivity: "base", numeric: true });
+          return q * s || a.n - b.n;
+        }).map(function (z) { return z.r; });
+      }
+      l.forEach(function (r) { t.tBodies[0].appendChild(r.tr); });
+      ths.forEach(function (th, i) {
+        var on = i === est.c && est.d;
+        if (on) th.setAttribute("aria-sort", est.d === "asc" ? "ascending" : "descending"); else th.removeAttribute("aria-sort");
+        th.querySelector(".si").textContent = on ? (est.d === "asc" ? "▲" : "▼") : "↕";
+      });
+    }
+    por();
+  }
+  function nome(x) { return el("button", { class: "linkbtn rn", type: "button", "data-item": x.id, text: x.t }); }
+
+  tabela("tb-semmud", [["Pergunta"], ["O que medimos"]], IT.filter(function (x) { return x.s === "M"; }).map(function (x) {
+    return { tr: el("tr", null, el("td", null, nome(x)), el("td", { text: x.r })), v: [x.t, x.r] };
+  }));
+  tabela("tb-medir", [["Pergunta"], ["Onde"], ["Resposta"], ["Situação"], ["Impacto"]], IT.filter(function (x) { return x.l === "M"; }).map(function (x) {
+    return { tr: el("tr", null, el("td", null, nome(x)), el("td", { text: x.on }), el("td", { text: x.r || "" }), el("td", null, chipSit(x)), el("td", null, imp(x.im))), v: [x.t, x.on, x.r || "", SIT[x.s].o, x.im] };
+  }));
+  tabela("tb-nao", [["Ideia"], ["Onde"], ["Por que não"]], IT.filter(function (x) { return x.l === "X"; }).map(function (x) {
+    return { tr: el("tr", null, el("td", null, nome(x)), el("td", { text: x.on }), el("td", { text: x.f })), v: [x.t, x.on, x.f] };
+  }));
+  [
+    ["Trocar a forma de transmitir", "Os defeitos estão no controle e na recuperação. Continuariam iguais com outra tecnologia."],
+    ["Pedir de novo o pacote perdido", "Com 57 ms de ida e volta, ele chega 3 a 4 quadros atrasado."],
+    ["Só duas imagens em espera no Mac", "O projeto já mediu: 20 quadros por segundo contra 60."],
+    ["Desenhar em uma tarefa separada no Mac", "O projeto já mediu: 39 quadros por segundo contra 61."],
+    ["Codificar em duas passadas", "O projeto já mediu: 3,56 ms contra 2,72 ms por quadro."],
+    ["Guardar vários quadros para suavizar", "Soma atraso a uma conexão que já tem 57 ms."]
+  ].forEach(function (r) { $("nao2").appendChild(el("div", { class: "card" }, el("h3", { text: r[0] }), el("p", { class: "muted", style: "margin:0", text: r[1] }))); });
+
+  /* ---------- Concorrentes ---------- */
+  // [ideia, onde foi visto: S sunshine, A apollo, M moonlight, R artemis, T tailremote, item]
+  tabela("tb-conc", [["O que eles fazem"], ["Sunshine", "ce"], ["Apollo", "ce"], ["Moonlight", "ce"], ["Artemis", "ce"], ["TailRemote", "ce"], ["No Stream"], ["Impacto"]], [
+    ["Enviam o botão do controle na hora em que muda", "M", "T44"],
+    ["Mantêm o controle ligado ao trocar de janela", "M", "T47"],
+    ["Enviam os pacotes de cada quadro em ritmo certo", "ST", "T03"],
+    ["Guardam o último quadro para reenviar com a tela parada", "S", "T20"],
+    ["Toleram 10 s sem rede ou tentam voltar sozinhos", "MT", "T77"],
+    ["Não baixam a qualidade só porque a tela está parada", "T", "T08"],
+    ["Descontam a proteção contra perdas da qualidade escolhida", "SM", "T10"],
+    ["Quando a fila enche, esperam um quadro completo", "M", "T13"],
+    ["Mantêm a tela acesa durante a sessão", "MR", "T41"],
+    ["Mostram o tempo de cada etapa do quadro", "SM", "T86"],
+    ["Continuam a sessão quando o som falha", "S", "T64"],
+    ["Evitam o recorte da câmera do Mac", "M", "T39"],
+    ["Tocam o som com o iPhone no silencioso", "M", "T72"],
+    ["Enviam pacotes de reserva para o som", "SM", "T61"],
+    ["Mandam quadro completo só quando alguém pede", "S", "T25"],
+    ["Pedem prioridade na placa de vídeo", "S", "T27"],
+    ["Seguem um relógio fixo com monitor rápido", "S", "T26"],
+    ["Usam o mouse sem a aceleração do sistema", "M", "T50"],
+    ["Contam cliques para o duplo clique no Mac", "AT", "T55"],
+    ["Pedem baixo atraso ao vídeo e ao Wi-Fi do Android", "R", "T71"],
+    ["Mantêm a vibração enquanto o jogo pedir", "MR", "T57"],
+    ["Têm HDR do PC até a tela", "S", "T24"],
+    ["Acordam o computador pela rede", "T", "T85"],
+    ["Desligam o som do PC durante a sessão", "S", "T67"],
+    ["Emulam o controle de PlayStation", "S", "T59"],
+    ["Controlam a tela de bloqueio e a de administrador", "ST", "T84"]
+  ].map(function (r) {
+    var x = POR[r[2]], q = ["S", "A", "M", "R", "T"].map(function (k) { return r[1].indexOf(k) >= 0; });
+    return { tr: el("tr", null, el("td", null, el("button", { class: "linkbtn rn", type: "button", "data-item": x.id, text: r[0] })), q.map(function (v) { return el("td", { class: "ce" }, v ? el("span", { class: "ok", role: "img", "aria-label": "Sim", text: "✓" }) : el("span", { class: "no", text: "–" })); }), el("td", null, chipSit(x)), el("td", null, imp(x.im))),
+      v: [r[0]].concat(q.map(function (v) { return v ? 0 : 1; }), [SIT[x.s].o, x.im]) };
+  }));
+
+  /* ---------- Consenso ---------- */
+  tabela("tb-part", [["Modelo"], ["Achados"], ["Votos na rodada 2"], ["Aceitou na 3"], ["Pediu ajuste"], ["Objetou"], ["Objeções na 4"], ["Assinou"]], PARTICIPA.map(function (r) {
+    return { tr: el("tr", null, el("td", null, el("b", { text: r[0] })), r.slice(1, 7).map(function (v) { return el("td", { class: "num", text: v === "" ? "–" : v }); }), el("td", null, r[7] ? el("span", { class: "ok", role: "img", "aria-label": "Sim", text: "✓" }) : el("span", { class: "chip", text: "Ficou fora" }))), v: r.slice(0, 7).concat([r[7] ? 0 : 1]) };
+  }));
+  tabela("tb-div", [["Assunto"], ["O que estava em disputa"], ["O que ficou"], ["Por quê"]], [
+    ["T07", "Contar só os quadros completos (Astra e Sonnet) ou tudo o que chegou (Opus)", "Tudo o que chegou", "Depois de uma perda, quase nenhum quadro completa, e a qualidade iria ao mínimo."],
+    ["T08", "Uma perda sozinha já deve baixar a qualidade?", "Só junto com menos dados chegando, ou depois de 1 s de sinal ruim", "A primeira regra congelava a imagem com sobrecarga pequena. Opus e Sonnet acharam o erro na rodada 4."],
+    ["T07", "Quanto baixar a qualidade quando a rede some por 1 s", "Um corte só, de até 30%", "Sem esse limite, a imagem ficaria mais de um minuto em qualidade baixa. O Sonnet achou o erro na rodada 5."],
+    ["T13", "Fila de 8 quadros, limite por tempo (Opus) ou manter 64 (Sonnet)", "Duas etapas: corrigir agora, limitar a 133 ms depois", "No Windows ainda não existe o sinal que liga o limite, e ninguém mediu a fila."],
+    ["T78", "Fazer já (Astra) ou depois", "Depois", "A correção da fila deixou de depender disso."],
+    ["T06", "Escrever um controle próprio (Opus) ou corrigir uma linha da biblioteca (Sonnet)", "Testar a linha primeiro", "A linha compara duas grandezas diferentes, conferido no código dela."],
+    ["T35", "Fazer já (Opus, Astra e Gemini) ou depois (Sonnet)", "Depois", "O modo automático usa outro formato. Só afeta quem liga a opção experimental."],
+    ["N02", "Fazer depois ou já (Opus e Sonnet)", "Já", "É apagar três linhas, e a mira gira sozinha."],
+    ["N03", "Só manter o aviso ligado ou também soltar as teclas (Sonnet)", "Manter e soltar", "Sem isso, uma tecla ficaria presa no PC com o menu aberto."],
+    ["T45", "Soltar o botão em 120, 250 ou 300 ms", "250 ms, com o cliente repetindo o estado", "Aguenta perda de rede sem prender o botão por muito tempo."],
+    ["T79", "Conferir a cada 60 s ou a cada 1 s", "Reler quando mudar", "Com 60 s, um aparelho removido continuaria controlando o Mac por até um minuto."],
+    ["T04", "Separar o envio já (Gemini) ou medir (os outros)", "Medir", "A correção do ritmo de envio pode bastar."],
+    ["T23", "Fazer já ou medir a cor antes (Astra)", "Já, com teste de cor", "O ganho é grande, mas a cor pode ficar lavada."]
+  ].map(function (r) { var x = POR[r[0]]; return { tr: el("tr", null, el("td", null, nome(x)), el("td", { text: r[1] }), el("td", null, el("b", { text: r[2] })), el("td", { text: r[3] })), v: [x.t, r[1], r[2], r[3]] }; }));
+
+  /* ---------- Todos os itens ---------- */
+  var linhasIt = IT.map(function (x) {
+    var ac = !x.v3 ? "" : 1;
+    return { x: x, tr: el("tr", { "data-item": x.id }, el("td", null, nome(x)), el("td", { text: x.on }), el("td", { text: x.g }), el("td", null, chipSit(x)), el("td", null, chipLeva(x.l)), el("td", null, imp(x.im)), el("td", { text: ESFN[x.es] }), el("td", null, el("span", { class: "cod", text: x.id }))), v: [x.t, x.on, x.g, SIT[x.s].o, LEVA[x.l].o, x.im, ESFO[x.es], x.id] };
+  });
+  tabela("tb-itens", [["Item"], ["Onde"], ["Área"], ["Situação"], ["Grupo"], ["Impacto"], ["Trabalho"], ["Código"]], linhasIt);
+  function filtrar() {
+    var q = fold($("it-busca").value).trim(), l = $("it-leva").value, st = $("it-sit").value, g = $("it-area").value, n = 0;
+    linhasIt.forEach(function (r) {
+      var x = r.x, ok = (!l || x.l === l) && (!st || x.s === st) && (!g || x.g === g) && (!q || fold([x.id, x.t, x.h, x.f, x.on, x.o].join(" ")).indexOf(q) >= 0);
+      r.tr.hidden = !ok; if (ok) n++;
+    });
+    $("it-cnt").textContent = plural(n, "item", "itens"); $("it-vazio").hidden = n > 0; $("it-wrap").hidden = n === 0;
+  }
+  $("it-busca").addEventListener("input", filtrar); $("it-leva").addEventListener("change", filtrar); $("it-sit").addEventListener("change", filtrar); $("it-area").addEventListener("change", filtrar); filtrar();
+})();
+</script>
+</body>
+</html>
