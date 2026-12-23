@@ -39,7 +39,7 @@ impl Route {
     }
 }
 #[path = "mix.rs"]
-mod mix;
+pub(crate) mod mix;
 #[path = "playback.rs"]
 pub(crate) mod playback;
 #[path = "rate.rs"]
@@ -341,8 +341,13 @@ fn record(
     } else {
         n
     };
-    let mut enc = Encoder::new(48000, channels(mic), Application::LowDelay)?;
-    let _ = enc.set_packet_loss_perc(mix::EXPECTED_LOSS);
+    let mut enc = if mic {
+        let mut enc = Encoder::new(48000, Channels::Mono, Application::LowDelay)?;
+        let _ = enc.set_packet_loss_perc(mix::EXPECTED_LOSS);
+        enc
+    } else {
+        mix::stereo_encoder()?
+    };
     let mut ms = if !mic && mix.0 && matches!(n, 6 | 8) {
         Some(mix::encoder(n)?)
     } else {

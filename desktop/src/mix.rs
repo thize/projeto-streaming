@@ -7,6 +7,8 @@ pub const MAX: usize = 8 * FRAMES;
 /// Percent. Low delay Opus has no in-band FEC; this makes each packet lean less on the previous one,
 /// so the sound recovers sooner after a loss.
 pub const EXPECTED_LOSS: i32 = 10;
+/// Opus picks 108 kbps for stereo in 5 ms frames. This halves the coding noise for 0.05 Mbps more.
+const STEREO: opus::Bitrate = opus::Bitrate::Bits(160_000);
 pub type Wide = Arc<ConcurrentQueue<([f32; MAX], usize)>>;
 pub fn layout(n: usize) -> (u8, u8, &'static [u8]) {
     // Couple left/right pairs, keep center and LFE mono.
@@ -15,6 +17,12 @@ pub fn layout(n: usize) -> (u8, u8, &'static [u8]) {
         8 => (5, 3, &[0, 1, 6, 7, 2, 3, 4, 5]),
         _ => unreachable!(),
     }
+}
+pub fn stereo_encoder() -> Result<opus::Encoder> {
+    let mut enc = opus::Encoder::new(48000, opus::Channels::Stereo, opus::Application::LowDelay)?;
+    let _ = enc.set_packet_loss_perc(EXPECTED_LOSS);
+    let _ = enc.set_bitrate(STEREO);
+    Ok(enc)
 }
 pub fn encoder(n: usize) -> Result<opus::MSEncoder> {
     let (s, c, m) = layout(n);

@@ -132,7 +132,7 @@ pub fn capture_pipe_with_control(
             }
         });
     }
-    let mut enc = opus::Encoder::new(48000, opus::Channels::Stereo, opus::Application::LowDelay)?;
+    let mut enc = crate::audio::mix::stereo_encoder()?;
     tokio::spawn(async move {
         let mut bytes = [0u8; 1920];
         let mut pcm = [0.; 480];
