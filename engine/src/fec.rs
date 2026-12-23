@@ -368,6 +368,11 @@ impl FrameSender {
         self.next_frame_id
     }
 
+    /// Accounts for an encoded frame that was not sent, so ids keep matching the encoder's count.
+    pub fn skip_frame(&mut self) {
+        self.next_frame_id = self.next_frame_id.wrapping_add(1);
+    }
+
     pub fn max_frame_bytes(&self) -> usize {
         MAX_BLOCKS * MAX_DATA_SHARDS * self.shard_payload
     }
@@ -764,6 +769,7 @@ pub struct FrameReceiver {
     need_idr: bool,
     last_idr_req_ms: Option<u64>,
     last_rfi_req_ms: Option<u64>,
+    min_request_gap_ms: u64,
 }
 
 impl FrameReceiver {
@@ -851,7 +857,14 @@ impl FrameReceiver {
                 }
             }
         }
-        if self.need_idr && !keyframe {
+        // Frames sent right behind the awaited keyframe can overtake its last shards: they are kept.
+        if self.need_idr
+            && !keyframe
+            && !self
+                .frames
+                .iter()
+                .any(|(&id, f)| f.keyframe && Self::wrap_order(id, frame_id).is_lt())
+        {
             return false;
         }
 
@@ -950,14 +963,60 @@ impl FrameReceiver {
         }
     }
 
-    pub fn force_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
-        self.frames.clear();
+    /// Stops delivery until a keyframe, because what comes next depends on a frame that is gone.
+    /// A keyframe already on its way stays, along with what follows it. Returns the frames lost.
+    fn break_chain(&mut self) -> u32 {
+        let kept_from = self
+            .frames
+            .iter()
+            .filter(|(_, f)| f.keyframe)
+            .map(|(&id, _)| id)
+            .min_by(|a, b| Self::wrap_order(*a, *b));
+        let mut lost = 0;
+        self.frames.retain(|&id, f| {
+            let keep = kept_from.is_some_and(|kf| Self::wrap_order(id, kf).is_ge());
+            lost += u32::from(!keep && !f.complete());
+            keep
+        });
         self.need_idr = true;
-        self.maybe_request_idr(now_ms, rtt_ms)
+        lost
     }
 
-    fn maybe_request_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
-        let cooldown = (rtt_ms.saturating_mul(2)).max(150);
+    /// The decoder lost its place. Returns true when a keyframe has to be requested.
+    pub fn force_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
+        self.break_chain();
+        self.request_idr(now_ms, rtt_ms)
+    }
+
+    /// The player cannot take more frames. Nothing is requested here: a keyframe is only useful
+    /// once there is room for it, and a player that keeps stalling must not flood the link.
+    pub fn backlogged(&mut self) {
+        self.break_chain();
+        self.min_request_gap_ms = 500;
+    }
+
+    /// A keyframe whose shards keep coming already answers the request: asking again would put
+    /// another large frame behind it.
+    fn keyframe_arriving(&self, now_ms: u64, rtt_ms: u64) -> bool {
+        // Large keyframes (~750-850 KB at 2880x1808) legitimately take 70-120 ms on WAN links.
+        let too_old = rtt_ms.saturating_mul(4).clamp(200, 450);
+        self.frames.values().any(|f| {
+            f.keyframe
+                && !f.complete()
+                && now_ms.saturating_sub(f.last_shard_ms) < 30
+                && now_ms.saturating_sub(f.first_seen_ms) < too_old
+        })
+    }
+
+    /// The only gate for keyframe requests, whatever noticed the problem.
+    pub fn request_idr(&mut self, now_ms: u64, rtt_ms: u64) -> bool {
+        if self.keyframe_arriving(now_ms, rtt_ms) {
+            return false;
+        }
+        let cooldown = rtt_ms
+            .saturating_mul(2)
+            .max(150)
+            .max(self.min_request_gap_ms);
         if self
             .last_idr_req_ms
             .is_none_or(|prev| now_ms.saturating_sub(prev) >= cooldown)
@@ -1018,38 +1077,18 @@ impl FrameReceiver {
                     });
                     self.last_delivered = Some(kf_id);
                     self.need_idr = false;
+                    self.min_request_gap_ms = 0;
                     self.drop_through(kf_id, false);
                 }
-            } else if self.need_idr {
-                request_idr = self.maybe_request_idr(now_ms, rtt_ms);
-            } else if !self.frames.is_empty() {
-                // At startup, do not request a duplicate IDR while shards of the initial keyframe
-                // are still actively arriving; wait for real shard inactivity or a generous startup bound.
-                let newest_kf = ids
-                    .iter()
-                    .rev()
-                    .find_map(|id| self.frames.get(id).filter(|f| f.keyframe));
-                if let Some(kf) = newest_kf {
-                    let kf_age = now_ms.saturating_sub(kf.first_seen_ms);
-                    let kf_idle = now_ms.saturating_sub(kf.last_shard_ms);
-                    let startup_idle = gap_deadline.max(30);
-                    // Large startup keyframes (~750-850 KB at 2880x1808) legitimately stream over
-                    // 70-120 ms on WAN links; only cap total age generously while shards keep arriving.
-                    let startup_cap = rtt_ms.saturating_mul(4).clamp(200, 450);
-                    if kf_idle >= startup_idle || kf_age >= startup_cap {
-                        request_idr = self.maybe_request_idr(now_ms, rtt_ms);
-                    }
-                } else {
-                    let oldest_seen = self
-                        .frames
-                        .values()
-                        .map(|f| f.first_seen_ms)
-                        .min()
-                        .unwrap_or(now_ms);
-                    if now_ms.saturating_sub(oldest_seen) >= gap_deadline.max(20) {
-                        request_idr = self.maybe_request_idr(now_ms, rtt_ms);
-                    }
-                }
+            } else if self.need_idr || ids.iter().any(|id| self.frames[id].keyframe) {
+                request_idr = self.request_idr(now_ms, rtt_ms);
+            } else if self
+                .frames
+                .values()
+                .any(|f| now_ms.saturating_sub(f.first_seen_ms) >= gap_deadline.max(20))
+            {
+                // At startup, other frames arrived and the first keyframe did not.
+                request_idr = self.request_idr(now_ms, rtt_ms);
             }
             if self.need_idr || self.last_delivered.is_none() {
                 return DrainRecovery {
@@ -1153,16 +1192,8 @@ impl FrameReceiver {
                     break;
                 }
 
-                let missing = self
-                    .frames
-                    .values()
-                    .filter(|f| !f.complete())
-                    .count()
-                    .max(1) as u32;
-                self.stats.lost += missing;
-                self.frames.clear();
-                self.need_idr = true;
-                request_idr = self.maybe_request_idr(now_ms, rtt_ms);
+                self.stats.lost += self.break_chain().max(1);
+                request_idr = self.request_idr(now_ms, rtt_ms);
             }
             break;
         }
@@ -1460,6 +1491,86 @@ mod tests {
         assert!(rec_big.request_rfi.is_none());
         assert!(rec_big.request_idr);
         assert!(rx_big.need_idr());
+    }
+
+    /// Delivers a keyframe, loses the next frame and returns what the sender emits afterwards.
+    fn broken_chain() -> (FrameSender, FrameReceiver) {
+        let (mut tx, mut rx) = (FrameSender::new(15), FrameReceiver::default());
+        for p in tx.encode_frame(CODEC_HEVC, true, &make_payload(1200, 1)) {
+            rx.push(&p, 0);
+        }
+        assert_eq!(rx.drain(0, 40).0.len(), 1);
+        let _ = tx.encode_frame(CODEC_HEVC, false, &make_payload(1200, 2));
+        for p in tx.encode_frame(CODEC_HEVC, false, &make_payload(1200, 3)) {
+            rx.push(&p, 1);
+        }
+        let (out, idr) = rx.drain(30, 40);
+        assert!(out.is_empty() && idr && rx.need_idr());
+        (tx, rx)
+    }
+
+    #[test]
+    fn keyframe_on_its_way_is_not_requested_again() {
+        let (mut tx, mut rx) = broken_chain();
+        let key = tx.encode_frame(CODEC_HEVC, true, &make_payload(60_000, 4));
+        let half = key.len() / 2;
+        for (i, p) in key[..half].iter().enumerate() {
+            rx.push(p, 180 + i as u64);
+        }
+        let last = 180 + half as u64 - 1;
+        assert!(!rx.drain(last + 20, 40).1, "shards still arriving");
+        assert!(
+            !rx.request_idr(last + 20, 40),
+            "watchdog uses the same gate"
+        );
+        assert!(!rx.force_idr(last + 20, 40), "decoder alert keeps the key");
+        assert!(rx.drain(last + 30, 40).1, "shards stopped");
+        for p in &key[half..] {
+            rx.push(p, last + 40);
+        }
+        let (out, idr) = rx.drain(last + 40, 40);
+        assert!(!idr && !rx.need_idr() && out.len() == 1 && out[0].keyframe);
+    }
+
+    #[test]
+    fn frames_behind_an_unfinished_keyframe_are_kept() {
+        let (mut tx, mut rx) = broken_chain();
+        let key = tx.encode_frame(CODEC_HEVC, true, &make_payload(20_000, 4));
+        let next = tx.encode_frame(CODEC_HEVC, false, &make_payload(1200, 5));
+        let (late, early) = key.split_at(6);
+        for p in early.iter().chain(&next) {
+            rx.push(p, 200);
+        }
+        assert!(rx.drain(201, 40).0.is_empty());
+        for p in late {
+            rx.push(p, 202);
+        }
+        let (out, idr) = rx.drain(202, 40);
+        assert!(!idr && !rx.need_idr());
+        assert_eq!(
+            out.iter().map(|f| f.keyframe).collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn full_player_queue_waits_and_spaces_requests() {
+        let (mut tx, mut rx) = broken_chain();
+        for p in tx.encode_frame(CODEC_HEVC, true, &make_payload(1200, 4)) {
+            rx.push(&p, 100);
+        }
+        // Held while there is no room, then delivered whole.
+        rx.backlogged();
+        assert!(rx.has_deliverable_frame());
+        assert_eq!(rx.drain(300, 40).0.len(), 1);
+        for p in tx.encode_frame(CODEC_HEVC, false, &make_payload(1200, 5)) {
+            rx.push(&p, 301);
+        }
+        rx.backlogged();
+        assert!(rx.need_idr() && !rx.has_deliverable_frame());
+        assert!(rx.drain(600, 40).1);
+        assert!(!rx.drain(1_000, 40).1, "at least 500 ms apart");
+        assert!(rx.drain(1_100, 40).1);
     }
 
     #[test]

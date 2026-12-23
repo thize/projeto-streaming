@@ -202,15 +202,13 @@ impl DesktopInputRouter {
     }
 }
 
-/// Reference Frame Invalidation (RFI) avoids full IDR bandwidth spikes on isolated
-/// frame loss by telling NVENC to predict from an earlier intact DPB reference frame
-/// (standard H.264/HEVC/AV1 bitstream compatible with VideoToolbox and D3D11; hosts
-/// without NVENC RFI automatically fall back to clean IDR). Enabled by default for
-/// RFD1 Game mode and controllable via `STREAM_RFI=1|0`.
 /// Micro-burst deadline pacer for QUIC datagrams (`send_datagram` bypasses BBR stream pacing).
 /// Small/medium P-frames (<= 14-24 KiB) incur zero pacing delay; large P-frames and massive
 /// keyframes spread smoothly at ~2-3x the negotiated bitrate to avoid Tailscale/WAN queue drops.
+/// Timers wake late; up to `credit` of that delay is made up, otherwise every pause slows the frame.
+/// `STREAM_PACER=legacy` drops the lost time as before.
 struct RfdPacer {
+    credit: Duration,
     free_burst_bytes: usize,
     sent_bytes: usize,
     next_send: Instant,
@@ -229,9 +227,12 @@ impl RfdPacer {
             (base_kbps * 3).clamp(80_000, 220_000)
         } else {
             (base_kbps * 4).clamp(160_000, 400_000)
-        };
+        }
+        // The caps above must never hold a frame back below the rate it was encoded for.
+        .max(base_kbps * 3 / 2);
         let free_burst_bytes = if rtt_ms >= 25 { 14 * 1024 } else { 24 * 1024 };
         Self {
+            credit: pacer_credit(),
             free_burst_bytes,
             sent_bytes: 0,
             next_send: now,
@@ -251,8 +252,10 @@ impl RfdPacer {
             pkt_len
         };
         let step = Duration::from_secs_f64((paced_bytes as f64) / self.bytes_per_sec);
-        if self.next_send < now {
-            self.next_send = now;
+        if let Some(oldest) = now.checked_sub(self.credit)
+            && self.next_send < oldest
+        {
+            self.next_send = oldest;
         }
         self.next_send += step;
         let ahead = self.next_send.saturating_duration_since(now);
@@ -260,12 +263,95 @@ impl RfdPacer {
     }
 }
 
-fn should_enable_rfi(rfd: bool, env_override: Option<&str>, game_mode: bool) -> bool {
-    rfd && match env_override {
-        Some("1") => true,
-        Some("0") => false,
-        _ => game_mode,
+fn pacer_credit() -> Duration {
+    static CREDIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *CREDIT.get_or_init(|| {
+        let legacy = std::env::var("STREAM_PACER").as_deref() == Ok("legacy");
+        Duration::from_millis(if legacy { 0 } else { 3 })
+    })
+}
+
+/// Reference Frame Invalidation (RFI) makes NVENC predict from an intact older frame instead of
+/// sending a keyframe. The receiver cannot tell which frame is already repaired, so the ones in
+/// between are shown damaged. Off until the stream carries that mark; `STREAM_RFI=1` turns it on.
+fn should_enable_rfi(rfd: bool, env_override: Option<&str>) -> bool {
+    rfd && env_override == Some("1")
+}
+
+/// Frames that never left the host leave the next ones without their reference. They are held back
+/// until the keyframe, instead of spending the link on a picture the client cannot show.
+#[derive(Default)]
+struct KeyframeWait {
+    waiting: bool,
+    asked: Option<Instant>,
+}
+impl KeyframeWait {
+    /// Sending failed. The caller asks for a keyframe right away.
+    fn lost(&mut self, now: Instant) {
+        self.waiting = true;
+        self.asked = Some(now);
     }
+    /// A frame over the size limit. Returns true when a keyframe has to be requested: at most one
+    /// per second, because it may not fit either.
+    fn oversized(&mut self, now: Instant) -> bool {
+        self.waiting = true;
+        self.retry(now)
+    }
+    fn retry(&mut self, now: Instant) -> bool {
+        let ask = self.waiting
+            && self
+                .asked
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+        if ask {
+            self.asked = Some(now);
+        }
+        ask
+    }
+    fn holds(&mut self, keyframe: bool) -> bool {
+        self.waiting &= !keyframe;
+        self.waiting
+    }
+}
+
+/// Commands to the running encoder, wherever it lives.
+struct EncoderLink {
+    pipe: Option<tokio::process::ChildStdin>,
+    #[cfg(target_os = "macos")]
+    mac: Option<tokio::sync::mpsc::Sender<crate::apple::CaptureControl>>,
+}
+impl EncoderLink {
+    async fn write(&mut self, command: &[u8]) {
+        if let Some(pipe) = self.pipe.as_mut() {
+            let _ = pipe.write_all(command).await;
+        }
+    }
+    async fn keyframe(&mut self) {
+        self.write(b"I").await;
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = self.mac.as_ref() {
+            let _ = mac.try_send(crate::apple::CaptureControl::ForceIdr);
+        }
+    }
+    async fn invalidate(&mut self, first: u32, last: u32) {
+        self.write(format!("V{first}:{last}\n").as_bytes()).await;
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = self.mac.as_ref() {
+            let _ = mac.try_send(crate::apple::CaptureControl::ForceIdr);
+        }
+    }
+    async fn bitrate(&mut self, kbps: u32) {
+        self.write(format!("B{kbps:06}\n").as_bytes()).await;
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = self.mac.as_ref() {
+            let _ = mac.try_send(crate::apple::CaptureControl::Bitrate(kbps));
+        }
+    }
+}
+
+fn ask_keyframe(c: &Connection, rx: &engine::fec::FrameReceiver, m: &crate::metrics::Client) {
+    m.idr_sent.fetch_add(1, Relaxed);
+    let request = engine::fec::encode_idr_request(rx.last_delivered());
+    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&request));
 }
 
 fn try_read_ready_datagram(c: &Connection) -> Option<Result<bytes::Bytes, quinn::ConnectionError>> {
@@ -1471,10 +1557,12 @@ pub(crate) async fn send_session_with_hello(
         } else {
             engine::fec::CODEC_H264
         };
-        let mut cmd_media = command.take();
+        let mut link = EncoderLink {
+            pipe: command.take(),
+            #[cfg(target_os = "macos")]
+            mac: mac_ctrl.clone(),
+        };
         let is_yuv444 = yuv444;
-        #[cfg(target_os = "macos")]
-        let mac_ctrl_media = mac_ctrl.clone();
         Some(tokio::spawn(async move {
             let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
             let mut reader = RawFrameReader::new(default_codec, cursor_sync);
@@ -1494,6 +1582,8 @@ pub(crate) async fn send_session_with_hello(
             let mut last_rfi = Option::<Instant>::None;
             let mut last_fec_bump = Instant::now();
             let mut pace_kbps = target;
+            let mut wait = KeyframeWait::default();
+            let mut eased_until = Option::<Instant>::None;
             loop {
                 let next_item = reader.next_item(&mut pipe);
                 tokio::pin!(next_item);
@@ -1510,13 +1600,7 @@ pub(crate) async fn send_session_with_hello(
                                     last_fec_bump = Instant::now();
                                     sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
                                 }
-                                if let Some(ch) = cmd_media.as_mut() {
-                                    let _ = ch.write_all(b"I").await;
-                                }
-                                #[cfg(target_os = "macos")]
-                                if let Some(mc) = mac_ctrl_media.as_ref() {
-                                    let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                                }
+                                link.keyframe().await;
                             }
                         }
                         Some((first, last)) = rfi_rx.recv() => {
@@ -1528,30 +1612,17 @@ pub(crate) async fn send_session_with_hello(
                                     last_fec_bump = Instant::now();
                                     sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
                                 }
-                                if let Some(ch) = cmd_media.as_mut() {
-                                    let _ = ch.write_all(format!("V{first}:{last}\n").as_bytes()).await;
-                                }
-                                #[cfg(target_os = "macos")]
-                                if let Some(mc) = mac_ctrl_media.as_ref() {
-                                    let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                                }
+                                link.invalidate(first, last).await;
                             }
                         }
                         Some(kbps) = rate_rx.recv() => {
                             pace_kbps = kbps;
+                            eased_until = None;
                             measured.target_kbps.store(u64::from(kbps), Relaxed);
-                            if let Some(ch) = cmd_media.as_mut() {
-                                let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
-                            }
-                            #[cfg(target_os = "macos")]
-                            if let Some(mc) = mac_ctrl_media.as_ref() {
-                                let _ = mc.try_send(crate::apple::CaptureControl::Bitrate(kbps));
-                            }
+                            link.bitrate(kbps).await;
                         }
                         Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
-                            if let Some(ch) = cmd_media.as_mut() {
-                                let _ = ch.write_all(if local_abs { b"C0" } else { b"C1" }).await;
-                            }
+                            link.write(if local_abs { b"C0" } else { b"C1" }).await;
                         }
                     }
                 };
@@ -1608,15 +1679,37 @@ pub(crate) async fn send_session_with_hello(
                         if live_payload != sender.shard_payload() {
                             sender.set_shard_payload(live_payload);
                         }
+                        if eased_until.is_some_and(|t| Instant::now() >= t) {
+                            eased_until = None;
+                            link.bitrate(pace_kbps).await;
+                        }
                         if frame.len() > sender.max_frame_bytes() {
-                            let msg = format!(
-                                "quadro RFD1 excede limite ({} > {} bytes), solicitando próximo",
-                                frame.len(),
-                                sender.max_frame_bytes()
-                            );
-                            eprintln!("{msg}");
-                            crate::session_log::warn("host", &msg);
+                            sender.skip_frame();
                             measured.dropped.fetch_add(1, Relaxed);
+                            let now = Instant::now();
+                            if wait.oversized(now) {
+                                let msg = format!(
+                                    "frame-too-large bytes={} limit={} keyframe={keyframe}",
+                                    frame.len(),
+                                    sender.max_frame_bytes()
+                                );
+                                eprintln!("{msg}");
+                                crate::session_log::warn("host", &msg);
+                                if keyframe {
+                                    // Another one at this bitrate would not fit either.
+                                    eased_until = Some(now + Duration::from_secs(10));
+                                    link.bitrate((pace_kbps / 2).max(500)).await;
+                                }
+                                link.keyframe().await;
+                            }
+                            continue;
+                        }
+                        if wait.holds(keyframe) {
+                            sender.skip_frame();
+                            measured.dropped.fetch_add(1, Relaxed);
+                            if wait.retry(Instant::now()) {
+                                link.keyframe().await;
+                            }
                             continue;
                         }
                         let pkts = sender.encode_frame(codec_id, keyframe, &frame);
@@ -1627,8 +1720,8 @@ pub(crate) async fn send_session_with_hello(
                         let send_started = Instant::now();
                         let mut wire_bytes = 0;
                         for (idx, pkt) in pkts.into_iter().enumerate() {
-                            if let Some(wait) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
-                                tokio::time::sleep(wait).await;
+                            if let Some(pause) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
+                                tokio::time::sleep(pause).await;
                             } else if idx > 0 && idx % 32 == 0 {
                                 tokio::task::yield_now().await;
                             }
@@ -1694,13 +1787,8 @@ pub(crate) async fn send_session_with_hello(
                         measured.frame(keyframe, frame.len(), wire_bytes, send_started.elapsed());
                         if request_recovery_idr {
                             measured.dropped.fetch_add(1, Relaxed);
-                            if let Some(ch) = cmd_media.as_mut() {
-                                let _ = ch.write_all(b"I").await;
-                            }
-                            #[cfg(target_os = "macos")]
-                            if let Some(mc) = mac_ctrl_media.as_ref() {
-                                let _ = mc.try_send(crate::apple::CaptureControl::ForceIdr);
-                            }
+                            wait.lost(Instant::now());
+                            link.keyframe().await;
                         }
                     }
                 }
@@ -2679,16 +2767,11 @@ pub(crate) async fn client_with_status(
     };
     let mut rfd_rx = engine::fec::FrameReceiver::default();
     let rfi_override = std::env::var("STREAM_RFI").ok();
-    let rfi_enabled = should_enable_rfi(
-        rfd,
-        rfi_override.as_deref(),
-        client_profile.is_some_and(|p| p.game_mode()),
-    );
+    let rfi_enabled = should_enable_rfi(rfd, rfi_override.as_deref());
     let mut rfd_header_sent = false;
     let mut last_complete_frame_ms = 0u64;
     let mut last_datagram_seen_ms = 0u64;
     let mut last_watchdog_idr_ms = 0u64;
-    let mut last_backpressure_idr_ms = 0u64;
     let mut cached_rtt_ms = c.rtt().as_millis() as u64;
     let mut next_rtt_refresh_ms = 30u64;
     let waiting_video_since = Instant::now();
@@ -2750,10 +2833,10 @@ pub(crate) async fn client_with_status(
                 let now_ms = start.elapsed().as_millis() as u64;
                 cached_rtt_ms = c.rtt().as_millis() as u64;
                 next_rtt_refresh_ms = now_ms + 30;
-                if rfd_rx.force_idr(now_ms, cached_rtt_ms) {
-                    measured.idr_sent.fetch_add(1, Relaxed);
-                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                if frames.capacity() == 0 {
+                    rfd_rx.backlogged();
+                } else if rfd_rx.force_idr(now_ms, cached_rtt_ms) {
+                    ask_keyframe(&c, &rfd_rx, &measured);
                 }
             }
             grant=async{role.as_mut().unwrap().1.read(&mut incoming[received..]).await},if role.is_some()=>{
@@ -2902,7 +2985,14 @@ pub(crate) async fn client_with_status(
             })
         };
         if rfd {
-            if check_rfd_drain || tick_fired || force {
+            if frames.capacity() == 0 && !force {
+                // Frames stay in the receiver until the player takes some. Skipping one would leave
+                // the next ones without their reference, so delivery resumes from a keyframe.
+                if rfd_rx.has_deliverable_frame() && !rfd_rx.need_idr() {
+                    measured.queue_full.fetch_add(1, Relaxed);
+                    rfd_rx.backlogged();
+                }
+            } else if check_rfd_drain || tick_fired || force {
                 let rec = rfd_rx.drain_with_rfi(now, cached_rtt_ms, rfi_enabled);
                 if let Some((first, last)) = rec.request_rfi
                     && end.is_none()
@@ -2912,9 +3002,7 @@ pub(crate) async fn client_with_status(
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&rfi_pkt));
                 }
                 if rec.request_idr && end.is_none() {
-                    measured.idr_sent.fetch_add(1, Relaxed);
-                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                    ask_keyframe(&c, &rfd_rx, &measured);
                 }
                 if !rec.frames.is_empty() {
                     last_complete_frame_ms = now;
@@ -2928,11 +3016,10 @@ pub(crate) async fn client_with_status(
                     && (rfd_rx.need_idr() || now.saturating_sub(last_complete_frame_ms) > 1500)
                     && now.saturating_sub(last_datagram_seen_ms) < 2000
                     && now.saturating_sub(last_watchdog_idr_ms) >= 500
+                    && rfd_rx.request_idr(now, cached_rtt_ms)
                 {
                     last_watchdog_idr_ms = now;
-                    measured.idr_sent.fetch_add(1, Relaxed);
-                    let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                    let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
+                    ask_keyframe(&c, &rfd_rx, &measured);
                 }
                 for f in rec.frames {
                     let extra = usize::from(!rfd_header_sent);
@@ -2949,18 +3036,7 @@ pub(crate) async fn client_with_status(
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                             measured.queue_full.fetch_add(1, Relaxed);
-                            // Throttle backpressure IDR requests (>= 1000 ms) so momentary player stalls never
-                            // trigger a 150 ms keyframe flood that starves both the decoder and the network.
-                            if end.is_none()
-                                && now.saturating_sub(last_backpressure_idr_ms) >= 1000
-                                && rfd_rx.force_idr(now, cached_rtt_ms)
-                            {
-                                last_backpressure_idr_ms = now;
-                                measured.idr_sent.fetch_add(1, Relaxed);
-                                let idr_pkt =
-                                    engine::fec::encode_idr_request(rfd_rx.last_delivered());
-                                let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
-                            }
+                            rfd_rx.backlogged();
                             break;
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
@@ -3346,13 +3422,51 @@ fn desktop_input_router_decouples_mouse_and_suppresses_idle_heartbeats() {
 }
 
 #[test]
-fn rfi_policy_defaults_to_game_mode_and_respects_override() {
-    assert!(!should_enable_rfi(false, None, true));
-    assert!(!should_enable_rfi(false, Some("1"), true));
-    assert!(should_enable_rfi(true, None, true));
-    assert!(!should_enable_rfi(true, None, false));
-    assert!(should_enable_rfi(true, Some("1"), false));
-    assert!(!should_enable_rfi(true, Some("0"), true));
+fn rfi_is_opt_in() {
+    assert!(!should_enable_rfi(true, None));
+    assert!(!should_enable_rfi(true, Some("0")));
+    assert!(should_enable_rfi(true, Some("1")));
+    assert!(!should_enable_rfi(false, Some("1")));
+}
+
+#[test]
+fn late_timers_do_not_slow_a_frame_down() {
+    // Every pause wakes 1 ms late, as Windows timers do.
+    let elapsed = |credit| {
+        let t0 = Instant::now();
+        let mut pacer = RfdPacer::for_frame(t0, 53_000, true, 57);
+        pacer.credit = credit;
+        let mut now = t0;
+        for _ in 0..300 {
+            if let Some(pause) = pacer.delay_for(now, 1096) {
+                now += pause + Duration::from_millis(1);
+            }
+        }
+        now - t0
+    };
+    // 329 KB minus the free burst at 106 Mbps takes 23.7 ms; the last pause under 1 ms is skipped.
+    let (kept, dropped) = (elapsed(Duration::from_millis(3)), elapsed(Duration::ZERO));
+    assert!(
+        kept >= Duration::from_millis(22) && kept <= Duration::from_millis(26),
+        "{kept:?}"
+    );
+    assert!(dropped > kept * 5 / 4, "{dropped:?} vs {kept:?}");
+}
+
+#[test]
+fn frames_wait_for_the_keyframe_after_a_loss() {
+    let (t0, s) = (Instant::now(), Duration::from_secs(1));
+    let mut wait = KeyframeWait::default();
+    assert!(!wait.holds(false) && !wait.retry(t0));
+    wait.lost(t0);
+    assert!(wait.holds(false));
+    assert!(!wait.retry(t0 + s / 2));
+    assert!(wait.retry(t0 + s), "the keyframe never came");
+    assert!(!wait.holds(true) && !wait.holds(false));
+    // An oversized frame right after another one does not ask again.
+    assert!(wait.oversized(t0 + s * 3));
+    assert!(!wait.oversized(t0 + s * 3 + s / 2));
+    assert!(wait.holds(false));
 }
 
 #[test]
