@@ -279,6 +279,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let bitrateSlider = NSSlider(value: 20, minValue: 0.5, maxValue: 500, target: nil, action: nil)
     let bitrateNumberField: NSTextField = InputField(frame: .zero)
     let bitrateValueLabel = NSTextField(wrappingLabelWithString: "")
+    let fixedRateOption: NSButton = Switch("Taxa fixa")
     let bitrateResetButton = Btn("Padrão", .ghost, .small, symbol: "arrow.counterclockwise")
     let codecPopup: NSPopUpButton = Popup()
     let yuv444Option: NSButton = Switch("Texto nítido (YUV 4:4:4)")
@@ -635,7 +636,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         let resText = eff.w == 0 ? "Nativa do Host" : "\(eff.w)×\(eff.h) (\(eff.ar))"
         let fps = selectedFps()
         let kbps = autoBitrateOption.state == .on ? recommendedBitrateKbps() : manualBitrateKbps
-        let brText = autoBitrateOption.state == .on ? "Auto (\(formatMbps(kbps)))" : formatMbps(kbps)
+        // Na resolução nativa, só o Host sabe o tamanho da tela.
+        let brText = autoBitrateOption.state == .off ? formatMbps(kbps)
+            : eff.w == 0 ? "Auto" : "Auto (\(formatMbps(kbps)))"
         let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
         let codec = Self.codecOptions[cIdx].key == "auto" ? "Auto" : Self.codecOptions[cIdx].key.uppercased()
         let chroma = yuv444Option.state == .on ? "4:4:4" : "4:2:0"
@@ -693,6 +696,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             manualBitrateKbps = max(500, min(500_000, storedBr))
         }
         bitrateSlider.doubleValue = max(0.5, min(500, Double(manualBitrateKbps) / 1000.0))
+        fixedRateOption.state = defaults.bool(forKey: "client.fixedRate") ? .on : .off
 
         let cKey = defaults.string(forKey: "client.codec") ?? "auto"
         if let idx = Self.codecOptions.firstIndex(where: { $0.key == cKey }) {
@@ -769,6 +773,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(selectedFps(), forKey: "client.fps")
         let storedBr = autoBitrateOption.state == .on ? 0 : manualBitrateKbps
         defaults.set(storedBr, forKey: "client.bitrate")
+        defaults.set(fixedRateOption.state == .on, forKey: "client.fixedRate")
         let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
         defaults.set(Self.codecOptions[cIdx].key, forKey: "client.codec")
         let dtKey = selectedDisplayTargetKey()
@@ -1458,6 +1463,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (fpsResetButton, #selector(resetFps)),
             (autoBitrateOption, #selector(optionChanged)),
             (bitrateSlider, #selector(bitrateSliderChanged)),
+            (fixedRateOption, #selector(optionChanged)),
             (bitrateResetButton, #selector(resetBitrateToDefault)),
             (codecPopup, #selector(optionChanged)),
             (yuv444Option, #selector(optionChanged)),
@@ -1701,7 +1707,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_CLIENT_KBPS": String(brKbps),
             "STREAM_CLIENT_CODEC": codecKey,
             "STREAM_CLIENT_HDR": hdrOption.state == .on ? "1" : "0",
-            "STREAM_CLIENT_ADAPT": brKbps == 0 ? "1" : "0",
+            "STREAM_CLIENT_ADAPT": brKbps > 0 && fixedRateOption.state == .on ? "0" : "1",
             "STREAM_CLIENT_MATCH_DISPLAY": dtKey == "host_match" ? "1" : "0",
             "STREAM_CLIENT_VIRTUAL_DISPLAY": dtKey == "virtual" ? "1" : "0",
             "STREAM_CLIENT_YUV444": yuv444Option.state == .on ? "1" : "0",

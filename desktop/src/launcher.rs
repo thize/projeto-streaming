@@ -156,6 +156,19 @@ fn connection_stage_for_token(token: &str) -> Option<(u8, &'static str, bool)> {
     }
 }
 
+/// The encoder moves in steps of 5%, so less than that is not a limit worth showing.
+fn rate_label(target: u32, maximum: u32) -> String {
+    if u64::from(target) * 100 >= u64::from(maximum) * 95 {
+        return "Conectado".to_owned();
+    }
+    let mbps = |kbps: u32| format!("{:.1}", f64::from(kbps) / 1000.).replace('.', ",");
+    format!(
+        "Conectado · limitado pela rede: {} de {} Mbps",
+        mbps(target),
+        mbps(maximum)
+    )
+}
+
 fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
     let trimmed = line.trim();
     if let Some(rest) = trimmed.strip_prefix("error ") {
@@ -2480,6 +2493,15 @@ impl Lobby {
                     session_log::info("launcher-client", "sound-received");
                     continue;
                 }
+                ["rate", target, maximum] => {
+                    if let (true, Ok(target), Ok(maximum)) =
+                        (self.stage_connected, target.parse(), maximum.parse())
+                    {
+                        self.stage_label = rate_label(target, maximum);
+                        cx.notify();
+                    }
+                    continue;
+                }
                 [token] => {
                     if let Some((step, label, ready)) = connection_stage_for_token(token) {
                         self.last_stage = (*token).to_owned();
@@ -2950,7 +2972,10 @@ impl Lobby {
             let ar = stream_access::profile::aspect_ratio_label(eff_w, eff_h);
             format!("{eff_w}×{eff_h} ({ar})")
         };
-        let bitrate = if self.settings.client.bitrate_kbps == 0 {
+        let bitrate = if self.settings.client.bitrate_kbps == 0 && (eff_w == 0 || eff_h == 0) {
+            // The host knows its own screen.
+            "Auto".to_owned()
+        } else if self.settings.client.bitrate_kbps == 0 {
             let auto = stream_access::profile::auto_kbps(eff_w, eff_h, self.settings.client.fps);
             let adj = if self.settings.client.yuv444 {
                 ((u64::from(auto) * 150) / 100).min(500_000) as u32
@@ -3093,7 +3118,11 @@ fn apply_client_env(
             )
             .env(
                 "STREAM_CLIENT_ADAPT",
-                if prefs.bitrate_kbps == 0 { "1" } else { "0" },
+                if prefs.bitrate_kbps > 0 && prefs.fixed_bitrate {
+                    "0"
+                } else {
+                    "1"
+                },
             )
             .env(
                 "STREAM_CLIENT_MATCH_DISPLAY",
@@ -3751,6 +3780,7 @@ mod tests {
             resolution_scale: 125,
             fps: 120,
             bitrate_kbps: 35_000,
+            fixed_bitrate: true,
             codec: "hevc".into(),
             display_target: "virtual".into(),
             window_mode: "fullscreen".into(),
@@ -3897,6 +3927,11 @@ mod tests {
         assert_eq!(
             connection_stage_for_token("connected"),
             Some((5, "Conectado", true))
+        );
+        assert_eq!(rate_label(51_000, 53_000), "Conectado");
+        assert_eq!(
+            rate_label(21_250, 53_000),
+            "Conectado · limitado pela rede: 21,2 de 53,0 Mbps"
         );
         assert!(connection_stage_for_token("desktop").is_some());
         assert!(connection_stage_for_token("mouse-only").is_some());

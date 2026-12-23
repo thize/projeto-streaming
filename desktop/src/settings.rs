@@ -81,6 +81,9 @@ pub struct ClientSettings {
     #[serde(default = "default_fps")]
     pub fps: u16,
     pub bitrate_kbps: u32,
+    /// Keeps a manual bitrate even when the network cannot carry it.
+    #[serde(default)]
+    pub fixed_bitrate: bool,
     #[serde(default = "default_codec")]
     pub codec: String,
     #[serde(default)]
@@ -120,6 +123,7 @@ impl Default for ClientSettings {
             resolution_scale: default_resolution_scale(),
             fps: default_fps(),
             bitrate_kbps: 0,
+            fixed_bitrate: false,
             codec: default_codec(),
             display_target: default_display_target(),
             window_mode: default_window_mode(),

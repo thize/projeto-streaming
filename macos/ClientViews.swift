@@ -151,7 +151,9 @@ extension Client {
         scaleValueLabel.stringValue = eff.w == 0 ? "Segue a resolução do Host"
             : "Saída: \(eff.w)×\(eff.h) (\(eff.ar))"
         let kbps = autoBitrateOption.state == .on ? recommendedBitrateKbps() : manualBitrateKbps
-        bitrateValueLabel.stringValue = autoBitrateOption.state == .on ? "Automático: \(formatMbps(kbps))" : "Manual: \(formatMbps(kbps))"
+        bitrateValueLabel.stringValue = autoBitrateOption.state == .off
+            ? (fixedRateOption.state == .on ? "Fixo: \(formatMbps(kbps))" : "Máximo: \(formatMbps(kbps))")
+            : eff.w == 0 ? "Automático: o Host calcula pela tela dele" : "Automático: \(formatMbps(kbps))"
         videoSummaryLabel.stringValue = clientVideoSummary()
 
         let key = selectedShortcutCaptureKey()
@@ -181,6 +183,7 @@ extension Client {
         scaleResetButton.isHidden = scale == 100
         fpsResetButton.isHidden = fps == 60
         bitrateResetButton.isHidden = auto
+        fixedRateOption.isEnabled = !auto
     }
 
     func mbpsText(_ kbps: Int) -> String {
@@ -1118,6 +1121,7 @@ extension Client {
                 switchRow("Bitrate automático", autoBitrateOption, hint: "Calculado pela resolução e pelo FPS."),
                 sliderRow("Bitrate", hint: nil, hintView: bitrateValueLabel, slider: bitrateSlider,
                           field: bitrateNumberField, unit: "Mbps", reset: bitrateResetButton),
+                switchRow("Taxa fixa", fixedRateOption, hint: "Não reduz quando a internet piora. O vídeo pode travar."),
                 popupRow("Codec", codecPopup),
                 switchRow("Texto nítido (YUV 4:4:4)", yuv444Option),
                 switchRow("10 bits", hdrOption),

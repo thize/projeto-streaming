@@ -170,6 +170,20 @@ enum ClientTest {
         client.sessionModeChanged()
         client.savePersistedClientSettings()
 
+        // A manual bitrate is a ceiling unless the fixed rate was asked for.
+        assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
+        client.applyBitrate(mbps: 40)
+        assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
+        assert(client.sessionEnvironment()["STREAM_CLIENT_KBPS"] == "40000")
+        client.fixedRateOption.state = .on
+        client.savePersistedClientSettings()
+        assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "0")
+        assert(client.defaults.bool(forKey: "client.fixedRate"))
+        client.autoBitrateOption.state = .on
+        assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
+        client.fixedRateOption.state = .off
+        client.savePersistedClientSettings()
+
         let vEnv = client.sessionEnvironment()
         precondition(vEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "1")
         precondition(vEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "0")
