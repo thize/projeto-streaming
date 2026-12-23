@@ -32,6 +32,56 @@ impl Target {
     }
 }
 
+const KBPS: std::ops::RangeInclusive<u32> = 500..=500_000;
+
+fn reason(value: u8) -> Option<Reason> {
+    Some(match value {
+        0 => Reason::Initial,
+        1 => Reason::Congestion,
+        2 => Reason::Stable,
+        _ => return None,
+    })
+}
+
+/// RFD1 hosts send this every second and on every change. `Target` plus what was chosen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Link {
+    pub target: Target,
+    pub maximum: u32,
+    /// The host reads the 29-byte report, with every byte that arrived.
+    pub reports: bool,
+}
+impl Link {
+    pub fn packet(self, seq: u32) -> [u8; 15] {
+        let mut p = [0; 15];
+        p[..10].copy_from_slice(&self.target.packet(seq));
+        p[10] = u8::from(self.reports);
+        p[11..].copy_from_slice(&self.maximum.to_be_bytes());
+        p
+    }
+    /// `newest` keeps the sequence, so a late packet does not bring an old rate back.
+    pub fn parse(p: &[u8], newest: &mut Option<u32>) -> Option<Self> {
+        if p.len() != 15 || p[4] != 24 {
+            return None;
+        }
+        let word = |at: usize| u32::from_be_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
+        let (seq, kbps, maximum) = (word(0), word(6), word(11));
+        if !KBPS.contains(&kbps)
+            || !KBPS.contains(&maximum)
+            || newest.is_some_and(|old| seq.wrapping_sub(old) as i32 <= 0)
+        {
+            return None;
+        }
+        let reason = reason(p[5])?;
+        *newest = Some(seq);
+        Some(Self {
+            target: Target { kbps, reason },
+            maximum,
+            reports: p[10] & 1 != 0,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Receiver(Option<(u32, Target)>);
 impl Receiver {
@@ -42,15 +92,10 @@ impl Receiver {
         }
         let seq = u32::from_be_bytes(p[..4].try_into().ok()?);
         let kbps = u32::from_be_bytes(p[6..].try_into().ok()?);
-        if !(500..=100_000).contains(&kbps) {
+        if !KBPS.contains(&kbps) {
             return None;
         }
-        let reason = match p[5] {
-            0 => Reason::Initial,
-            1 => Reason::Congestion,
-            2 => Reason::Stable,
-            _ => return None,
-        };
+        let reason = reason(p[5])?;
         if self
             .0
             .is_some_and(|(old, _)| seq.wrapping_sub(old) as i32 <= 0)
@@ -97,6 +142,36 @@ mod tests {
         assert_eq!(Receiver::default().accept(&base.packet(0)), Some(base));
     }
     #[test]
+    fn link_status_round_trip() {
+        let link = Link {
+            target: Target {
+                kbps: 21_250,
+                reason: Reason::Congestion,
+            },
+            maximum: 500_000,
+            reports: true,
+        };
+        let mut newest = None;
+        let p = link.packet(9);
+        assert_eq!(Link::parse(&p, &mut newest), Some(link));
+        assert_eq!(Link::parse(&p, &mut newest), None);
+        assert_eq!(Link::parse(&link.packet(8), &mut newest), None);
+        // The status of other transports and this one never mix.
+        assert_eq!(Receiver::default().accept(&p), None);
+        assert_eq!(Link::parse(&p[..10], &mut None), None);
+        for (at, value) in [(4, 23), (5, 3), (6, 1), (11, 1)] {
+            let mut bad = link.packet(10);
+            bad[at] = value;
+            assert_eq!(Link::parse(&bad, &mut newest), None);
+        }
+        assert_eq!(newest, Some(9));
+        let quiet = Link {
+            reports: false,
+            ..link
+        };
+        assert_eq!(Link::parse(&quiet.packet(10), &mut newest), Some(quiet));
+    }
+    #[test]
     fn malformed_reports_never_advance_the_sequence() {
         let mut rx = Receiver::default();
         let base = Target {
@@ -106,7 +181,7 @@ mod tests {
         for len in 0..10 {
             assert_eq!(rx.accept(&base.packet(5)[..len]), None);
         }
-        for kbps in [0, 499, 100_001, u32::MAX] {
+        for kbps in [0, 499, 500_001, u32::MAX] {
             assert_eq!(rx.accept(&Target { kbps, ..base }.packet(5)), None);
         }
         for (at, value) in [(4, 2), (5, 3)] {

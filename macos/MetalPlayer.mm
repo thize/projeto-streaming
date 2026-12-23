@@ -2842,6 +2842,8 @@ struct NetTelemetry {
     uint32_t recovered = 0;
     uint32_t nacks = 0;
     uint32_t late = 0;
+    uint32_t targetKbps = 0;
+    uint32_t maximumKbps = 0;
 };
 
 struct OverlaySnapshot {
@@ -2895,6 +2897,13 @@ static NSString *formatOverlayKbps(double kbps) {
     return [NSString stringWithFormat:@"%.0f kbps", kbps];
 }
 
+// The encoder moves in steps of 5%, so less than that is not a limit worth showing.
+static NSString *formatOverlayLimit(const NetTelemetry &net) {
+    if (!net.valid || !net.targetKbps || uint64_t(net.targetKbps) * 100 >= uint64_t(net.maximumKbps) * 95) return nil;
+    return [NSString stringWithFormat:@"Limite  %@ de %@ pela rede",
+        formatOverlayKbps(net.targetKbps), formatOverlayKbps(net.maximumKbps)];
+}
+
 static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     NSString *res = (s.width > 0 && s.height > 0)
         ? [NSString stringWithFormat:@"%d×%d", s.width, s.height]
@@ -2909,6 +2918,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
         overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR", chroma, modeTag]];
     [lines addObject:[NSString stringWithFormat:@"FPS     %.1f rx  ·  %.1f tela", s.rxFps, s.renderFps]];
     [lines addObject:[NSString stringWithFormat:@"Taxa    %@  ·  Dec %@", rate, dec]];
+    if (NSString *limit = formatOverlayLimit(s.net)) [lines addObject:limit];
     if (s.net.valid) {
         [lines addObject:[NSString stringWithFormat:@"Rede    %.1f ms RTT  ·  Perda %.1f%%  ·  FEC %u  ·  IDR %u",
             s.net.rttMs, overlayEffectiveLoss(s), s.net.recovered, s.net.nacks]];
@@ -2920,7 +2930,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
 }
 
 static bool parseNetTelemetry(const uint8_t *buf, size_t len, NetTelemetry &out) {
-    if (len != 28) return false;
+    if (len != 36) return false;
     auto u32 = [&](size_t off) -> uint32_t {
         uint32_t raw = 0;
         memcpy(&raw, buf + off, 4);
@@ -2934,6 +2944,8 @@ static bool parseNetTelemetry(const uint8_t *buf, size_t len, NetTelemetry &out)
     out.recovered = u32(16);
     out.nacks = u32(20);
     out.late = u32(24);
+    out.targetKbps = u32(28);
+    out.maximumKbps = u32(32);
     return true;
 }
 
@@ -3233,8 +3245,8 @@ static void drainStatsSocket() {
     static const char *value = getenv("STREAM_STATS_FD");
     static int fd = value ? atoi(value) : -1;
     if (fd < 3) return;
-    uint8_t buf[28];
-    for (int i = 0; i < 16 && recv(fd, buf, sizeof(buf), MSG_DONTWAIT) == 28; ++i) {
+    uint8_t buf[36];
+    for (int i = 0; i < 16 && recv(fd, buf, sizeof(buf), MSG_DONTWAIT) == sizeof(buf); ++i) {
         parseNetTelemetry(buf, sizeof(buf), latestNet);
     }
 }

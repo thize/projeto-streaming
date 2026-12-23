@@ -208,6 +208,11 @@ pub fn capture_target_for(key_override: Option<&str>) -> Result<(u32, String, St
     ensure!(!screen.monitor.is_empty(), "identidade de tela ausente");
     Ok((index, name, screen.monitor))
 }
+/// Current size of the monitor this session captures.
+pub fn source_size(key_override: Option<&str>) -> Option<(u16, u16)> {
+    let (_, _, w, h) = DesktopTarget::selected_for(key_override).ok()?.bounds()?;
+    Some((w.try_into().ok()?, h.try_into().ok()?))
+}
 pub(crate) type Bounds = (i32, i32, u32, u32);
 
 /// Pin the GDI name and monitor interface before any display mode lease.

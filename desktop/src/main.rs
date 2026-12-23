@@ -8,6 +8,7 @@ mod discovery;
 #[cfg(windows)]
 mod display;
 mod extras;
+mod flow;
 #[cfg(windows)]
 mod gamepads;
 mod health;

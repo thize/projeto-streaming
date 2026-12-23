@@ -146,12 +146,12 @@ int main(){
         assert(avcc.size()==8&&avcc[3]==4&&avcc[4]==0x26&&avcc[7]==0x22);
 
         // Verify Artemis HUD overlay formatting, telemetry parser, health states, and click-through hitTest.
-        uint8_t packet[28]={};
+        uint8_t packet[36]={};
         auto put32=[&](size_t off,uint32_t v){uint32_t be=htonl(v);memcpy(packet+off,&be,4);};
         put32(0,12400);put32(4,6200);put32(8,998);put32(12,2);put32(16,4);put32(20,1);put32(24,0);
         NetTelemetry net{};
-        assert(!parseNetTelemetry(packet,27,net));
-        assert(parseNetTelemetry(packet,28,net)&&net.valid);
+        assert(!parseNetTelemetry(packet,28,net));
+        assert(parseNetTelemetry(packet,36,net)&&net.valid&&!formatOverlayLimit(net));
         assert(fabs(net.rttMs-12.4)<0.01&&net.kbps==6200&&net.delivered==998&&net.lost==2&&net.recovered==4&&net.nacks==1);
         OverlaySnapshot snap{};
         snap.codecId=AV_CODEC_ID_HEVC;snap.width=1920;snap.height=1080;snap.hdr=true;snap.yuv444=true;snap.sessionMode="desktop";
@@ -161,6 +161,13 @@ int main(){
         assert([text containsString:@"HEVC"]&&[text containsString:@"1920×1080"]&&[text containsString:@"HDR"]);
         assert([text containsString:@"4:4:4"]&&[text containsString:@"Desktop"]);
         assert([text containsString:@"6.2 Mbps"]&&[text containsString:@"12.4 ms RTT"]&&[text containsString:@"FEC 4"]);
+
+        assert(![text containsString:@"Limite"]);
+        put32(28,21000);put32(32,53000);
+        assert(parseNetTelemetry(packet,36,snap.net));
+        assert([formatOverlayLines(snap) containsString:@"Limite  21.0 Mbps de 53.0 Mbps pela rede"]);
+        put32(28,51000);
+        assert(parseNetTelemetry(packet,36,snap.net)&&!formatOverlayLimit(snap.net));
 
         // Verify direct Metal shader supports biplanar YUV 4:4:4 ('444v').
         CVPixelBufferRef p444=nullptr;

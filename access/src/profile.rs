@@ -161,10 +161,19 @@ impl StreamProfile {
     /// Computes effective bitrate using the actually negotiated `yuv444` flag,
     /// avoiding an unwanted +50% auto-bitrate bump when 4:4:4 falls back to 4:2:0.
     pub fn effective_kbps_for(self, negotiated_yuv444: bool) -> u32 {
+        self.effective_kbps_on(negotiated_yuv444, None)
+    }
+
+    /// `screen` is what the host really captures, for a client that asked for the native size.
+    pub fn effective_kbps_on(self, negotiated_yuv444: bool, screen: Option<(u16, u16)>) -> u32 {
         if self.kbps > 0 {
             self.kbps
         } else {
-            let base = auto_kbps(self.width, self.height, self.fps);
+            let (width, height) = match screen {
+                Some(screen) if self.width == 0 || self.height == 0 => screen,
+                _ => (self.width, self.height),
+            };
+            let base = auto_kbps(width, height, self.fps);
             if negotiated_yuv444 {
                 ((u64::from(base) * 150) / 100).min(500_000) as u32
             } else {
@@ -305,6 +314,27 @@ pub fn codec_name(codec: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_size_uses_the_captured_screen() {
+        let native = StreamProfile::default();
+        let screen = Some((2880, 1808));
+        assert_eq!(native.effective_kbps_on(false, None), 20_000);
+        let real = native.effective_kbps_on(false, screen);
+        assert_eq!(real, auto_kbps(2880, 1808, 60));
+        assert!((50_000..60_000).contains(&real), "{real}");
+        let sized = StreamProfile {
+            width: 1280,
+            height: 720,
+            ..native
+        };
+        assert_eq!(sized.effective_kbps_on(false, screen), 10_000);
+        let manual = StreamProfile {
+            kbps: 8_000,
+            ..native
+        };
+        assert_eq!(manual.effective_kbps_on(true, screen), 8_000);
+    }
 
     #[test]
     fn roundtrip_and_bounds() {

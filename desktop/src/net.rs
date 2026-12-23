@@ -218,9 +218,18 @@ struct RfdPacer {
     bytes_per_sec: f64,
 }
 impl RfdPacer {
-    fn for_frame(now: Instant, target_kbps: u32, keyframe: bool, rtt_ms: u64) -> Self {
+    /// `limited`: the link itself sets the target, so bursts far above it only fill its queue.
+    fn for_frame(
+        now: Instant,
+        target_kbps: u32,
+        limited: bool,
+        keyframe: bool,
+        rtt_ms: u64,
+    ) -> Self {
         let base_kbps = u64::from(target_kbps.max(4_000));
-        let pace_kbps = if keyframe {
+        let pace_kbps = if limited {
+            base_kbps * if keyframe { 2 } else { 3 }
+        } else if keyframe {
             if rtt_ms >= 25 {
                 (base_kbps * 2).clamp(48_000, 120_000)
             } else {
@@ -316,6 +325,32 @@ impl KeyframeWait {
     }
 }
 
+fn base_fec(yuv444: bool, rtt: Duration) -> u8 {
+    match (yuv444, rtt >= Duration::from_millis(30)) {
+        (true, true) => 12,
+        (false, true) => 10,
+        (true, false) => 8,
+        (false, false) => 6,
+    }
+}
+
+/// A client report, with the round trip of the moment it arrived.
+struct Heard {
+    report: crate::flow::Report,
+    /// The 29-byte one. The older 17-byte report only counts lost frames here.
+    full: bool,
+    rtt: Duration,
+    at: Instant,
+}
+
+/// A virtual display already has the size the client asked for.
+#[cfg(windows)]
+fn desktop_size(mode: &str, virtual_display: bool, key: Option<&str>) -> Option<(u16, u16)> {
+    (mode == "desktop" && !virtual_display)
+        .then(|| crate::display::source_size(key))
+        .flatten()
+}
+
 /// Commands to the running encoder, wherever it lives.
 struct EncoderLink {
     pipe: Option<tokio::process::ChildStdin>,
@@ -380,6 +415,13 @@ fn ready_batch<T>(
     (0..limit).map_while(move |_| first.take().or_else(&mut pull))
 }
 
+const DATAGRAM_BUFFER: usize = 1024 * 1024;
+
+/// Video that QUIC accepted and has not sent yet.
+fn buffered(c: &Connection) -> usize {
+    DATAGRAM_BUFFER.saturating_sub(c.datagram_send_buffer_space())
+}
+
 fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool) {
     let mut bbr = quinn::congestion::BbrConfig::default();
     bbr.initial_window(512 * 1024);
@@ -395,7 +437,7 @@ fn configure_transport(transport: &mut quinn::TransportConfig, keep_alive: bool)
     ack.max_ack_delay(Some(Duration::from_millis(2)));
     ack.ack_eliciting_threshold(2u32.into());
     transport.ack_frequency_config(Some(ack));
-    transport.datagram_send_buffer_size(1024 * 1024);
+    transport.datagram_send_buffer_size(DATAGRAM_BUFFER);
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.receive_window((16 * 1024 * 1024u32).into());
     transport.stream_receive_window((8 * 1024 * 1024u32).into());
@@ -620,7 +662,10 @@ impl RawFrameReader {
                     let mut msg_len_buf = [0u8; 4];
                     pipe.read_exact(&mut msg_len_buf).await?;
                     let msg_len = u32::from_le_bytes(msg_len_buf) as usize;
-                    ensure!(msg_len > 0 && msg_len <= CURSOR_MESSAGE_MAX, "cursor inválido");
+                    ensure!(
+                        msg_len > 0 && msg_len <= CURSOR_MESSAGE_MAX,
+                        "cursor inválido"
+                    );
                     let mut buf = vec![0u8; msg_len];
                     pipe.read_exact(&mut buf).await?;
                     return Ok(Some(RawStreamItem::Cursor(buf)));
@@ -1386,7 +1431,15 @@ pub(crate) async fn send_session_with_hello(
             .filter(|&v| v > 0)
             .unwrap_or(500_000)
             .clamp(500, 500_000);
-        p.effective_kbps_for(yuv444)
+        #[cfg(windows)]
+        let screen = desktop_size(mode, virtual_display, virtual_display_key.as_deref());
+        #[cfg(not(windows))]
+        let screen = None;
+        let p = stream_access::profile::StreamProfile {
+            fps: video_req.fps.map_or(p.fps, |fps| fps as u16),
+            ..p
+        };
+        p.effective_kbps_on(yuv444, screen)
             .min(host_max_kbps)
             .clamp(500, 500_000)
     } else {
@@ -1412,7 +1465,12 @@ pub(crate) async fn send_session_with_hello(
     } else {
         0
     };
-    let target = crate::policy::video_rate(requested, budget, parity, audio_reserve);
+    // On RFD1 the target already includes the parity, so only sound and control come off the budget.
+    let target = if rfd {
+        crate::policy::link_rate(requested, budget, audio_reserve)
+    } else {
+        crate::policy::video_rate(requested, budget, parity, audio_reserve)
+    };
     ensure!(
         target >= 500,
         "orçamento insuficiente para vídeo a 500 kbps, áudio e reparos"
@@ -1430,7 +1488,7 @@ pub(crate) async fn send_session_with_hello(
         );
     }
     // Status is scoped to this connection. Old TS viewers ignore unknown datagrams.
-    let report_quality = (use_reliable_stream || rfd) && caps && hello[3] & 64 != 0;
+    let report_quality = use_reliable_stream && caps && hello[3] & 64 != 0;
     let mut report_seq = 0u32;
     let (_quality_tx, quality_rx) = tokio::sync::watch::channel(stream_access::quality::Target {
         kbps: target,
@@ -1444,7 +1502,11 @@ pub(crate) async fn send_session_with_hello(
         ten,
         raw,
         &crate::audio::Route::Direct(c.clone()),
-        target,
+        if rfd {
+            crate::flow::video_kbps(target, base_fec(yuv444, c.rtt()))
+        } else {
+            target
+        },
         &video_req,
         #[cfg(target_os = "macos")]
         media::MacSource::DirectWithControl(_quality_tx, mac_ctrl_slot.clone()),
@@ -1529,17 +1591,12 @@ pub(crate) async fn send_session_with_hello(
     let (requests, mut nacks) = tokio::sync::mpsc::channel::<bytes::Bytes>(64);
     let (idr_tx, mut idr_rx) = tokio::sync::mpsc::channel::<Instant>(16);
     let (rfi_tx, mut rfi_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(16);
-    let (rate_tx, mut rate_rx) = tokio::sync::mpsc::channel::<u32>(16);
+    let (rate_tx, mut rate_rx) =
+        tokio::sync::mpsc::channel::<(u32, stream_access::quality::Reason)>(16);
+    let (heard_tx, mut heard_rx) = tokio::sync::mpsc::channel::<Heard>(64);
+    let full_reports = std::env::var("STREAM_RATE_CONTROL").as_deref() != Ok("legacy");
     let (cursor_mode_tx, mut cursor_mode_rx) = tokio::sync::mpsc::channel::<bool>(8);
     let frames_delivered_confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    fn desired_base_fec(is_yuv444: bool, rtt_ms: u64) -> u8 {
-        match (is_yuv444, rtt_ms >= 30) {
-            (true, true) => 12,
-            (false, true) => 10,
-            (true, false) => 8,
-            (false, false) => 6,
-        }
-    }
 
     let measured = Arc::new(crate::metrics::Host::default());
     measured.target_kbps.store(u64::from(target), Relaxed);
@@ -1577,16 +1634,23 @@ pub(crate) async fn send_session_with_hello(
             let shard_payload = max_dg
                 .saturating_sub(engine::fec::HEADER_LEN)
                 .clamp(600, engine::fec::SHARD_PAYLOAD);
-            let initial_base_fec = desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
-            let mut sender =
-                engine::fec::FrameSender::with_shard_payload(initial_base_fec, shard_payload);
+            let first_fec = base_fec(is_yuv444, c_media.rtt());
+            let mut sender = engine::fec::FrameSender::with_shard_payload(first_fec, shard_payload);
+            let mut governor = crate::flow::Governor::new(target, adaptive, first_fec);
+            let mut status_tick = interval(Duration::from_secs(1));
+            let mut status_seq = 0u32;
+            let mut announce = |governor: &crate::flow::Governor| {
+                measured
+                    .target_kbps
+                    .store(u64::from(governor.target()), Relaxed);
+                let status = governor.status(full_reports).packet(status_seq);
+                status_seq = status_seq.wrapping_add(1);
+                let _ = c_media.send_datagram(bytes::Bytes::copy_from_slice(&status));
+            };
             let mut cursor_stream: Option<quinn::SendStream> = None;
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
-            let mut last_fec_bump = Instant::now();
-            let mut pace_kbps = target;
             let mut wait = KeyframeWait::default();
-            let mut eased_until = Option::<Instant>::None;
             loop {
                 let next_item = reader.next_item(&mut pipe);
                 tokio::pin!(next_item);
@@ -1596,13 +1660,10 @@ pub(crate) async fn send_session_with_hello(
                         item_res = &mut next_item => break item_res,
                         Some(req_at) = idr_rx.recv() => {
                             measured.idr_seen.fetch_add(1, Relaxed);
-                            if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
+                            // One is due as soon as the queue is gone.
+                            if !governor.flow.draining() && last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
                                 last_idr = Some(Instant::now());
                                 measured.idr_sent.fetch_add(1, Relaxed);
-                                if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
-                                    last_fec_bump = Instant::now();
-                                    sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
-                                }
                                 link.keyframe().await;
                             }
                         }
@@ -1611,19 +1672,29 @@ pub(crate) async fn send_session_with_hello(
                             if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
                                 last_rfi = Some(Instant::now());
                                 measured.rfi_sent.fetch_add(1, Relaxed);
-                                if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
-                                    last_fec_bump = Instant::now();
-                                    sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
-                                }
                                 link.invalidate(first, last).await;
                             }
                         }
-                        Some(kbps) = rate_rx.recv() => {
-                            pace_kbps = kbps;
-                            eased_until = None;
-                            measured.target_kbps.store(u64::from(kbps), Relaxed);
-                            link.bitrate(kbps).await;
+                        Some(heard) = heard_rx.recv() => {
+                            if !heard.full {
+                                governor.older_report(heard.report.lost, heard.rtt, heard.at);
+                            } else if governor.report(heard.report, heard.rtt, buffered(&c_media), heard.at) {
+                                announce(&governor);
+                                if let Some(kbps) = governor.refit(base_fec(is_yuv444, c_media.rtt()), heard.at) {
+                                    link.bitrate(kbps).await;
+                                }
+                                eprintln!(
+                                    "adapt_kbps={} motivo={}",
+                                    governor.target(),
+                                    crate::adaptive::description(governor.status(true).target.reason)
+                                );
+                            }
                         }
+                        Some((kbps, reason)) = rate_rx.recv() => {
+                            governor.older_target(kbps, reason);
+                            announce(&governor);
+                        }
+                        _ = status_tick.tick() => announce(&governor),
                         Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
                             link.write(if local_abs { b"C0" } else { b"C1" }).await;
                         }
@@ -1652,17 +1723,12 @@ pub(crate) async fn send_session_with_hello(
                         }
                     }
                     RawStreamItem::Video(codec_id, frame) => {
-                        let target_base_fec =
-                            desired_base_fec(is_yuv444, c_media.rtt().as_millis() as u64);
-                        if sender.fec_percent() < target_base_fec {
-                            sender.set_fec_percent(target_base_fec);
-                        } else if last_fec_bump.elapsed() >= Duration::from_secs(5)
-                            && sender.fec_percent() > target_base_fec
-                        {
-                            sender.set_fec_percent(
-                                sender.fec_percent().saturating_sub(2).max(target_base_fec),
-                            );
-                            last_fec_bump = Instant::now();
+                        let base = base_fec(is_yuv444, c_media.rtt());
+                        if let Some(kbps) = governor.refit(base, Instant::now()) {
+                            link.bitrate(kbps).await;
+                        }
+                        if governor.fec() != sender.fec_percent() {
+                            sender.set_fec_percent(governor.fec());
                         }
                         let keyframe = detect_keyframe(codec_id, &frame);
                         // Refresh shard size FIRST (capped at SHARD_PAYLOAD until first delivery is confirmed),
@@ -1682,9 +1748,18 @@ pub(crate) async fn send_session_with_hello(
                         if live_payload != sender.shard_payload() {
                             sender.set_shard_payload(live_payload);
                         }
-                        if eased_until.is_some_and(|t| Instant::now() >= t) {
-                            eased_until = None;
-                            link.bitrate(pace_kbps).await;
+                        match governor.flow.room(buffered(&c_media)) {
+                            crate::flow::Room::Send => {}
+                            room => {
+                                sender.skip_frame();
+                                measured.dropped.fetch_add(1, Relaxed);
+                                wait.lost(Instant::now());
+                                if room == crate::flow::Room::Restart {
+                                    last_idr = Some(Instant::now());
+                                    link.keyframe().await;
+                                }
+                                continue;
+                            }
                         }
                         if frame.len() > sender.max_frame_bytes() {
                             sender.skip_frame();
@@ -1699,9 +1774,10 @@ pub(crate) async fn send_session_with_hello(
                                 eprintln!("{msg}");
                                 crate::session_log::warn("host", &msg);
                                 if keyframe {
-                                    // Another one at this bitrate would not fit either.
-                                    eased_until = Some(now + Duration::from_secs(10));
-                                    link.bitrate((pace_kbps / 2).max(500)).await;
+                                    governor.ease(now);
+                                    if let Some(kbps) = governor.refit(base, now) {
+                                        link.bitrate(kbps).await;
+                                    }
                                 }
                                 link.keyframe().await;
                             }
@@ -1717,11 +1793,16 @@ pub(crate) async fn send_session_with_hello(
                         }
                         let pkts = sender.encode_frame(codec_id, keyframe, &frame);
                         let frame_rtt_ms = c_media.rtt().as_millis() as u64;
-                        let mut rfd_pacer =
-                            RfdPacer::for_frame(Instant::now(), pace_kbps, keyframe, frame_rtt_ms);
+                        let mut rfd_pacer = RfdPacer::for_frame(
+                            Instant::now(),
+                            governor.target(),
+                            governor.limited(),
+                            keyframe,
+                            frame_rtt_ms,
+                        );
                         let mut request_recovery_idr = false;
                         let send_started = Instant::now();
-                        let mut wire_bytes = 0;
+                        let (mut wire_bytes, mut counted) = (0, 0);
                         for (idx, pkt) in pkts.into_iter().enumerate() {
                             if let Some(pause) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
                                 tokio::time::sleep(pause).await;
@@ -1730,6 +1811,8 @@ pub(crate) async fn send_session_with_hello(
                             }
                             if idx > 0 && idx % 32 == 0 {
                                 measured.buffer(c_media.datagram_send_buffer_space());
+                                governor.flow.sent(wire_bytes - counted, Instant::now());
+                                counted = wire_bytes;
                             }
                             wire_bytes += pkt.len();
                             let bytes = bytes::Bytes::from(pkt);
@@ -1785,6 +1868,7 @@ pub(crate) async fn send_session_with_hello(
                                 }
                             }
                         }
+                        governor.flow.sent(wire_bytes - counted, Instant::now());
                         measured.buffer(c_media.datagram_send_buffer_space());
                         measured.fec.store(u64::from(sender.fec_percent()), Relaxed);
                         measured.frame(keyframe, frame.len(), wire_bytes, send_started.elapsed());
@@ -1853,15 +1937,24 @@ pub(crate) async fn send_session_with_hello(
                         continue;
                     }
                     if d.len()==4{let _=requests.try_send(d);continue}
-                    if d.len()==17 && d[4]==12 {
-                        if let Ok(bytes_arr) = <[u8; 8]>::try_from(&d[5..13])
-                            && u64::from_be_bytes(bytes_arr) > 0
-                        {
+                    let full = crate::flow::Report::parse(&d);
+                    if full.is_some() || d.len()==17 && d[4]==12 {
+                        let report = full.unwrap_or_else(|| crate::flow::Report::older(&d));
+                        if report.useful > 0 {
                             frames_delivered_confirmed.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
-                        if let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive {
+                        if rfd {
+                            let _ = heard_tx.try_send(Heard {
+                                report,
+                                full: full.is_some(),
+                                rtt: c.rtt(),
+                                at: Instant::now(),
+                            });
+                        }
+                        if full.is_none()
+                            && let Some((kbps,why))=rate.observe(&d,c.rtt(),Instant::now()) && adaptive {
                             if rfd {
-                                let _ = rate_tx.try_send(kbps);
+                                let _ = rate_tx.try_send((kbps, why));
                             } else if let Some(ch)=command.as_mut(){
                                 ch.write_all(format!("B{kbps:06}\n").as_bytes()).await?;
                             }
@@ -2784,6 +2877,11 @@ pub(crate) async fn client_with_status(
     health.stage(Stage::Receive);
     let report_step = if rfd { 500u64 } else { 1000u64 };
     let mut report = report_step;
+    // RFD1: what the host last said about its rate, and the frequent report it may ask for.
+    let mut link: Option<stream_access::quality::Link> = None;
+    let mut link_seq = None;
+    let mut arrived = 0u64;
+    let mut next_full_report = 0u64;
     #[cfg(target_os = "macos")]
     let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
     let mut sequence = 0u32;
@@ -2880,6 +2978,30 @@ pub(crate) async fn client_with_status(
                         Err(err) => return Err(err.into()),
                     };
                     last_datagram_seen_ms = now_dg;
+                    if rfd {
+                        if d.len() >= engine::fec::HEADER_LEN
+                            && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY)
+                        {
+                            arrived += d.len() as u64;
+                        } else if let Some(now) = stream_access::quality::Link::parse(&d, &mut link_seq)
+                        {
+                            if link.is_none_or(|old| old.target.kbps != now.target.kbps) {
+                                crate::session_log::info(
+                                    "client",
+                                    &format!(
+                                        "rate target_kbps={} maximum_kbps={}",
+                                        now.target.kbps, now.maximum
+                                    ),
+                                );
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            if link.is_none_or(|old| old.target.kbps != now.target.kbps) {
+                                status(&format!("rate {} {}", now.target.kbps, now.maximum));
+                            }
+                            link = Some(now);
+                            continue;
+                        }
+                    }
                     #[cfg(target_os="macos")]
                     if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
                         if let Some(socket)=feedback.as_ref(){let _=socket.send(&d[5..]);}
@@ -3136,6 +3258,19 @@ pub(crate) async fn client_with_status(
                 anyhow::bail!("video-timeout: {msg}");
             }
         }
+        let full_reports = link.is_some_and(|l| l.reports);
+        if full_reports && now >= next_full_report {
+            next_full_report = now + crate::flow::REPORT_STEP_MS;
+            sequence = sequence.wrapping_add(1);
+            let full = crate::flow::Report {
+                seq: sequence,
+                useful: rfd_rx.stats.bytes,
+                lost: rfd_rx.stats.lost,
+                raw: arrived,
+                clock_ms: now as u32,
+            };
+            c.send_datagram(full.packet())?;
+        }
         if now >= report {
             let active_stats = if rfd { &rfd_rx.stats } else { &r.stats };
             crate::session_log::debug(
@@ -3151,8 +3286,10 @@ pub(crate) async fn client_with_status(
                 ),
             );
             measured.totals(active_stats);
-            sequence = sequence.wrapping_add(1);
-            c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
+            if !full_reports {
+                sequence = sequence.wrapping_add(1);
+                c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
+            }
             #[cfg(target_os = "macos")]
             if let Some(socket) = stats_tx.as_ref() {
                 let dt_ms = now.saturating_sub(last_report_ms).max(1);
@@ -3161,7 +3298,7 @@ pub(crate) async fn client_with_status(
                 last_report_ms = now;
                 last_bytes = active_stats.bytes;
                 let rtt_us = c.rtt().as_micros().min(u32::MAX as u128) as u32;
-                let mut payload = [0u8; 28];
+                let mut payload = [0u8; 36];
                 payload[0..4].copy_from_slice(&rtt_us.to_be_bytes());
                 payload[4..8].copy_from_slice(&kbps.to_be_bytes());
                 payload[8..12].copy_from_slice(&active_stats.delivered.to_be_bytes());
@@ -3169,6 +3306,10 @@ pub(crate) async fn client_with_status(
                 payload[16..20].copy_from_slice(&active_stats.recovered.to_be_bytes());
                 payload[20..24].copy_from_slice(&active_stats.nacks.to_be_bytes());
                 payload[24..28].copy_from_slice(&active_stats.late.to_be_bytes());
+                if let Some(link) = link {
+                    payload[28..32].copy_from_slice(&link.target.kbps.to_be_bytes());
+                    payload[32..].copy_from_slice(&link.maximum.to_be_bytes());
+                }
                 let _ = socket.send(&payload);
             }
             eprintln!("{} ms RTT {:?} {:?}", now, c.rtt(), active_stats);
@@ -3437,7 +3578,7 @@ fn late_timers_do_not_slow_a_frame_down() {
     // Every pause wakes 1 ms late, as Windows timers do.
     let elapsed = |credit| {
         let t0 = Instant::now();
-        let mut pacer = RfdPacer::for_frame(t0, 53_000, true, 57);
+        let mut pacer = RfdPacer::for_frame(t0, 53_000, false, true, 57);
         pacer.credit = credit;
         let mut now = t0;
         for _ in 0..300 {
@@ -3454,6 +3595,15 @@ fn late_timers_do_not_slow_a_frame_down() {
         "{kept:?}"
     );
     assert!(dropped > kept * 5 / 4, "{dropped:?} vs {kept:?}");
+}
+
+#[test]
+fn a_limited_link_gets_no_bursts_above_its_rate() {
+    let rate = |limited, keyframe, rtt| {
+        RfdPacer::for_frame(Instant::now(), 8_000, limited, keyframe, rtt).bytes_per_sec * 8. / 1e6
+    };
+    assert_eq!((rate(true, true, 57), rate(true, false, 57)), (16., 24.));
+    assert_eq!((rate(false, true, 57), rate(false, false, 57)), (48., 80.));
 }
 
 #[test]
@@ -3476,12 +3626,12 @@ fn frames_wait_for_the_keyframe_after_a_loss() {
 fn rfd_pacer_zero_delay_small_frames_and_smooth_bursts() {
     let t0 = Instant::now();
     // Small P-frame (12 shards x 1096 B = ~13 KB) on 57 ms WAN -> 0 delay.
-    let mut small = RfdPacer::for_frame(t0, 40_000, false, 57);
+    let mut small = RfdPacer::for_frame(t0, 40_000, false, false, 57);
     for _ in 0..12 {
         assert!(small.delay_for(t0, 1096).is_none());
     }
     // Large 800 KB startup keyframe on 57 ms WAN (40 Mbps target -> paced at 80 Mbps = 10 KB/ms).
-    let mut kf = RfdPacer::for_frame(t0, 40_000, true, 57);
+    let mut kf = RfdPacer::for_frame(t0, 40_000, false, true, 57);
     let mut sim_now = t0;
     let mut total_wait = Duration::ZERO;
     for _ in 0..740 {

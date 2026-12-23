@@ -258,11 +258,10 @@ static bool parentPipeClosed(HANDLE control,bool commands){
     return err==ERROR_BROKEN_PIPE||err==ERROR_INVALID_HANDLE;
 }
 
-static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover,
+static void pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits,int& pendingRate,bool& force,bool& recover,bool canRecover,
                               bool cursorSyncEnabled,bool& pendingCursor,bool& localCursorActive,bool& cursorModeChanged,
                               RfiParser* rfi=nullptr){
     DWORD queued=0;
-    bool change=false;
     if(commands&&PeekNamedPipe(control,nullptr,0,nullptr,&queued,nullptr)&&queued){
         char cmd[64];DWORD size=0;
         if(ReadFile(control,cmd,std::min<DWORD>(queued,sizeof(cmd)),&size,nullptr)){
@@ -287,12 +286,23 @@ static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits
                 if(ch=='R'&&canRecover)recover=true;
                 digits=-1;
             }
-            change=requested!=rate;
             rate=requested;
         }
     }
-    return change;
 }
+
+// The FFmpeg encoder answers a bitrate change with a keyframe, so it takes one every 2 s at most.
+// The native one changes in place.
+struct RatePace {
+    int applied=0;
+    double last=-10;
+    void opened(int rate){applied=rate;}
+    bool due(int wanted,double at,bool native){
+        if(wanted==applied||(!native&&at-last<2.0))return false;
+        applied=wanted;last=at;
+        return true;
+    }
+};
 
 static constexpr uint32_t CURSOR_SENTINEL=0xFFFFFFFEu;
 
@@ -849,6 +859,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     bool pendingCursor=false;
     bool cursorModeChanged=false;
     RfiParser rfiParser;
+    RatePace ratePace;
     CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
@@ -1022,6 +1033,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 encId,srcW,srcH,outW,outH,fps,rate,yuv444Req,tenBit,gameMode);
             d3dCtx->unlock(d3dCtx->lock_ctx);
             if(nativeActive){
+                ratePace.opened(rate);
                 fprintf(stderr,"native_nvenc=1 codec=%s %dx%d yuv444=%d ten=%d game=%d rfi=%d intra_refresh=%d cbr=%d async=%d split=%d hlsl_nv12=%d argb=%d twopass=%d refs=%d slices=%d\n",
                     encName,outW,outH,int(nativeNvenc.yuv444),int(nativeNvenc.tenBit),int(gameMode),
                     int(nativeNvenc.rfiSupported),int(nativeNvenc.intraRefreshActive),
@@ -1037,9 +1049,11 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         while(!count||!limit||now()-start<limit){
             if(parentPipeClosed(control,commands))break;
             bool force=forceNextIdr;
-            bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
+            pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
                 cursorSyncEnabled,pendingCursor,localCursorActive,cursorModeChanged,&rfiParser);
             if(recover)break;
+            // Without a picture the loop starts over before reaching the encoder.
+            bool change=hasDesktop&&ratePace.due(rate,now(),nativeActive);
             if(rfiParser.hasRfi){
                 rfiParser.hasRfi=false;
                 if(nativeActive&&nativeNvenc.rfiSupported){
@@ -1371,6 +1385,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
             if(!c){
                 c=openNvencEncoder(encoder,encName,converter.pool,outW,outH,fps,rate,true,tenBit);
+                ratePace.opened(rate);
             }
             if(firstPacket){
                 fprintf(stderr,"gpu_nv12=1 kbps=%d bframes=%d generation=%d next_frame=%d\n",rate,c->max_b_frames,epoch++,count+1);
@@ -1490,6 +1505,7 @@ int main(int argc,char** argv){
     double start=0,sumMs=0,maxMs=0,lastPacket=0,lastRestart=-1;
     bool trace=getenv("STREAM_TRACE")!=nullptr;
     int digits=-1,pendingRate=0;
+    RatePace ratePace;
     bool recover=false;
     do{
     recover=false;
@@ -1546,9 +1562,10 @@ int main(int argc,char** argv){
         recovery.received(capture);
         bool force=false;
         bool dummyPendingCursor=false,dummyLocalCursor=false,dummyCursorChanged=false;
-        bool change=pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
+        pollStdinCommands(control,commands,rate,digits,pendingRate,force,recover,recovery.available(),
             false,dummyPendingCursor,dummyLocalCursor,dummyCursorChanged);
         if(recover)break;
+        bool change=ratePace.due(rate,now(),false);
 
         if(convert){
             if(!frame->hw_frames_ctx||frame->format!=AV_PIX_FMT_D3D11)return 3;
@@ -1599,6 +1616,7 @@ int main(int argc,char** argv){
         if(!c){
             if(!width){width=frame->width;height=frame->height;outW=width;outH=height;}
             c=openNvencEncoder(encoder,argv[3],frame->hw_frames_ctx,frame->width,frame->height,fps,rate,convert,tenBit,headerWritten);
+            ratePace.opened(rate);
             fresh=false;
         }
         if(firstPacket){

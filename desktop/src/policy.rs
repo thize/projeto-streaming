@@ -268,6 +268,13 @@ fn wire_debt_preserves_priority_without_double_charge() {
     assert!(!p.admit(1000, t + Duration::from_millis(2)));
     assert!(p.admit(1000, t + Duration::from_millis(3)));
 }
+/// RFD1 target: video with its own parity. 5% of the budget is left for headers and control.
+pub fn link_rate(requested: u32, budget: u32, audio: u32) -> u32 {
+    if budget == 0 {
+        return requested;
+    }
+    requested.min(budget.saturating_sub(audio) / 100 * 95)
+}
 // Five data packets per FEC group. Reserve 12% for framing and control.
 pub fn video_rate(requested: u32, budget: u32, parity: u32, audio: u32) -> u32 {
     if budget == 0 {
@@ -337,6 +344,9 @@ fn video_reserves_priority_and_repair_bytes() {
     assert_eq!(video_rate(6000, 4500, 0, 224), 3762);
     assert_eq!(video_rate(6000, 4500, 1, 224), 3135);
     assert_eq!(video_rate(6000, 500, 2, 512), 0);
+    assert_eq!(link_rate(6000, 0, 512), 6000);
+    assert_eq!(link_rate(40_000, 20_224, 224), 19_000);
+    assert_eq!(link_rate(6000, 500, 512), 0);
 }
 
 #[test]
