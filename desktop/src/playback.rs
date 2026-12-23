@@ -25,8 +25,9 @@ const PRIME_MAX: usize = 8;
 const FADE_FRAMES: usize = 64;
 /// Step adaptive jitter bonus back down after 4 s of clean playback without underruns.
 const STABLE_DECAY_FRAMES: u64 = 48_000 * 4;
-/// Gently trim 1 excess block when backlog stays above target+4 for 500 ms continuously.
-const HIGH_WATER_TRIM_FRAMES: u64 = 48_000 / 2;
+/// Blocks above the target that never get used for this long are only delay: trim one.
+const HIGH_WATER_TRIM_FRAMES: u64 = 48_000;
+const SPARE_BLOCKS: usize = 1;
 const TRIM_COOLDOWN_FRAMES: u64 = 48_000 / 10;
 /// Sound that comes back later than this was a pause or an outage, not jitter.
 const LATE_FRAMES: u64 = 48_000 / 10;
@@ -264,7 +265,7 @@ impl Samples {
                 self.trim_cooldown_frames =
                     self.trim_cooldown_frames.saturating_sub(cb_frames as u64);
             }
-            if self.pending_blocks() > target + 4 {
+            if self.pending_blocks() > target + SPARE_BLOCKS {
                 self.high_water_frames += cb_frames as u64;
                 if self.high_water_frames >= HIGH_WATER_TRIM_FRAMES
                     && self.trim_cooldown_frames == 0
@@ -852,8 +853,8 @@ fn trimming_the_backlog_blends_instead_of_jumping() {
     }
     let mut out = [0.; 480];
     let (mut last, mut largest) = (None, 0_f32);
-    // Half a second above the limit trims once.
-    for _ in 0..110 {
+    // One second above the limit trims once.
+    for _ in 0..210 {
         s.fill(&mut out);
         ring.push(block()).unwrap();
         for frame in out.as_chunks::<2>().0 {
