@@ -1285,7 +1285,7 @@ extension Client {
                "receber conexões") { [weak self] in self?.hostPanel.toggleSharing() }
         action("Atualizar lista de computadores", "arrow.clockwise", "procurar rede") { [weak self] in
             self?.showSection(.client)
-            self?.scan()
+            self?.scan(fresh: true)
         }
         if process != nil {
             action("Desconectar", "power", "encerrar cancelar sessão") { [weak self] in self?.connect() }

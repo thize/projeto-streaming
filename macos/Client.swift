@@ -308,6 +308,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var awaitingPermission = false
     var uiBuilt = false
     var scanning = false
+    var lastScanAt: Date?
+    var scanWasVisible = true
     var process: Process?
     var stage = ""
     var lastErrorLine = ""
@@ -1118,7 +1120,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     }
 
     @objc func scanNow() {
-        scan()
+        scan(fresh: true)
     }
 
     func syncComboBox() {
@@ -1540,15 +1542,31 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         hostPanel.startListeningIfIdle()
 
         scan()
-        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.scan() }
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.scanTick() }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func scan() {
+    /// Nothing is searched during a session. After it, or when the window shows up again, the
+    /// next tick searches at once; then every 5 s, or 60 s with the window out of sight.
+    static func scanDue(last: Date?, now: Date, visible: Bool) -> Bool {
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= (visible ? 5 : 60)
+    }
+
+    func scanTick() {
+        let visible = window.occlusionState.contains(.visible)
+        if process != nil || (visible && !scanWasVisible) { lastScanAt = nil }
+        scanWasVisible = visible
+        if process == nil && Self.scanDue(last: lastScanAt, now: Date(), visible: visible) { scan() }
+    }
+
+    /// `fresh` also asks Tailscale again instead of using what it said a moment ago.
+    func scan(fresh: Bool = false) {
         guard process == nil, !scanning else { return }
         scanning = true
+        lastScanAt = Date()
         let savedEndpoints = savedDevices.devices.map(\.endpoint)
         let exe = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
 
@@ -1563,7 +1581,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         group.enter()
         let p = Process(), output = Pipe()
         p.executableURL = exe
-        p.arguments = ["nearby-info"]
+        p.arguments = fresh ? ["nearby-info", "fresh"] : ["nearby-info"]
         if let scanEnv { p.environment = scanEnv }
         p.standardOutput = output
         do {

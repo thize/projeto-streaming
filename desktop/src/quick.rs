@@ -3,6 +3,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
 };
 
 use crate::session_log;
@@ -278,7 +279,6 @@ fn report_dir_sanitization() {
 #[test]
 #[ignore = "run next to the distribution stream executable"]
 fn quick_session() {
-    use std::time::Duration;
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
     drop(socket);
@@ -417,13 +417,41 @@ pub(crate) fn parse_nearby_info_line(line: &str, own: &[SocketAddr]) -> Option<D
     })
 }
 
-pub fn scan_info() -> Vec<DiscoveredHost> {
+/// Says when the next automatic search is due: none during a session, one at once after it
+/// or when the window shows up again, then every 5 s, or 60 s with the window out of sight.
+#[derive(Default)]
+pub struct ScanClock {
+    last: Option<Instant>,
+    visible: bool,
+}
+
+impl ScanClock {
+    pub fn due(&mut self, now: Instant, busy: bool, visible: bool) -> bool {
+        if busy || (visible && !self.visible) {
+            self.last = None;
+        }
+        self.visible = visible;
+        let every = Duration::from_secs(if visible { 5 } else { 60 });
+        if busy || self.last.is_some_and(|t| now.duration_since(t) < every) {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+/// `fresh` also asks Tailscale again instead of using what it said a moment ago.
+pub fn scan_info(fresh: bool) -> Vec<DiscoveredHost> {
     let Ok(exe) = stream_bin() else {
         return vec![];
     };
     let mut cmd = Command::new(exe);
     quiet(&mut cmd);
-    let Ok(out) = cmd.arg("nearby-info").output() else {
+    cmd.arg("nearby-info");
+    if fresh {
+        cmd.arg("fresh");
+    }
+    let Ok(out) = cmd.output() else {
         return vec![];
     };
     let own = routes();
@@ -529,7 +557,7 @@ pub fn set_host_peer_perms(id: &str, revision: &str, mask: u32) -> anyhow::Resul
 
 #[allow(dead_code)]
 pub fn scan() -> Vec<SocketAddr> {
-    scan_info().into_iter().map(|h| h.address).collect()
+    scan_info(false).into_iter().map(|h| h.address).collect()
 }
 
 #[test]
@@ -555,4 +583,19 @@ fn parse_nearby_info_line_reads_password_and_tailscale_flags() {
     assert!(!without_pw.via_tailscale);
 
     assert!(parse_nearby_info_line("192.168.1.10\tSELF\t1\t0\t0\tlan", &own).is_none());
+}
+
+#[test]
+fn scan_clock_follows_window_and_session() {
+    let start = Instant::now();
+    let at = |secs| start + Duration::from_secs(secs);
+    let mut clock = ScanClock::default();
+    assert!(clock.due(at(0), false, true));
+    assert!(!clock.due(at(4), false, true));
+    assert!(clock.due(at(5), false, true));
+    assert!(!clock.due(at(64), false, false));
+    assert!(clock.due(at(65), false, false));
+    assert!(clock.due(at(66), false, true));
+    assert!(!clock.due(at(200), true, true));
+    assert!(clock.due(at(201), false, true));
 }

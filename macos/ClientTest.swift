@@ -219,6 +219,13 @@ enum ClientTest {
         precondition(mEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "0" && mEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "1")
 
         // PIN & status events.
+        let scanned = Date()
+        precondition(Client.scanDue(last: nil, now: scanned, visible: false))
+        precondition(!Client.scanDue(last: scanned, now: scanned + 4, visible: true))
+        precondition(Client.scanDue(last: scanned, now: scanned + 5, visible: true))
+        precondition(!Client.scanDue(last: scanned, now: scanned + 59, visible: false))
+        precondition(Client.scanDue(last: scanned, now: scanned + 60, visible: false))
+
         precondition(Client.formatPIN("4829") == "4 8 2 9")
         client.update("pin 4829")
         precondition(client.stage == "pin" && !client.comparison.isHidden && client.comparison.stringValue == "4 8 2 9")

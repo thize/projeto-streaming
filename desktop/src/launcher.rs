@@ -893,6 +893,7 @@ struct Lobby {
     confirm_revoke_id: Option<String>,
     host_active_session: bool,
     scanning: bool,
+    window_visible: bool,
     panel: Option<access_panel::Panel>,
     status: String,
     last_stage: String,
@@ -1512,7 +1513,7 @@ impl Lobby {
             let (list, probes, missing_perms) = cx
                 .background_executor()
                 .spawn(async move {
-                    let list = quick::scan_info();
+                    let list = quick::scan_info(true);
                     let probes = quick::probe_hosts(&saved_addrs);
                     let mut online_addrs: Vec<SocketAddr> =
                         list.iter().map(|h| h.address).collect();
@@ -3482,21 +3483,43 @@ fn main() -> anyhow::Result<()> {
                             ((w.clamp(640, 7680) & !1) as u16, (h.clamp(360, 4320) & !1) as u16)
                         });
                     if simple {
+                        let lobby = cx.weak_entity();
+                        window
+                            .observe_window_visibility(move |visibility, _, cx| {
+                                let _ = lobby.update(cx, |s: &mut Lobby, _| {
+                                    s.window_visible = visibility.is_visible()
+                                });
+                            })
+                            .detach();
                         cx.spawn(async move |this, cx| {
+                            let mut clock = quick::ScanClock::default();
                             loop {
-                                let saved_addrs = this
-                                    .update(cx, |s, _| {
-                                        s.saved_devices
-                                            .devices
-                                            .iter()
-                                            .map(|d| d.address)
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default();
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(500))
+                                    .await;
+                                let Ok(due) = this.update(cx, |s, _| {
+                                    let saved = s
+                                        .saved_devices
+                                        .devices
+                                        .iter()
+                                        .map(|d| d.address)
+                                        .collect::<Vec<_>>();
+                                    let busy = s.result.is_some()
+                                        || !s.active.is_empty()
+                                        || !playing(&saved).is_empty();
+                                    clock
+                                        .due(std::time::Instant::now(), busy, s.window_visible)
+                                        .then_some(saved)
+                                }) else {
+                                    break;
+                                };
+                                let Some(saved_addrs) = due else {
+                                    continue;
+                                };
                                 let (list, probes, missing_perms) = cx
                                     .background_executor()
                                     .spawn(async move {
-                                        let list = quick::scan_info();
+                                        let list = quick::scan_info(false);
                                         let probes = quick::probe_hosts(&saved_addrs);
                                         let mut online_addrs: Vec<SocketAddr> =
                                             list.iter().map(|h| h.address).collect();
@@ -3565,9 +3588,6 @@ fn main() -> anyhow::Result<()> {
                                 {
                                     break;
                                 }
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_secs(4))
-                                    .await;
                             }
                         })
                         .detach();
@@ -3635,6 +3655,7 @@ fn main() -> anyhow::Result<()> {
                         confirm_revoke_id: None,
                         host_active_session: false,
                         scanning: false,
+                        window_visible: true,
                         panel: None,
                         routes: quick::routes(),
                         route: 0,

@@ -402,7 +402,60 @@ fn parse_tailscale_status_json(bytes: &[u8]) -> Vec<(std::net::IpAddr, String)> 
     out
 }
 
-async fn discover_tailscale_peers() -> Vec<(std::net::IpAddr, String)> {
+const TAILSCALE_CACHE_SECS: u64 = 30;
+
+// Each search is a new process, so what `tailscale status` said is kept in a file.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PeerCache {
+    at: u64,
+    peers: Vec<(std::net::IpAddr, String)>,
+}
+
+fn cached_peers(path: &std::path::Path, now: u64) -> Option<Vec<(std::net::IpAddr, String)>> {
+    let cache: PeerCache = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    // A date in the future leaves no age, so it is not trusted either.
+    (now.checked_sub(cache.at)? < TAILSCALE_CACHE_SECS).then_some(cache.peers)
+}
+
+fn store_peers(path: &std::path::Path, at: u64, peers: &[(std::net::IpAddr, String)]) {
+    let cache = PeerCache {
+        at,
+        peers: peers.to_vec(),
+    };
+    let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec(&cache)) else {
+        return;
+    };
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&temp, bytes))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+async fn discover_tailscale_peers(fresh: bool) -> Vec<(std::net::IpAddr, String)> {
+    let path = crate::session_state::cache_dir().map(|d| d.join("tailscale-peers.json"));
+    if !fresh && let Some(peers) = path.as_deref().and_then(|p| cached_peers(p, unix_secs())) {
+        return peers;
+    }
+    let Some(status) = tailscale_status().await else {
+        return Vec::new();
+    };
+    let peers = parse_tailscale_status_json(&status);
+    if let Some(path) = path {
+        store_peers(&path, unix_secs(), &peers);
+    }
+    peers
+}
+
+async fn tailscale_status() -> Option<Vec<u8>> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(first) = find_tailscale_bin() {
         candidates.push(first);
@@ -443,14 +496,14 @@ async fn discover_tailscale_peers() -> Vec<(std::net::IpAddr, String)> {
         if let Ok(Ok(out)) = timeout(Duration::from_millis(1500), cmd.output()).await
             && out.status.success()
         {
-            return parse_tailscale_status_json(&out.stdout);
+            return Some(out.stdout);
         }
     }
-    Vec::new()
+    None
 }
 
-pub async fn scan_info() -> Result<()> {
-    let ts_task = tokio::spawn(discover_tailscale_peers());
+pub async fn scan_info(fresh: bool) -> Result<()> {
+    let ts_task = tokio::spawn(discover_tailscale_peers(fresh));
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.set_broadcast(true)?;
     let mut buf = [0; 64];
@@ -2433,6 +2486,25 @@ mod tests {
             extra.close(0u32.into(), b"done");
         }
         Ok(())
+    }
+
+    #[test]
+    fn tailscale_cache_expires_and_rejects_bad_files() {
+        let dir = std::env::temp_dir().join(format!("stream-ts-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("tailscale-peers.json");
+        assert!(cached_peers(&path, 1000).is_none());
+        let peers = vec![("100.64.0.2".parse().unwrap(), "PC".to_owned())];
+        store_peers(&path, 1000, &peers);
+        store_peers(&path, 1000, &peers);
+        assert_eq!(cached_peers(&path, 1000), Some(peers.clone()));
+        assert_eq!(cached_peers(&path, 1029), Some(peers));
+        assert!(cached_peers(&path, 1030).is_none());
+        assert!(cached_peers(&path, 999).is_none());
+        std::fs::write(&path, b"{broken").unwrap();
+        assert!(cached_peers(&path, 1000).is_none());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

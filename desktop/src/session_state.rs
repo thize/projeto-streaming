@@ -2,13 +2,16 @@
 use sha2::{Digest, Sha256};
 use std::{fs::File, io, net::SocketAddr, path::PathBuf};
 
-fn path(addr: SocketAddr) -> io::Result<PathBuf> {
-    let dir = std::env::var_os("LOCALAPPDATA")
+pub fn cache_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
-        .ok_or(io::ErrorKind::NotFound)?;
+        .map(|dir| dir.join("stream"))
+}
+fn path(addr: SocketAddr) -> io::Result<PathBuf> {
+    let dir = cache_dir().ok_or(io::ErrorKind::NotFound)?;
     Ok(dir
-        .join("stream/sessions")
+        .join("sessions")
         .join(format!("{:x}", Sha256::digest(addr.to_string()))))
 }
 #[allow(dead_code)]

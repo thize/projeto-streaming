@@ -94,7 +94,8 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             [a] if a == "nearby" => nearby::scan().await,
-            [a] if a == "nearby-info" => nearby::scan_info().await,
+            [a] if a == "nearby-info" => nearby::scan_info(false).await,
+            [a, b] if a == "nearby-info" && b == "fresh" => nearby::scan_info(true).await,
             [a, addr] if a == "probe-host" => {
                 let info = nearby::probe_info(addr.parse()?).await?;
                 println!("{}", serde_json::to_string(&info)?);
