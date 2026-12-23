@@ -1058,7 +1058,8 @@ static std::atomic_uint completed{0}, gpuErrors{0};
 static std::atomic<uint64_t> streamBytes{0};
 static std::atomic<uint64_t> rxPacketCount{0};
 static std::atomic<uint64_t> decodeErrorCount{0};
-static std::atomic<bool> emittedFirstFrame{false};
+// Set until the first image of a session is on screen.
+static std::atomic<bool> announceImage{true};
 static std::atomic<uint32_t> decodeUsEma{0};
 static std::atomic<int> activeCodecId{0};
 static std::atomic<bool> activeHdr{false};
@@ -2855,12 +2856,6 @@ static CGColorSpaceRef sdrLayerColorSpace() {
         if (frame) {
             const CFTimeInterval renDone = CACurrentMediaTime();
             gStageStats.recordQueueAndRender(qMs, fmax(0.0, (renDone - renStart) * 1000.0), renDone);
-            if (buffer.status == MTLCommandBufferStatusCompleted &&
-                !emittedFirstFrame.exchange(true, std::memory_order_relaxed)) {
-                fprintf(stderr, "first_frame_rendered=1 size=%dx%d codec=%s\n",
-                        vw, vh, overlayCodecName(activeCodecId.load(std::memory_order_relaxed)));
-                fflush(stderr);
-            }
         }
         CVPixelBufferRelease(sourcePixel);
         if (frame) { CVPixelBufferRelease(frame); ++completed; }
@@ -2877,6 +2872,16 @@ static CGColorSpaceRef sdrLayerColorSpace() {
         }
     }];
     if (surface) {
+        if (frame && announceImage.load(std::memory_order_relaxed)) {
+            [surface addPresentedHandler:^(id<MTLDrawable> drawable) {
+                // Zero when the drawable was dropped instead of shown.
+                if (drawable.presentedTime > 0 && announceImage.exchange(false, std::memory_order_relaxed)) {
+                    fprintf(stderr, "first_frame_rendered=1 size=%dx%d codec=%s\n",
+                            vw, vh, overlayCodecName(activeCodecId.load(std::memory_order_relaxed)));
+                    fflush(stderr);
+                }
+            }];
+        }
         static const bool pacingOn = enabledFlag("STREAM_FRAME_PACING");
         static const double pacingMinDur = []() -> double {
             const char *v = getenv("STREAM_CLIENT_FPS");
@@ -3318,8 +3323,11 @@ static void drainStatsSocket() {
     for (int i = 0; i < 16; ++i) {
         const ssize_t size = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (size <= 0) break;
-        if (size == 1) linkLost = buf[0] != 0;
-        else parseNetTelemetry(buf, size_t(size), latestNet);
+        if (size == 1) {
+            linkLost = buf[0] != 0;
+            // The next session in this window has its own first image.
+            if (linkLost) announceImage.store(true, std::memory_order_relaxed);
+        } else parseNetTelemetry(buf, size_t(size), latestNet);
     }
 }
 static void syncOverlayVisibility() {
@@ -3413,6 +3421,8 @@ int main() {
         // Common modes: it must keep running while a menu is open or the window is being resized,
         // otherwise the host times out the controller and keeps the last keys and buttons held.
         [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull) {
+            // Often enough to hear of a lost link before the next session shows its image.
+            drainStatsSocket();
             if (emitInput) sendInput(view, nil, true);
         }] forMode:NSRunLoopCommonModes];
 

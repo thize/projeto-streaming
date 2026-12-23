@@ -1,6 +1,6 @@
 use crate::{
     media,
-    player::{AbortOnDrop, Player, Purpose, Signal, Silence},
+    player::{AbortOnDrop, FirstImage, Player, Purpose, Signal, Silence},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -2749,7 +2749,6 @@ async fn client_session(
         ticket_rx,
         mute,
     )));
-    status("connected");
     let mut role = if shared {
         let (mut reply, mut roles) = timeout(AUTH, c.accept_bi()).await??;
         let mut first = [0u8; 16];
@@ -2789,6 +2788,12 @@ async fn client_session(
     let mut next_rtt_refresh_ms = 30u64;
     let waiting_video_since = Instant::now();
     let mut first_video_frame_received = false;
+    let mut image = FirstImage::new(player.reports_images);
+    let video_ready = |how: &str| {
+        status("connected");
+        status("video-ready");
+        crate::session_log::info("client", &format!("video-ready ({how})"));
+    };
     let mut warned_no_video = false;
     let mut player_fatal_signal: Option<Signal> = None;
     let mut silence = Silence::default();
@@ -2831,11 +2836,8 @@ async fn client_session(
             Some(sig) = player.signals.recv() => {
                 match sig {
                     Signal::FirstFrame => {
-                        if !first_video_frame_received {
-                            first_video_frame_received = true;
-                            player.play();
-                            status("video-ready");
-                            crate::session_log::info("client", "video-ready (first_frame_rendered)");
+                        if image.presented() {
+                            video_ready("first_frame_rendered");
                         }
                     }
                     Signal::DecoderFailed | Signal::VideoTimeout => {
@@ -2986,8 +2988,9 @@ async fn client_session(
                     if !first_video_frame_received && n > 0 {
                         first_video_frame_received = true;
                         player.play();
-                        status("video-ready");
-                        crate::session_log::info("client", "video-ready (reliable stream)");
+                        if image.arrived(Instant::now()) {
+                            video_ready("reliable stream");
+                        }
                     }
                     timeout(Duration::from_secs(10), player.frames.send(video_buf[..n].to_vec()))
                         .await
@@ -3051,8 +3054,9 @@ async fn client_session(
                     if !first_video_frame_received {
                         first_video_frame_received = true;
                         player.play();
-                        status("video-ready");
-                        crate::session_log::info("client", "video-ready (RFD1)");
+                        if image.arrived(Instant::now()) {
+                            video_ready("RFD1");
+                        }
                     }
                 } else if tick_fired
                     && end.is_none()
@@ -3105,8 +3109,9 @@ async fn client_session(
                 if !first_video_frame_received {
                     first_video_frame_received = true;
                     player.play();
-                    status("video-ready");
-                    crate::session_log::info("client", "video-ready (datagram)");
+                    if image.arrived(Instant::now()) {
+                        video_ready("datagram");
+                    }
                 }
                 for block in out.chunks(SIZE) {
                     player
@@ -3115,6 +3120,10 @@ async fn client_session(
                         .context("Player sem capacidade para acompanhar a transmissão")?;
                 }
             }
+        }
+        if image.overdue(Instant::now()) {
+            crate::session_log::warn("client", "the player did not report the first image in 3 s");
+            video_ready("no report");
         }
         if !headless && first_video_frame_received && end.is_none() && now >= next_silence_check {
             next_silence_check = now + 250;
@@ -3339,6 +3348,10 @@ async fn open_player(
     };
     #[allow(unused_mut)]
     let mut player = Player::new(child, purpose, presence);
+    // Only the native windows say so. ffplay and ffmpeg do not.
+    player.reports_images = cfg!(any(windows, target_os = "macos"))
+        && !headless
+        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1");
     #[cfg(target_os = "macos")]
     {
         player.feedback = feedback;

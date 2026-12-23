@@ -21,6 +21,8 @@ use tokio::{
 
 /// Packets come at least once a second in a live session, so this much silence is an outage.
 const SILENCE_MS: u64 = 2500;
+/// A player that never says the image is on screen must not leave the app waiting for it.
+const IMAGE_LIMIT: Duration = Duration::from_secs(3);
 
 pub(crate) struct AbortOnDrop(pub JoinHandle<()>);
 impl Drop for AbortOnDrop {
@@ -29,11 +31,68 @@ impl Drop for AbortOnDrop {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Signal {
     FirstFrame,
     DecoderFailed,
     VideoTimeout,
+}
+
+impl Signal {
+    /// What a line of the player's stderr says.
+    fn read(line: &str) -> Option<Self> {
+        if line.contains("first_frame_rendered=1") {
+            Some(Self::FirstFrame)
+        } else if line.contains("player_decoder_failed=1") {
+            Some(Self::DecoderFailed)
+        } else if line.contains("player_video_timeout=1") {
+            Some(Self::VideoTimeout)
+        } else {
+            None
+        }
+    }
+}
+
+/// Holds "video ready" until the window shows the first image of a session. Each method answers
+/// true when it is time to say it, which happens once.
+pub(crate) struct FirstImage {
+    reported: bool,
+    waiting: Option<Instant>,
+    told: bool,
+}
+
+impl FirstImage {
+    /// `reported` is false for a player that does not tell when it shows something.
+    pub fn new(reported: bool) -> Self {
+        Self {
+            reported,
+            waiting: None,
+            told: false,
+        }
+    }
+
+    /// A frame went to the window.
+    pub fn arrived(&mut self, now: Instant) -> bool {
+        if self.told || self.waiting.is_some() {
+            return false;
+        }
+        self.told = !self.reported;
+        self.waiting = self.reported.then_some(now);
+        self.told
+    }
+
+    /// The player showed an image. Before any frame of this session, it is an older one.
+    pub fn presented(&mut self) -> bool {
+        let first = self.waiting.take().is_some();
+        self.told |= first;
+        first
+    }
+
+    pub fn overdue(&mut self, now: Instant) -> bool {
+        self.waiting
+            .is_some_and(|since| now.duration_since(since) >= IMAGE_LIMIT)
+            && self.presented()
+    }
 }
 
 /// What the player was opened for. Another session may only take it over with the same needs.
@@ -108,6 +167,8 @@ pub(crate) struct Player {
     /// When the current session delivered its first frame, and whether any session ever did.
     pub playing: Option<Instant>,
     pub shown: bool,
+    /// The window says when an image is on screen.
+    pub reports_images: bool,
     #[cfg(target_os = "macos")]
     pub feedback: Option<std::os::unix::net::UnixDatagram>,
     #[cfg(target_os = "macos")]
@@ -128,12 +189,8 @@ impl Player {
     pub fn new(mut child: Child, purpose: Purpose, presence: Option<std::fs::File>) -> Self {
         let (tell, signals) = mpsc::channel(8);
         crate::media::spawn_stderr_drain(child.stderr.take(), "player", move |line| {
-            if line.contains("first_frame_rendered=1") {
-                let _ = tell.try_send(Signal::FirstFrame);
-            } else if line.contains("player_decoder_failed=1") {
-                let _ = tell.try_send(Signal::DecoderFailed);
-            } else if line.contains("player_video_timeout=1") {
-                let _ = tell.try_send(Signal::VideoTimeout);
+            if let Some(signal) = Signal::read(line) {
+                let _ = tell.try_send(signal);
             }
         });
         let pid = child.id().unwrap_or(0);
@@ -169,6 +226,7 @@ impl Player {
             codec: None,
             playing: None,
             shown: false,
+            reports_images: false,
             #[cfg(target_os = "macos")]
             feedback: None,
             #[cfg(target_os = "macos")]
@@ -385,4 +443,33 @@ fn silence_is_told_once_and_ends_with_the_next_packet() {
     assert_eq!(silence.update(10, 4000), None);
     assert_eq!(silence.update(11, 4250), Some(false));
     assert_eq!(silence.update(11, 6000), None);
+}
+
+#[test]
+fn video_is_ready_when_the_image_is_on_screen() {
+    assert_eq!(
+        Signal::read("first_frame_rendered=1 size=1920x1080 codec=HEVC"),
+        Some(Signal::FirstFrame)
+    );
+    assert_eq!(Signal::read("decoded=1 presented=1"), None);
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+
+    let mut image = FirstImage::new(true);
+    assert!(!image.presented(), "left over from the session before");
+    assert!(!image.arrived(at(0)));
+    assert!(!image.arrived(at(100)));
+    assert!(!image.overdue(at(2999)));
+    assert!(image.presented());
+    assert!(!image.presented() && !image.arrived(at(200)) && !image.overdue(at(9000)));
+
+    let mut silent = FirstImage::new(true);
+    assert!(!silent.overdue(at(9000)), "no frame yet");
+    assert!(!silent.arrived(at(0)));
+    assert!(silent.overdue(at(3000)));
+    assert!(!silent.presented() && !silent.overdue(at(9000)));
+
+    let mut other = FirstImage::new(false);
+    assert!(other.arrived(at(0)));
+    assert!(!other.arrived(at(1)) && !other.presented() && !other.overdue(at(9000)));
 }

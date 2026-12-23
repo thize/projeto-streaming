@@ -1062,6 +1062,7 @@ extern "C" __declspec(dllexport) int stream_play(){
     bool warnedNoFrames=false;
     bool diagToastActive=false;
     bool shownDecodeErrToast=false;
+    bool announceImage=true;
     std::vector<double> durations;
     try{
         for(;;){
@@ -1102,6 +1103,7 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(output.hwnd&&input.linkLost.exchange(false,std::memory_order_acq_rel)){
                 // The next frame hides it, as it does with the other notices.
                 diagToastActive=true;
+                announceImage=true;
                 controls.showToast(output.hwnd,L"A rede caiu. Reconectando…",true);
             }
             if(output.wait&&waitForSlot&&!ownsSlot){
@@ -1136,6 +1138,11 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(!shown)m2::lab.start(input.raw);
 #endif
             output.show(f,vsync);
+            if(announceImage){
+                announceImage=false;
+                fprintf(stderr,"first_frame_rendered=1\n");
+                fflush(stderr);
+            }
             if(diagToastActive){
                 diagToastActive=false;
                 shownDecodeErrToast=false;
