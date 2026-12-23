@@ -603,9 +603,18 @@ static void wheel(NSEvent *e){
 #include <sys/socket.h>
 static CHHapticEngine *engines[4];
 static id<CHHapticPatternPlayer> effects[4];
+static uint8_t effectLevels[4][2];
+static uint32_t effectRenewals[4];
 static void stopFeedback(unsigned slot){
     [effects[slot] stopAtTime:CHHapticTimeImmediate error:nil];
     effects[slot]=nil;
+}
+// A vibration lasts while the computer keeps sending it.
+static void renewFeedback(unsigned slot){
+    const uint32_t renewal=++effectRenewals[slot];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(effectRenewals[slot]==renewal)stopFeedback(slot);
+    });
 }
 static void feedbackInput(bool active){
     static const char *value=getenv("STREAM_RUMBLE_FD");
@@ -615,11 +624,18 @@ static void feedbackInput(bool active){
     for(int n=0;n<32 && recv(fd,event,sizeof(event),MSG_DONTWAIT)==3;n++){
         unsigned slot=event[0];
         if(slot>=4)continue;
+        if(!active||!attached[slot]||(!event[1]&&!event[2])){stopFeedback(slot);continue;}
+        if(effects[slot]&&effectLevels[slot][0]==event[1]&&effectLevels[slot][1]==event[2]){renewFeedback(slot);continue;}
         stopFeedback(slot);
-        if(!active||!attached[slot]||(!event[1]&&!event[2]))continue;
         if(!engines[slot]){
             engines[slot]=[controllers[slot].haptics createEngineWithLocality:GCHapticsLocalityDefault];
             if(![engines[slot] startAndReturnError:nil]){engines[slot]=nil;continue;}
+            __weak CHHapticEngine *engine=engines[slot];
+            engines[slot].stoppedHandler=^(CHHapticEngineStoppedReason){
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(engines[slot]==engine){engines[slot]=nil;effects[slot]=nil;}
+                });
+            };
         }
         float low=event[1],high=event[2];
         NSArray *parameters=@[
@@ -627,11 +643,13 @@ static void feedbackInput(bool active){
             [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:high/(high+low)]
         ];
         CHHapticEvent *pulse=[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-            parameters:parameters relativeTime:0 duration:0.5];
+            parameters:parameters relativeTime:0 duration:GCHapticDurationInfinite];
         CHHapticPattern *pattern=[[CHHapticPattern alloc] initWithEvents:@[pulse] parameters:@[] error:nil];
         if(!pattern)continue;
         effects[slot]=[engines[slot] createPlayerWithPattern:pattern error:nil];
-        [effects[slot] startAtTime:CHHapticTimeImmediate error:nil];
+        if(![effects[slot] startAtTime:CHHapticTimeImmediate error:nil]){effects[slot]=nil;continue;}
+        effectLevels[slot][0]=event[1];effectLevels[slot][1]=event[2];
+        renewFeedback(slot);
     }
 }
 

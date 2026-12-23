@@ -16,6 +16,11 @@ pub const NEUTRAL_AFTER: Duration = Duration::from_millis(250);
 /// The host unplugs the controller after this silence.
 pub const REMOVE_AFTER: Duration = Duration::from_secs(30);
 
+/// Clients end a vibration after 500 ms without news, so the host repeats one that lasts.
+pub const RUMBLE_RESEND: Duration = Duration::from_millis(150);
+/// A game that says nothing for this long no longer holds its vibration.
+pub const RUMBLE_STALE: Duration = Duration::from_secs(10);
+
 /// Bytes 6..19 of packet 7: attached flag, buttons, triggers and sticks.
 pub type State = [u8; 13];
 /// Attached with nothing pressed.
@@ -146,6 +151,53 @@ impl Watch {
     }
 }
 
+/// Host side of the vibration of one controller.
+#[derive(Default)]
+pub struct Rumble {
+    wanted: [u8; 2],
+    told: Option<Instant>,
+    sent: [u8; 2],
+    sent_at: Option<Instant>,
+    stops: u8,
+}
+
+impl Rumble {
+    /// The game set the motors.
+    pub fn set(&mut self, motors: [u8; 2], now: Instant) {
+        self.wanted = motors;
+        self.told = Some(now);
+    }
+
+    /// The controller is gone.
+    pub fn clear(&mut self) {
+        self.wanted = [0; 2];
+    }
+
+    /// The motor levels to send to the client now, if any.
+    pub fn poll(&mut self, focus: bool, now: Instant) -> Option<[u8; 2]> {
+        let fresh = self
+            .told
+            .is_some_and(|at| now.saturating_duration_since(at) < RUMBLE_STALE);
+        let motors = if focus && fresh { self.wanted } else { [0; 2] };
+        let since = self.sent_at.map(|at| now.saturating_duration_since(at));
+        if motors != [0; 2] {
+            if motors == self.sent && since.is_some_and(|t| t < RUMBLE_RESEND) {
+                return None;
+            }
+            self.stops = 0;
+        } else if self.sent != [0; 2] {
+            self.stops = COPIES - 1;
+        } else if self.stops > 0 && since.is_some_and(|t| t >= RESEND) {
+            self.stops -= 1;
+        } else {
+            return None;
+        }
+        self.sent = motors;
+        self.sent_at = Some(now);
+        Some(motors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +213,50 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_steady_vibration_is_renewed_until_the_game_goes_quiet() {
+        let t0 = Instant::now();
+        let mut r = Rumble::default();
+        let run = |r: &mut Rumble, focus, from: u32, to: u32| {
+            (from..to)
+                .filter_map(|ms| r.poll(focus, t0 + MS * ms).map(|v| (ms, v)))
+                .collect::<Vec<_>>()
+        };
+        assert!(run(&mut r, true, 0, 100).is_empty());
+        r.set([200, 80], t0);
+        let sent = run(&mut r, true, 0, 2000);
+        assert_eq!(sent.len(), 14);
+        assert!(sent.iter().all(|v| v.1 == [200, 80]));
+        assert!(sent.windows(2).all(|w| w[1].0 - w[0].0 == 150));
+        // No new word from the game: it ends, and the stop goes three times.
+        let rest = run(&mut r, true, 2000, 12_000);
+        let stops: Vec<_> = rest.iter().filter(|v| v.1 == [0; 2]).collect();
+        assert_eq!(
+            stops.iter().map(|v| v.0).collect::<Vec<_>>(),
+            [10_000, 10_033, 10_066]
+        );
+        assert_eq!(rest.last().unwrap().0, 10_066);
+    }
+
+    #[test]
+    fn zero_focus_loss_and_detach_stop_three_times() {
+        let t0 = Instant::now();
+        for end in 0..3 {
+            let mut r = Rumble::default();
+            r.set([9, 0], t0);
+            assert_eq!(r.poll(true, t0), Some([9, 0]));
+            match end {
+                0 => r.set([0; 2], t0),
+                1 => {}
+                _ => r.clear(),
+            }
+            let sent: Vec<_> = (1..1000)
+                .filter_map(|ms| r.poll(end != 1, t0 + MS * ms))
+                .collect();
+            assert_eq!(sent, [[0; 2]; 3]);
+        }
     }
 
     #[test]

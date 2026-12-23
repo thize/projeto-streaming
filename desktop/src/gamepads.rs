@@ -140,6 +140,7 @@ pub struct Pads {
     client: bool,
     pid: u32,
     last_rumble: [Option<Instant>; 4],
+    vibration: [pad::Rumble; 4],
     last_sample: Instant,
 }
 fn newer(id: u32, old: u32) -> bool {
@@ -206,6 +207,7 @@ impl Pads {
             client,
             pid,
             last_rumble: [None; 4],
+            vibration: Default::default(),
             last_sample: Instant::now(),
         }
     }
@@ -237,6 +239,7 @@ impl Pads {
                 if let Some(slot) = self.slots[i].take() {
                     self.leaving[i] = Some(slot.worker);
                 }
+                self.vibration[i].clear();
                 return Ok(());
             }
             if self.unavailable {
@@ -264,6 +267,12 @@ impl Pads {
             .map(|slot| slot.worker)
             .or_else(|| self.leaving[i].take());
         self.slots[i] = Some(Slot::open(i, report, previous, self.events.0.clone()));
+    }
+    fn vibrate(&mut self, c: &Connection, i: usize, focus: bool) -> Result<()> {
+        if let Some([large, small]) = self.vibration[i].poll(focus, Instant::now()) {
+            c.send_datagram(vec![0, 0, 0, 0, 8, i as u8, large, small].into())?;
+        }
+        Ok(())
     }
     pub fn tick(&mut self, c: &Connection, ticket: Option<[u8; 16]>) -> Result<()> {
         if !self.allowed {
@@ -302,12 +311,15 @@ impl Pads {
         } else {
             while let Ok(event) = self.events.1.try_recv() {
                 match event {
-                    Event::Rumble(i, large, small) if focus => {
-                        c.send_datagram(vec![0, 0, 0, 0, 8, i as u8, large, small].into())?;
+                    Event::Rumble(i, large, small) if self.slots[i].is_some() => {
+                        self.vibration[i].set([large, small], Instant::now());
+                        // At once, so a pulse shorter than the tick is not lost.
+                        self.vibrate(c, i, focus)?;
                     }
                     Event::Rumble(..) => {}
                     Event::Failed(i, e) => {
                         self.slots[i] = None;
+                        self.vibration[i].clear();
                         if !self.desktop {
                             return Err(e);
                         }
@@ -316,6 +328,9 @@ impl Pads {
                         eprintln!("Controle Xbox indisponível: {e:#}");
                     }
                 }
+            }
+            for i in 0..4 {
+                self.vibrate(c, i, focus)?;
             }
         }
         Ok(())
