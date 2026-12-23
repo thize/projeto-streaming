@@ -241,6 +241,8 @@ pub struct Flow {
     rough: Option<(Instant, u32)>,
     /// Raises in a row above the last known limit.
     climbed: u32,
+    /// How long to stay at that limit before trying more. Grows while the link refuses.
+    patience: Duration,
 }
 
 /// What to do with the next frame, given what QUIC still holds in this machine.
@@ -254,6 +256,8 @@ pub enum Room {
 }
 
 impl Flow {
+    const FIRST_TRY: Duration = Duration::from_secs(4);
+    const LAST_TRY: Duration = Duration::from_secs(20);
     pub fn new(maximum: u32) -> Self {
         Self {
             minimum: (maximum / 4).clamp(600, 2_000).min(maximum),
@@ -279,6 +283,7 @@ impl Flow {
             pause: None,
             rough: None,
             climbed: 0,
+            patience: Self::FIRST_TRY,
         }
     }
     /// A target at the old maximum follows the new one.
@@ -583,6 +588,12 @@ impl Flow {
         };
         self.cut = Some(now);
         self.near = None;
+        // Refused after a few steps: the limit is still there.
+        if (1..=4).contains(&self.climbed) {
+            self.patience = (self.patience * 2).min(Self::LAST_TRY);
+        } else if self.climbed > 0 {
+            self.patience = Self::FIRST_TRY;
+        }
         self.climbed = 0;
         self.target = next;
         Some(Reason::Congestion)
@@ -618,7 +629,7 @@ impl Flow {
         } else {
             let near = *self.near.get_or_insert(now);
             if !busy
-                || now.saturating_duration_since(near) < 10 * SECOND
+                || now.saturating_duration_since(near) < self.patience
                 || waited.is_some_and(|d| d < SECOND)
             {
                 return None;
@@ -627,7 +638,7 @@ impl Flow {
             self.climbed += 1;
             pct(
                 self.target,
-                105 + 5 * u64::from((self.climbed - 1) / 4).min(3),
+                105 + 5 * u64::from((self.climbed - 1) / 2).min(3),
             )
         };
         self.raised = Some(now);
@@ -1154,10 +1165,11 @@ mod sim {
                 };
                 let o = run(53_000, new(53_000), &link, 60_000);
                 assert!(o.frozen < 1_200, "{scene} {limit} {queue} {key} {o:?}");
-                let under = |t| o.at(t) <= limit * 105 / 100;
+                // Trying for more goes a little over it for a moment.
+                let under = |t| o.at(t) <= limit * 112 / 100;
                 assert!((16_500..28_000).step_by(100).all(under), "{:?}", o.changes);
                 // Free again, it comes back in seconds.
-                assert!(o.at(50_000) >= scene, "{:?}", o.changes);
+                assert!(o.at(48_000) >= scene, "{:?}", o.changes);
             }
         }
     }
