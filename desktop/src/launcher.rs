@@ -151,7 +151,14 @@ fn connection_stage_for_token(token: &str) -> Option<(u8, &'static str, bool)> {
         "desktop" => Some((4, "Controle remoto autorizado. Negociando vídeo…", false)),
         "mouse-only" => Some((4, "Modo visualização autorizado. Negociando vídeo…", false)),
         "waiting-video" => Some((5, "Aguardando primeiro quadro de vídeo…", false)),
-        "video-ready" | "connected" | "reconnected" => Some((5, "Conectado", true)),
+        "video-ready" | "connected" | "reconnected" | "capture-resumed" => {
+            Some((5, "Conectado", true))
+        }
+        "capture-interrupted" => Some((
+            5,
+            "A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização.",
+            true,
+        )),
         "reconnecting" => Some((5, "A rede caiu. Reconectando…", true)),
         _ => None,
     }

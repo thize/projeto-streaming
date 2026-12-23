@@ -964,7 +964,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             return 100;
         }
         if(dupHr==E_ACCESSDENIED||dupHr==DXGI_ERROR_ACCESS_LOST){
-            if(accessDeniedSince<=0.0)accessDeniedSince=now();
+            if(accessDeniedSince<=0.0){accessDeniedSince=now();fprintf(stderr,"capture_access=lost\n");fflush(stderr);}
             const double deniedElapsed=now()-accessDeniedSince;
             if(deniedElapsed>=2.0&&!emittedAccessDenied){
                 fprintf(stderr,"capture_status=waiting_access_denied hr=%08lx\n",dupHr);
@@ -973,6 +973,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
             if(count==0&&deniedElapsed>=4.0){
                 fprintf(stderr,"capture_status=no_frames_timeout reason=access_denied hr=%08lx\n",dupHr);
+                fprintf(stderr,"capture_access=back\n"); // Another route takes over.
                 fflush(stderr);
                 av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
                 return 100;
@@ -989,6 +990,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
             if(dupHr==E_ACCESSDENIED){
                 av_packet_free(&packet);av_frame_free(&packetFrame);av_buffer_unref(&hwDev);
+                fprintf(stderr,"capture_access=back\n");
                 fprintf(stderr,"direct_dxgi=fallback reason=dup_%08lx\n",dupHr);
                 return 100;
             }
@@ -997,6 +999,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             if(!recovery.available()){fprintf(stderr,"DuplicateOutput %08lx\n",dupHr);exit(5);}
             recovery.retry();Sleep(150);recover=true;continue;
         }
+        if(accessDeniedSince>0.0){fprintf(stderr,"capture_access=back\n");fflush(stderr);}
         accessWaitLogged=false;
         accessDeniedSince=0.0;
         emittedAccessDenied=false;

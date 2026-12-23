@@ -299,6 +299,19 @@ impl Player {
         let _ = lost;
     }
 
+    /// Says over the last frame that the computer cannot capture its screen.
+    pub fn capture_notice(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(socket) = &self.telemetry {
+            let _ = socket.send(&[2]);
+        }
+        // The next frame hides it on Windows.
+        #[cfg(windows)]
+        if self.codec.is_some() {
+            let _ = self.frames.try_send(NOTICE_CAPTURE.to_le_bytes().to_vec());
+        }
+    }
+
     /// Lets the window show what it already has and close.
     pub async fn finish(self, limit: Duration) -> Result<ExitStatus> {
         let Self {
@@ -321,6 +334,9 @@ impl Player {
 /// Matches `kLinkLost` in windows/native.cpp.
 #[cfg(windows)]
 const NOTICE_LOST: u32 = 0x8000_0001;
+/// Matches `kCaptureLost` in windows/native.cpp.
+#[cfg(windows)]
+const NOTICE_CAPTURE: u32 = 0x8000_0002;
 
 #[derive(Clone)]
 pub(crate) struct Exit(watch::Receiver<Option<ExitStatus>>);

@@ -3326,6 +3326,8 @@ static StatusBannerView *statusBanner = nil;
 static NetTelemetry latestNet{};
 // The network dropped and the last frame stays on screen until it comes back.
 static bool linkLost = false;
+// The computer cannot capture its screen, for example while Windows is locked.
+static bool captureLost = false;
 static void drainStatsSocket() {
     static const char *value = getenv("STREAM_STATS_FD");
     static int fd = value ? atoi(value) : -1;
@@ -3335,7 +3337,8 @@ static void drainStatsSocket() {
         const ssize_t size = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (size <= 0) break;
         if (size == 1) {
-            linkLost = buf[0] != 0;
+            linkLost = buf[0] == 1;
+            captureLost = buf[0] == 2;
             // The next session in this window has its own first image.
             if (linkLost) announceImage.store(true, std::memory_order_relaxed);
         } else parseNetTelemetry(buf, size_t(size), latestNet);
@@ -3494,12 +3497,19 @@ int main() {
             if (statusBanner) {
                 const unsigned curGpuErrors = gpuErrors.load(std::memory_order_relaxed);
                 if (curCompleted > 0) {
-                    if (linkLost && statusBanner.hidden) {
+                    static int shownNotice = 0;
+                    const int notice = linkLost ? 1 : captureLost ? 2 : 0;
+                    if (notice == 1 && (statusBanner.hidden || shownNotice != 1)) {
                         [statusBanner setMessage:@"Reconectando…"
                                           detail:@"A rede caiu. A última imagem fica na tela até a conexão voltar.\nCtrl+Alt+Shift+Q para sair."
                                          isError:NO];
+                    } else if (notice == 2 && (statusBanner.hidden || shownNotice != 2)) {
+                        [statusBanner setMessage:@"A captura do PC foi interrompida."
+                                          detail:@"O Windows pode estar bloqueado ou pedindo autorização.\nCtrl+Alt+Shift+Q para sair."
+                                         isError:NO];
                     }
-                    statusBanner.hidden = !linkLost;
+                    shownNotice = notice;
+                    statusBanner.hidden = !notice;
                 } else if (curGpuErrors >= 5) {
                     statusBanner.hidden = NO;
                     [statusBanner setMessage:@"Falha na renderização GPU Metal"

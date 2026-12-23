@@ -1,5 +1,10 @@
 use anyhow::{Result, bail, ensure};
-use std::{env, process::Stdio, sync::Mutex};
+use std::{
+    env,
+    process::Stdio,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStderr, Command},
@@ -7,9 +12,40 @@ use tokio::{
 
 static LAST_CAPTURE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
+/// The capture has to fail for this long before the client hears about it.
+const CAPTURE_BLOCKED_AFTER: Duration = Duration::from_secs(2);
+static CAPTURE_ACCESS: Mutex<CaptureAccess> = Mutex::new(CaptureAccess(None));
+
+/// Since when Windows refuses the screen, as the capture process tells it.
+struct CaptureAccess(Option<Instant>);
+impl CaptureAccess {
+    fn line(&mut self, line: &str, now: Instant) {
+        match line.trim_end() {
+            "capture_access=lost" => {
+                self.0.get_or_insert(now);
+            }
+            "capture_access=back" => self.0 = None,
+            _ => {}
+        }
+    }
+    fn blocked(&self, now: Instant) -> bool {
+        self.0
+            .is_some_and(|at| now.saturating_duration_since(at) >= CAPTURE_BLOCKED_AFTER)
+    }
+}
+
+pub fn capture_blocked() -> bool {
+    CAPTURE_ACCESS
+        .lock()
+        .is_ok_and(|access| access.blocked(Instant::now()))
+}
+
 pub fn clear_last_capture_error() {
     if let Ok(mut slot) = LAST_CAPTURE_ERROR.lock() {
         *slot = None;
+    }
+    if let Ok(mut access) = CAPTURE_ACCESS.lock() {
+        access.0 = None;
     }
 }
 
@@ -580,6 +616,9 @@ pub fn source(
             .spawn()?;
         let report = video_req.format_report.clone();
         spawn_stderr_drain(child.stderr.take(), "capture", move |line| {
+            if let Ok(mut access) = CAPTURE_ACCESS.lock() {
+                access.line(line, Instant::now());
+            }
             if let Some(report) = &report
                 && let Some(format) = capture_format(line)
             {
@@ -1188,4 +1227,20 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn a_refused_screen_is_told_after_two_seconds_and_until_it_is_back() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut access = CaptureAccess(None);
+    access.line("capture_access=lost", at(0));
+    assert!(!access.blocked(at(1999)));
+    // A retry that fails again does not restart the wait.
+    access.line("capture_access=lost", at(1500));
+    assert!(access.blocked(at(2000)) && access.blocked(at(9000)));
+    access.line("capture_access=back", at(9100));
+    assert!(!access.blocked(at(20_000)));
+    access.line("capture_access=lost", at(30_000));
+    assert!(!access.blocked(at(31_000)) && access.blocked(at(32_000)));
 }

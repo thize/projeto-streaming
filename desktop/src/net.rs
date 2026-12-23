@@ -63,6 +63,9 @@ const AUTH: Duration = Duration::from_secs(8);
 /// The same device opened a new session while the host still held its old one.
 pub(crate) const REPLACED: &[u8] = b"replaced";
 const VERSION: &[u8] = b"STR2";
+/// Datagram of type 25, repeated while the computer cannot capture its screen. Older
+/// clients ignore it.
+const CAPTURE_BLOCKED: [u8; 6] = [0, 0, 0, 0, 25, 1];
 fn server(addr: SocketAddr) -> Result<(Endpoint, String, [u8; 32])> {
     server_with(
         addr,
@@ -1847,7 +1850,12 @@ pub(crate) async fn send_session_with_hello(
                             governor.older_target(kbps, reason);
                             announce(&governor);
                         }
-                        _ = status_tick.tick() => announce(&governor),
+                        _ = status_tick.tick() => {
+                            announce(&governor);
+                            if media::capture_blocked() {
+                                let _ = c_media.send_datagram(bytes::Bytes::from_static(&CAPTURE_BLOCKED));
+                            }
+                        }
                         Some(local_abs) = cursor_mode_rx.recv(), if cursor_sync => {
                             // Without the channel the pointer stays in the video.
                             if !local_abs || cursor.open() {
@@ -2949,6 +2957,7 @@ async fn client_session(
     let mut link: Option<stream_access::quality::Link> = None;
     let mut link_seq = None;
     let mut arrived = 0u64;
+    let mut capture_blocked = false;
     let mut next_full_report = 0u64;
     #[cfg(target_os = "macos")]
     let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
@@ -3040,6 +3049,16 @@ async fn client_session(
                         Err(err) => return Err(err.into()),
                     };
                     last_datagram_seen_ms = now_dg;
+                    if rfd && d[..] == CAPTURE_BLOCKED {
+                        if !capture_blocked {
+                            capture_blocked = true;
+                            crate::session_log::warn("client", "host capture interrupted");
+                            status("capture-interrupted");
+                        }
+                        // Repeated, so a network notice in between does not hide it for good.
+                        player.capture_notice();
+                        continue;
+                    }
                     if rfd {
                         if d.len() >= engine::fec::HEADER_LEN
                             && matches!(d[4], engine::fec::KIND_DATA | engine::fec::KIND_PARITY)
@@ -3195,6 +3214,11 @@ async fn client_session(
                 }
                 if !rec.frames.is_empty() {
                     last_complete_frame_ms = now;
+                    if capture_blocked {
+                        capture_blocked = false;
+                        player.notice(false);
+                        status("capture-resumed");
+                    }
                     if !first_video_frame_received {
                         first_video_frame_received = true;
                         player.play();

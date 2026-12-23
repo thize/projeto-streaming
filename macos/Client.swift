@@ -2234,6 +2234,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         // The session goes on, so the stage stays as it was.
         case "reconnecting": stopRelayWatch(); show("A rede caiu. Reconectando a \(connectionName())…"); return
         case "reconnected": watchRelay(); show("Conectado a \(ip.stringValue)."); return
+        case "capture-interrupted": show("A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização."); return
+        case "capture-resumed": show("Conectado a \(ip.stringValue)."); return
         case "connected":
             watchRelay()
             stopConnectionTimer()
