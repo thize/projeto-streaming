@@ -21,6 +21,13 @@ struct GamepadSnapshot: Equatable {
     static func detached(slot: UInt8) -> GamepadSnapshot {
         GamepadSnapshot(slot: slot, buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0, attached: false)
     }
+
+    // Buttons, attachment and a control back at rest cannot wait; other axis movement can.
+    func onlyMoved(from old: GamepadSnapshot) -> Bool {
+        attached == old.attached && buttons == old.buttons &&
+            zip([lt, rt], [old.lt, old.rt]).allSatisfy { $0 != 0 || $1 == 0 } &&
+            zip([lx, ly, rx, ry], [old.lx, old.ly, old.rx, old.ry]).allSatisfy { $0 != 0 || $1 == 0 }
+    }
 }
 
 enum GamepadButton {
@@ -89,11 +96,13 @@ struct GamepadGate: Equatable {
 
 struct GamepadSlots<Device: AnyObject> {
     static var maxSlots: Int { 4 }
+    static var axisInterval: Double { 0.004 }
 
     private struct PhysicalSlot {
         let device: Device
         var gate: GamepadGate
         var lastSent: GamepadSnapshot?
+        var sentAt = -Double.infinity
     }
 
     private struct VirtualSlot {
@@ -153,7 +162,9 @@ struct GamepadSlots<Device: AnyObject> {
         slots.firstIndex(where: { $0 == nil })
     }
 
-    mutating func syncPhysical(_ available: [Device], read: (Device) -> RawGamepadState) -> (snapshots: [GamepadSnapshot], detachedSlots: [UInt8]) {
+    // Axis movement closer than axisInterval is held back: poll again at flushAt for the latest value.
+    mutating func syncPhysical(_ available: [Device], now: Double = .infinity, read: (Device) -> RawGamepadState) -> (snapshots: [GamepadSnapshot], detachedSlots: [UInt8], flushAt: Double?) {
+        var flushAt: Double?
         var snapshots: [GamepadSnapshot] = []
         var detachedSlots: [UInt8] = []
 
@@ -195,13 +206,19 @@ struct GamepadSlots<Device: AnyObject> {
                 ry: RawGamepadState.toStick(raw.rightY)
             )
             if state.lastSent != snap {
-                snapshots.append(snap)
-                state.lastSent = snap
+                let due = state.sentAt + Self.axisInterval
+                if let last = state.lastSent, now < due, snap.onlyMoved(from: last) {
+                    flushAt = min(flushAt ?? due, due)
+                } else {
+                    snapshots.append(snap)
+                    state.lastSent = snap
+                    state.sentAt = now
+                }
             }
             slots[i] = .physical(state)
         }
 
-        return (snapshots, detachedSlots)
+        return (snapshots, detachedSlots, flushAt)
     }
 
     mutating func disconnect(_ device: Device) -> (snapshot: GamepadSnapshot, slot: UInt8)? {

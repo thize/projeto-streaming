@@ -147,3 +147,46 @@ struct PlaybackStats {
                       Int(elapsed)/3600, Int(elapsed)/60%60, Int(elapsed)%60) + stall + failures
     }
 }
+
+// Access units waiting for the decoder. A backlog is dropped up to the next keyframe:
+// skipping a single frame would break the ones that refer to it.
+struct DecodeBacklog {
+    // Half a second at 60 fps, so the burst after a lost packet still fits.
+    static let limit = 30
+    private var waiting = 0
+    private var skipping = false
+    private(set) var closed = false
+
+    mutating func admit(keyframe: @autoclosure () -> Bool) -> Bool {
+        if closed { return false }
+        if waiting >= Self.limit { skipping = true }
+        else if skipping && keyframe() { skipping = false }
+        if skipping { return false }
+        waiting += 1
+        return true
+    }
+    mutating func done() { waiting -= 1 }
+    mutating func close() { closed = true }
+
+    // An H.264 IDR slice, or the HEVC VPS that precedes each of its keyframes. HEVC NAL
+    // headers are even here, so they never look like the former.
+    static func isKeyframe(_ bytes: Data) -> Bool {
+        var zeros = 0, header = false
+        var previous: UInt8 = 0
+        for byte in bytes {
+            if header {
+                if byte & 0x9f == 5 { return true }
+                previous = byte
+                header = false
+                zeros = 0
+                continue
+            }
+            if previous == 0x40 && byte == 1 { return true }
+            previous = 0
+            if byte == 0 { zeros += 1; continue }
+            header = byte == 1 && zeros >= 2
+            zeros = 0
+        }
+        return false
+    }
+}

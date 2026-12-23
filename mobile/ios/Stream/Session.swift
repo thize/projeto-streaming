@@ -186,6 +186,7 @@ final class Worker {
             #if DEBUG && targetEnvironment(simulator)
             self.player?.finishProbe()
             #endif
+            self.player?.close()
             DispatchQueue.main.async { self.model?.event(self, 0, "") }
         }
     }
@@ -482,6 +483,7 @@ final class Model: ObservableObject {
         needsResume = false
         audioPaused = false
         worker?.player?.pauseAudio(true)
+        worker?.player?.stop()
         catalog = AppCatalog()
         if let worker { stream_stop(worker.ptr) }
         micState = ""; mailbox = TextMailbox()

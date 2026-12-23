@@ -15,6 +15,10 @@ final class Player: NSObject, MTKViewDelegate {
         return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
     }
     private var index: Int64 = 0
+    // Decoding has its own queue so the network loop, which also sends the input, never
+    // waits for it. It owns the session, the format and the parameter sets.
+    private let decodeQueue = DispatchQueue(label: "local.stream.decode", qos: .userInteractive)
+    private var backlog = DecodeBacklog()
     private let lock = NSLock()
     private var generation: UInt64 = 0
     private var lastDrawn: UInt64?
@@ -122,14 +126,16 @@ final class Player: NSObject, MTKViewDelegate {
     #if DEBUG && targetEnvironment(simulator)
     func finishProbe() {
         guard probe else { return }
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        let name = decodeQueue.sync {
+            if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+            return vps.isEmpty ? "H264" : "HEVC"
+        }
         let (frames,stats) = lock.withLock {
             (decodedVideo,[self.stats.submitted,self.stats.completed,self.stats.errors,repeatsSkipped,displayRate])
         }
         let gpu = URL.cachesDirectory.appending(path:"stream-test-metal")
         try? stats.map(String.init).joined(separator:" ").write(to:gpu,atomically:true,encoding:.utf8)
         let video = URL.cachesDirectory.appending(path: "stream-test-video")
-        let name = vps.isEmpty ? "H264" : "HEVC"
         try? "\(name) \(frames)".write(to: video, atomically: true, encoding: .utf8)
         soundQueue.sync {
             let path = URL.cachesDirectory.appending(path: "stream-test-pcm")
@@ -165,6 +171,27 @@ final class Player: NSObject, MTKViewDelegate {
     }
 
     func decode(_ bytes: Data) {
+        guard lock.withLock({ backlog.admit(keyframe: DecodeBacklog.isKeyframe(bytes)) }) else { return }
+        decodeQueue.async { [self] in
+            if !lock.withLock({ backlog.closed }) { decodeNow(bytes) }
+            lock.withLock { backlog.done() }
+        }
+    }
+
+    // Frames still waiting are dropped and later ones refused.
+    func stop() { lock.withLock { backlog.close() } }
+
+    // Call after the last decode(): waits for the frame in progress and releases the decoder.
+    func close() {
+        stop()
+        decodeQueue.sync {
+            if let session { VTDecompressionSessionInvalidate(session) }
+            session = nil
+            format = nil
+        }
+    }
+
+    private func decodeNow(_ bytes: Data) {
         var frame = Data()
         var start = 0, zeros = 0
         func nal(_ end: Int) {
@@ -270,7 +297,7 @@ final class Player: NSObject, MTKViewDelegate {
         }
         lastView = view
         lastSize = size
-        lastDrawn = sequence
+        lock.withLock { lastDrawn = sequence }
         command.present(drawable)
         command.commit()
     }

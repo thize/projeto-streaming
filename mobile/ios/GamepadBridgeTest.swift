@@ -155,6 +155,27 @@ import Foundation
         _ = full.syncPhysical([FakePad(), FakePad(), FakePad(), FakePad()]) { $0.state }
         precondition(full.attachVirtual() == nil)
 
+        // Axis movement is limited to one report every 4 ms; buttons and rest are not.
+        var paced = GamepadSlots<FakePad>()
+        let stick = FakePad()
+        func poll(_ now: Double) -> (snapshots: [GamepadSnapshot], detachedSlots: [UInt8], flushAt: Double?) {
+            paced.syncPhysical([stick], now: now) { $0.state }
+        }
+        _ = poll(1)
+        stick.state.leftX = 0.5
+        precondition(poll(1.01).snapshots.count == 1)
+        stick.state.leftX = 0.6
+        let early = poll(1.011)
+        precondition(early.snapshots.isEmpty && early.flushAt == 1.01 + 0.004)
+        stick.state.leftX = 1
+        precondition(poll(1.012).snapshots.isEmpty)
+        let flushed = poll(1.015)
+        precondition(flushed.snapshots.first?.lx == 32767 && flushed.flushAt == nil)
+        stick.state.buttons = GamepadButton.a
+        precondition(poll(1.0151).snapshots.first?.buttons == GamepadButton.a)
+        stick.state.leftX = 0
+        precondition(poll(1.0152).snapshots.first?.lx == 0)
+
         // 8. Rumble binary event 25 parser: unsigned bytes, slot bounds, 500 ms cap, stop on (0,0).
         precondition(RumbleParser.parse(Data()) == nil)
         precondition(RumbleParser.parse(Data([0, 10])) == nil)

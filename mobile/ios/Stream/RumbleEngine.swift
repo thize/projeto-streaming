@@ -157,6 +157,7 @@ final class SessionInputController {
     private let rumbleEngine = RumbleEngine()
     private weak var attachedKeyboard: GCKeyboard?
     private weak var lastWorker: Worker?
+    private var flushPending = false
 
     static func readExtendedGamepad(_ g: GCExtendedGamepad) -> RawGamepadState {
         var buttons: UInt16 = 0
@@ -196,7 +197,8 @@ final class SessionInputController {
         if let model = worker.model {
             for controller in controllers { observe(controller, model: model) }
         }
-        let update = gamepadSlots.syncPhysical(controllers) { controller in
+        let now = ProcessInfo.processInfo.systemUptime
+        let update = gamepadSlots.syncPhysical(controllers, now: now) { controller in
             guard let pad = controller.extendedGamepad else { return RawGamepadState() }
             return Self.readExtendedGamepad(pad)
         }
@@ -205,6 +207,15 @@ final class SessionInputController {
         }
         for snapshot in update.snapshots {
             worker.sendGamepad(snapshot)
+        }
+        if let at = update.flushAt, !flushPending {
+            flushPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, at - now)) { [weak self, weak worker] in
+                guard let self else { return }
+                flushPending = false
+                guard let worker, worker.model?.canAcceptInput == true, worker.model?.worker === worker else { return }
+                pollPhysicalGamepads(worker: worker)
+            }
         }
     }
 

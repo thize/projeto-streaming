@@ -36,6 +36,22 @@ import Foundation
             longRun.finish(ticket, success: true, now: Double(i)/60)
         }
         precondition(longRun.summary(at: 28800) == "Metal 60.0 fps · 08:00:00")
+        func unit(_ nals: [[UInt8]]) -> Data { Data(nals.flatMap { [0, 0, 0, 1] + $0 }) }
+        precondition(DecodeBacklog.isKeyframe(unit([[0x09, 0x10], [0x67, 1], [0x68, 1], [0x65, 0x88]])))
+        precondition(DecodeBacklog.isKeyframe(unit([[0x46, 1], [0x40, 1], [0x42, 1], [0x26, 1]])))
+        precondition(!DecodeBacklog.isKeyframe(unit([[0x09, 0x30], [0x41, 0x9a]])))
+        precondition(!DecodeBacklog.isKeyframe(unit([[0x46, 1], [0x02, 1]])))
+        var backlog = DecodeBacklog()
+        for _ in 0..<DecodeBacklog.limit { precondition(backlog.admit(keyframe: false)) }
+        precondition(!backlog.admit(keyframe: true))
+        backlog.done()
+        precondition(!backlog.admit(keyframe: false))
+        precondition(backlog.admit(keyframe: true))
+        backlog.done()
+        precondition(backlog.admit(keyframe: false))
+        backlog.close()
+        backlog.done()
+        precondition(!backlog.admit(keyframe: true))
         print("OK rotations, two in flight, duplicate and reordered completions, failures, retry, stall and simulated 8 h")
     }
 }
