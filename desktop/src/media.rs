@@ -380,6 +380,8 @@ pub enum MacSource {
         std::sync::Arc<
             std::sync::Mutex<Option<tokio::sync::mpsc::Sender<crate::apple::CaptureControl>>>,
         >,
+        // Receives the ID of the display being captured.
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
     ),
     Shared,
     Isolated(u32),
@@ -397,11 +399,13 @@ pub fn source(
     #[cfg(target_os = "macos")] source: MacSource,
 ) -> Result<(Child, Option<Child>)> {
     #[cfg(target_os = "macos")]
-    let (isolated, quality, ctrl_slot) = match source {
-        MacSource::Direct(tx) => (None, Some(tx), None),
-        MacSource::DirectWithControl(tx, slot) => (None, Some(tx), Some(slot)),
-        MacSource::Shared => (None, None, None),
-        MacSource::Isolated(selector) => (Some(selector), None, None),
+    let (isolated, quality, ctrl_slot, display_slot) = match source {
+        MacSource::Direct(tx) => (None, Some(tx), None, None),
+        MacSource::DirectWithControl(tx, slot, display) => {
+            (None, Some(tx), Some(slot), Some(display))
+        }
+        MacSource::Shared => (None, None, None, None),
+        MacSource::Isolated(selector) => (Some(selector), None, None, None),
     };
     clear_last_capture_error();
     let fps = video_req.fps.map_or_else(
@@ -737,7 +741,13 @@ pub fn source(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()?;
-            spawn_stderr_drain(capture.stderr.take(), "screen-host", |line| {
+            spawn_stderr_drain(capture.stderr.take(), "screen-host", move |line| {
+                if let Some(slot) = &display_slot
+                    && let Some(id) = line.strip_prefix("capture_display=")
+                    && let Ok(id) = id.parse()
+                {
+                    slot.store(id, std::sync::atomic::Ordering::Relaxed);
+                }
                 if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
                     && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
                 {

@@ -4,6 +4,11 @@ use std::{
     io::Write,
     os::fd::OwnedFd,
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -200,12 +205,15 @@ fn input_lock(pid: i32) -> Result<Option<std::fs::File>> {
 }
 
 // Same value as GameInputGate.pointerTimeout in macos/GameInputGate.swift.
-const POINTER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+const POINTER_TIMEOUT: Duration = Duration::from_millis(250);
+const DISPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Input {
     child: tokio::process::Child,
     pipe: tokio::process::ChildStdin,
     rx: engine::control::Sources,
+    // Display ID still expected from the capture (zero until known) and how long to wait for it.
+    capture_display: Option<(Arc<AtomicU32>, Instant)>,
 }
 impl Input {
     fn target(allow: bool) -> Result<Option<i32>> {
@@ -278,7 +286,12 @@ impl Input {
             child,
             pipe,
             rx: Default::default(),
+            capture_display: None,
         })
+    }
+    /// Holds absolute positions back until the capture tells which display it shows.
+    pub fn await_display(&mut self, id: Arc<AtomicU32>) {
+        self.capture_display = Some((id, Instant::now() + DISPLAY_TIMEOUT));
     }
     pub async fn release(mut self) -> Result<()> {
         drop(self.pipe);
@@ -295,6 +308,18 @@ impl Input {
             self.child.try_wait()?.is_none(),
             "permissão de controle encerrada"
         );
+        let mut display_unknown = false;
+        if let Some((id, deadline)) = &self.capture_display {
+            match id.load(Ordering::Relaxed) {
+                // After the deadline the initial choice is used. A late ID still replaces it.
+                0 => display_unknown = Instant::now() < *deadline,
+                id => {
+                    let cmd = format!("D {id}\n");
+                    self.pipe.write_all(cmd.as_bytes()).await?;
+                    self.capture_display = None;
+                }
+            }
+        }
         if p.len() >= 9 && p[4] == 16 {
             let cmd = format!("K {} {}\n", p[5], p[6]);
             self.pipe.write_all(cmd.as_bytes()).await?;
@@ -307,7 +332,7 @@ impl Input {
             self.pipe.write_all(cmd.as_bytes()).await?;
             return Ok(());
         }
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if let Some(event) = self.rx.receive_with_timeout(p, true, now, POINTER_TIMEOUT) {
             let motion = event.motion;
             // Middle and side buttons travel apart from left and right.
@@ -315,13 +340,17 @@ impl Input {
                 Some(bits) if event.focused && p[4] == 10 => bits & 28,
                 _ => 0,
             };
+            let absolute = event.absolute && event.focused;
+            // A click without its position would land wherever the cursor is.
+            let (buttons, absolute, dx, dy) = if absolute && display_unknown {
+                (0, false, 0, 0)
+            } else {
+                (event.buttons | extra, absolute, motion.dx, motion.dy)
+            };
             let cmd = format!(
-                "{} {} {} {} {}\n",
+                "{} {buttons} {} {dx} {dy}\n",
                 motion.held,
-                event.buttons | extra,
-                u8::from(event.absolute && event.focused),
-                motion.dx,
-                motion.dy
+                u8::from(absolute),
             );
             self.pipe.write_all(cmd.as_bytes()).await?;
         }
@@ -379,6 +408,33 @@ mod input_tests {
         next_input.release().await?;
         assert!(input_lock(pid)?.is_some());
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn absolute_position_waits_for_the_captured_display() -> Result<()> {
+        let pid = -((std::process::id() as i32) + 3);
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"read a && read b && read c && test "$a" = "0 0 0 0 0" && test "$b" = "D 7" && test "$c" = "0 1 1 200 0""#,
+        ]);
+        let mut input = Input::spawn(command, Input::acquire(pid).await?)?;
+        let display = Arc::new(AtomicU32::new(0));
+        input.await_display(display.clone());
+        let mut packet = [0u8; 24];
+        packet[4] = 10;
+        packet[14] = 1;
+        packet[15] = 1;
+        packet[16] = 1;
+        packet[9] = 100;
+        input.deliver(&packet).await?;
+        display.store(7, Ordering::Relaxed);
+        packet[3] = 1;
+        packet[9] = 200;
+        input.deliver(&packet).await?;
+        input.release().await?;
+        std::fs::remove_file(input_lock_path(pid)?)?;
         Ok(())
     }
 

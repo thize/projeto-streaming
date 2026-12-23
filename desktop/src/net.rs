@@ -1505,6 +1505,12 @@ pub(crate) async fn send_session_with_hello(
     });
     #[cfg(target_os = "macos")]
     let mac_ctrl_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    #[cfg(target_os = "macos")]
+    let mac_display = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    #[cfg(target_os = "macos")]
+    if let Some(input) = mac_input.as_mut() {
+        input.await_display(mac_display.clone());
+    }
     let (mut child, _capture) = match media::source(
         mode,
         encoder.clone(),
@@ -1518,7 +1524,7 @@ pub(crate) async fn send_session_with_hello(
         },
         &video_req,
         #[cfg(target_os = "macos")]
-        media::MacSource::DirectWithControl(_quality_tx, mac_ctrl_slot.clone()),
+        media::MacSource::DirectWithControl(_quality_tx, mac_ctrl_slot.clone(), mac_display),
     ) {
         Ok(pair) => pair,
         Err(err) => {

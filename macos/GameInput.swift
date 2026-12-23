@@ -13,7 +13,7 @@ guard AXIsProcessTrusted() else {
 let desktopMode = (pid == 0)
 let game: NSRunningApplication? = desktopMode ? nil : NSRunningApplication(processIdentifier: pid)
 if !desktopMode && game == nil { exit(2) }
-let displayID = ProcessInfo.processInfo.environment["STREAM_MAC_DISPLAY"].flatMap(UInt32.init) ?? CGMainDisplayID()
+var displayID = ProcessInfo.processInfo.environment["STREAM_MAC_DISPLAY"].flatMap(UInt32.init) ?? CGMainDisplayID()
 let keys: [CGKeyCode] = [13,0,1,2,49,14,3]
 let pcScan: [UInt8] = [
     0x1e,0x1f,0x20,0x21,0x23,0x22,0x2c,0x2d,0x2e,0x2f,0x56,0x30,0x10,0x11,0x12,0x13,
@@ -194,6 +194,11 @@ DispatchQueue.global().async {
                 guard checkAccess() else { return }
                 applyScroll(dy, dx)
             }
+            continue
+        }
+        if parts.count == 2 && parts[0] == "D", let id = UInt32(parts[1]) {
+            // An inactive display would end the lease, so keep the first choice then.
+            DispatchQueue.main.sync { if CGDisplayIsActive(id) != 0 { displayID = id } }
             continue
         }
         let x = parts.compactMap { Int($0) }

@@ -328,6 +328,8 @@ extension Capture {
             deadline = Double(seconds)
         }
         try await stream.startCapture()
+        // The host's input helper positions the pointer on this display.
+        FileHandle.standardError.write(Data("capture_display=\(display.displayID)\n".utf8))
         let start = ProcessInfo.processInfo.systemUptime
         while CGPreflightScreenCaptureAccess() && ProcessInfo.processInfo.systemUptime - start < deadline {
             if environment["STREAM_ADAPT"] == "1" || capture.rawFraming { try capture.updateBudget(maximum: rate) }
