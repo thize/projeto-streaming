@@ -54,6 +54,8 @@ import GameController
             (.keyZ, 0x2C, false),
             (.nonUSBackslash, 0x56, false),
             (.keypadEnter, 0x1C, true),
+            (.international1, 0x73, false),
+            (GCKeyCode(rawValue: 0x85), 0x7E, false), // Keypad Comma has no named constant.
         ]
         for (code, scan, extended) in extendedCases {
             precondition(ScancodeMap.mapExtendedPhysicalKey(code.rawValue) == Scancode(scan: scan, extended: extended))
@@ -61,12 +63,14 @@ import GameController
         precondition(ScancodeMap.mapExtendedPhysicalKey(0) == nil)
         precondition(ScancodeMap.mapExtendedPhysicalKey(0xFFF) == nil)
 
-        // 3. Protocol scancode range 1..=0x70 enforced.
+        // 3. Protocol scancode range 1..=0x7E enforced.
         precondition(Scancode(scan: 0) == nil)
-        precondition(Scancode(scan: 0x71) == nil)
+        precondition(Scancode(scan: 0x7F) == nil)
         precondition(Scancode(scan: 0x80) == nil)
         precondition(Scancode(scan: 1) != nil)
         precondition(Scancode(scan: 0x70) != nil)
+        precondition(Scancode(scan: 0x73) != nil)
+        precondition(Scancode(scan: 0x7E) != nil)
 
         // 4. HeldScancodes suppresses repeats, ref-counts aliases across devices, and releases cleanly.
         var held = HeldScancodes()

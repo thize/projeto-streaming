@@ -19,7 +19,7 @@ void stream_input(Session *, int32_t x, int32_t y, uint8_t buttons, uint8_t keys
 // Report changes only: the session repeats held controls and keep-alives. Returns 1 if queued, 0 otherwise.
 int32_t stream_gamepad(Session *, uint8_t slot, uint8_t attached, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 // Queue Set 1 scancode (packet type 16) for desktop (DTP1) sessions; dropped on non-desktop sessions.
-// scan must be 1..0x70; extended != 0 sets E0 (0x80); pressed != 0 for key down. Returns 1 if queued, 0 otherwise.
+// scan must be 1..0x7E; extended != 0 sets E0 (0x80); pressed != 0 for key down. Returns 1 if queued, 0 otherwise.
 int32_t stream_key_scancode(Session *, uint16_t scan, uint8_t extended, uint8_t pressed);
 // Report from the UI thread, at least every 150 ms, that the interface is alive and focused:
 // held keys stay down only meanwhile. focused == 0 releases every key and button.

@@ -667,7 +667,7 @@ pub unsafe extern "C" fn stream_gamepad(
 }
 
 /// Queue a Set 1 keyboard scancode event (packet type 16) for desktop (`DTP1`) sessions.
-/// `scan` must be `1..=0x70`; `extended != 0` sets the `E0` bit (`0x80`).
+/// `scan` must be `1..=0x7E`; `extended != 0` sets the `E0` bit (`0x80`).
 /// Returns 1 if queued, 0 if invalid, full, or disconnected.
 ///
 /// # Safety
@@ -679,7 +679,7 @@ pub unsafe extern "C" fn stream_key_scancode(
     extended: u8,
     pressed: u8,
 ) -> i32 {
-    if ptr.is_null() || scan == 0 || scan > 0x70 {
+    if ptr.is_null() || scan == 0 || scan > 0x7E {
         return 0;
     }
     let mut p = [0u8; 24];

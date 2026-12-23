@@ -3,7 +3,7 @@ package local.stream
 /** Pure-JVM Android KeyEvent.KEYCODE_* to PC Set 1 scancode mapping (zero Android imports). */
 internal data class Scancode(val scan: Int, val extended: Boolean = false) {
     init {
-        require(scan in 1..0x70) { "scancode out of range: $scan" }
+        require(scan in 1..0x7E) { "scancode out of range: $scan" }
     }
 }
 
@@ -117,6 +117,8 @@ internal object ScancodeMap {
         140 -> Scancode(0x44) // F10
         141 -> Scancode(0x57) // F11
         142 -> Scancode(0x58) // F12
+        217 -> Scancode(0x73) // RO (ABNT2 slash)
+        159 -> Scancode(0x7E) // NUMPAD_COMMA (ABNT2 keypad dot)
         else -> null
     }
 

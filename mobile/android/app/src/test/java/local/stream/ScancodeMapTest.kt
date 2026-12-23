@@ -49,6 +49,8 @@ class ScancodeMapTest {
         assertEquals(Scancode(0x3B, false), ScancodeMap.mapExtendedPhysicalKey(131)) // F1
         assertEquals(Scancode(0x57, false), ScancodeMap.mapExtendedPhysicalKey(141)) // F11
         assertEquals(Scancode(0x58, false), ScancodeMap.mapExtendedPhysicalKey(142)) // F12
+        assertEquals(Scancode(0x73, false), ScancodeMap.mapExtendedPhysicalKey(217)) // RO (ABNT2)
+        assertEquals(Scancode(0x7E, false), ScancodeMap.mapExtendedPhysicalKey(159)) // NUMPAD_COMMA (ABNT2)
         assertNull(ScancodeMap.mapExtendedPhysicalKey(999))
     }
 
@@ -59,7 +61,7 @@ class ScancodeMapTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun scancodeRejectsAboveProtocolBound() {
-        Scancode(0x71, false)
+        Scancode(0x7F, false)
     }
 
     @Test fun heldScancodesSuppressRepeatsRefCountAliasesAndRelease() {

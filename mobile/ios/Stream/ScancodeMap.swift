@@ -6,7 +6,7 @@ struct Scancode: Hashable {
     let extended: Bool
 
     init?(scan: UInt16, extended: Bool = false) {
-        guard scan >= 1 && scan <= 0x70 else { return nil }
+        guard scan >= 1 && scan <= 0x7E else { return nil }
         self.scan = scan
         self.extended = extended
     }
@@ -127,6 +127,8 @@ enum ScancodeMap {
         case 0x63: return Scancode(scan: 0x53)                 // Keypad .
         case 0x64: return Scancode(scan: 0x56)                 // ISO Non-US Backslash
         case 0x65: return Scancode(scan: 0x5D, extended: true) // Application/Menu
+        case 0x85: return Scancode(scan: 0x7E)                 // Keypad Comma (ABNT2 keypad dot)
+        case 0x87: return Scancode(scan: 0x73)                 // International1 (ABNT2 slash)
 
         // Modifiers (USB HID 0xE0..0xE7)
         case 0xE0: return Scancode(scan: 0x1D)                 // Left Control

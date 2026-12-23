@@ -102,7 +102,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         return queued
     }
     internal fun sendKeyScancode(sc: Scancode, pressed: Boolean): Boolean {
-        if (stopped || paused || sc.scan !in 1..0x70) return false
+        if (stopped || paused || sc.scan !in 1..0x7E) return false
         var queued = false
         capture.submit(0) { h -> queued = keyScancode(h, sc.scan, sc.extended, pressed) }
         return queued

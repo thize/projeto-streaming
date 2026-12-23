@@ -46,7 +46,7 @@ JNIEXPORT jboolean JNICALL Java_local_stream_Worker_gamepad(JNIEnv *env, jobject
         (uint8_t)lt, (uint8_t)rt, (int16_t)lx, (int16_t)ly, (int16_t)rx, (int16_t)ry) == 1;
 }
 JNIEXPORT jboolean JNICALL Java_local_stream_Worker_keyScancode(JNIEnv *env, jobject obj, jlong handle, jint scan, jboolean extended, jboolean pressed) {
-    if (!handle || scan <= 0 || scan > 0x70) return JNI_FALSE;
+    if (!handle || scan <= 0 || scan > 0x7E) return JNI_FALSE;
     return stream_key_scancode((Session *)handle, (uint16_t)scan, extended ? 1 : 0, pressed ? 1 : 0) == 1;
 }
 JNIEXPORT void JNICALL Java_local_stream_Worker_inputAlive(JNIEnv *env, jobject obj, jlong handle, jboolean focused) {

@@ -344,7 +344,7 @@ fn scancode_validation_and_encoding() {
     // SAFETY: synchronous calls with a live session pointer (or explicit null check).
     unsafe {
         assert_eq!(stream_key_scancode(std::ptr::null_mut(), 17, 0, 1), 0);
-        for invalid in [0u16, 0x71, 0x80, 0x100, u16::MAX] {
+        for invalid in [0u16, 0x7F, 0x80, 0x100, u16::MAX] {
             assert_eq!(stream_key_scancode(ptr, invalid, 0, 1), 0);
         }
         assert!(rx.is_empty());
@@ -354,6 +354,11 @@ fn scancode_validation_and_encoding() {
         assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 0, 0xdb]);
         assert_eq!(stream_key_scancode(ptr, 0x70, 0, 2), 1);
         assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 1, 0x70]);
+        // ABNT2 slash and keypad dot.
+        for scan in [0x73, 0x7E] {
+            assert_eq!(stream_key_scancode(ptr, scan, 0, 1), 1);
+            assert_eq!(&rx.try_recv().unwrap()[4..7], &[16, 1, scan as u8]);
+        }
         drop(rx);
         assert_eq!(stream_key_scancode(ptr, 17, 0, 1), 0);
     }
