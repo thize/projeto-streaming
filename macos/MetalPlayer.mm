@@ -2777,8 +2777,20 @@ static CGColorSpaceRef sdrLayerColorSpace() {
         });
     }
     const CFTimeInterval renStart = CACurrentMediaTime();
-    const double qMs = (frame && enqAt > 0.0) ? fmax(0.0, (renStart - enqAt) * 1000.0) : 0.0;
     id<CAMetalDrawable> surface = target ? nil : (layer ? [layer nextDrawable] : view.currentDrawable);
+    if (frame && surface) {
+        // The wait for a drawable can last a whole refresh. A picture that arrived meanwhile is newer.
+        std::lock_guard<std::mutex> guard(gate);
+        if (latest) {
+            CVPixelBufferRelease(frame);
+            frame = latest;
+            enqAt = latestEnqueueTime;
+            latest = nullptr;
+            hasPendingFrame.store(false, std::memory_order_release);
+            ++replaced;
+        }
+    }
+    const double qMs = (frame && enqAt > 0.0) ? fmax(0.0, (renStart - enqAt) * 1000.0) : 0.0;
     id<MTLTexture> texture = target ?: surface.texture;
     id<MTLCommandBuffer> commands = [self.queue commandBuffer];
     if (!texture || !commands) {
