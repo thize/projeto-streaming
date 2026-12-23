@@ -2,10 +2,15 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
 const LIMIT: usize = 128;
+/// The computer releases every key after 500 ms without news.
+pub const KEEPALIVE: Duration = Duration::from_millis(150);
+// The interface renews this from its own thread: a frozen or hidden one stops holding keys.
+const LEASE: Duration = Duration::from_millis(500);
 type Packet = [u8; 24];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -139,6 +144,42 @@ impl Overflow {
     }
 }
 
+/// Scan codes held down, one bit each, with bit 7 marking the extended twin.
+#[derive(Default)]
+pub struct Keys {
+    held: [u128; 2],
+    alive: Option<Instant>,
+}
+
+impl Keys {
+    pub fn set(&mut self, scan: u8, pressed: bool, now: Instant) {
+        let bit = 1u128 << (scan & 127);
+        if pressed {
+            self.held[usize::from(scan >> 7)] |= bit;
+            self.alive = Some(now);
+        } else {
+            self.held[usize::from(scan >> 7)] &= !bit;
+        }
+    }
+    /// The interface is on screen and focused.
+    pub fn alive(&mut self, now: Instant) {
+        self.alive = Some(now);
+    }
+    /// Forget everything. True if there was anything for the computer to let go of.
+    pub fn release(&mut self) -> bool {
+        let had = self.alive.is_some() || self.held != [0; 2];
+        *self = Self::default();
+        had
+    }
+    /// `translated` are the keys that travel inside the pointer snapshot.
+    pub fn due(&self, translated: u8, now: Instant) -> bool {
+        (self.held != [0; 2] || translated != 0)
+            && self
+                .alive
+                .is_some_and(|at| now.saturating_duration_since(at) < LEASE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +282,29 @@ mod tests {
         overflow.wait().await;
         assert_eq!(rx.recv().await, None);
         assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn keys_are_kept_alive_only_while_held_and_in_focus() {
+        let now = Instant::now();
+        let mut keys = Keys::default();
+        assert!(!keys.due(0, now));
+        keys.alive(now);
+        assert!(!keys.due(0, now));
+        assert!(keys.due(1, now));
+        // Both Ctrl keys share the low bits and are still two keys.
+        keys.set(0x1d, true, now);
+        keys.set(0x9d, true, now);
+        keys.set(0x1d, false, now);
+        assert!(keys.due(0, now));
+        keys.set(0x9d, false, now);
+        assert!(!keys.due(0, now));
+        keys.set(0x2a, true, now);
+        assert!(keys.due(0, now + LEASE - Duration::from_millis(1)));
+        assert!(!keys.due(0, now + LEASE));
+        assert!(keys.release());
+        assert!(!keys.due(0, now));
+        assert!(!keys.release());
     }
 
     #[test]

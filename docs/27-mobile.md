@@ -209,7 +209,7 @@ No Mac, abra **Compartilhar este Mac**, escolha o endereço da rede e o monitor 
 
 No modo compartilhado, a sessão começa como **Observador**. O computador pode conceder controle a um registro compatível com `grant nome` e retirar com `release`. Ao observar, o cliente oculta os botões de controle e o transporte descarta a entrada. O modo de sala desativa microfone, prévia da câmera, texto e catálogo.
 
-Se a rede atrasar, o aparelho envia só a posição mais recente do ponteiro e dos analógicos. Apertar e soltar teclas e botões nunca é descartado nem reordenado. Se mesmo assim os comandos acumularem, a sessão solta tudo, encerra e informa o motivo.
+Se a rede atrasar, o aparelho envia só a posição mais recente do ponteiro e dos analógicos. Apertar e soltar teclas e botões nunca é descartado nem reordenado. Se mesmo assim os comandos acumularem, a sessão solta tudo, encerra e informa o motivo. Teclas mantidas continuam apertadas no computador enquanto o app estiver na tela e em foco. Pausar ou sair do foco solta tudo.
 
 Na CLI, cada vaga usa uma porta UDP por padrão. Para usar a mesma porta com registros do mesmo Mac, defina `STREAM_ROOM_LAN=1` e use a porta 4343. Na CLI do Mac, a sala compartilhada e a transmissão independente são comandos separados. Estes exemplos usam apenas o próprio Mac e exigem vínculos chamados `alpha` e `beta`.
 

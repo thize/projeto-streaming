@@ -70,6 +70,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private external fun input(handle: Long,x: Int,y: Int,buttons: Int,keys: Int,absolute: Boolean)
     private external fun gamepad(handle: Long, slot: Int, attached: Boolean, buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
     private external fun keyScancode(handle: Long, scan: Int, extended: Boolean, pressed: Boolean): Boolean
+    private external fun inputAlive(handle: Long, focused: Boolean)
     private external fun cameraVirtual(handle: Long, jpeg: ByteArray): Boolean
     private external fun closeApp(handle: Long, index: Int): Boolean
     private external fun launch(handle: Long, index: Int): Boolean
@@ -105,6 +106,10 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         var queued = false
         capture.submit(0) { h -> queued = keyScancode(h, sc.scan, sc.extended, pressed) }
         return queued
+    }
+    // Held keys stay down on the computer only while the interface keeps reporting.
+    fun alive(focused: Boolean) {
+        if (!stopped && !(paused && focused)) capture.submit(0) { inputAlive(it, focused) }
     }
     fun showCamera() {
         if (cameraAllowed && ui.hasWindowFocus() && source == null) {

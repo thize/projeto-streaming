@@ -13,7 +13,7 @@ use std::{
 use tokio::{
     net::UdpSocket,
     sync::{Notify, mpsc},
-    time::{interval, timeout},
+    time::{MissedTickBehavior, interval, timeout},
 };
 const WAIT: Duration = Duration::from_secs(6);
 const SEARCH: &[u8] = b"STREAM-NEARBY-1";
@@ -30,6 +30,7 @@ const CAMERA: u8 = 2;
 struct Control {
     stop: Notify,
     revoked: std::sync::atomic::AtomicU8,
+    keys: std::sync::Mutex<input::Keys>,
 }
 impl Control {
     fn allowed(&self, sensor: u8) -> bool {
@@ -388,6 +389,8 @@ async fn exchange_media(
     let mut samples = [0i16; 11520];
     let mut sound = stream_access::sequence::Sequence::default();
     let mut stats = interval(Duration::from_secs(1));
+    let mut beat = interval(input::KEEPALIVE);
+    beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut seq = 0u32;
     let mut sample_start = std::time::Instant::now();
     let mut video_bytes = 0u64;
@@ -424,6 +427,8 @@ async fn exchange_media(
                 }
                 // Discard snapshots queued before the host transferred control.
                 input.clear();
+                live.control.keys.lock().unwrap().release();
+                held=0;
                 pads.restart();
                 emit(22,if ticket==[0;16]{b"Observador"}else{b"Controle"});
             }
@@ -489,6 +494,8 @@ async fn exchange_media(
                         c.send_datagram(packet.into())?;
                     }
                 } else if let Some(tx)=ordered.as_mut(){
+                    // The computer releases everything, so the next snapshot presses again.
+                    if p[4]==16 && p[5]==2 {held=0;}
                     // Windows desktop mode separates scan codes from pointer snapshots.
                     if p[4]==10 {
                         for (i,key) in [17,30,31,32,57,18,33].into_iter().enumerate(){
@@ -506,6 +513,16 @@ async fn exchange_media(
                     timeout(WAIT,tx.write_all(&p)).await??;
                 }
                 else if p[4]==10 {c.send_datagram(p.to_vec().into())?}
+            }
+            _=beat.tick(),if ordered.is_some()=>{
+                let due=live.control.keys.lock().unwrap().due(held,std::time::Instant::now());
+                if due && let Some(tx)=ordered.as_mut() {
+                    let mut keep=[0;24];keep[4]=16;keep[5]=3;
+                    // Like the desktop client: the datagram gets past a stalled stream,
+                    // the stream gets past a lost datagram.
+                    let _=c.send_datagram(keep.to_vec().into());
+                    timeout(WAIT,tx.write_all(&keep)).await??;
+                }
             }
             _=stats.tick()=>{
                 emit(7,c.rtt().as_millis().to_string().as_bytes());
@@ -670,7 +687,41 @@ pub unsafe extern "C" fn stream_key_scancode(
     p[5] = u8::from(pressed != 0);
     p[6] = (scan as u8) | if extended != 0 { 0x80 } else { 0 };
     let s = unsafe { &*ptr };
-    i32::from(s.input.push(p).is_ok())
+    let mut keys = s.control.keys.lock().unwrap();
+    match s.input.push(p) {
+        Ok(()) => {
+            keys.set(p[6], pressed != 0, std::time::Instant::now());
+            1
+        }
+        Err(_) => {
+            // The overflowing session releases on the computer by itself.
+            keys.release();
+            0
+        }
+    }
+}
+
+/// Report that the interface is alive and in focus (`focused != 0`), from its own thread and
+/// at least every 150 ms. Held keys are kept down only while these reports keep coming.
+/// `focused == 0` (focus lost, paused, leaving) releases every key and button at once.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_input_alive(ptr: *mut Session, focused: u8) {
+    if ptr.is_null() {
+        return;
+    }
+    let s = unsafe { &*ptr };
+    let mut keys = s.control.keys.lock().unwrap();
+    if focused != 0 {
+        keys.alive(std::time::Instant::now());
+    } else if keys.release() {
+        let mut p = [0u8; 24];
+        p[4] = 16;
+        p[5] = 2;
+        let _ = s.input.push(p);
+    }
 }
 /// # Safety
 /// Pointer must refer to a live session.

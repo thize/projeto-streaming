@@ -137,6 +137,8 @@ final class Worker {
     func sendKeyScancode(_ scancode: Scancode, pressed: Bool) -> Bool {
         stream_key_scancode(ptr, scancode.scan, scancode.extended ? 1 : 0, pressed ? 1 : 0) == 1
     }
+    // Held keys stay down on the computer only while the interface keeps reporting.
+    func inputAlive(_ focused: Bool) { stream_input_alive(ptr, focused ? 1 : 0) }
     let text: Bool
     var mic: Microphone?
     let player: Player?

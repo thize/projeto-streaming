@@ -531,6 +531,7 @@ struct SessionView: View {
     }
     func pollInput() {
         guard phase == .active, !model.isPaused, !editing, !browsing, model.role != "Observador", !model.role.isEmpty, let worker = model.worker else { return }
+        worker.inputAlive(true)
         model.inputBridge.pollPhysicalGamepads(worker: worker)
         let sample = readHardware()
         var moved = false

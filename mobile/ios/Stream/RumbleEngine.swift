@@ -335,5 +335,6 @@ final class SessionInputController {
         for snapshot in neutralPads {
             worker.sendGamepad(snapshot)
         }
+        worker.inputAlive(false)
     }
 }

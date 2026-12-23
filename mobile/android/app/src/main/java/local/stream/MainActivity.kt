@@ -300,6 +300,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         for (sc in heldScancodes.releaseAll()) active?.sendKeyScancode(sc, false)
         // Controllers stay plugged in on the computer: losing focus is not unplugging.
         for (snap in gamepadSlots.neutralizeAll()) active?.sendGamepad(snap)
+        active?.alive(false)
         buttons = 0
         pointerActive = false
         touchpad?.cancel()
@@ -308,6 +309,14 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         }
         gamepadStrip?.let { strip ->
             for (index in 0 until strip.childCount) strip.getChildAt(index).isPressed = false
+        }
+    }
+    // Runs on the UI thread on purpose: a frozen screen must stop holding keys.
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            val active = worker ?: return
+            if (surface != null && !paused && !observing && hasWindowFocus()) active.alive(true)
+            root.postDelayed(this, 100)
         }
     }
     private fun releasePads() {
@@ -929,6 +938,8 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
                         it.start(credential, requireSaved)
                     }
                     nextAccess.clear()
+                    root.removeCallbacks(heartbeat)
+                    root.post(heartbeat)
                 }
             }
             override fun surfaceChanged(h: SurfaceHolder,format: Int,width: Int,height: Int) {}

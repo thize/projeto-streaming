@@ -631,3 +631,87 @@ async fn full_input_queue_releases_everything_and_reports_why() -> Result<()> {
     timeout(WAIT, async { tokio::try_join!(host, client) }).await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn held_keys_are_repeated_until_focus_is_lost() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([88; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let emit = |_: i32, _: &[u8]| false;
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 36];
+        auth.read_exact(&mut hello).await?;
+        ctrl.write_all(b"DTP1RTS1").await?;
+        let mut request = [0; 1];
+        auth.read_exact(&mut request).await?;
+        let mut ordered = c.accept_uni().await?;
+        ordered.read_exact(&mut [0; 24]).await?;
+        let mut video = c.open_uni().await?;
+        let mut p = [0; 188];
+        p[..8].copy_from_slice(&[71, 65, 0, 16, 0, 0, 1, 224]);
+        video.write_all(&p).await?;
+        let mut packet = [0; 24];
+        // Nothing held: nothing is repeated.
+        // SAFETY: the session outlives this future.
+        unsafe { stream_input_alive(ptr, 1) };
+        assert!(
+            timeout(Duration::from_millis(400), ordered.read_exact(&mut packet))
+                .await
+                .is_err()
+        );
+        // SAFETY: same live session.
+        unsafe { assert_eq!(stream_key_scancode(ptr, 0x2a, 0, 1), 1) };
+        ordered.read_exact(&mut packet).await?;
+        assert_eq!(&packet[4..7], &[16, 1, 0x2a]);
+        for _ in 0..5 {
+            // SAFETY: same live session; this is the interface heartbeat.
+            unsafe { stream_input_alive(ptr, 1) };
+            timeout(Duration::from_millis(400), ordered.read_exact(&mut packet)).await??;
+            assert_eq!(&packet[4..6], &[16, 3]);
+        }
+        let datagram = c.read_datagram().await?;
+        assert_eq!((datagram.len(), &datagram[4..6]), (24, &[16, 3][..]));
+        // SAFETY: same live session.
+        unsafe { stream_input_alive(ptr, 0) };
+        loop {
+            ordered.read_exact(&mut packet).await?;
+            if packet[5] != 3 {
+                break;
+            }
+        }
+        assert_eq!(&packet[4..6], &[16, 2]);
+        assert!(
+            timeout(Duration::from_millis(400), ordered.read_exact(&mut packet))
+                .await
+                .is_err()
+        );
+        video.finish()?;
+        ctrl.write_all(&1u32.to_be_bytes()).await?;
+        assert_eq!(auth.read_to_end(1).await?, [1]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async {
+        tokio::try_join!(
+            host,
+            run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+        )
+    })
+    .await??;
+    Ok(())
+}
