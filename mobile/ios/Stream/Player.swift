@@ -56,6 +56,9 @@ final class Player: NSObject, MTKViewDelegate {
     private var signalFrames = 0
     #endif
     var dimensions: ((CGSize, String) -> Void)?
+    // Asks the computer for a keyframe. Set before the session starts.
+    var requestKeyframe: (() -> Void)?
+    private var failure = DecodeFailure()
 
     override init() {
         device = MTLCreateSystemDefaultDevice()!
@@ -170,8 +173,18 @@ final class Player: NSObject, MTKViewDelegate {
         return true
     }
 
+    private func decodeFailed(_ bytes: Data) {
+        let keyframe = DecodeBacklog.isKeyframe(bytes)
+        if lock.withLock({ failure.failed(keyframe: keyframe) }) { requestKeyframe?() }
+    }
+
     func decode(_ bytes: Data) {
-        guard lock.withLock({ backlog.admit(keyframe: DecodeBacklog.isKeyframe(bytes)) }) else { return }
+        let (admitted, ask) = lock.withLock {
+            let admitted = backlog.admit(keyframe: DecodeBacklog.isKeyframe(bytes))
+            return (admitted, backlog.takeRequest())
+        }
+        if ask { requestKeyframe?() }
+        guard admitted else { return }
         decodeQueue.async { [self] in
             if !lock.withLock({ backlog.closed }) { decodeNow(bytes) }
             lock.withLock { backlog.done() }
@@ -224,7 +237,8 @@ final class Player: NSObject, MTKViewDelegate {
             }
         }
         nal(bytes.count)
-        guard !frame.isEmpty, format != nil || setup(), let format, let session else { return }
+        guard !frame.isEmpty else { return }
+        guard format != nil || setup(), let format, let session else { decodeFailed(bytes); return }
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: frame.count,
             blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: frame.count,
@@ -239,11 +253,16 @@ final class Player: NSObject, MTKViewDelegate {
             sampleSizeArray: [frame.count], sampleBufferOut: &sample) == noErr, let sample else { return }
         let codec = vps.isEmpty ? "H.264" : "HEVC"
         let started = ProcessInfo.processInfo.systemUptime
-        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [weak self] status, _, image, _, _ in
-            guard let self, status == noErr, let image else { return }
+        let submitted = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [weak self] status, _, image, _, _ in
+            guard let self else { return }
+            guard status == noErr, let image else {
+                if status != noErr { self.decodeFailed(bytes) }
+                return
+            }
             let now = ProcessInfo.processInfo.systemUptime
             let decodeMs = max(0, (now - started) * 1000)
             self.lock.withLock {
+                self.failure.decoded()
                 let replaced = self.latest != nil && self.lastDrawn != self.generation
                 self.generation &+= 1
                 self.latest = image
@@ -254,6 +273,7 @@ final class Player: NSObject, MTKViewDelegate {
                 #endif
             }
         }
+        if submitted != noErr { decodeFailed(bytes) }
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

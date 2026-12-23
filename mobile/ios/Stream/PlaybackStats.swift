@@ -148,6 +148,17 @@ struct PlaybackStats {
     }
 }
 
+// One keyframe request for a run of decode failures, and another if the keyframe fails too.
+struct DecodeFailure {
+    private var asked = false
+    mutating func failed(keyframe: Bool) -> Bool {
+        if asked && !keyframe { return false }
+        asked = true
+        return true
+    }
+    mutating func decoded() { asked = false }
+}
+
 // Access units waiting for the decoder. A backlog is dropped up to the next keyframe:
 // skipping a single frame would break the ones that refer to it.
 struct DecodeBacklog {
@@ -155,15 +166,34 @@ struct DecodeBacklog {
     static let limit = 30
     private var waiting = 0
     private var skipping = false
+    private var ask = false
+    private var lostKeyframe = false
     private(set) var closed = false
 
     mutating func admit(keyframe: @autoclosure () -> Bool) -> Bool {
         if closed { return false }
-        if waiting >= Self.limit { skipping = true }
-        else if skipping && keyframe() { skipping = false }
+        if waiting >= Self.limit {
+            if !skipping { ask = true }
+            else if keyframe() { lostKeyframe = true }
+            skipping = true
+        } else if skipping {
+            if keyframe() {
+                skipping = false
+                lostKeyframe = false
+            } else if lostKeyframe {
+                // The one asked for came while there was no room.
+                lostKeyframe = false
+                ask = true
+            }
+        }
         if skipping { return false }
         waiting += 1
         return true
+    }
+    // True once when the computer has to be asked for a keyframe.
+    mutating func takeRequest() -> Bool {
+        defer { ask = false }
+        return ask
     }
     mutating func done() { waiting -= 1 }
     mutating func close() { closed = true }

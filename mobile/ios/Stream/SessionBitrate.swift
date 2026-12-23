@@ -13,7 +13,7 @@ struct SessionBitrate: Equatable {
         switch parts[1] {
         case "initial": reason = "Meta inicial do computador"
         case "congestion": reason = "Redução por perdas ou fila persistente"
-        case "stable": reason = "Aumento após seis amostras estáveis"
+        case "stable": reason = "Aumento com a rede estável"
         default: return nil
         }
     }

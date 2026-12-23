@@ -110,6 +110,9 @@ struct Home: View {
     @ObservedObject var model: Model
     @AppStorage("controlOrder") private var order = "0123456"
     @AppStorage("controlHeight") private var height = 46.0
+    @AppStorage("videoResolution") private var videoResolution = "auto"
+    @AppStorage("videoFps") private var videoFps = 60
+    @AppStorage("videoMbps") private var videoMbps = 0
     @AppStorage("economy") private var economy = false
     @AppStorage("streamOverlay") private var defaultOverlay = false
     @AppStorage("favorites") private var favorites = ""
@@ -403,6 +406,24 @@ struct Home: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    Section {
+                        Picker("Resolução", selection: $videoResolution) {
+                            Text("Automática (Full HD)").tag("auto")
+                            Text("Do computador").tag("computer")
+                            Text("HD").tag("hd")
+                        }
+                        Picker("Quadros por segundo", selection: $videoFps) {
+                            Text("30").tag(30)
+                            Text("60").tag(60)
+                            if UIScreen.main.maximumFramesPerSecond >= 120 { Text("120").tag(120) }
+                        }
+                        Picker("Taxa de vídeo", selection: $videoMbps) {
+                            Text("Automática").tag(0)
+                            ForEach([5, 10, 20, 40], id: \.self) { Text("\($0) Mbps").tag($0) }
+                        }
+                    } header: { Text("Qualidade") } footer: {
+                        Text("Vale a partir da próxima sessão com um computador registrado. Economizar bateria pede até 30 quadros por segundo.")
+                    }
                     Section("Controles na tela") {
                         Slider(value: $height, in: 44...76, step: 4) { Text("Altura") }
                         Text("Altura dos botões · " + String(Int(height)) + " pt")
@@ -478,11 +499,12 @@ struct SessionView: View {
     @AppStorage("controlHeight") private var height = 46.0
     @ObservedObject var model: Model
     @AppStorage("economy") private var economy = false
+    @AppStorage("videoFps") private var videoFps = 60
     @AppStorage("streamOverlay") private var defaultOverlay = false
     @State private var thermal = ProcessInfo.processInfo.thermalState.rawValue
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var fps: Int {
-        return DisplayBudget.fps(economy:economy,lowPower:lowPower,thermal:thermal)
+        return DisplayBudget.fps(economy:economy,lowPower:lowPower,thermal:thermal,chosen:videoFps)
     }
     private var direct: Bool { model.worker?.absolute ?? model.absolute }
     @State private var x: Int32 = 0
@@ -702,6 +724,12 @@ struct SessionView: View {
                 Text(notice).font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).padding(.horizontal)
                     .accessibilityIdentifier("catalog.notice")
+            }
+            if model.captureInterrupted {
+                Text("A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center).padding(.horizontal)
+                    .accessibilityIdentifier("session.capture")
             }
             if model.mailbox.refused { Text("Texto recusado pelo computador").font(.caption) }
             if model.audioPaused {

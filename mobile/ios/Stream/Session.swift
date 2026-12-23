@@ -157,6 +157,10 @@ final class Worker {
         text = model.text && !ip.isEmpty
         voice = model.voice && !ip.isEmpty
         player = ip.isEmpty ? nil : Player()
+        player?.requestKeyframe = { [ptr] in stream_keyframe(ptr) }
+        let picture = Picture.stored(.standard).request(economy: UserDefaults.standard.bool(forKey: "economy"),
+                                                       screenFPS: UIScreen.main.maximumFramesPerSecond)
+        stream_profile(ptr, picture.width, picture.height, picture.fps, picture.kbps)
     }
     deinit { stream_free(ptr) }
     func start(_ token: String) {
@@ -384,6 +388,7 @@ final class Model: ObservableObject {
     @Published var sound = ""
     @Published private(set) var videoTarget: SessionBitrate?
     @Published var rtt = ""
+    @Published private(set) var captureInterrupted = false
     @Published var audio = !UserDefaults.standard.bool(forKey: "mute") {
         didSet { UserDefaults.standard.set(!audio, forKey: "mute") }
     }
@@ -488,6 +493,7 @@ final class Model: ObservableObject {
         if let worker { stream_stop(worker.ptr) }
         micState = ""; mailbox = TextMailbox()
         worker = nil
+        captureInterrupted = false
         code = ""; role = ""; rtt = ""; bitrate = ""; sound = ""; videoTarget = nil; codec = ""; dimensions = .zero
     }
     func forget(_ ip: String) {
@@ -526,6 +532,7 @@ final class Model: ObservableObject {
         case 7: rtt = value
         case 20: bitrate = value
         case 26: sound = value
+        case 27: captureInterrupted = value == "on"
         case 24:
             if let target = SessionBitrate(value) { videoTarget = target }
         case 22:
