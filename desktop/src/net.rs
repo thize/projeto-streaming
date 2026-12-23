@@ -206,62 +206,66 @@ const CURSOR_MESSAGE_MAX: usize = 300_000;
 /// Micro-burst deadline pacer for QUIC datagrams (`send_datagram` bypasses BBR stream pacing).
 /// Small/medium P-frames (<= 14-24 KiB) incur zero pacing delay; large P-frames and massive
 /// keyframes spread smoothly at ~2-3x the negotiated bitrate to avoid Tailscale/WAN queue drops.
+/// One pacer serves the whole stream: right after a keyframe, the frames behind it get no burst.
 /// Timers wake late; up to `credit` of that delay is made up, otherwise every pause slows the frame.
 /// `STREAM_PACER=legacy` drops the lost time as before.
 struct RfdPacer {
     credit: Duration,
+    allowance: crate::flow::Allowance,
+    rhythm: u32,
+    pace: crate::flow::Pace,
     free_burst_bytes: usize,
     sent_bytes: usize,
     next_send: Instant,
-    bytes_per_sec: f64,
 }
 impl RfdPacer {
-    /// `limited`: the link itself sets the target, so bursts far above it only fill its queue.
-    fn for_frame(
-        now: Instant,
-        target_kbps: u32,
-        limited: bool,
-        keyframe: bool,
-        rtt_ms: u64,
-    ) -> Self {
-        let base_kbps = u64::from(target_kbps.max(4_000));
-        let pace_kbps = if limited {
-            base_kbps * if keyframe { 2 } else { 3 }
-        } else if keyframe {
-            if rtt_ms >= 25 {
-                (base_kbps * 2).clamp(48_000, 120_000)
-            } else {
-                (base_kbps * 3).clamp(100_000, 300_000)
-            }
-        } else if rtt_ms >= 25 {
-            (base_kbps * 3).clamp(80_000, 220_000)
-        } else {
-            (base_kbps * 4).clamp(160_000, 400_000)
-        }
-        // The caps above must never hold a frame back below the rate it was encoded for.
-        .max(base_kbps * 3 / 2);
-        let free_burst_bytes = if rtt_ms >= 25 { 14 * 1024 } else { 24 * 1024 };
+    fn new(now: Instant) -> Self {
         Self {
             credit: pacer_credit(),
-            free_burst_bytes,
+            allowance: Default::default(),
+            rhythm: 0,
+            pace: crate::flow::Pace::of(0, false, false, true, 0),
+            free_burst_bytes: 0,
             sent_bytes: 0,
             next_send: now,
-            bytes_per_sec: (pace_kbps as f64) * 125.0,
         }
+    }
+    /// Starts a frame of `size` bytes, parity included. `limited`: the link itself sets the rate, so
+    /// bursts far above it only fill its queue.
+    fn frame(
+        &mut self,
+        now: Instant,
+        (rhythm, limited): (u32, bool),
+        keyframe: bool,
+        rtt_ms: u64,
+        size: usize,
+    ) {
+        let far = rtt_ms >= 25;
+        self.rhythm = rhythm;
+        self.pace = crate::flow::Pace::of(rhythm, limited, keyframe, far, size);
+        self.free_burst_bytes = if far { 14 * 1024 } else { 24 * 1024 };
+        self.sent_bytes = 0;
+        self.next_send = now;
     }
     fn delay_for(&mut self, now: Instant, pkt_len: usize) -> Option<Duration> {
         let prev = self.sent_bytes;
         self.sent_bytes = prev.saturating_add(pkt_len);
-        if self.sent_bytes <= self.free_burst_bytes {
+        let burst = self.allowance.take(pkt_len, self.rhythm, now);
+        if burst && self.sent_bytes <= self.free_burst_bytes {
             self.next_send = now;
             return None;
         }
-        let paced_bytes = if prev < self.free_burst_bytes {
+        let paced_bytes = if burst && prev < self.free_burst_bytes {
             self.sent_bytes - self.free_burst_bytes
         } else {
             pkt_len
         };
-        let step = Duration::from_secs_f64((paced_bytes as f64) / self.bytes_per_sec);
+        let kbps = if burst {
+            self.pace.fast
+        } else {
+            self.pace.slow
+        };
+        let step = Duration::from_secs_f64(paced_bytes as f64 / (f64::from(kbps) * 125.));
         if let Some(oldest) = now.checked_sub(self.credit)
             && self.next_send < oldest
         {
@@ -1653,6 +1657,7 @@ pub(crate) async fn send_session_with_hello(
             let mut last_idr = Option::<Instant>::None;
             let mut last_rfi = Option::<Instant>::None;
             let mut wait = KeyframeWait::default();
+            let mut rfd_pacer = RfdPacer::new(Instant::now());
             loop {
                 let next_item = reader.next_item(&mut pipe);
                 tokio::pin!(next_item);
@@ -1750,7 +1755,7 @@ pub(crate) async fn send_session_with_hello(
                         if live_payload != sender.shard_payload() {
                             sender.set_shard_payload(live_payload);
                         }
-                        match governor.flow.room(buffered(&c_media)) {
+                        match governor.flow.room(buffered(&c_media), Instant::now()) {
                             crate::flow::Room::Send => {}
                             room => {
                                 sender.skip_frame();
@@ -1795,12 +1800,13 @@ pub(crate) async fn send_session_with_hello(
                         }
                         let pkts = sender.encode_frame(codec_id, keyframe, &frame);
                         let frame_rtt_ms = c_media.rtt().as_millis() as u64;
-                        let mut rfd_pacer = RfdPacer::for_frame(
-                            Instant::now(),
-                            governor.target(),
-                            governor.limited(),
+                        let now = Instant::now();
+                        rfd_pacer.frame(
+                            now,
+                            governor.rhythm(now),
                             keyframe,
                             frame_rtt_ms,
+                            pkts.iter().map(Vec::len).sum(),
                         );
                         let mut request_recovery_idr = false;
                         let send_started = Instant::now();
@@ -3742,7 +3748,8 @@ fn late_timers_do_not_slow_a_frame_down() {
     // Every pause wakes 1 ms late, as Windows timers do.
     let elapsed = |credit| {
         let t0 = Instant::now();
-        let mut pacer = RfdPacer::for_frame(t0, 53_000, false, true, 57);
+        let mut pacer = RfdPacer::new(t0);
+        pacer.frame(t0, (53_000, false), true, 57, 300 * 1096);
         pacer.credit = credit;
         let mut now = t0;
         for _ in 0..300 {
@@ -3763,11 +3770,43 @@ fn late_timers_do_not_slow_a_frame_down() {
 
 #[test]
 fn a_limited_link_gets_no_bursts_above_its_rate() {
-    let rate = |limited, keyframe, rtt| {
-        RfdPacer::for_frame(Instant::now(), 8_000, limited, keyframe, rtt).bytes_per_sec * 8. / 1e6
+    let pace = |limited, keyframe| {
+        let mut p = RfdPacer::new(Instant::now());
+        p.frame(p.next_send, (8_000, limited), keyframe, 57, 16_000);
+        (p.pace.fast, p.pace.slow)
     };
-    assert_eq!((rate(true, true, 57), rate(true, false, 57)), (16., 24.));
-    assert_eq!((rate(false, true, 57), rate(false, false, 57)), (48., 80.));
+    assert_eq!(
+        (pace(true, true), pace(true, false)),
+        ((16_000, 9_200), (24_000, 9_200))
+    );
+    assert_eq!(
+        (pace(false, true), pace(false, false)),
+        ((48_000, 48_000), (80_000, 48_000))
+    );
+}
+
+#[test]
+fn the_frames_behind_a_large_keyframe_get_no_burst() {
+    let t0 = Instant::now();
+    let mut p = RfdPacer::new(t0);
+    let mut now = t0;
+    let mut send = |now: &mut Instant, keyframe, bytes: usize| {
+        let started = *now;
+        p.frame(started, (10_000, true), keyframe, 57, bytes);
+        for _ in 0..bytes / 1_096 {
+            *now += p.delay_for(*now, 1_096).unwrap_or_default();
+        }
+        *now - started
+    };
+    // An ordinary frame leaves at once.
+    assert_eq!(send(&mut now, false, 12_000), Duration::ZERO);
+    now += Duration::from_millis(100);
+    // Twice the rate until the burst is spent, then 115% of it.
+    let keyframe = send(&mut now, true, 120_000).as_millis();
+    assert!((45..60).contains(&keyframe), "{keyframe}");
+    assert!(send(&mut now, false, 12_000) >= Duration::from_millis(6));
+    now += Duration::from_millis(100);
+    assert_eq!(send(&mut now, false, 12_000), Duration::ZERO);
 }
 
 #[test]
@@ -3790,12 +3829,14 @@ fn frames_wait_for_the_keyframe_after_a_loss() {
 fn rfd_pacer_zero_delay_small_frames_and_smooth_bursts() {
     let t0 = Instant::now();
     // Small P-frame (12 shards x 1096 B = ~13 KB) on 57 ms WAN -> 0 delay.
-    let mut small = RfdPacer::for_frame(t0, 40_000, false, false, 57);
+    let mut small = RfdPacer::new(t0);
+    small.frame(t0, (40_000, false), false, 57, 12 * 1096);
     for _ in 0..12 {
         assert!(small.delay_for(t0, 1096).is_none());
     }
     // Large 800 KB startup keyframe on 57 ms WAN (40 Mbps target -> paced at 80 Mbps = 10 KB/ms).
-    let mut kf = RfdPacer::for_frame(t0, 40_000, false, true, 57);
+    let mut kf = RfdPacer::new(t0);
+    kf.frame(t0, (40_000, false), true, 57, 740 * 1096);
     let mut sim_now = t0;
     let mut total_wait = Duration::ZERO;
     for _ in 0..740 {
