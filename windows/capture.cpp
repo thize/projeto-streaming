@@ -27,6 +27,7 @@ static void check(int r,const char* op){
     char msg[256];av_strerror(r,msg,sizeof msg);
     fprintf(stderr,"%s: %s\n",op,msg);exit(2);
 }
+#include "capture_pace.h"
 #include "capture_route.h"
 #include "nv12.h"
 #include "nvenc_native.h"
@@ -1040,8 +1041,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
         bool seenMouseUpdate=false;
         bool formatChecked=false;
         double lastCapStart=0;
-        const double desktopMinInterval=0.90/double(fps);
-        const double cursorMinInterval=0.95/double(fps);
+        CapturePace pace(fps,sourceHz);
         const double idleInterval=1.0/6.0;
         cursorEmitter.resetCache();
         fprintf(stderr,"capture_mode=direct_dxgi source_size=%dx%d target_size=%dx%d cursor_sync=%d\n",srcW,srcH,outW,outH,int(cursorSyncEnabled));
@@ -1083,12 +1083,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
 
             double tPre=now();
-            double activeMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
+            double activeMin=pendingDesktopDirty?0.90:0.95;
             UINT waitMs=2;
             if(hasDesktop&&(force||change||count==0||cursorModeChanged)){
                 waitMs=0;
             }else if(hasDesktop&&pendingDirty){
-                double rem=(lastCapStart+activeMin)-tPre;
+                double rem=pace.dueAt(lastCapStart,activeMin)-tPre;
                 waitMs=(rem<=0.0005)?0u:UINT(std::min(2,std::max(1,int(std::floor(rem*1000.0)))));
             }
             bool desktopChanged=false;
@@ -1102,7 +1102,10 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             const bool zeroCopyOpt=!getenv("STREAM_ZERO_COPY_DXGI")||strcmp(getenv("STREAM_ZERO_COPY_DXGI"),"0")!=0;
             tick.maybePrint(now());
             if(hr==S_OK){
-                if(fi.LastPresentTime.QuadPart!=0)tick.acquired(fi.AccumulatedFrames);
+                if(fi.LastPresentTime.QuadPart!=0){
+                    tick.acquired(fi.AccumulatedFrames);
+                    pace.presented(now(),fi.AccumulatedFrames);
+                }
                 if(hasDesktop||fi.LastPresentTime.QuadPart!=0){
                     recovery.received(now());
                 }
@@ -1221,11 +1224,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 continue;
             }
             double tNow=now();
-            double effMin=pendingDesktopDirty?desktopMinInterval:cursorMinInterval;
-            bool isIdleFire=!(force||change||count==0||cursorModeChanged||(pendingDirty&&(tNow-lastCapStart>=effMin)))&&(tNow-lastCapStart>=idleInterval);
-            bool shouldEncode=force||change||count==0||cursorModeChanged||
-                (pendingDirty&&(tNow-lastCapStart>=effMin))||
-                isIdleFire;
+            const bool due=pendingDirty&&tNow>=pace.dueAt(lastCapStart,pendingDesktopDirty?0.90:0.95);
+            bool isIdleFire=!(force||change||count==0||cursorModeChanged||due)&&(tNow-lastCapStart>=idleInterval);
+            bool shouldEncode=force||change||count==0||cursorModeChanged||due||isIdleFire;
             if(!shouldEncode){
                 if(zeroCopyHeld){
                     // Keep latest frame cached if we skipped encoding this tick due to rate pacing.
@@ -1246,6 +1247,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
 
             double capStart=tNow;
             lastCapStart=tNow;
+            pace.captured(tNow);
             pendingDirty=false;
             pendingDesktopDirty=false;
             cursorModeChanged=false;

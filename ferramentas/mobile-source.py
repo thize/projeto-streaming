@@ -16,7 +16,7 @@ root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 paths = ["Cargo.toml","Cargo.lock","rust-toolchain.toml","access","desktop","engine","macos","mobile","linux",
          "windows/capture.cpp","windows/capture_route.h","windows/capture_route_test.cpp",
-         "windows/test-capture-route.sh","windows/decode_retry.h","windows/decode_retry_test.cpp","windows/nv12.h","windows/engine_pipe.h","windows/curtain.h",
+         "windows/test-capture-route.sh","windows/decode_retry.h","windows/decode_retry_test.cpp","windows/capture_pace.h","windows/capture_pace_test.cpp","windows/nv12.h","windows/engine_pipe.h","windows/curtain.h",
          "web/built","web/index.html","web/package-lock.json","web/app.ts","web/package.json","web/tsconfig.json",
          "ferramentas/m2-dxgi.py","ferramentas/m2-dxgi-test.py","ferramentas/m2-dxgi.md","ferramentas/m2-dxgi-bars.html",
          "ferramentas/inventory.py","ferramentas/g08-field.py","ferramentas/g08-field-test.py","ferramentas/m7-room.py","ferramentas/m3-loopback.py","ferramentas/m3-repeatability.py","ferramentas/m3-repair.py","ferramentas/m3-resume.py","ferramentas/j06-interop.py","ferramentas/mobile-source.py","ferramentas/browser-turn.py","ferramentas/m7_lab.py",
