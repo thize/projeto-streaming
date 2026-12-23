@@ -164,6 +164,7 @@ struct PlayerInput {
     bool absolute = !relativeMode;
 
     unsigned seq = 0, x = 0, y = 0;
+    unsigned sentX = 0, sentY = 0;
     unsigned char pen[6]{};
     bool ink = getenv("STREAM_PEN") && atoi(getenv("STREAM_PEN")) == 1;
     unsigned char keys = 0, buttons = 0;
@@ -1329,11 +1330,22 @@ struct PlayerInput {
         }
     }
 
+    // How long the window loop may sleep: movement held back by the 2 ms limit has no other wake-up.
+    DWORD waitLimit(DWORD limit, Clock::time_point now) const {
+        if (!enabled || (x == sentX && y == sentY)) return limit;
+        auto left = last + std::chrono::milliseconds(2) - now;
+        if (left <= Clock::duration::zero()) return 0;
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left + std::chrono::microseconds(999));
+        return std::min(limit, static_cast<DWORD>(ms.count()));
+    }
+
     void send(HWND h) {
         if (!h || (!enabled && !microphone)) return;
         auto now = Clock::now();
         if (now - last < std::chrono::milliseconds(enabled ? 2 : 100)) return;
         last = now;
+        sentX = x;
+        sentY = y;
         bool active = enabled && focused && !pausedState.load(std::memory_order_acquire) && isForeground(h);
         if (desktop) {
             if (active) {

@@ -884,7 +884,21 @@ static void testMicShortcut() {
     }
 }
 
+static void testHeldMovementBoundsTheWait() {
+    PlayerInput in;
+    in.enabled = true;
+    in.last = Clock::now();
+    assert(in.waitLimit(15, in.last) == 15);
+    in.x = 10;
+    assert(in.waitLimit(15, in.last) == 2);
+    assert(in.waitLimit(15, in.last + std::chrono::microseconds(1500)) == 1);
+    assert(in.waitLimit(15, in.last + std::chrono::milliseconds(3)) == 0);
+    in.enabled = false;
+    assert(in.waitLimit(15, in.last) == 15);
+}
+
 int main() {
+    testHeldMovementBoundsTheWait();
     testExistingSysShortcuts();
     testScenario1_InitDesktopAbsolute();
     testScenario2_InitGameRelative();

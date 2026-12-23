@@ -1108,9 +1108,11 @@ extern "C" __declspec(dllexport) int stream_play(){
             }
             if(output.wait&&waitForSlot&&!ownsSlot){
                 auto start=Clock::now();
-                DWORD rc=MsgWaitForMultipleObjects(1,&output.wait,FALSE,50,QS_ALLINPUT);
+                const DWORD limit=controls.waitLimit(50,Clock::now());
+                DWORD rc=MsgWaitForMultipleObjects(1,&output.wait,FALSE,limit,QS_ALLINPUT);
                 if(metrics.enabled)metrics.wait.add(start);
                 if(rc==WAIT_OBJECT_0+1)continue;
+                if(rc==WAIT_TIMEOUT&&limit<50)continue;
                 if(rc==WAIT_TIMEOUT)++metrics.timeouts;
                 if(rc==WAIT_FAILED)throw std::runtime_error("DXGI wait");
                 if(rc==WAIT_TIMEOUT&&!box.done)continue;
@@ -1121,7 +1123,7 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(!f){
                 if(last)break;
                 if(box.frameEvent){
-                    MsgWaitForMultipleObjects(1,&box.frameEvent,FALSE,15,QS_ALLINPUT);
+                    MsgWaitForMultipleObjects(1,&box.frameEvent,FALSE,controls.waitLimit(15,Clock::now()),QS_ALLINPUT);
                     continue;
                 }
                 f=box.take(t);
