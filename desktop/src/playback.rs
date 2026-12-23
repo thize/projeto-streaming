@@ -3,7 +3,7 @@ use super::{Backoff, Notice, Service, mix, output};
 use anyhow::{Result, ensure};
 use concurrent_queue::ConcurrentQueue;
 use cpal::{
-    Device, SampleFormat, Stream,
+    BufferSize, Device, SampleFormat, Stream, StreamConfig, SupportedBufferSize,
     traits::{DeviceTrait, StreamTrait},
 };
 use std::{
@@ -28,6 +28,10 @@ const STABLE_DECAY_FRAMES: u64 = 48_000 * 4;
 /// Gently trim 1 excess block when backlog stays above target+4 for 500 ms continuously.
 const HIGH_WATER_TRIM_FRAMES: u64 = 48_000 / 2;
 const TRIM_COOLDOWN_FRAMES: u64 = 48_000 / 10;
+/// Sound that comes back later than this was a pause or an outage, not jitter.
+const LATE_FRAMES: u64 = 48_000 / 10;
+/// 5 ms at 48 kHz asked of the device, so it does not pick a larger buffer on its own.
+const DEVICE_FRAMES: u32 = 240;
 
 #[derive(Default)]
 struct Counters {
@@ -59,6 +63,10 @@ struct Samples {
     stable_frames: u64,
     high_water_frames: u64,
     trim_cooldown_frames: u64,
+    /// Frames of silence since the queue ran dry, until the next block shows why.
+    dry: Option<u64>,
+    /// The next block is blended into the one after it, which drops 5 ms.
+    trim: bool,
     last_frame: [f32; 8],
     fade_out_rem: usize,
     fade_in_pos: usize,
@@ -80,6 +88,8 @@ impl Samples {
             stable_frames: 0,
             high_water_frames: 0,
             trim_cooldown_frames: 0,
+            dry: None,
+            trim: false,
             last_frame: [0.; 8],
             fade_out_rem: 0,
             fade_in_pos: FADE_FRAMES,
@@ -106,6 +116,42 @@ impl Samples {
         (base + self.jitter_bonus).clamp(least, PRIME_MAX.max(least))
     }
     fn pop_next(&mut self) -> bool {
+        let found = self.take_next();
+        if found && self.trim {
+            self.blend_into_following();
+        }
+        found
+    }
+    /// Shortens the queue by one block without a step in the signal.
+    fn blend_into_following(&mut self) {
+        let fade = |a: f32, b: f32, frame: usize| {
+            let gain = (frame + 1) as f32 / mix::FRAMES as f32;
+            a + (b - a) * gain
+        };
+        if self.current_is_wide {
+            let (data, channels) = &mut self.current_wide;
+            if let Some(wide) = &self.counters.wide
+                && let Ok((next, n)) = wide.pop()
+            {
+                for i in 0..mix::FRAMES * n {
+                    // A layout change has no matching channels to blend.
+                    data[i] = if n == *channels {
+                        fade(data[i], next[i], i / n)
+                    } else {
+                        next[i]
+                    };
+                }
+                *channels = n;
+                self.trim = false;
+            }
+        } else if let Ok(next) = self.ring.pop() {
+            for (i, (sample, next)) in self.current_stereo.iter_mut().zip(next).enumerate() {
+                *sample = fade(*sample, next, i / 2);
+            }
+            self.trim = false;
+        }
+    }
+    fn take_next(&mut self) -> bool {
         // Prefer the queue matching the currently playing layout first so stereo <-> surround
         // transitions preserve FIFO order without stranding blocks.
         if self.current_is_wide {
@@ -140,24 +186,6 @@ impl Samples {
             }
         }
         false
-    }
-    fn drop_one_pending(&self) -> bool {
-        if self.current_is_wide {
-            if let Some(wide) = &self.counters.wide
-                && wide.pop().is_ok()
-            {
-                return true;
-            }
-            self.ring.pop().is_ok()
-        } else {
-            if self.ring.pop().is_ok() {
-                return true;
-            }
-            self.counters
-                .wide
-                .as_ref()
-                .is_some_and(|wide| wide.pop().is_ok())
-        }
     }
     fn render_silence_or_fade_out(&mut self, out: &mut [f32]) {
         let ch = self.channels;
@@ -194,6 +222,8 @@ impl Samples {
             self.need_fade_in = false;
             self.fade_in_pos = FADE_FRAMES;
             self.high_water_frames = 0;
+            self.dry = None;
+            self.trim = false;
             for _ in 0..CAPACITY {
                 if self.ring.pop().is_err() {
                     break;
@@ -208,6 +238,14 @@ impl Samples {
             }
             out.fill(0.);
             return;
+        }
+        if let Some(silent) = self.dry.take() {
+            if self.pending_blocks() == 0 {
+                self.dry = Some(silent + cb_frames as u64);
+            } else if silent < LATE_FRAMES {
+                self.jitter_bonus = (self.jitter_bonus + 1).min(PRIME_MAX - PRIME_MIN);
+                self.stable_frames = 0;
+            }
         }
         let target = self.target_prime(cb_frames);
         if !self.primed {
@@ -231,7 +269,7 @@ impl Samples {
                 if self.high_water_frames >= HIGH_WATER_TRIM_FRAMES
                     && self.trim_cooldown_frames == 0
                 {
-                    let _ = self.drop_one_pending();
+                    self.trim = true;
                     self.trim_cooldown_frames = TRIM_COOLDOWN_FRAMES;
                 }
             } else {
@@ -248,8 +286,7 @@ impl Samples {
                 let rem_frames = cb_frames - pos_frames;
                 self.counters.starved.fetch_add(rem_frames as u64, Relaxed);
                 if self.adaptive {
-                    self.jitter_bonus = (self.jitter_bonus + 1).min(PRIME_MAX - PRIME_MIN);
-                    self.stable_frames = 0;
+                    self.dry = Some(rem_frames as u64);
                     self.high_water_frames = 0;
                 }
                 let has_signal = self.last_frame[..ch].iter().any(|v| v.abs() > 1e-6);
@@ -338,42 +375,62 @@ fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -
     } else {
         2
     };
-    let mut samples = Samples::new(ring, counters.clone(), source_channels, !diagnostic);
     let failed = Arc::new(AtomicBool::new(false));
-    let signal = failed.clone();
     let rate = cfg.sample_rate().0;
-    let mut converter = super::rate::Output::default();
-    let stream = device.build_output_stream(
-        &cfg.config(),
-        move |out: &mut [f32], info| {
-            converter.render(out, channels, rate, source_channels, |out| {
-                samples.fill(out);
-            });
-            #[cfg(windows)]
-            if diagnostic && let Some(i) = out.iter().position(|x| x.abs() > 0.002) {
-                let ts = info.timestamp();
-                let padding = ts.playback.duration_since(&ts.callback).unwrap_or_default();
-                let when = qpc_us()
-                    + padding.as_micros() as u64
-                    + (i / 2) as u64 * 1_000_000 / u64::from(rate);
-                let _ = counters
-                    .click_us
-                    .compare_exchange(0, when, Relaxed, Relaxed);
-            }
-            if let Some(producer) = counters.producer.as_ref() {
-                producer.unpark()
-            }
-            #[cfg(not(windows))]
-            let _ = (diagnostic, info);
-        },
-        move |_| signal.store(true, Relaxed),
-        None,
-    )?;
+    let build = |config: StreamConfig| {
+        let mut samples =
+            Samples::new(ring.clone(), counters.clone(), source_channels, !diagnostic);
+        let signal = failed.clone();
+        let counters = counters.clone();
+        let mut converter = super::rate::Output::default();
+        device.build_output_stream(
+            &config,
+            move |out: &mut [f32], info| {
+                converter.render(out, channels, rate, source_channels, |out| {
+                    samples.fill(out);
+                });
+                #[cfg(windows)]
+                if diagnostic && let Some(i) = out.iter().position(|x| x.abs() > 0.002) {
+                    let ts = info.timestamp();
+                    let padding = ts.playback.duration_since(&ts.callback).unwrap_or_default();
+                    let when = qpc_us()
+                        + padding.as_micros() as u64
+                        + (i / 2) as u64 * 1_000_000 / u64::from(rate);
+                    let _ = counters
+                        .click_us
+                        .compare_exchange(0, when, Relaxed, Relaxed);
+                }
+                if let Some(producer) = counters.producer.as_ref() {
+                    producer.unpark()
+                }
+                #[cfg(not(windows))]
+                let _ = (diagnostic, info);
+            },
+            move |_| signal.store(true, Relaxed),
+            None,
+        )
+    };
+    let stream = match short_buffer(cfg.buffer_size()) {
+        Some(buffer_size) => build(StreamConfig {
+            buffer_size,
+            ..cfg.config()
+        })
+        .or_else(|_| build(cfg.config()))?,
+        None => build(cfg.config())?,
+    };
     Ok(Sink {
         stream,
         failed,
         name,
     })
+}
+fn short_buffer(supported: &SupportedBufferSize) -> Option<BufferSize> {
+    match supported {
+        SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&DEVICE_FRAMES) => {
+            Some(BufferSize::Fixed(DEVICE_FRAMES))
+        }
+        _ => None,
+    }
 }
 enum Control {
     #[cfg(windows)]
@@ -757,4 +814,63 @@ fn mute_clears_partial_and_pending_blocks() {
     counters.muted.store(false, Relaxed);
     s.fill(&mut out);
     assert_eq!(out, [0.; 24]);
+}
+
+#[test]
+fn only_a_quick_return_of_sound_adds_slack() {
+    for (silent_callbacks, bonus) in [(1, 1), (25, 0)] {
+        let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
+        let mut s = Samples::new(ring.clone(), Arc::default(), 2, true);
+        for _ in 0..PRIME_MIN {
+            ring.push([0.5; 480]).unwrap();
+        }
+        // Three blocks play and the fourth callback finds nothing.
+        for _ in 0..PRIME_MIN + 1 + silent_callbacks {
+            s.fill(&mut [0.; 480]);
+        }
+        assert_eq!(s.jitter_bonus, 0);
+        ring.push([0.5; 480]).unwrap();
+        s.fill(&mut [0.; 480]);
+        assert_eq!(s.jitter_bonus, bonus, "{silent_callbacks}");
+    }
+}
+
+#[test]
+fn trimming_the_backlog_blends_instead_of_jumping() {
+    let ring = Arc::new(ConcurrentQueue::bounded(CAPACITY));
+    let mut s = Samples::new(ring.clone(), Arc::default(), 2, true);
+    // A slow ramp: any skipped audio shows as a step.
+    let mut n = 0;
+    let mut block = || {
+        std::array::from_fn(|_| {
+            n += 1;
+            (n - 1) as f32 / 2.
+        })
+    };
+    for _ in 0..PRIME_MIN + 6 {
+        ring.push(block()).unwrap();
+    }
+    let mut out = [0.; 480];
+    let (mut last, mut largest) = (None, 0_f32);
+    // Half a second above the limit trims once.
+    for _ in 0..110 {
+        s.fill(&mut out);
+        ring.push(block()).unwrap();
+        for frame in out.as_chunks::<2>().0 {
+            if let Some(last) = last.replace(frame[0]) {
+                largest = largest.max((frame[0] - last).abs());
+            }
+        }
+    }
+    assert_eq!(ring.len(), PRIME_MIN + 6 - 1, "one block less");
+    // The ramp rises 1 per frame. A jump over a block would be 241.
+    assert!(largest <= 3., "{largest}");
+}
+
+#[test]
+fn a_short_device_buffer_is_asked_only_when_supported() {
+    let range = |min, max| SupportedBufferSize::Range { min, max };
+    assert_eq!(short_buffer(&range(15, 4096)), Some(BufferSize::Fixed(240)));
+    assert_eq!(short_buffer(&range(480, 4096)), None);
+    assert_eq!(short_buffer(&SupportedBufferSize::Unknown), None);
 }
