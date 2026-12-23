@@ -920,9 +920,12 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 DXGI_FORMAT_R16G16B16A16_FLOAT,
                 DXGI_FORMAT_R10G10B10A2_UNORM
             };
+            // With Windows HDR on, an SDR session must ask for BGRA only: the direct encoder takes nothing else.
+            const char* sdrOpt=getenv("STREAM_DUPLICATE_SDR");
+            const bool sdrOnly=!tenBit&&(!sdrOpt||strcmp(sdrOpt,"0")!=0);
             dupHr=output5->DuplicateOutput1(
                 d3dCtx->device,0,
-                UINT(sizeof(kDupFormats)/sizeof(kDupFormats[0])),
+                sdrOnly?1u:UINT(sizeof(kDupFormats)/sizeof(kDupFormats[0])),
                 kDupFormats,&dupl);
         }
         if(FAILED(dupHr)&&(dupHr==E_NOINTERFACE||dupHr==E_NOTIMPL||dupHr==DXGI_ERROR_UNSUPPORTED)){
