@@ -693,6 +693,37 @@ struct CursorCompositor {
 using Clock=std::chrono::steady_clock;
 static double now(){return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();}
 
+// One line per second on stderr with what the capture did in that second. The host
+// (desktop/src/metrics.rs) turns it into the capture_* columns of the session CSV.
+struct CaptureTick{
+    double since=0,encSum=0,encMax=0,writeMax=0;
+    unsigned encodedCount=0,desktopCount=0,merged=0,mergedMax=0;
+    // accumulated > 1 means the compositor presented more than once since the last
+    // AcquireNextFrame, so accumulated-1 presents never became a stream frame.
+    void acquired(UINT accumulated){
+        ++desktopCount;
+        if(accumulated>1){
+            merged+=accumulated-1;
+            mergedMax=std::max(mergedMax,unsigned(accumulated-1));
+        }
+    }
+    void encoded(double encMs,double writeMs){
+        ++encodedCount;
+        encSum+=encMs;
+        encMax=std::max(encMax,encMs);
+        writeMax=std::max(writeMax,writeMs);
+    }
+    void maybePrint(double t){
+        if(since==0){since=t;return;}
+        if(t-since<1.0)return;
+        fprintf(stderr,"capture_tick encoded=%u desktop=%u merged=%u merged_max=%u enc_ms=%.2f enc_max_ms=%.2f write_max_ms=%.2f\n",
+            encodedCount,desktopCount,merged,mergedMax,encodedCount?encSum/encodedCount:0.0,encMax,writeMax);
+        fflush(stderr);
+        *this=CaptureTick{};
+        since=t;
+    }
+};
+
 static void enablePerMonitorDpiAwareness(){
     if(HMODULE user32=GetModuleHandleW(L"user32.dll")){
         using SetDpiCtxFn=BOOL(WINAPI*)(HANDLE);
@@ -819,6 +850,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     int count=0,width=0,height=0,outW=0,outH=0,keys=0,epoch=0,lastKey=0;
     double start=0,sumMs=0,maxMs=0,sumConvMs=0,sumEncMs=0,sumSteadyMs=0,lastPacket=0,lastRestart=-1;
     int steadyCount=0,desktopHits=0,idleHits=0,waitTimeouts=0;
+    CaptureTick tick;
     std::vector<double> frameMs;
     frameMs.reserve(2048);
     int digits=-1,pendingRate=0;
@@ -1029,7 +1061,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             ID3D11Texture2D* directTex=nullptr;
             ComPtr<ID3D11Texture2D> heldFrameTex;
             const bool zeroCopyOpt=!getenv("STREAM_ZERO_COPY_DXGI")||strcmp(getenv("STREAM_ZERO_COPY_DXGI"),"0")!=0;
+            tick.maybePrint(now());
             if(hr==S_OK){
+                if(fi.LastPresentTime.QuadPart!=0)tick.acquired(fi.AccumulatedFrames);
                 if(hasDesktop||fi.LastPresentTime.QuadPart!=0){
                     recovery.received(now());
                 }
@@ -1258,6 +1292,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             start=now();
                         }
                         if(fwrite(&outSize,4,1,stdout)!=1||fwrite(nativeOut.data(),outSize,1,stdout)!=1||fflush(stdout))exit(7);
+                        tick.encoded(ms,(now()-encDone)*1000);
                         if(!codecHeaderWritten){
                             codecHeaderWritten=true;
                             if(cursorSyncEnabled){
@@ -1359,6 +1394,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 }
             }
             if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))exit(7);
+            tick.encoded(ms,(now()-encDone)*1000);
             if(!codecHeaderWritten){
                 codecHeaderWritten=true;
                 if(cursorSyncEnabled){

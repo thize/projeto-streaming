@@ -15,6 +15,7 @@ mod health;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
 mod media;
+mod metrics;
 mod nearby;
 mod net;
 mod pair;

@@ -28,6 +28,9 @@ pub fn spawn_stderr_drain(
     tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if crate::metrics::capture_line(&line) {
+                continue;
+            }
             crate::session_log::record_stderr_line(source, &line);
             on_line(&line);
             eprintln!("{line}");

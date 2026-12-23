@@ -4,7 +4,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use engine::packet::{Receiver, SIZE, Sender, Stats};
 use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -1391,7 +1394,15 @@ pub(crate) async fn send_session_with_hello(
         }
     }
 
+    let measured = Arc::new(crate::metrics::Host::default());
+    measured.target_kbps.store(u64::from(target), Relaxed);
+    let _recorder = if mode == "demo" {
+        None
+    } else {
+        measured.start(c.clone())
+    };
     let mut rfd_media_task = if rfd {
+        let measured = measured.clone();
         let mut rfd_pipe = pipe_raw.take();
         let c_media = c.clone();
         let confirmed_media = frames_delivered_confirmed.clone();
@@ -1428,8 +1439,10 @@ pub(crate) async fn send_session_with_hello(
             loop {
                 tokio::select! {
                     Some(req_at) = idr_rx.recv() => {
+                        measured.idr_seen.fetch_add(1, Relaxed);
                         if last_idr.is_none_or(|t| req_at.saturating_duration_since(t) >= Duration::from_millis(150)) {
                             last_idr = Some(Instant::now());
+                            measured.idr_sent.fetch_add(1, Relaxed);
                             if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
                                 last_fec_bump = Instant::now();
                                 sender.set_fec_percent(sender.fec_percent().saturating_add(9).min(30));
@@ -1444,8 +1457,10 @@ pub(crate) async fn send_session_with_hello(
                         }
                     }
                     Some((first, last)) = rfi_rx.recv() => {
+                        measured.rfi_seen.fetch_add(1, Relaxed);
                         if last_rfi.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
                             last_rfi = Some(Instant::now());
+                            measured.rfi_sent.fetch_add(1, Relaxed);
                             if confirmed_media.load(std::sync::atomic::Ordering::Relaxed) {
                                 last_fec_bump = Instant::now();
                                 sender.set_fec_percent(sender.fec_percent().saturating_add(5).min(30));
@@ -1461,6 +1476,7 @@ pub(crate) async fn send_session_with_hello(
                     }
                     Some(kbps) = rate_rx.recv() => {
                         pace_kbps = kbps;
+                        measured.target_kbps.store(u64::from(kbps), Relaxed);
                         if let Some(ch) = cmd_media.as_mut() {
                             let _ = ch.write_all(format!("B{kbps:06}\n").as_bytes()).await;
                         }
@@ -1533,6 +1549,7 @@ pub(crate) async fn send_session_with_hello(
                                     );
                                     eprintln!("{msg}");
                                     crate::session_log::warn("host", &msg);
+                                    measured.dropped.fetch_add(1, Relaxed);
                                     continue;
                                 }
                                 let pkts = sender.encode_frame(codec_id, keyframe, &frame);
@@ -1544,12 +1561,18 @@ pub(crate) async fn send_session_with_hello(
                                     frame_rtt_ms,
                                 );
                                 let mut request_recovery_idr = false;
+                                let send_started = Instant::now();
+                                let mut wire_bytes = 0;
                                 for (idx, pkt) in pkts.into_iter().enumerate() {
                                     if let Some(wait) = rfd_pacer.delay_for(Instant::now(), pkt.len()) {
                                         tokio::time::sleep(wait).await;
                                     } else if idx > 0 && idx % 32 == 0 {
                                         tokio::task::yield_now().await;
                                     }
+                                    if idx > 0 && idx % 32 == 0 {
+                                        measured.buffer(c_media.datagram_send_buffer_space());
+                                    }
+                                    wire_bytes += pkt.len();
                                     let bytes = bytes::Bytes::from(pkt);
                                     match c_media.send_datagram(bytes.clone()) {
                                         Ok(()) => {}
@@ -1588,6 +1611,7 @@ pub(crate) async fn send_session_with_hello(
                                                 }
                                                 Ok(Err(e)) => return Err(e.into()),
                                                 Err(_) => {
+                                                    measured.timeouts.fetch_add(1, Relaxed);
                                                     eprintln!("rfd_send_timeout keyframe={keyframe}, descartando quadro e pedindo IDR");
                                                     crate::session_log::warn(
                                                         "host",
@@ -1600,7 +1624,11 @@ pub(crate) async fn send_session_with_hello(
                                         }
                                     }
                                 }
+                                measured.buffer(c_media.datagram_send_buffer_space());
+                                measured.fec.store(u64::from(sender.fec_percent()), Relaxed);
+                                measured.frame(keyframe, frame.len(), wire_bytes, send_started.elapsed());
                                 if request_recovery_idr {
+                                    measured.dropped.fetch_add(1, Relaxed);
                                     if let Some(ch) = cmd_media.as_mut() {
                                         let _ = ch.write_all(b"I").await;
                                     }
@@ -2577,6 +2605,12 @@ pub(crate) async fn client_with_status(
     };
     let mut video_buf = [0; 16384];
     let mut end = None;
+    let measured = Arc::new(crate::metrics::Client::default());
+    let _recorder = if headless {
+        None
+    } else {
+        measured.start(c.clone())
+    };
     let mut rfd_rx = engine::fec::FrameReceiver::default();
     let rfi_override = std::env::var("STREAM_RFI").ok();
     let rfi_enabled = should_enable_rfi(
@@ -2653,6 +2687,7 @@ pub(crate) async fn client_with_status(
                 cached_rtt_ms = c.rtt().as_millis() as u64;
                 next_rtt_refresh_ms = now_ms + 30;
                 if rfd_rx.force_idr(now_ms, cached_rtt_ms) {
+                    measured.idr_sent.fetch_add(1, Relaxed);
                     let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
                 }
@@ -2806,10 +2841,12 @@ pub(crate) async fn client_with_status(
                 if let Some((first, last)) = rec.request_rfi
                     && end.is_none()
                 {
+                    measured.rfi_sent.fetch_add(1, Relaxed);
                     let rfi_pkt = engine::fec::encode_rfi_request(first, last);
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&rfi_pkt));
                 }
                 if rec.request_idr && end.is_none() {
+                    measured.idr_sent.fetch_add(1, Relaxed);
                     let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
                 }
@@ -2827,6 +2864,7 @@ pub(crate) async fn client_with_status(
                     && now.saturating_sub(last_watchdog_idr_ms) >= 500
                 {
                     last_watchdog_idr_ms = now;
+                    measured.idr_sent.fetch_add(1, Relaxed);
                     let idr_pkt = engine::fec::encode_idr_request(rfd_rx.last_delivered());
                     let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
                 }
@@ -2841,8 +2879,10 @@ pub(crate) async fn client_with_status(
                     match frames.try_send(block) {
                         Ok(()) => {
                             rfd_header_sent = true;
+                            measured.queued(frames.max_capacity() - frames.capacity());
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                            measured.queue_full.fetch_add(1, Relaxed);
                             // Throttle backpressure IDR requests (>= 1000 ms) so momentary player stalls never
                             // trigger a 150 ms keyframe flood that starves both the decoder and the network.
                             if end.is_none()
@@ -2850,6 +2890,7 @@ pub(crate) async fn client_with_status(
                                 && rfd_rx.force_idr(now, cached_rtt_ms)
                             {
                                 last_backpressure_idr_ms = now;
+                                measured.idr_sent.fetch_add(1, Relaxed);
                                 let idr_pkt =
                                     engine::fec::encode_idr_request(rfd_rx.last_delivered());
                                 let _ = c.send_datagram(bytes::Bytes::copy_from_slice(&idr_pkt));
@@ -2964,6 +3005,7 @@ pub(crate) async fn client_with_status(
                     active_stats.nacks
                 ),
             );
+            measured.totals(active_stats);
             sequence = sequence.wrapping_add(1);
             c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
             #[cfg(target_os = "macos")]

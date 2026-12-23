@@ -147,7 +147,7 @@ fn format_timestamp() -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{ms:03}Z")
 }
 
-fn file_timestamp() -> String {
+pub(crate) fn file_timestamp() -> String {
     let (secs, _) = unix_secs_ms();
     let days = (secs / 86_400) as i64;
     let tod = secs % 86_400;
@@ -342,6 +342,7 @@ const KEY_STDERR_TOKENS: &[&str] = &[
     "capture_mode",
     "native_nvenc",
     "VideoToolbox",
+    "player_stats",
     "VT ",
     "Metal ",
     "session_error",
@@ -620,6 +621,10 @@ mod tests {
             false
         ));
         assert!(should_record_stderr("VideoToolbox decoded=120", false));
+        assert!(should_record_stderr(
+            "player_stats span_s=60.0 decoded=3600",
+            false
+        ));
         assert!(should_record_stderr(
             "VT formatDesc failed status=-12911",
             false

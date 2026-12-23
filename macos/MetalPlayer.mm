@@ -1041,52 +1041,110 @@ static bool closed = false;
 static std::atomic_uint redraws{0};
 static std::atomic_uint redrawn{0};
 
+// Fixed-size latency histogram: 0.1 ms buckets up to 100 ms plus one overflow bucket.
+// Memory does not grow with the session and percentiles cover every sample.
+struct StageHistogram {
+    static constexpr size_t kBuckets = 1000;
+    std::vector<uint32_t> buckets = std::vector<uint32_t>(kBuckets + 1, 0);
+    uint64_t count = 0;
+    double sum = 0.0;
+    double peak = 0.0;
+
+    void add(double ms) {
+        if (!(ms >= 0.0)) ms = 0.0;
+        ++buckets[ms >= kBuckets / 10.0 ? kBuckets : size_t(ms * 10.0)];
+        ++count;
+        sum += ms;
+        peak = std::max(peak, ms);
+    }
+    double avg() const { return count ? sum / double(count) : 0.0; }
+    // Upper edge of the bucket that holds the percentile, never above the real maximum.
+    double percentile(double pct) const {
+        if (!count) return 0.0;
+        const uint64_t rank = std::max<uint64_t>(1, uint64_t(ceil(double(count) * pct / 100.0)));
+        uint64_t seen = 0;
+        for (size_t i = 0; i < kBuckets; ++i) {
+            seen += buckets[i];
+            if (seen >= rank) return std::min(peak, double(i + 1) / 10.0);
+        }
+        return peak;
+    }
+    void reset() {
+        std::fill(buckets.begin(), buckets.end(), 0);
+        count = 0;
+        sum = peak = 0.0;
+    }
+};
+
 struct StageStats {
+    static constexpr double kWindowSeconds = 60.0;
     std::mutex mu;
     CFTimeInterval firstDecodeAt = 0;
     CFTimeInterval lastDecodeAt = 0;
     CFTimeInterval firstRenderAt = 0;
     CFTimeInterval lastRenderAt = 0;
-    std::vector<double> decodeMs;
-    std::vector<double> queueMs;
-    std::vector<double> renderMs;
+    CFTimeInterval windowStart = 0;
+    unsigned windowSuperseded = 0;
+    bool summaryPrinted = false;
+    StageHistogram decodeAll, queueAll, renderAll;
+    StageHistogram decodeWin, queueWin, renderWin;
 
     void recordDecode(double ms, CFTimeInterval now) {
         std::lock_guard<std::mutex> g(mu);
         if (firstDecodeAt == 0) firstDecodeAt = now;
         lastDecodeAt = now;
-        if (decodeMs.size() < 4096) decodeMs.push_back(ms);
+        decodeAll.add(ms);
+        decodeWin.add(ms);
     }
     void recordQueueAndRender(double qMs, double rMs, CFTimeInterval now) {
         std::lock_guard<std::mutex> g(mu);
         if (firstRenderAt == 0) firstRenderAt = now;
         lastRenderAt = now;
-        if (queueMs.size() < 4096) queueMs.push_back(qMs);
-        if (renderMs.size() < 4096) renderMs.push_back(rMs);
+        queueAll.add(qMs);
+        renderAll.add(rMs);
+        queueWin.add(qMs);
+        renderWin.add(rMs);
     }
-    static double avg(const std::vector<double> &v) {
-        if (v.empty()) return 0.0;
-        double s = 0.0;
-        for (double x : v) s += x;
-        return s / double(v.size());
+    static double rate(const StageHistogram &h, CFTimeInterval first, CFTimeInterval last) {
+        const double span = last - first;
+        return (span > 0.05 && h.count > 1) ? double(h.count - 1) / span : 0.0;
     }
-    static double p95(std::vector<double> v) {
-        if (v.empty()) return 0.0;
-        std::sort(v.begin(), v.end());
-        return v[std::min(v.size() - 1, (v.size() * 95) / 100)];
+    // One line per minute, so a long session shows when it got worse and not only an average.
+    void maybePrintWindow(CFTimeInterval now, unsigned superseded) {
+        std::lock_guard<std::mutex> g(mu);
+        if (windowStart == 0) {
+            windowStart = now;
+            windowSuperseded = superseded;
+            return;
+        }
+        const double span = now - windowStart;
+        if (span < kWindowSeconds) return;
+        fprintf(stderr, "player_stats span_s=%.1f decoded=%llu rendered=%llu superseded=%u rx_fps=%.2f render_fps=%.2f decode_avg_ms=%.2f decode_p95_ms=%.2f decode_p99_ms=%.2f decode_max_ms=%.2f queue_avg_ms=%.2f queue_p95_ms=%.2f queue_p99_ms=%.2f queue_max_ms=%.2f render_avg_ms=%.2f render_p95_ms=%.2f render_p99_ms=%.2f render_max_ms=%.2f\n",
+            span, decodeWin.count, renderWin.count, superseded - windowSuperseded,
+            double(decodeWin.count) / span, double(renderWin.count) / span,
+            decodeWin.avg(), decodeWin.percentile(95), decodeWin.percentile(99), decodeWin.peak,
+            queueWin.avg(), queueWin.percentile(95), queueWin.percentile(99), queueWin.peak,
+            renderWin.avg(), renderWin.percentile(95), renderWin.percentile(99), renderWin.peak);
+        fflush(stderr);
+        decodeWin.reset();
+        queueWin.reset();
+        renderWin.reset();
+        windowStart = now;
+        windowSuperseded = superseded;
     }
+    // Reached from the end of the stream and from closing the window; only the first prints.
     void printSummary() {
         std::lock_guard<std::mutex> g(mu);
-        const double decDur = (lastDecodeAt > firstDecodeAt) ? (lastDecodeAt - firstDecodeAt) : 0.0;
-        const double renDur = (lastRenderAt > firstRenderAt) ? (lastRenderAt - firstRenderAt) : 0.0;
-        const double rxFps = (decDur > 0.05 && decodeMs.size() > 1) ? double(decodeMs.size() - 1) / decDur : 0.0;
-        const double renFps = (renDur > 0.05 && renderMs.size() > 1) ? double(renderMs.size() - 1) / renDur : 0.0;
-        const double dAvg = avg(decodeMs), dP95 = p95(decodeMs);
-        const double qAvg = avg(queueMs);
-        const double rAvg = avg(renderMs), rP95 = p95(renderMs);
-        fprintf(stderr, "VideoToolbox decoded=%u submitted=%u superseded=%u status=%d completed=%u unavailable=%u gpuErrors=%u rx_fps=%.2f render_fps=%.2f decode_avg_ms=%.2f decode_p95_ms=%.2f queue_avg_ms=%.2f render_avg_ms=%.2f render_p95_ms=%.2f client_total_ms=%.2f\n",
+        if (summaryPrinted) return;
+        summaryPrinted = true;
+        const double dAvg = decodeAll.avg(), qAvg = queueAll.avg(), rAvg = renderAll.avg();
+        fprintf(stderr, "VideoToolbox decoded=%u submitted=%u superseded=%u status=%d completed=%u unavailable=%u gpuErrors=%u rx_fps=%.2f render_fps=%.2f decode_avg_ms=%.2f decode_p95_ms=%.2f decode_p99_ms=%.2f queue_avg_ms=%.2f queue_p95_ms=%.2f queue_p99_ms=%.2f render_avg_ms=%.2f render_p95_ms=%.2f render_p99_ms=%.2f client_total_ms=%.2f\n",
             decoded, submitted.load(), replaced, failure.load(), completed.load(), unavailable.load(), gpuErrors.load(),
-            rxFps, renFps, dAvg, dP95, qAvg, rAvg, rP95, dAvg + qAvg + rAvg);
+            rate(decodeAll, firstDecodeAt, lastDecodeAt), rate(renderAll, firstRenderAt, lastRenderAt),
+            dAvg, decodeAll.percentile(95), decodeAll.percentile(99),
+            qAvg, queueAll.percentile(95), queueAll.percentile(99),
+            rAvg, renderAll.percentile(95), renderAll.percentile(99), dAvg + qAvg + rAvg);
+        fflush(stderr);
     }
 };
 static StageStats gStageStats;
@@ -2362,6 +2420,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     teardownSysKeyTap();
     closeFrames();
     if (gRenderThread.joinable()) gRenderThread.join();
+    gStageStats.printSummary();
     [self clearLastFrame];
     if (desktopInput) { resetDesktop(); padsInput(false); }
     stopMotion();
@@ -2581,7 +2640,6 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
             if (!shouldFinish) return;
             [self clearLastFrame];
             gStageStats.printSummary();
-            fflush(stderr);
             if (failure || !submitted.load() || gpuErrors || decoded != submitted.load() + replaced + unavailable.load()) {
                 _exit(1);
             }
@@ -3251,6 +3309,7 @@ int main() {
                 curDecoded = decoded;
                 curSuperseded = replaced;
             }
+            gStageStats.maybePrintWindow(now, curSuperseded);
             const unsigned curCompleted = completed.load(std::memory_order_relaxed);
             const uint64_t curBytes = streamBytes.load(std::memory_order_relaxed);
             double recentLoss = -1.0;

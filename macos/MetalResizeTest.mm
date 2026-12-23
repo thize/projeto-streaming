@@ -65,6 +65,26 @@ int main(){
         [renderer clearLastFrame];
         [renderer.context clearCaches];
 
+        // Stage statistics cover the whole session (they used to stop at 4096 samples).
+        StageHistogram hist;
+        for(int i=0;i<20000;++i)hist.add(i<19000?1.0:50.0);
+        assert(hist.count==20000&&fabs(hist.avg()-3.45)<0.01);
+        assert(hist.percentile(50)<1.2&&hist.percentile(95)<1.2&&hist.percentile(99)>=50.0&&hist.peak==50.0);
+        hist.add(500.0);
+        assert(hist.peak==500.0&&hist.percentile(100)==500.0);
+        StageStats stats;
+        stats.maybePrintWindow(10.0,0);
+        for(int i=0;i<6000;++i){
+            const double t=10.0+i/100.0;
+            stats.recordDecode(2.0,t);
+            stats.recordQueueAndRender(1.0,3.0,t);
+        }
+        assert(fabs(StageStats::rate(stats.decodeAll,stats.firstDecodeAt,stats.lastDecodeAt)-100.0)<0.01);
+        stats.maybePrintWindow(69.0,5);
+        assert(stats.decodeWin.count==6000);
+        stats.maybePrintWindow(70.0,5);
+        assert(stats.decodeWin.count==0&&stats.decodeAll.count==6000&&stats.windowSuperseded==5);
+
         // Verify client cursor suppression and hardware cursor sync mode rules.
         CGRect bounds=CGRectMake(0,0,1000,800);
         CGSize vid=CGSizeMake(1920,1080); // letterboxed inside 1000x800
