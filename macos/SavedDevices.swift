@@ -8,6 +8,8 @@ struct SavedDevice: Codable, Equatable {
     var manualRecord: String?
     var favorite: Bool
     var lastConnected: TimeInterval
+    // Network card of the computer, sent by it inside a session.
+    var mac: String? = nil
 
     var title: String { name.isEmpty ? address : name }
 
@@ -139,6 +141,12 @@ final class SavedDeviceStore {
         guard let idx = devices.firstIndex(where: { $0.endpoint == endpoint }) else { return }
         devices[idx].name = Self.sanitizeName(name)
         sortDevices()
+        persist()
+    }
+
+    func learnCard(endpoint: String, mac: String) {
+        guard let idx = devices.firstIndex(where: { $0.endpoint == endpoint }), devices[idx].mac != mac else { return }
+        devices[idx].mac = mac
         persist()
     }
 

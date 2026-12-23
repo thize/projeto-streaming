@@ -45,6 +45,12 @@ pub struct HostInfo {
     pub virtual_display: bool,
     #[serde(default)]
     pub missing_permissions: Vec<String>,
+    /// Understands `EXT_MUTE_HOST`.
+    #[serde(default)]
+    pub mute_host: bool,
+    /// Understands `EXT_ONLY_VIRTUAL`.
+    #[serde(default)]
+    pub only_virtual: bool,
 }
 
 fn live_missing_permissions() -> Vec<String> {
@@ -566,6 +572,8 @@ pub async fn scan_info(fresh: bool) -> Result<()> {
                 busy: false,
                 virtual_display: false,
                 missing_permissions: Vec::new(),
+                mute_host: false,
+                only_virtual: false,
             });
             Some((ip, info, "lan"))
         });
@@ -642,6 +650,8 @@ pub(crate) async fn advertise(
                 busy: busy.load(Ordering::Relaxed),
                 virtual_display: has_vdisplay,
                 missing_permissions: live_missing_permissions(),
+                mute_host: cfg!(windows),
+                only_virtual: cfg!(windows) && has_vdisplay,
             })?;
             let answer = [INFO, &payload].concat();
             let _ = socket.send_to(&answer, peer).await;
@@ -2826,6 +2836,7 @@ mod tests {
         let legacy: HostInfo =
             serde_json::from_str(r#"{"name":"Mac","has_password":false,"v":4}"#)?;
         assert!(legacy.missing_permissions.is_empty());
+        assert!(!legacy.mute_host && !legacy.only_virtual);
         let with_perms = HostInfo {
             name: "MacHost".into(),
             has_password: true,
@@ -2833,6 +2844,8 @@ mod tests {
             busy: false,
             virtual_display: true,
             missing_permissions: vec!["screen_recording".into(), "accessibility".into()],
+            mute_host: true,
+            only_virtual: false,
         };
         let encoded = serde_json::to_vec(&with_perms)?;
         let decoded: HostInfo = serde_json::from_slice(&encoded)?;

@@ -11,6 +11,7 @@ mod extras;
 mod flow;
 #[cfg(windows)]
 mod gamepads;
+mod hardware;
 mod health;
 mod leave;
 #[cfg(any(test, target_os = "linux"))]
@@ -256,6 +257,7 @@ async fn main() -> Result<()> {
             [a, ip] if a == "discover" => discovery::find(ip.parse()?).await,
             [a] if a == "probe" => tools::probe(),
             [a, mac] if a == "wake" => tools::wake(mac),
+            [a, mac, addr] if a == "wake" => tools::wake_at(mac, Some(addr.parse()?)),
             [a] if a == "lab" => {
                 println!("{}", serde_json::to_string_pretty(&engine::lab::matrix())?);
                 Ok(())

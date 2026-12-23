@@ -19,6 +19,10 @@ pub const EXT_GAME_MODE: u8 = 1;
 /// Sent by every older client and never acted on, so it cannot negotiate a real protection.
 pub const EXT_AUDIO_FEC: u8 = 2;
 pub const EXT_VIRTUAL_DISPLAY: u8 = 4;
+/// Older hosts refuse the profile when these are set, so they only go to a host that says it
+/// understands them.
+pub const EXT_MUTE_HOST: u8 = 8;
+pub const EXT_ONLY_VIRTUAL: u8 = 16;
 
 const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
     | FLAG_ADAPTIVE
@@ -29,7 +33,8 @@ const KNOWN_FLAGS: u8 = FLAG_HDR_10BIT
     | FLAG_CURSOR_SYNC
     | FLAG_YUV444;
 
-const KNOWN_EXT_FLAGS: u8 = EXT_GAME_MODE | EXT_AUDIO_FEC | EXT_VIRTUAL_DISPLAY;
+const KNOWN_EXT_FLAGS: u8 =
+    EXT_GAME_MODE | EXT_AUDIO_FEC | EXT_VIRTUAL_DISPLAY | EXT_MUTE_HOST | EXT_ONLY_VIRTUAL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProfile {
@@ -99,6 +104,16 @@ impl StreamProfile {
 
     pub fn virtual_display(self) -> bool {
         self.ext_flags & EXT_VIRTUAL_DISPLAY != 0
+    }
+
+    /// The computer stays silent while the viewer listens.
+    pub fn mute_host(self) -> bool {
+        self.ext_flags & EXT_MUTE_HOST != 0
+    }
+
+    /// The other screens turn off while the virtual one is in use.
+    pub fn only_virtual(self) -> bool {
+        self.virtual_display() && self.ext_flags & EXT_ONLY_VIRTUAL != 0
     }
 
     pub fn validate(self) -> Result<Self> {
@@ -366,7 +381,11 @@ mod tests {
                 | FLAG_RAW_VIDEO
                 | FLAG_CURSOR_SYNC
                 | FLAG_YUV444,
-            ext_flags: EXT_GAME_MODE | EXT_AUDIO_FEC | EXT_VIRTUAL_DISPLAY,
+            ext_flags: EXT_GAME_MODE
+                | EXT_AUDIO_FEC
+                | EXT_VIRTUAL_DISPLAY
+                | EXT_MUTE_HOST
+                | EXT_ONLY_VIRTUAL,
             kbps: 0,
             ..p
         };
@@ -380,6 +399,8 @@ mod tests {
                 && rfd_dec.game_mode()
                 && rfd_dec.audio_fec()
                 && rfd_dec.virtual_display()
+                && rfd_dec.mute_host()
+                && rfd_dec.only_virtual()
         );
         // Auto bitrate gets +50% headroom only when YUV 4:4:4 is actually negotiated.
         let base_auto = auto_kbps(1920, 1080, 120);

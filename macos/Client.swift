@@ -142,6 +142,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var nearbyEndpoint: String?
     var activeEndpoint: String?
     var peerCertificate: String?
+    var peerCard: String?
     private(set) var retry: (endpoint: String, certificate: String, requireScreen: Bool)?
     var retryEndpoint: String? { retry?.endpoint }
     var defaults = UserDefaults.standard
@@ -289,6 +290,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let overlayOption: NSButton = Switch("Overlay de estatísticas")
 
     let audioOption: NSButton = Switch("Ouvir som do computador")
+    let muteHostOption: NSButton = Switch("Tocar só neste Mac")
+    let onlyVirtualOption: NSButton = Switch("Apagar as outras telas")
     let audioChannelsPopup: NSPopUpButton = Popup()
     let micOption: NSButton = Switch("Enviar microfone")
     let mouseModeControl = Segmented(["Desktop (absoluto)", "Jogo (relativo)"])
@@ -735,6 +738,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         debugLogsOption.state = StreamLogStore.isDebugEnabled(defaults: defaults) ? .on : .off
 
         audioOption.state = (defaults.object(forKey: "client.audio") as? Bool ?? true) ? .on : .off
+        muteHostOption.state = defaults.bool(forKey: "client.muteHost") ? .on : .off
+        onlyVirtualOption.state = defaults.bool(forKey: "client.onlyVirtual") ? .on : .off
         let chKey = defaults.string(forKey: "client.audioChannels") ?? "stereo"
         if let idx = Self.audioChannelOptions.firstIndex(where: { $0.key == chKey }) {
             audioChannelsPopup.selectItem(at: idx)
@@ -799,6 +804,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(overlayOption.state == .on, forKey: "client.overlay")
         defaults.set(overlayOption.state == .on, forKey: "streamOverlay")
         defaults.set(audioOption.state == .on, forKey: "client.audio")
+        defaults.set(muteHostOption.state == .on, forKey: "client.muteHost")
+        defaults.set(onlyVirtualOption.state == .on, forKey: "client.onlyVirtual")
         defaults.set(selectedAudioChannelsKey(), forKey: "client.audioChannels")
         defaults.set(micOption.state == .on, forKey: "client.mic")
         defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
@@ -1210,6 +1217,28 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         _ = startConnection(host: host, destination: destination, password: pw)
     }
 
+    func learnPeerCard() {
+        guard let mac = peerCard, let endpoint = StreamAddress(ip.stringValue)?.endpoint else { return }
+        savedDevices.learnCard(endpoint: endpoint, mac: mac)
+    }
+
+    @objc func wakeSavedDevice(_ sender: NSButton) {
+        guard sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
+        let dev = savedDevices.devices[sender.tag]
+        guard let mac = dev.mac, let address = StreamAddress(dev.address) else { return }
+        let p = Process()
+        p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
+        p.arguments = ["wake", mac, address.host]
+        p.terminationHandler = { ended in
+            DispatchQueue.main.async {
+                self.show(ended.terminationStatus == 0
+                    ? "Sinal enviado. \(dev.title) leva alguns segundos para acordar."
+                    : "Não foi possível enviar o sinal para acordar \(dev.title).", error: ended.terminationStatus != 0)
+            }
+        }
+        if (try? p.run()) == nil { show("Não foi possível enviar o sinal para acordar \(dev.title).", error: true) }
+    }
+
     @objc func toggleSavedFavorite(_ sender: NSButton) {
         guard sender.tag >= 0, sender.tag < savedDevices.devices.count else { return }
         savedDevices.toggleFavorite(endpoint: savedDevices.devices[sender.tag].endpoint)
@@ -1517,6 +1546,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (framePacingOption, #selector(optionChanged)),
             (overlayOption, #selector(optionChanged)),
             (audioOption, #selector(optionChanged)),
+            (muteHostOption, #selector(optionChanged)),
+            (onlyVirtualOption, #selector(optionChanged)),
             (audioChannelsPopup, #selector(optionChanged)),
             (micOption, #selector(authorizeMic(_:))),
             (shortcutAccessButton, #selector(openClientAccessibility)),
@@ -1775,6 +1806,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_CLIENT_ADAPT": brKbps > 0 && fixedRateOption.state == .on ? "0" : "1",
             "STREAM_CLIENT_MATCH_DISPLAY": dtKey == "host_match" ? "1" : "0",
             "STREAM_CLIENT_VIRTUAL_DISPLAY": dtKey == "virtual" ? "1" : "0",
+            "STREAM_CLIENT_ONLY_VIRTUAL": onlyVirtualOption.state == .on ? "1" : "0",
+            "STREAM_CLIENT_MUTE_HOST": muteHostOption.state == .on ? "1" : "0",
             "STREAM_CLIENT_YUV444": yuv444Option.state == .on ? "1" : "0",
             "STREAM_CLIENT_GAME_MODE": sessionModeControl.selectedSegment == 1 ? "1" : "0"
         ]
@@ -1831,6 +1864,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         activeFeedback = nil
         activeWarning = nil
         peerCertificate = nil
+        peerCard = nil
         process = p
         activeEndpoint = destination.endpoint
         sessionAddress = destination
@@ -2138,6 +2172,16 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 primaryAction: nil,
                 secondaryAction: nil
             )
+        case "host-option":
+            return ClientFeedback(
+                kind: .warning,
+                code: code,
+                title: "Uma opção ficou de fora",
+                guidance: cleanMsg.isEmpty ? "O outro computador não entende uma das opções pedidas." : cleanMsg,
+                technicalDetail: "",
+                primaryAction: nil,
+                secondaryAction: nil
+            )
         default:
             return ClientFeedback(
                 kind: .warning,
@@ -2185,6 +2229,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if event.hasPrefix("peer-cert ") {
             let digest = event.dropFirst(10)
             peerCertificate = digest.utf8.count == 64 && digest.allSatisfy({ $0.isHexDigit }) ? String(digest) : nil
+            return
+        }
+        if event.hasPrefix("host-card ") {
+            let card = event.dropFirst(10)
+            guard card.utf8.count == 17 else { return }
+            peerCard = String(card)
+            learnPeerCard()
             return
         }
         if devices(event) { return }
@@ -2248,6 +2299,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                    !knownName.isEmpty {
                     savedDevices.rename(endpoint: saved.endpoint, name: knownName)
                 }
+                learnPeerCard()
                 syncComboBox()
             }
             show("Conectado a \(ip.stringValue).")
@@ -2263,6 +2315,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         stopRelayWatch()
         let certificate = peerCertificate
         peerCertificate = nil
+        peerCard = nil
         let failedEndpoint = nearbyEndpoint
         nearbyEndpoint = nil
         activeEndpoint = nil

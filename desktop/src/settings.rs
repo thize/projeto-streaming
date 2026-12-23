@@ -88,6 +88,9 @@ pub struct ClientSettings {
     pub codec: String,
     #[serde(default)]
     pub display_target: String,
+    /// With the virtual monitor, turns the other screens of the host off during the session.
+    #[serde(default)]
+    pub only_virtual: bool,
     #[serde(default)]
     pub window_mode: String,
     pub hdr: bool,
@@ -107,6 +110,9 @@ pub struct ClientSettings {
     pub capture_system_shortcuts: String,
     #[serde(default = "default_true")]
     pub audio: bool,
+    /// The host stays silent while this computer plays its sound.
+    #[serde(default)]
+    pub mute_host: bool,
     pub overlay: bool,
     pub microphone: bool,
     pub clipboard: bool,
@@ -126,6 +132,7 @@ impl Default for ClientSettings {
             fixed_bitrate: false,
             codec: default_codec(),
             display_target: default_display_target(),
+            only_virtual: false,
             window_mode: default_window_mode(),
             hdr: false,
             yuv444: false,
@@ -138,6 +145,7 @@ impl Default for ClientSettings {
             mouse_mode: default_mouse_mode(),
             capture_system_shortcuts: default_capture_system_shortcuts(),
             audio: true,
+            mute_host: false,
             overlay: false,
             microphone: false,
             clipboard: false,
@@ -425,6 +433,7 @@ mod tests {
         assert_eq!(s.client.mouse_mode, "absolute");
         assert_eq!(s.client.capture_system_shortcuts, "fullscreen");
         assert!(s.client.audio);
+        assert!(!s.client.mute_host && !s.client.only_virtual);
 
         assert!(s.host.auto_listen);
         assert!(s.host.send_audio);

@@ -148,7 +148,10 @@ pub async fn guest(c: &Connection, password: &str, host: bool) -> Result<[u8; 32
     .await?
 }
 
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+/// The two usual ports and the ones a router already forwards to a computer that streams: ours
+/// and the ones of Sunshine and Apollo.
+const WAKE_PORTS: [u16; 9] = [9, 47009, 4343, 4344, 47998, 47999, 48000, 48002, 48010];
 fn magic(mac: &str) -> Result<[u8; 102]> {
     let bytes = mac
         .split([':', '-'])
@@ -167,12 +170,52 @@ fn magic(mac: &str) -> Result<[u8; 102]> {
     }
     Ok(packet)
 }
+/// Wakes a computer of the local network.
 pub fn wake(mac: &str) -> Result<()> {
+    wake_at(mac, None)
+}
+/// Also sends to the address where the computer answers when it is on. A router that forwards the
+/// port delivers it from another network, with nothing else turned on there.
+pub fn wake_at(mac: &str, address: Option<IpAddr>) -> Result<()> {
     let packet = magic(mac)?;
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    socket.set_broadcast(true)?;
-    socket.send_to(&packet, "255.255.255.255:9")?;
-    Ok(())
+    let mut to = vec![SocketAddr::from((Ipv4Addr::BROADCAST, 9))];
+    to.extend(
+        address
+            .into_iter()
+            .flat_map(|ip| WAKE_PORTS.map(|port| SocketAddr::new(ip, port))),
+    );
+    let mut sent = Err(anyhow::anyhow!("rede indisponível"));
+    for round in 0..3 {
+        if round > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for &to in &to {
+            match wake_packet(&packet, to) {
+                Ok(()) => sent = Ok(()),
+                Err(e) if sent.is_err() => sent = Err(e.into()),
+                Err(_) => {}
+            }
+        }
+    }
+    sent
+}
+fn wake_packet(packet: &[u8], to: SocketAddr) -> std::io::Result<()> {
+    let socket = UdpSocket::bind(lan::bind_for(to))?;
+    socket.set_broadcast(to.is_ipv4())?;
+    socket.send_to(packet, to).map(drop)
+}
+#[test]
+fn wake_reaches_a_saved_address() {
+    let port = WAKE_PORTS
+        .into_iter()
+        .filter(|port| *port > 1024)
+        .find_map(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).ok())
+        .unwrap();
+    port.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    wake_at("02:01:02:03:04:05", Some(Ipv4Addr::LOCALHOST.into())).unwrap();
+    let mut got = [0; 200];
+    let n = port.recv(&mut got).unwrap();
+    assert_eq!(got[..n], magic("02:01:02:03:04:05").unwrap());
 }
 #[test]
 fn packet() {

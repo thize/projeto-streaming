@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::{process::Command, time::Instant};
-pub use stream_access::wake;
+pub use stream_access::{wake, wake_at};
 pub fn probe() -> Result<()> {
     let mut rows = Vec::new();
     let mut encoders = vec!["libx264"];

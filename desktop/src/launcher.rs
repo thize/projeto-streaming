@@ -343,6 +343,11 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 ),
                 vec![AlertAction::TryH264, AlertAction::OpenLogs],
             ),
+            "host-option" => (
+                "Uma opção ficou de fora".to_owned(),
+                fallback_msg("O outro computador não entende uma das opções pedidas."),
+                Vec::new(),
+            ),
             other => (
                 format!("Aviso da sessão ({other})"),
                 fallback_msg("A sessão reportou um aviso."),
@@ -863,6 +868,7 @@ struct Lobby {
     saved_devices: SavedDevices,
     connecting_addr: Option<SocketAddr>,
     connecting_cert: Option<String>,
+    connecting_card: Option<String>,
     connecting_name: Option<String>,
     relayed: bool,
     relay_watch: Option<gpui::Task<()>>,
@@ -1286,6 +1292,7 @@ impl Lobby {
         self.pin_code = None;
         self.connecting_addr = None;
         self.connecting_cert = None;
+        self.connecting_card = None;
         self.connecting_name = None;
         self.stop_relay_watch();
         self.stage_step = 0;
@@ -1466,6 +1473,7 @@ impl Lobby {
             Ok((result, cmd_tx, cancel_tx)) => {
                 self.connecting_addr = Some(addr);
                 self.connecting_cert = None;
+                self.connecting_card = None;
                 self.connecting_name = known_name;
                 self.stage_step = 1;
                 self.stage_label = "Procurando computador na rede…".into();
@@ -2293,6 +2301,14 @@ impl Lobby {
                 self.ui.scope = ui::state::Scope::Client;
                 return self.act("tab-settings", cx);
             }
+            "client-toggle-mute-host" => {
+                self.settings.client.mute_host = !self.settings.client.mute_host;
+                let _ = self.settings.save();
+            }
+            "client-toggle-only-virtual" => {
+                self.settings.client.only_virtual = !self.settings.client.only_virtual;
+                let _ = self.settings.save();
+            }
             "client-toggle-audio" => {
                 self.settings.client.audio = !self.settings.client.audio;
                 let _ = self.settings.save();
@@ -2518,6 +2534,13 @@ impl Lobby {
                     self.connecting_cert = Some((*fp).to_owned());
                     continue;
                 }
+                ["host-card", mac] if mac.len() == 17 => {
+                    if let Some(addr) = self.connecting_addr {
+                        let _ = self.saved_devices.learn_card(addr, mac);
+                    }
+                    self.connecting_card = Some((*mac).to_owned());
+                    continue;
+                }
                 ["extras", mask, nonce] => {
                     if let Ok(m) = mask.parse::<u8>() {
                         self.client_catalog.set_extras(m, nonce);
@@ -2608,6 +2631,9 @@ impl Lobby {
                                     self.connecting_name.as_deref(),
                                     unix_now(),
                                 );
+                                if let Some(mac) = &self.connecting_card {
+                                    let _ = self.saved_devices.learn_card(addr, mac);
+                                }
                             }
                             if self
                                 .client_alert
@@ -2942,6 +2968,7 @@ impl Lobby {
             self.pin_code = None;
             self.connecting_addr = None;
             self.connecting_cert = None;
+            self.connecting_card = None;
             self.connecting_name = None;
             self.stop_relay_watch();
             self.stage_step = 0;
@@ -3022,7 +3049,7 @@ impl Lobby {
                             .unwrap()
                             .with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX)),
                     )
-                    .args(["wake", mac])
+                    .args(["wake", mac, &host.address.ip().to_string()])
                     .status()
                     {
                         Ok(s) if s.success() => "Sinal de ativação enviado.".into(),
@@ -3227,6 +3254,14 @@ fn apply_client_env(
             .env(
                 "STREAM_CLIENT_VIRTUAL_DISPLAY",
                 if virtual_display { "1" } else { "0" },
+            )
+            .env(
+                "STREAM_CLIENT_ONLY_VIRTUAL",
+                if prefs.only_virtual { "1" } else { "0" },
+            )
+            .env(
+                "STREAM_CLIENT_MUTE_HOST",
+                if prefs.mute_host { "1" } else { "0" },
             )
             .env("STREAM_ACCEPT", accept);
     }
@@ -3699,6 +3734,7 @@ fn main() -> anyhow::Result<()> {
                         saved_devices,
                         connecting_addr: None,
                         connecting_cert: None,
+                        connecting_card: None,
                         connecting_name: None,
                         relayed: false,
                         relay_watch: None,
@@ -3913,6 +3949,7 @@ mod tests {
             fixed_bitrate: true,
             codec: "hevc".into(),
             display_target: "virtual".into(),
+            only_virtual: true,
             window_mode: "fullscreen".into(),
             hdr: true,
             yuv444: false,
@@ -3925,6 +3962,7 @@ mod tests {
             mouse_mode: "relative".into(),
             capture_system_shortcuts: "always".into(),
             audio: true,
+            mute_host: true,
             overlay: true,
             microphone: true,
             clipboard: true,
@@ -3998,11 +4036,13 @@ mod tests {
             envs.get("STREAM_CLIENT_MATCH_DISPLAY").map(String::as_str),
             Some("0")
         );
-        assert_eq!(
-            envs.get("STREAM_CLIENT_VIRTUAL_DISPLAY")
-                .map(String::as_str),
-            Some("1")
-        );
+        for key in [
+            "STREAM_CLIENT_VIRTUAL_DISPLAY",
+            "STREAM_CLIENT_ONLY_VIRTUAL",
+            "STREAM_CLIENT_MUTE_HOST",
+        ] {
+            assert_eq!(envs.get(key).map(String::as_str), Some("1"));
+        }
         assert_eq!(
             envs.get("STREAM_ACCEPT").map(String::as_str),
             Some("h264,hevc,10bit")

@@ -289,14 +289,6 @@ impl Lobby {
             .when(self.stage_connected, |d| {
                 d.on_click(cx.listener(|s, _, _, cx| s.act("cancel-client", cx)))
             })
-        } else if let Some(mac) = mac {
-            btn(
-                t,
-                ("saved-wake", i),
-                "Acordar",
-                Btn::default().sm().icon("power"),
-            )
-            .on_click(cx.listener(move |s, _, _, cx| s.wake(mac.clone(), cx)))
         } else {
             btn(
                 t,
@@ -367,6 +359,21 @@ impl Lobby {
                         ),
                     ),
             )
+            .when_some(mac, |d, mac| {
+                d.child(
+                    btn(
+                        t,
+                        ("saved-wake", i),
+                        "Acordar",
+                        Btn::default().sm().icon("power").off(busy),
+                    )
+                    .when(!busy, |d| {
+                        d.on_click(
+                            cx.listener(move |s, _, _, cx| s.wake(mac.clone(), addr.ip(), cx)),
+                        )
+                    }),
+                )
+            })
             .child(
                 div()
                     .w(px(104.))
@@ -399,7 +406,8 @@ impl Lobby {
         cx.notify();
     }
 
-    pub(crate) fn wake(&mut self, mac: String, cx: &mut Context<Self>) {
+    /// The computer may be on and only not answering the search, so "Conectar" stays available.
+    pub(crate) fn wake(&mut self, mac: String, ip: std::net::IpAddr, cx: &mut Context<Self>) {
         self.say("Enviando sinal de ativação…");
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -411,13 +419,18 @@ impl Lobby {
                         .with_file_name(format!("stream{}", std::env::consts::EXE_SUFFIX));
                     let mut cmd = Command::new(exe);
                     quick::quiet(&mut cmd);
-                    Some(cmd.args(["wake", &mac]).status().ok()?.success())
+                    Some(
+                        cmd.args(["wake", &mac, &ip.to_string()])
+                            .status()
+                            .ok()?
+                            .success(),
+                    )
                 })
                 .await
                 .unwrap_or(false);
             let _ = this.update(cx, move |s, cx| {
                 s.say(if ok {
-                    "Sinal de ativação enviado."
+                    "Sinal enviado. O computador leva alguns segundos para acordar."
                 } else {
                     "Falha ao enviar o sinal de ativação."
                 });

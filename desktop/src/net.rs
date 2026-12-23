@@ -66,6 +66,21 @@ const VERSION: &[u8] = b"STR2";
 /// Datagram of type 25, repeated while the computer cannot capture its screen. Older
 /// clients ignore it.
 const CAPTURE_BLOCKED: [u8; 6] = [0, 0, 0, 0, 25, 1];
+/// Datagram of type 26, followed by the address of the network card. It goes only to who controls
+/// the computer, inside the session, and a few times because a datagram can be lost.
+const HOST_CARD: u8 = 26;
+const HOST_CARD_TIMES: u8 = 5;
+fn host_card(mac: [u8; 6]) -> [u8; 11] {
+    let mut out = [0; 11];
+    out[4] = HOST_CARD;
+    out[5..].copy_from_slice(&mac);
+    out
+}
+fn read_host_card(d: &[u8]) -> Option<[u8; 6]> {
+    (d.len() == 11 && d[..4] == [0; 4] && d[4] == HOST_CARD)
+        .then(|| d[5..].try_into().ok())
+        .flatten()
+}
 fn server(addr: SocketAddr) -> Result<(Endpoint, String, [u8; 32])> {
     server_with(
         addr,
@@ -861,7 +876,44 @@ fn authenticate(
     found.context("convite inválido")
 }
 
-fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::StreamProfile>> {
+/// What the person asked the other computer to do during the session. An older host refuses a
+/// profile that has these, so the ones it does not announce come back as text for the person.
+async fn host_options(addr: SocketAddr) -> (u8, Vec<&'static str>) {
+    use stream_access::profile::{EXT_MUTE_HOST, EXT_ONLY_VIRTUAL};
+    let on = |key: &str| std::env::var(key).as_deref() == Ok("1");
+    let mute = on("STREAM_CLIENT_MUTE_HOST") && on("STREAM_LISTEN");
+    let only = on("STREAM_CLIENT_ONLY_VIRTUAL") && on("STREAM_CLIENT_VIRTUAL_DISPLAY");
+    if !mute && !only {
+        return (0, Vec::new());
+    }
+    let info = crate::nearby::probe_info(addr).await.ok();
+    let (mut options, mut missing) = (0, Vec::new());
+    for (wanted, understood, flag, what) in [
+        (
+            mute,
+            info.as_ref().is_some_and(|i| i.mute_host),
+            EXT_MUTE_HOST,
+            "ficar sem som",
+        ),
+        (
+            only,
+            info.as_ref().is_some_and(|i| i.only_virtual),
+            EXT_ONLY_VIRTUAL,
+            "apagar as outras telas",
+        ),
+    ] {
+        if wanted && understood {
+            options |= flag;
+        } else if wanted {
+            missing.push(what);
+        }
+    }
+    (options, missing)
+}
+
+fn client_stream_profile_from_env(
+    host_options: u8,
+) -> Result<Option<stream_access::profile::StreamProfile>> {
     use stream_access::profile::*;
     if std::env::var("STREAM_CLIENT_PROFILE").as_deref() != Ok("1") {
         return Ok(None);
@@ -906,6 +958,7 @@ fn client_stream_profile_from_env() -> Result<Option<stream_access::profile::Str
     if std::env::var("STREAM_CLIENT_VIRTUAL_DISPLAY").as_deref() == Ok("1") {
         ext_flags |= EXT_VIRTUAL_DISPLAY;
     }
+    ext_flags |= host_options;
     let codec = std::env::var("STREAM_CLIENT_CODEC")
         .ok()
         .map_or(CODEC_AUTO, |v| parse_codec(&v));
@@ -1758,6 +1811,9 @@ pub(crate) async fn send_session_with_hello(
         };
         let is_yuv444 = yuv444;
         let mut formats = format_rx.clone();
+        let card = desktop
+            .then(|| crate::hardware::address_for(c.remote_address()))
+            .flatten();
         Some(tokio::spawn(async move {
             let mut pipe = rfd_pipe.take().context("pipe RFD1 ausente")?;
             let mut reader = RawFrameReader::new(default_codec, cursor_sync);
@@ -1773,6 +1829,7 @@ pub(crate) async fn send_session_with_hello(
             let mut sender = engine::fec::FrameSender::with_shard_payload(first_fec, shard_payload);
             let mut governor = crate::flow::Governor::new(target, adaptive, first_fec);
             let mut status_tick = interval(Duration::from_secs(1));
+            let mut card_left = if card.is_some() { HOST_CARD_TIMES } else { 0 };
             let mut status_seq = 0u32;
             let mut announce = |governor: &crate::flow::Governor| {
                 measured
@@ -1852,6 +1909,10 @@ pub(crate) async fn send_session_with_hello(
                         }
                         _ = status_tick.tick() => {
                             announce(&governor);
+                            if let Some(card) = card.filter(|_| card_left > 0) {
+                                card_left -= 1;
+                                let _ = c_media.send_datagram(bytes::Bytes::copy_from_slice(&host_card(card)));
+                            }
                             if media::capture_blocked() {
                                 let _ = c_media.send_datagram(bytes::Bytes::from_static(&CAPTURE_BLOCKED));
                             }
@@ -2620,7 +2681,14 @@ async fn client_session(
     let want_mic =
         password.is_none() && !headless && std::env::var("STREAM_MIC").as_deref() == Ok("1");
     let client_profile = if nearby && !headless && password.is_none() {
-        client_stream_profile_from_env()?
+        let (options, missing) = host_options(addr).await;
+        if !missing.is_empty() && !resuming {
+            status(&format!(
+                "warning host-option O outro computador não consegue {}. Atualize o Stream nele.",
+                missing.join(" nem ")
+            ));
+        }
+        client_stream_profile_from_env(options)?
     } else {
         None
     };
@@ -2958,6 +3026,7 @@ async fn client_session(
     let mut link_seq = None;
     let mut arrived = 0u64;
     let mut capture_blocked = false;
+    let mut known_card = None;
     let mut next_full_report = 0u64;
     #[cfg(target_os = "macos")]
     let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
@@ -3057,6 +3126,13 @@ async fn client_session(
                         }
                         // Repeated, so a network notice in between does not hide it for good.
                         player.capture_notice();
+                        continue;
+                    }
+                    if rfd && let Some(card) = read_host_card(&d) {
+                        if known_card != Some(card) {
+                            known_card = Some(card);
+                            status(&format!("host-card {}", crate::hardware::text(card)));
+                        }
                         continue;
                     }
                     if rfd {

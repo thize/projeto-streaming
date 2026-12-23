@@ -347,6 +347,20 @@ impl Lobby {
                 resolution,
             ),
         ];
+        if target == "virtual" {
+            out.insert(
+                1,
+                self.switch_row(
+                    t,
+                    "only-virtual",
+                    "Apagar as outras telas",
+                    text("Só o monitor virtual fica ligado no Host. As telas voltam ao sair."),
+                    c.only_virtual,
+                    "client-toggle-only-virtual",
+                    cx,
+                ),
+            );
+        }
         if c.resolution == "custom" {
             out.push(opt_row(
                 t,
@@ -553,6 +567,15 @@ impl Lobby {
                 text("Reproduzir o áudio enviado pelo host."),
                 c.audio,
                 "client-toggle-audio",
+                cx,
+            ),
+            self.switch_row(
+                t,
+                "mute-host",
+                "Tocar só aqui",
+                text("O Host fica sem som durante a sessão. O som volta ao sair."),
+                c.mute_host,
+                "client-toggle-mute-host",
                 cx,
             ),
             opt_row(

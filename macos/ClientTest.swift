@@ -204,6 +204,7 @@ enum ClientTest {
 
         let vEnv = client.sessionEnvironment()
         precondition(vEnv["STREAM_CLIENT_VIRTUAL_DISPLAY"] == "1")
+        precondition(vEnv["STREAM_CLIENT_ONLY_VIRTUAL"] == "0" && vEnv["STREAM_CLIENT_MUTE_HOST"] == "0")
         precondition(vEnv["STREAM_CLIENT_MATCH_DISPLAY"] == "0")
         precondition(vEnv["STREAM_FULLSCREEN"] == "1")
         precondition(vEnv["STREAM_FRAME_PACING"] == "1")
@@ -267,6 +268,9 @@ enum ClientTest {
         client.update("connected")
         precondition(client.savedDevices.devices.count == 1)
         precondition(client.savedDevices.devices[0].endpoint == "100.64.10.42:4343")
+        client.update("host-card 02:ab:00:01:02:03")
+        client.update("connected")
+        precondition(SavedDeviceStore(defaults: testDefaults).devices[0].mac == "02:ab:00:01:02:03")
         client.deviceStatuses["100.64.10.42:4343"] = HostProbeState(
             endpoint: "100.64.10.42:4343",
             online: true,

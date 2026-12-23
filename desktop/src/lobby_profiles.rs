@@ -320,6 +320,17 @@ impl SavedDevices {
         self.save()
     }
 
+    /// Keeps the network card address the computer sent, so it can be woken later.
+    pub fn learn_card(&mut self, address: SocketAddr, mac: &str) -> anyhow::Result<()> {
+        if let Some(dev) = self.devices.iter_mut().find(|d| d.address == address)
+            && dev.mac.as_deref() != Some(mac)
+        {
+            dev.mac = Some(mac.to_owned());
+            self.save()?;
+        }
+        Ok(())
+    }
+
     #[allow(dead_code)]
     pub fn rename(&mut self, address: SocketAddr, name: &str) -> anyhow::Result<()> {
         if let Some(dev) = self.devices.iter_mut().find(|d| d.address == address) {
@@ -391,7 +402,13 @@ fn saved_devices_persist_dedup_by_fingerprint_and_forget() {
     );
 
     // Same host certificate arriving on a new LAN IP updates address while keeping preferences.
+    reloaded.learn_card(tailscale, "02:ab:00:01:02:03").unwrap();
+    let mut reloaded = SavedDevices::load_from(path.clone());
     reloaded.remember(lan, Some(fp.clone()), 300).unwrap();
+    assert_eq!(
+        reloaded.devices[0].mac.as_deref(),
+        Some("02:ab:00:01:02:03")
+    );
     assert_eq!(reloaded.devices.len(), 2);
     assert_eq!(reloaded.devices[0].address, lan);
     assert!(reloaded.devices[0].favorite && reloaded.devices[0].overlay);

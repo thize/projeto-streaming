@@ -735,6 +735,15 @@ extension Client {
         mainColumn.addSubview(connect)
 
         var x = connect.frame.minX - 6
+        if device.mac != nil, !busy, badge.0 == "Offline" {
+            let wake = Btn("Acordar", .normal, .small, symbol: "power", target: self, action: #selector(wakeSavedDevice(_:)))
+            wake.tag = index
+            wake.toolTip = "Envia o sinal para este computador ligar"
+            let wakeW = wake.intrinsicContentSize.width
+            wake.frame = NSRect(x: x - wakeW, y: y + 14, width: wakeW, height: 26)
+            mainColumn.addSubview(wake)
+            x = wake.frame.minX - 6
+        }
         let forget = Btn.icon("trash", "Esquecer computador", size: 12, target: self, action: #selector(forgetSavedDevice(_:)))
         let rename = Btn.icon("pencil", "Renomear computador", size: 12, target: self, action: #selector(renameSavedDevice(_:)))
         let star = Btn.icon(device.favorite ? "star.fill" : "star",
@@ -1095,10 +1104,12 @@ extension Client {
     private func settingRows(_ category: Int) -> [SettingRow] {
         switch category {
         case 0:
-            var rows = [
-                segmentRow("Onde transmitir", displayTargetControl, hint: displayTargetHint, lines: 2),
-                popupRow("Resolução", resolutionPopup)
-            ]
+            var rows = [segmentRow("Onde transmitir", displayTargetControl, hint: displayTargetHint, lines: 2)]
+            if displayTargetControl.selectedSegment == 2 {
+                rows.append(switchRow("Apagar as outras telas", onlyVirtualOption,
+                                      hint: "Só o monitor virtual fica ligado no Host. As telas voltam ao sair."))
+            }
+            rows.append(popupRow("Resolução", resolutionPopup))
             if selectedResolutionOption().isCustom {
                 let by = UI.label("×", 13, .semibold, Theme.muted.color)
                 updateCustomAspectLabel()
@@ -1136,6 +1147,8 @@ extension Client {
         case 2:
             return [
                 switchRow("Ouvir som do computador", audioOption),
+                switchRow("Tocar só neste Mac", muteHostOption,
+                          hint: "O Host fica sem som durante a sessão. O som volta ao sair."),
                 popupRow("Canais", audioChannelsPopup),
                 switchRow("Enviar microfone", micOption, hint: "Ctrl+Alt+Shift+F8 silencia durante a sessão.")
             ]
