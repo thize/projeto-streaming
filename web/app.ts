@@ -937,6 +937,13 @@ async function revokePeer(id:string){
         }
     }while(!ended)
 }
+function refuse(id:string){
+    if(ended||revokedPeers.has(id))return
+    const p=peers.get(id)
+    if(p)p.close()
+    else void revokePeer(id)
+    message("Não foi possível conectar este convidado. Confira a rede e gere outro convite.")
+}
 async function run(){
     if(!token||!window.isSecureContext)throw Error()
     if(!window.RTCPeerConnection||!crypto.subtle||(owner&&!HTMLCanvasElement.prototype.captureStream&&!navigator.mediaDevices?.getDisplayMedia)){
@@ -971,17 +978,13 @@ async function run(){
                 try{
                     if(!p&&source){
                         p=new Peer(item.id,ice)
-                        showPeers();await p.describe()
+                        showPeers()
+                        // A guest whose network answers slowly must not hold the others back.
+                        void p.describe().catch(()=>refuse(item.id))
                     }else if(p&&item.answer&&!p.pc.remoteDescription){
                         await p.pc.setRemoteDescription({type:"answer",sdp:item.answer})
                     }
-                }catch{
-                    if(ended||revokedPeers.has(item.id))continue
-                    p??=peers.get(item.id)
-                    if(p)p.close()
-                    else void revokePeer(item.id)
-                    message("Não foi possível conectar este convidado. Confira a rede e gere outro convite.")
-                }
+                }catch{refuse(item.id)}
             }
             await pause(700)
         }
