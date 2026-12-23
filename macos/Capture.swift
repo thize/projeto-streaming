@@ -12,6 +12,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let rawFraming = ProcessInfo.processInfo.environment["STREAM_RAW_FRAMING"] == "1"
     private var wroteRawHeader = false
     private var forceNextKeyFrame = false
+    // Frames, commands and everything below run on this queue.
+    let queue = DispatchQueue(label: "screen", qos: .userInteractive)
+    private var last: (image: CVPixelBuffer, stamp: CMTime, at: Double)?
+    private var interval = 1.0 / 60
+    private var commands: DispatchSourceRead?
+    private var failure: Error?
+    #if STREAM_ENCODER_TEST
+    private(set) var encoded = 0
+    #endif
     private var encoder: VTCompressionSession?
     private let prefix = Data([0,0,0,1])
     private let output = FileHandle.standardOutput
@@ -37,6 +46,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             properties[kVTCompressionPropertyKey_TransferFunction] = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
             properties[kVTCompressionPropertyKey_YCbCrMatrix] = kCVImageBufferYCbCrMatrix_ITU_R_2020
         }
+        interval = 1 / Double(fps)
         let code = VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary)
         guard code == noErr else { throw CaptureError.encoder(code) }
     }
@@ -79,6 +89,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func encode(_ image: CVPixelBuffer, timestamp: CMTime) {
         guard let encoder else { return }
+        last = (image, timestamp, ProcessInfo.processInfo.systemUptime)
+        #if STREAM_ENCODER_TEST
+        encoded += 1
+        #endif
         var frameProps: CFDictionary? = nil
         if forceNextKeyFrame {
             forceNextKeyFrame = false
@@ -92,6 +106,29 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         if result != noErr { exit(1) }
     }
+    // A still screen gives no new frames, so the last one is encoded again when none came in time.
+    private func serveKeyFrame() {
+        guard forceNextKeyFrame, let last else { return }
+        let wait = last.at + 1.5 * interval - ProcessInfo.processInfo.systemUptime
+        guard wait <= 0 else {
+            queue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.serveKeyFrame() }
+            return
+        }
+        encode(last.image, timestamp: CMTimeAdd(last.stamp, CMTime(value: 1, timescale: last.stamp.timescale)))
+    }
+    func listen(maximum: Int) {
+        let source = DispatchSource.makeReadSource(fileDescriptor: 0, queue: queue)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var byte: UInt8 = 0
+            // The parent is gone: this would fire without end.
+            if recv(0, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0 { commands?.cancel(); return }
+            do { try updateBudget(maximum: maximum) } catch { failure = error; commands?.cancel() }
+        }
+        commands = source
+        source.resume()
+    }
+    func check() throws { if let failure = queue.sync(execute: { failure }) { throw failure } }
     // The parent's Unix socket carries stereo PCM out and network budget/IDR updates in.
     func updateBudget(maximum: Int) throws {
         while true {
@@ -102,6 +139,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             let val = UInt32(bigEndian: word)
             if val == UInt32.max {
                 forceNextKeyFrame = true
+                serveKeyFrame()
                 continue
             }
             let kbps = Int(val)
@@ -313,12 +351,13 @@ extension Capture {
             config.excludesCurrentProcessAudio = true
         }
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
-        config.queueDepth = 3
+        // One more than usual: the last frame is kept for a keyframe on a still screen.
+        config.queueDepth = 4
         if !hdr { config.pixelFormat = capture.ten ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange }
         try capture.configure(config.width, config.height, fps, rate)
         let stream = SCStream(filter: filter,
                               configuration: config, delegate: capture)
-        try stream.addStreamOutput(capture, type: .screen, sampleHandlerQueue: DispatchQueue(label: "screen"))
+        try stream.addStreamOutput(capture, type: .screen, sampleHandlerQueue: capture.queue)
         if config.capturesAudio {
             try stream.addStreamOutput(capture, type: .audio, sampleHandlerQueue: DispatchQueue(label:"audio"))
         }
@@ -327,16 +366,17 @@ extension Capture {
             guard let seconds = Int(raw), (1...86400).contains(seconds) else { throw CaptureError.display }
             deadline = Double(seconds)
         }
+        if environment["STREAM_ADAPT"] == "1" || capture.rawFraming { capture.listen(maximum: rate) }
         try await stream.startCapture()
         // The host's input helper positions the pointer on this display.
         FileHandle.standardError.write(Data("capture_display=\(display.displayID)\n".utf8))
         let start = ProcessInfo.processInfo.systemUptime
         while CGPreflightScreenCaptureAccess() && ProcessInfo.processInfo.systemUptime - start < deadline {
-            if environment["STREAM_ADAPT"] == "1" || capture.rawFraming { try capture.updateBudget(maximum: rate) }
-            try await Task.sleep(nanoseconds: capture.rawFraming ? 15_000_000 : 250_000_000)
+            try capture.check()
+            try await Task.sleep(nanoseconds: 250_000_000)
         }
         try await stream.stopCapture()
-        try capture.finish()
+        try capture.queue.sync { try capture.finish() }
         guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permission }
     }
 }

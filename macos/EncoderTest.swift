@@ -61,7 +61,20 @@ import Darwin
             }
             usleep(33333)
         }
+        try still(capture, writer)
         try capture.finish()
+    }
+
+    // Nothing moves any more: a keyframe request still brings one picture, and only one.
+    static func still(_ capture: Capture, _ writer: FileHandle) throws {
+        capture.listen(maximum:8000)
+        let before = capture.queue.sync { capture.encoded }
+        try writer.write(contentsOf:Data([255,255,255,255]))
+        usleep(200_000)
+        let after = capture.queue.sync { capture.encoded }
+        try capture.check()
+        guard after == before + 1 else { throw CaptureError.encoder(OSStatus(after - before)) }
+        FileHandle.standardError.write(Data("still_keyframes=\(after - before)\n".utf8))
     }
 
     static func main() {
