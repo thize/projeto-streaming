@@ -199,6 +199,9 @@ fn input_lock(pid: i32) -> Result<Option<std::fs::File>> {
     }
 }
 
+// Same value as GameInputGate.pointerTimeout in macos/GameInputGate.swift.
+const POINTER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
 pub struct Input {
     child: tokio::process::Child,
     pipe: tokio::process::ChildStdin,
@@ -304,12 +307,18 @@ impl Input {
             self.pipe.write_all(cmd.as_bytes()).await?;
             return Ok(());
         }
-        if let Some(event) = self.rx.receive(p, true, std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        if let Some(event) = self.rx.receive_with_timeout(p, true, now, POINTER_TIMEOUT) {
             let motion = event.motion;
+            // Middle and side buttons travel apart from left and right.
+            let extra = match p.get(18) {
+                Some(bits) if event.focused && p[4] == 10 => bits & 28,
+                _ => 0,
+            };
             let cmd = format!(
                 "{} {} {} {} {}\n",
                 motion.held,
-                event.buttons,
+                event.buttons | extra,
                 u8::from(event.absolute && event.focused),
                 motion.dx,
                 motion.dy

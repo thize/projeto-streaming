@@ -34,6 +34,8 @@ var heldScans = Set<UInt8>()
 var lastDesktopKeyAt: Double? = nil
 var modFlags: CGEventFlags = []
 var gate = GameInputGate()
+var clickCounter = ClickCounter()
+var scrollY = ScrollRemainder(), scrollX = ScrollRemainder()
 
 func isModifierScan(_ scan: UInt8) -> Bool {
     switch scan {
@@ -98,8 +100,18 @@ func releaseAllKeys() {
 }
 func applyScroll(_ dy: Int, _ dx: Int) {
     let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                     wheel1: Int32(dy / 4), wheel2: Int32(-dx / 4), wheel3: 0)
+                     wheel1: Int32(scrollY.take(dy)), wheel2: Int32(scrollX.take(-dx)), wheel3: 0)
     postEvent(ev)
+}
+func mouseEvent(_ kind: CGEventType, _ point: CGPoint, _ button: Int?) -> CGEvent? {
+    let index = button ?? 0
+    let event = CGEvent(mouseEventSource:nil, mouseType:kind, mouseCursorPosition:point,
+                        mouseButton:index == 0 ? .left : index == 1 ? .right : .center)
+    if let button {
+        if button > 1 { event?.setIntegerValueField(.mouseEventButtonNumber, value:Int64(button)) }
+        event?.setIntegerValueField(.mouseEventClickState, value:Int64(clickCounter.count(button:button)))
+    }
+    return event
 }
 func apply(_ next:Int, _ clicks:Int, _ dx:Int, _ dy:Int, _ absolute:Bool) {
     if let game, game.isTerminated { exit(0) }
@@ -113,18 +125,26 @@ func apply(_ next:Int, _ clicks:Int, _ dx:Int, _ dy:Int, _ absolute:Bool) {
                                     y: screen.minY + CGFloat(dy) * (screen.height - 1) / 65535)
                          : CGPoint(x: origin.x + CGFloat(dx), y: origin.y + CGFloat(dy))
     if absolute || dx != 0 || dy != 0 {
-        let kind: CGEventType = buttons & 1 != 0 ? .leftMouseDragged : (buttons & 2 != 0 ? .rightMouseDragged : .mouseMoved)
-        let event = CGEvent(mouseEventSource:nil, mouseType:kind, mouseCursorPosition:point, mouseButton:kind == .rightMouseDragged ? .right : .left)
+        // Bit i is mouse button i: left, right, middle and the two side buttons.
+        let dragged = (0...4).first { buttons & (1 << $0) != 0 }
+        let kind: CGEventType = dragged == nil ? .mouseMoved
+            : dragged == 0 ? .leftMouseDragged : dragged == 1 ? .rightMouseDragged : .otherMouseDragged
+        let event = mouseEvent(kind, point, dragged)
         if !absolute {
             event?.setIntegerValueField(.mouseEventDeltaX, value:Int64(dx))
             event?.setIntegerValueField(.mouseEventDeltaY, value:Int64(dy))
         }
         postEvent(event)
     }
-    for i in 0...1 where ((buttons ^ clicks) & (1 << i)) != 0 {
+    for i in 0...4 where ((buttons ^ clicks) & (1 << i)) != 0 {
         let down = clicks & (1 << i) != 0
-        let kind: CGEventType = i == 0 ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
-        postEvent(CGEvent(mouseEventSource:nil, mouseType:kind, mouseCursorPosition:point, mouseButton:i == 0 ? .left : .right))
+        let kind: CGEventType = i == 0 ? (down ? .leftMouseDown : .leftMouseUp)
+            : i == 1 ? (down ? .rightMouseDown : .rightMouseUp) : (down ? .otherMouseDown : .otherMouseUp)
+        if down {
+            clickCounter.press(button:i, x:point.x, y:point.y, now:ProcessInfo.processInfo.systemUptime,
+                               interval:NSEvent.doubleClickInterval)
+        }
+        postEvent(mouseEvent(kind, point, i))
     }
     buttons = clicks
 }
