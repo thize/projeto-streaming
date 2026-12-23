@@ -27,6 +27,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/opt.h>
 }
 
 static uint32_t seqNo, posX, posY;
@@ -1669,8 +1670,48 @@ static CVPixelBufferRef cvPixelBufferFromAvFrame(AVFrame *frame) {
     return pixel;
 }
 
+// Encoders repeat the sequence header at every keyframe.
+static bool av1HasSequenceHeader(const uint8_t *data, size_t size) {
+    for (size_t i = 0; i < size;) {
+        const uint8_t head = data[i++];
+        if (((head >> 3) & 15) == 1) return true;
+        if (head & 4) ++i;
+        if (!(head & 2)) return false;
+        size_t length = 0;
+        for (int shift = 0;; shift += 7) {
+            if (i >= size || shift > 28) return false;
+            const uint8_t byte = data[i++];
+            length |= size_t(byte & 127) << shift;
+            if (!(byte & 128)) break;
+        }
+        if (length > size - i) return false;
+        i += length;
+    }
+    return false;
+}
+
+// Software takes over when the hardware cannot show its first keyframe, or later when three
+// keyframes in a row give no picture. Until then an error only asks for a keyframe.
+struct Av1Hardware {
+    bool shown = false;
+    int blindKeyframes = 0;
+    bool failed(bool picture, bool error, bool keyframe) {
+        if (picture) {
+            shown = true;
+            blindKeyframes = 0;
+            return false;
+        }
+        if (!keyframe) return false;
+        ++blindKeyframes;
+        return (!shown && error) || blindKeyframes >= 3;
+    }
+};
+
 static void decodeRawAv1(MTKView *view) {
-    const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_AV1);
+    // FFmpeg's own decoder only works with VideoToolbox, libdav1d only in software.
+    const AVCodec *native = avcodec_find_decoder_by_name("av1");
+    const AVCodec *software = avcodec_find_decoder_by_name("libdav1d");
+    if (!software) software = avcodec_find_decoder(AV_CODEC_ID_AV1);
     AVBufferRef *device = nullptr;
     AVCodecContext *codec = nullptr;
     AVFrame *frame = av_frame_alloc();
@@ -1678,29 +1719,26 @@ static void decodeRawAv1(MTKView *view) {
     activeCodecId.store(AV_CODEC_ID_AV1, std::memory_order_relaxed);
     bool loggedSwAv1 = false;
     int result = [&]() -> int {
-        if (!decoder || !frame || !packet) return 1;
-        auto openCodec = [&](bool allowHw) -> bool {
+        if (!frame || !packet) return 1;
+        auto openCodec = [&](bool hardware) -> bool {
             avcodec_free_context(&codec);
             av_buffer_unref(&device);
+            const AVCodec *decoder = hardware ? native : software;
+            if (!decoder) return false;
             codec = avcodec_alloc_context3(decoder);
             if (!codec) return false;
             codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
             codec->max_pixels = 8192LL * 4320;
-            if (allowHw && av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) >= 0) {
+            if (hardware) {
+                if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0) < 0) return false;
                 codec->get_format = selectFormat;
                 codec->hw_device_ctx = av_buffer_ref(device);
                 codec->thread_count = 1;
-                if (codec->hw_device_ctx && avcodec_open2(codec, decoder, nullptr) >= 0) {
-                    return true;
-                }
-                avcodec_free_context(&codec);
-                av_buffer_unref(&device);
-                codec = avcodec_alloc_context3(decoder);
-                if (!codec) return false;
-                codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
-                codec->max_pixels = 8192LL * 4320;
+                return codec->hw_device_ctx && avcodec_open2(codec, decoder, nullptr) >= 0;
             }
-            codec->thread_count = 4;
+            // Threads work inside one frame, so they add no frame of delay.
+            codec->thread_count = 0;
+            av_opt_set_int(codec->priv_data, "max_frame_delay", 1, 0);
             if (avcodec_open2(codec, decoder, nullptr) < 0) return false;
             if (!loggedSwAv1) {
                 loggedSwAv1 = true;
@@ -1709,10 +1747,39 @@ static void decodeRawAv1(MTKView *view) {
             }
             return true;
         };
-        if (!openCodec(true)) return 8;
+        bool usingHw = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && openCodec(true);
+        if (!usingHw && !openCodec(false)) return 8;
+        Av1Hardware hardware;
         int64_t seq = 0;
-        int consecutiveErrs = 0;
-        bool usingSw = loggedSwAv1;
+        bool picture = false, error = false;
+        // False when the window is closing.
+        auto decodePacket = [&]() -> bool {
+            picture = error = false;
+            const CFTimeInterval decStart = CACurrentMediaTime();
+            int rc = avcodec_send_packet(codec, packet);
+            while (rc >= 0 && (rc = avcodec_receive_frame(codec, frame)) >= 0) {
+                if (usingHw && frame->format != AV_PIX_FMT_VIDEOTOOLBOX) {
+                    error = true;
+                    av_frame_unref(frame);
+                    continue;
+                }
+                CVPixelBufferRef pixel = cvPixelBufferFromAvFrame(frame);
+                if (!pixel) { av_frame_unref(frame); continue; }
+                picture = true;
+                const CFTimeInterval decEnd = CACurrentMediaTime();
+                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
+                const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
+                decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
+                gStageStats.recordDecode(double(us) / 1000.0, decEnd);
+                const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
+                activeHdr.store(hdr, std::memory_order_relaxed);
+                av_frame_unref(frame);
+                if (!enqueueFrame(pixel)) return false;
+                requestDraw(view);
+            }
+            if (rc != AVERROR(EAGAIN) && rc != AVERROR_EOF) error = true;
+            return true;
+        };
         for (;;) {
             uint32_t frameLen = 0;
             if (!readExactFd(STDIN_FILENO, &frameLen, 4)) return 0;
@@ -1722,45 +1789,19 @@ static void decodeRawAv1(MTKView *view) {
             streamBytes.fetch_add(frameLen, std::memory_order_relaxed);
             rxPacketCount.fetch_add(1, std::memory_order_relaxed);
             packet->pts = ++seq;
-            const CFTimeInterval decStart = CACurrentMediaTime();
-            int rc = avcodec_send_packet(codec, packet);
-            if (rc < 0) {
+            const bool keyframe = av1HasSequenceHeader(packet->data, frameLen);
+            if (!decodePacket()) return 0;
+            if (error) {
                 decodeErrorCount.fetch_add(1, std::memory_order_relaxed);
-                ++consecutiveErrs;
-                if (!usingSw && consecutiveErrs >= 2) {
-                    usingSw = true;
-                    if (openCodec(false)) {
-                        consecutiveErrs = 0;
-                        requestIdrFromHost();
-                        rc = avcodec_send_packet(codec, packet);
-                    }
-                }
-                av_packet_unref(packet);
-                if (rc < 0) continue;
-            } else {
-                av_packet_unref(packet);
+                requestIdrFromHost();
             }
-            while ((rc = avcodec_receive_frame(codec, frame)) >= 0) {
-                consecutiveErrs = 0;
-                if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX && !loggedSwAv1) {
-                    loggedSwAv1 = true;
-                    usingSw = true;
-                    fprintf(stderr, "av1_decode=software\n");
-                    fflush(stderr);
-                }
-                CVPixelBufferRef pixel = cvPixelBufferFromAvFrame(frame);
-                if (!pixel) { av_frame_unref(frame); continue; }
-                const CFTimeInterval decEnd = CACurrentMediaTime();
-                const uint32_t us = (uint32_t)fmin(500000.0, fmax(0.0, (decEnd - decStart) * 1e6));
-                const uint32_t prevUs = decodeUsEma.load(std::memory_order_relaxed);
-                decodeUsEma.store(prevUs ? (prevUs * 7 + us * 3) / 10 : us, std::memory_order_relaxed);
-                gStageStats.recordDecode(double(us) / 1000.0, decEnd);
-                const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
-                activeHdr.store(hdr, std::memory_order_relaxed);
-                av_frame_unref(frame);
-                if (!enqueueFrame(pixel)) return 0;
-                requestDraw(view);
+            if (usingHw && hardware.failed(picture, error, keyframe)) {
+                usingHw = false;
+                if (!openCodec(false)) return 8;
+                requestIdrFromHost();
+                if (!decodePacket()) return 0;
             }
+            av_packet_unref(packet);
         }
     }();
     av_packet_free(&packet); av_frame_free(&frame);

@@ -145,6 +145,18 @@ int main(){
         assert(psChanged&&ps.size()==3&&ps[0].size()==3&&ps[1].size()==4&&ps[2].size()==3);
         assert(avcc.size()==8&&avcc[3]==4&&avcc[4]==0x26&&avcc[7]==0x22);
 
+        // AV1: keyframes by their sequence header, and when the hardware gives up.
+        const uint8_t key[]={0x12,0x00,0x0a,0x01,0x00},delta[]={0x12,0x00,0x32,0x01,0x00},cut[]={0x12,0x05};
+        assert(av1HasSequenceHeader(key,sizeof key)&&!av1HasSequenceHeader(delta,sizeof delta));
+        assert(!av1HasSequenceHeader(cut,sizeof cut)&&!av1HasSequenceHeader(key,0));
+        Av1Hardware never;
+        assert(!never.failed(false,true,false)&&never.failed(false,true,true));
+        Av1Hardware worked;
+        assert(!worked.failed(true,false,true)&&!worked.failed(false,true,false));
+        assert(!worked.failed(false,true,true)&&!worked.failed(false,false,true));
+        assert(!worked.failed(true,false,false)&&worked.blindKeyframes==0);
+        assert(!worked.failed(false,true,true)&&!worked.failed(false,true,true)&&worked.failed(false,true,true));
+
         // Verify Artemis HUD overlay formatting, telemetry parser, health states, and click-through hitTest.
         uint8_t packet[36]={};
         auto put32=[&](size_t off,uint32_t v){uint32_t be=htonl(v);memcpy(packet+off,&be,4);};
