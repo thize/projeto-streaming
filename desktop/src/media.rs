@@ -104,6 +104,8 @@ pub struct VideoRequest {
     pub target_display_key: Option<String>,
     // Phones show a frame once PES_packet_length is met, without waiting for the next.
     pub pes_length: bool,
+    // RFD1 has its own rate controller in flow.rs.
+    pub frame_datagram: bool,
 }
 
 #[cfg(windows)]
@@ -723,6 +725,7 @@ pub fn source(
                             _connection.clone(),
                             rate,
                             quality,
+                            !video_req.frame_datagram,
                         )?;
                         if let Some(slot) = ctrl_slot {
                             *slot.lock().unwrap() = Some(ctrl_tx);

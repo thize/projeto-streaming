@@ -72,13 +72,14 @@ pub fn capture_pipe(
     maximum: u32,
     quality: Option<tokio::sync::watch::Sender<stream_access::quality::Target>>,
 ) -> Result<Stdio> {
-    let (stdio, _ctrl) = capture_pipe_with_control(c, maximum, quality)?;
+    let (stdio, _ctrl) = capture_pipe_with_control(c, maximum, quality, true)?;
     Ok(stdio)
 }
 pub fn capture_pipe_with_control(
     c: crate::audio::Route,
     maximum: u32,
     quality: Option<tokio::sync::watch::Sender<stream_access::quality::Target>>,
+    adapt: bool,
 ) -> Result<(Stdio, tokio::sync::mpsc::Sender<CaptureControl>)> {
     let (read, write) = std::os::unix::net::UnixStream::pair()?;
     read.set_nonblocking(true)?;
@@ -96,7 +97,8 @@ pub fn capture_pipe_with_control(
             }
         }
     });
-    if std::env::var("STREAM_ADAPT").as_deref() == Ok("1")
+    if adapt
+        && std::env::var("STREAM_ADAPT").as_deref() == Ok("1")
         && let crate::audio::Route::Direct(connection) = c.clone()
     {
         let mut rate = crate::adaptive::Rate::new(maximum)?;

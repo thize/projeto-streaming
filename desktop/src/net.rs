@@ -1397,6 +1397,7 @@ pub(crate) async fn send_session_with_hello(
             virtual_display,
             target_display_key: virtual_display_key.clone(),
             pes_length: false,
+            frame_datagram: rfd,
         }
     } else {
         media::VideoRequest {
@@ -1702,11 +1703,14 @@ pub(crate) async fn send_session_with_hello(
                                 if let Some(kbps) = governor.refit(base_fec(is_yuv444, c_media.rtt()), heard.at) {
                                     link.bitrate(kbps).await;
                                 }
-                                eprintln!(
-                                    "adapt_kbps={} motivo={}",
-                                    governor.target(),
-                                    crate::adaptive::description(governor.status(true).target.reason)
-                                );
+                                let kbps = governor.target();
+                                let why = crate::adaptive::description(governor.status(true).target.reason);
+                                eprintln!("adapt_kbps={kbps} motivo={why}");
+                                // The Mac host window shows it.
+                                #[cfg(target_os = "macos")]
+                                if std::env::var("STREAM_PANEL").as_deref() == Ok("1") {
+                                    println!("quality {kbps} {why}");
+                                }
                             }
                         }
                         Some((kbps, reason)) = rate_rx.recv() => {
