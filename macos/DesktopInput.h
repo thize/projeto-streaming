@@ -270,14 +270,29 @@ static void setMouseCapturedState(bool capture) {
     }
     grabbed = mouseCaptured && relativeMode;
     absolute = !relativeMode;
-    if (mouseCaptured && relativeMode) {
-        posX = posY = 0;
-    }
     if (!mouseCaptured) {
         swallowMouseUpMask = 0;
     }
     syncCapturedCursorHiddenState();
     if (onCursorStateChanged) onCursorStateChanged();
+}
+// Buttons held after this event. Only a press adds a bit and only a release removes one: drags
+// and moves report the button that started them, so they must not change the state. A click used
+// just to capture the mouse stays local until it is released.
+static unsigned pointerButtons(unsigned pressed, NSEventType type, NSInteger number) {
+    const unsigned bit = number >= 0 && number < 5 ? 1u << unsigned(number) : 0;
+    if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown || type == NSEventTypeOtherMouseDown) {
+        swallowMouseUpMask &= ~bit;
+        pressed |= bit;
+    } else if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeOtherMouseUp) {
+        pressed &= ~bit;
+    }
+    return pressed & 31 & ~swallowMouseUpMask;
+}
+// An open menu or a window being resized runs the loop in a tracking mode and takes the
+// keyboard and mouse events for itself, releases included.
+static bool localUiOwnsInput(NSRunLoopMode mode) {
+    return mode && ![mode isEqualToString:NSDefaultRunLoopMode];
 }
 static void setRelativeMouseMode(bool rel, NSWindow *window, bool showToast = false) {
     relativeMode = rel;

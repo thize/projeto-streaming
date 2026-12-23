@@ -110,7 +110,8 @@ enum DesktopRoute {
 #[derive(Default)]
 struct DesktopInputRouter {
     last_reliable_mouse: Option<(u8, u8, u8, u8)>,
-    held_scans: u128,
+    // One bit per full scancode. Bit 7 tells right Ctrl/Alt and arrows from their left/numpad twins.
+    held_scans: [u128; 2],
     last_reliable_kb_at: Option<Instant>,
 }
 
@@ -136,7 +137,7 @@ impl DesktopInputRouter {
             }
             16 => match state[5] {
                 0 => {
-                    self.held_scans &= !(1u128 << (state[6] & 127));
+                    self.held_scans[usize::from(state[6] >> 7)] &= !(1u128 << (state[6] & 127));
                     self.last_reliable_kb_at = Some(now);
                     DesktopRoute::Dispatch {
                         datagram_len: None,
@@ -145,7 +146,7 @@ impl DesktopInputRouter {
                     }
                 }
                 1 => {
-                    self.held_scans |= 1u128 << (state[6] & 127);
+                    self.held_scans[usize::from(state[6] >> 7)] |= 1u128 << (state[6] & 127);
                     self.last_reliable_kb_at = Some(now);
                     DesktopRoute::Dispatch {
                         datagram_len: None,
@@ -154,7 +155,7 @@ impl DesktopInputRouter {
                     }
                 }
                 2 => {
-                    self.held_scans = 0;
+                    self.held_scans = [0; 2];
                     self.last_reliable_kb_at = Some(now);
                     DesktopRoute::Dispatch {
                         datagram_len: None,
@@ -163,7 +164,7 @@ impl DesktopInputRouter {
                     }
                 }
                 3 => {
-                    if self.held_scans == 0 {
+                    if self.held_scans == [0; 2] {
                         return DesktopRoute::Ignore;
                     }
                     let need_reliable = self.last_reliable_kb_at.is_none_or(|t| {
@@ -3373,4 +3374,27 @@ async fn client_recognizes_all_ctrl_error_tags_and_emits_structured_errors() -> 
         );
     }
     Ok(())
+}
+
+#[test]
+fn left_and_right_modifiers_are_held_separately() {
+    let mut router = DesktopInputRouter::default();
+    let t0 = Instant::now();
+    let key = |action, scan| {
+        let mut p = [0u8; 24];
+        (p[4], p[5], p[6]) = (16, action, scan);
+        p
+    };
+    for (left, right) in [(0x1d, 0x9d), (0x38, 0xb8)] {
+        router.route(&key(1, left), t0);
+        router.route(&key(1, right), t0);
+        router.route(&key(0, right), t0);
+        // The left key is still down, so the heartbeat keeps going.
+        assert!(matches!(
+            router.route(&key(3, 0), t0),
+            DesktopRoute::Dispatch { .. }
+        ));
+        router.route(&key(0, left), t0);
+        assert_eq!(router.route(&key(3, 0), t0), DesktopRoute::Ignore);
+    }
 }

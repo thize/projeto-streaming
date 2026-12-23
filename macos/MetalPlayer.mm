@@ -960,13 +960,14 @@ static void extraInput(GCController *controller, uint8_t *packet, bool active) {
 static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat) {
     if (!emitInput) return;
     uint8_t packet[24] = {};
-    bool active = view.window.isKeyWindow && NSApp.active && !paused;
+    const bool active = view.window.isKeyWindow && NSApp.active && !paused;
+    const bool typing = active && !(heartbeat && localUiOwnsInput(NSRunLoop.currentRunLoop.currentMode));
     if (desktopInput && heartbeat) {
-        keyReport(active ? 3 : 2);
+        keyReport(typing ? 3 : 2);
         padsInput(active);
     }
-    if (!active) keys = 0;
-    packet[4] = 10; packet[5] = keys; packet[14] = active; packet[17] = muted;
+    if (!typing) keys = 0;
+    packet[4] = 10; packet[5] = keys; packet[14] = typing || (active && pad); packet[17] = muted;
     if (active && mouse) {
         NSPoint winPt = explicitWinPt ? *explicitWinPt
             : (event ? event.locationInWindow : view.window.mouseLocationOutsideOfEventStream);
@@ -979,12 +980,8 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
             image = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
         }
         if (mouseCaptured || grabbed || NSPointInRect(pt, image)) {
-            unsigned buttons = NSEvent.pressedMouseButtons & 31;
-            if (event && event.buttonNumber >= 0 && event.buttonNumber < 5) {
-                unsigned bit = 1u << event.buttonNumber;
-                if (event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeRightMouseDown || event.type == NSEventTypeOtherMouseDown) buttons |= bit;
-                else buttons &= ~bit;
-            }
+            const unsigned buttons = typing ? pointerButtons(unsigned(NSEvent.pressedMouseButtons),
+                event ? event.type : NSEventTypeApplicationDefined, event ? event.buttonNumber : -1) : 0;
             packet[15] = buttons & 3;
             if (desktopInput) packet[18] = buttons & 28;
             if (!relativeMode && image.size.width > 0 && image.size.height > 0) {
@@ -3288,9 +3285,11 @@ int main() {
         ]];
 
         // Lightweight heartbeat keeps key watchdog & gamepad polling alive without a 60 Hz display link.
-        [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull) {
+        // Common modes: it must keep running while a menu is open or the window is being resized,
+        // otherwise the host times out the controller and keeps the last keys and buttons held.
+        [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull) {
             if (emitInput) sendInput(view, nil, true);
-        }];
+        }] forMode:NSRunLoopCommonModes];
 
         const CFTimeInterval playerStartTime = CACurrentMediaTime();
         __block bool emittedVideoTimeout = false;

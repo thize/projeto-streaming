@@ -188,6 +188,38 @@ int main(){
         resetDesktop();check(2,0);
         assert(!mouseCaptured && fakeAssoc && !fakeHidden && !grabbed && relativeMode && !absolute);
 
+        // Recapturing in relative mode keeps the counters: zeroing them reads as a jump back on the host.
+        associateMouseFn=[](bool a){ fakeAssoc=a; return true; };
+        posX=1234;posY=567;
+        setMouseCapturedState(true);
+        setMouseCapturedState(false);
+        assert(posX==1234&&posY==567);
+        setRelativeMouseMode(false,nil);
+        setRelativeMouseMode(true,nil);
+        assert(posX==0&&posY==0);
+
+        // Only presses set and only releases clear a button. Drags keep whatever is really held.
+        swallowMouseUpMask=0;
+        const struct {NSEventType down,drag,up;NSInteger number;} drags[]={
+            {NSEventTypeLeftMouseDown,NSEventTypeLeftMouseDragged,NSEventTypeLeftMouseUp,0},
+            {NSEventTypeRightMouseDown,NSEventTypeRightMouseDragged,NSEventTypeRightMouseUp,1},
+            {NSEventTypeOtherMouseDown,NSEventTypeOtherMouseDragged,NSEventTypeOtherMouseUp,2},
+        };
+        for(auto &d:drags){
+            const unsigned bit=1u<<d.number;
+            assert(pointerButtons(0,d.down,d.number)==bit);
+            assert(pointerButtons(bit,d.drag,d.number)==bit);
+            assert(pointerButtons(bit|8,d.drag,d.number)==(bit|8));
+            assert(pointerButtons(bit,NSEventTypeMouseMoved,0)==bit);
+            assert(pointerButtons(bit,d.up,d.number)==0);
+            // The click that captured the mouse never reaches the host, not even while held or dragged.
+            swallowMouseUpMask=bit;
+            assert(pointerButtons(bit,NSEventTypeApplicationDefined,-1)==0&&pointerButtons(bit,d.drag,d.number)==0);
+            assert(pointerButtons(bit,d.down,d.number)==bit&&swallowMouseUpMask==0);
+        }
+        assert(!localUiOwnsInput(NSDefaultRunLoopMode)&&!localUiOwnsInput(nil));
+        assert(localUiOwnsInput(NSEventTrackingRunLoopMode)&&localUiOwnsInput(NSModalPanelRunLoopMode));
+
         // Virtual cursor clamping & multi-monitor AppKit -> CG coordinate conversion.
         CGRect viewBounds=CGRectMake(0,0,1000,800);
         CGRect letterbox=CGRectMake(0,118.75,1000,562.5);
