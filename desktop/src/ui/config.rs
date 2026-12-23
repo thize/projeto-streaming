@@ -495,7 +495,7 @@ impl Lobby {
             self.switch_row(
                 t,
                 "hdr",
-                "HDR / 10 bits",
+                "10 bits",
                 text("Usa 10 bits quando cliente e host suportam."),
                 c.hdr,
                 "client-toggle-hdr",

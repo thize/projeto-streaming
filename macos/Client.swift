@@ -282,7 +282,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let bitrateResetButton = Btn("Padrão", .ghost, .small, symbol: "arrow.counterclockwise")
     let codecPopup: NSPopUpButton = Popup()
     let yuv444Option: NSButton = Switch("Texto nítido (YUV 4:4:4)")
-    let hdrOption: NSButton = Switch("HDR / 10 bits")
+    let hdrOption: NSButton = Switch("10 bits")
     let vsyncOption: NSButton = Switch("V-Sync (evita tearing)")
     let framePacingOption: NSButton = Switch("Suavização de quadros (Frame Pacing)")
     let overlayOption: NSButton = Switch("Overlay de estatísticas")
@@ -640,7 +640,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
         let codec = Self.codecOptions[cIdx].key == "auto" ? "Auto" : Self.codecOptions[cIdx].key.uppercased()
         let chroma = yuv444Option.state == .on ? "4:4:4" : "4:2:0"
-        let hdr = hdrOption.state == .on ? " · HDR" : ""
+        let hdr = hdrOption.state == .on ? " · 10 bits" : ""
         let fs = windowModeControl.selectedSegment == 1 ? " · Tela cheia" : ""
         return "\(targetLabel) · \(resText) · \(fps) fps · \(brText) · \(codec) · \(chroma)\(hdr)\(fs)"
     }

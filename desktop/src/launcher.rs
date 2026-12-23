@@ -2964,7 +2964,7 @@ impl Lobby {
             "4:2:0"
         };
         let hdr = if self.settings.client.hdr {
-            " · HDR"
+            " · 10 bits"
         } else {
             ""
         };

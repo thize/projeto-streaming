@@ -43,7 +43,7 @@
 
 ### Pipeline de vídeo de baixíssima latência
 
-- **Negociação `CP2` controlada pelo cliente:** Resolução, taxa de quadros (`10–500 fps`), bitrate (`Auto` ou `0,5–500 Mbps`), codec (`Auto`, `H.264`, `HEVC`, `AV1`), `HDR / 10 bits` (Main10/PQ), `YUV 4:4:4`, ajuste à tela do host, modo Jogo vs. Normal/Desktop e modo do mouse.
+- **Negociação `CP2` controlada pelo cliente:** Resolução, taxa de quadros (`10–500 fps`), bitrate (`Auto` ou `0,5–500 Mbps`), codec (`Auto`, `H.264`, `HEVC`, `AV1`), `10 bits` (HEVC Main10), `YUV 4:4:4`, ajuste à tela do host, modo Jogo vs. Normal/Desktop e modo do mouse.
 - **Host Windows (`windows/capture.cpp`, `windows/nvenc_native.h`):** DXGI Desktop Duplication zero-copy → shaders HLSL NV12 de 2 passes / AYUV 4:4:4 nativo → **NVENC SDK 12.2** com conclusão assíncrona, CBR low-delay com VBV de 1 quadro, split-frame forçado automaticamente, DPB `refs=5` para *Reference Frame Invalidation* (**RFI**) + *Periodic Intra-Refresh* no modo Jogo e **HEVC RExt YUV 4:4:4** real para texto nítido no desktop.
 - **Host e Cliente macOS (`macos/Capture.swift`, `macos/MetalPlayer.mm`):** Host com ScreenCaptureKit + VideoToolbox; cliente nativo **Metal + VideoToolbox** com `AvccBufferPool`, pipelines pré-aquecidos, renderização YUV 4:4:4 real, caminho EDR/HDR10, HUD de perda de quadros em janela móvel (~5 s) e assinatura local persistente (`macos/ensure-signing-identity.sh`) para preservar permissões TCC entre recompilações.
 

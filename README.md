@@ -43,7 +43,7 @@
 
 ### Ultra-Low-Latency Video Pipeline
 
-- **Client-driven `CP2` negotiation:** Clients negotiate resolution, framerate (`10–500 fps`), bitrate (`Auto` or `0.5–500 Mbps`), codec (`Auto`, `H.264`, `HEVC`, `AV1`), `HDR / 10-bit` (Main10/PQ), `YUV 4:4:4`, host display match, Game vs. Normal/Desktop mode, and mouse mode.
+- **Client-driven `CP2` negotiation:** Clients negotiate resolution, framerate (`10–500 fps`), bitrate (`Auto` or `0.5–500 Mbps`), codec (`Auto`, `H.264`, `HEVC`, `AV1`), `10-bit` (HEVC Main10), `YUV 4:4:4`, host display match, Game vs. Normal/Desktop mode, and mouse mode.
 - **Windows Host (`windows/capture.cpp`, `windows/nvenc_native.h`):** Direct zero-copy DXGI Desktop Duplication → 2-pass HLSL NV12 / native AYUV 4:4:4 pixel shaders → **NVENC SDK 12.2** with async encode completion events, single-frame VBV CBR low-delay rate control, split-frame auto-forced, `refs=5` DPB for Reference Frame Invalidation (**RFI**) + Periodic Intra-Refresh in Game mode, and real **HEVC RExt YUV 4:4:4** for razor-sharp desktop text.
 - **macOS Host & Client (`macos/Capture.swift`, `macos/MetalPlayer.mm`):** ScreenCaptureKit + VideoToolbox host; native **Metal + VideoToolbox** client with `AvccBufferPool`, pre-warmed pipelines, real YUV 4:4:4 rendering, EDR/HDR10 path, rolling ~5 s frame-loss HUD, and persistent local code signing (`macos/ensure-signing-identity.sh`) so macOS TCC permissions survive rebuilds.
 

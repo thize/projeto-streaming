@@ -364,6 +364,20 @@ static void toggleSysShortcutCapture(NSWindow *window, bool emitReset = true) {
     inputTitle(window);
     syncSysShortcutMenu(window);
 }
+// Watching without touching the keyboard counts as idle for the system. The process only lives
+// during the session, so leaving in any way also lets the display sleep again.
+static id<NSObject> gAwake = nil;
+static void keepDisplayAwake(bool on) {
+    if (on == (gAwake != nil)) return;
+    if (on) {
+        gAwake = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled
+                              reason:@"Stream: sessão ativa"];
+    } else {
+        [NSProcessInfo.processInfo endActivity:gAwake];
+        gAwake = nil;
+    }
+}
 static void setPausedState(NSWindow *window, bool nextPaused, bool notifyToast = true) {
     paused = nextPaused;
     if (paused) {

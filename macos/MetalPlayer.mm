@@ -66,6 +66,17 @@ static NSCursor *invisibleCursor() {
     return cursor;
 }
 
+// Share of the view height behind the camera housing. Written on the main thread, also read by the
+// render thread. Drawing, cursor and mouse must all use it, or clicks land beside the image.
+static std::atomic<float> gTopInset{0};
+static CGRect usableBounds(NSView *view) {
+    return clearOfNotch(view.bounds, videoSize,
+        gTopInset.load(std::memory_order_relaxed) * view.bounds.size.height, !view.isFlipped);
+}
+static CGRect videoArea(NSView *view) {
+    return videoRect(usableBounds(view), videoSize);
+}
+
 enum class CursorDisplayMode { SystemArrow, Invisible, SyncedHost };
 
 static CursorDisplayMode resolveClientCursorMode(CGRect bounds, CGSize vidSize, CGPoint pt,
@@ -209,7 +220,7 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
     if (it == gCursorShapes.end()) return [NSCursor arrowCursor];
     const StoredCursorShape &shape = it->second;
     double scaleX = 1.0, scaleY = 1.0;
-    CGRect imgRect = videoRect(view.bounds, videoSize);
+    CGRect imgRect = videoArea(view);
     if (shape.srcW > 0 && shape.srcH > 0 && !CGRectIsEmpty(imgRect)) {
         scaleX = imgRect.size.width / double(shape.srcW);
         scaleY = imgRect.size.height / double(shape.srcH);
@@ -293,7 +304,7 @@ static bool handleClickToRecapture(NSWindow *window, NSView *view, NSEvent *e) {
     if (!mouse || !paused || !window || !view || !e) return false;
     NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
     if (!NSPointInRect(pt, view.bounds)) return false;
-    CGRect bounds = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
+    CGRect bounds = clampBoundsOrFallback(view.bounds, videoArea(view));
     virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y), bounds);
     hasVirtualCursor = true;
     swallowMouseUpMask |= (1u << (unsigned(e.buttonNumber) & 31u));
@@ -341,7 +352,7 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
         return currentSyncedCursorForView(self);
     }
     CursorDisplayMode mode = resolveClientCursorMode(
-        self.bounds, videoSize, pt, mouse, paused,
+        usableBounds(self), videoSize, pt, mouse, paused,
         self.window.isKeyWindow, NSApp.active, grabbed,
         hostCursorSync, hostCursorVisible);
     if (mode == CursorDisplayMode::Invisible) return invisibleCursor();
@@ -353,7 +364,7 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
     if (mouse && !paused && self.window.isKeyWindow && NSApp.active) {
         NSRect area = (mouseCaptured || grabbed)
             ? self.bounds
-            : NSIntersectionRect(self.bounds, videoRect(self.bounds, videoSize));
+            : NSIntersectionRect(self.bounds, videoArea(self));
         if (!NSIsEmptyRect(area)) {
             NSCursor *cur = [self desiredCursorForPoint:NSMakePoint(NSMidX(area), NSMidY(area))];
             [self addCursorRect:area cursor:cur];
@@ -413,7 +424,7 @@ static void syncMouseCaptureForWindow(NSWindow *window) {
         view = (StreamMetalView *)w.contentView;
     }
     if (!view || CGRectIsEmpty(view.bounds)) return;
-    CGRect bounds = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
+    CGRect bounds = clampBoundsOrFallback(view.bounds, videoArea(view));
     CGPoint centerPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     const bool wasCaptured = mouseCaptured;
     if (!wasCaptured || !hasVirtualCursor) {
@@ -436,7 +447,7 @@ static void handleCursorStateChanged() {
     syncCapturedCursorHiddenState();
     StreamMetalView *v = gStreamView;
     if (mouseCaptured && v && gPlayerWindow && !relativeMode && hostCursorSync && hostCursorVisible && hasVirtualCursor) {
-        CGRect bounds = clampBoundsOrFallback(v.bounds, videoRect(v.bounds, videoSize));
+        CGRect bounds = clampBoundsOrFallback(v.bounds, videoArea(v));
         virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
         warpCursorToViewPoint(gPlayerWindow, v, virtualCursorPt);
     }
@@ -549,6 +560,7 @@ static bool gTrueFullscreen = false;
 static bool gFullscreenTransition = false;
 static NSRect gSavedWindowedFrame = NSZeroRect;
 static bool gHasSavedWindowedFrame = false;
+static NSLayoutConstraint *gToastTop = nil;
 
 static void setTrueFullscreen(NSWindow *window, bool enter);
 static void togglePlayerFullscreen(NSWindow *window);
@@ -556,6 +568,17 @@ static void minimizePlayerWindow(NSWindow *window);
 
 static bool isPlayerFullscreen(NSWindow *window) {
     return gTrueFullscreen || (window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+}
+
+static void refreshTopInset(NSWindow *window) {
+    CGFloat share = 0;
+    NSScreen *screen = window.screen;
+    if (isPlayerFullscreen(window) && screen.safeAreaInsets.top > 0 && window.frame.size.height > 0) {
+        const CGFloat housing = NSMaxY(screen.frame) - screen.safeAreaInsets.top;
+        share = fmax(0, NSMaxY(window.frame) - housing) / window.frame.size.height;
+    }
+    gTopInset.store(float(share), std::memory_order_relaxed);
+    if (gToastTop) gToastTop.constant = 14 + share * window.frame.size.height;
 }
 
 static void applyPresentationOptions(NSWindow *window) {
@@ -577,6 +600,7 @@ static void syncFullscreenWindowLevel(NSWindow *window) {
         NSScreen *screen = window.screen ?: NSScreen.mainScreen;
         if (screen && !NSEqualRects(window.frame, screen.frame)) {
             [window setFrame:screen.frame display:YES];
+            refreshTopInset(window);
         }
     } else {
         [window setLevel:NSNormalWindowLevel];
@@ -852,7 +876,7 @@ static void installInput(NSWindow *window) {
                 if (pendingNonClientActivate && NSPointInRect(pt, mv.bounds)) {
                     pendingNonClientActivate = false;
                     virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y),
-                        clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize)));
+                        clampBoundsOrFallback(mv.bounds, videoArea(mv)));
                     hasVirtualCursor = true;
                     syncMouseCaptureForWindow(window);
                 }
@@ -878,7 +902,7 @@ static void installInput(NSWindow *window) {
                         if (NSPointInRect(pt, mv.bounds) && NSEvent.pressedMouseButtons == 0) {
                             pendingNonClientActivate = false;
                             virtualCursorPt = clampPointToRect(CGPointMake(pt.x, pt.y),
-                                clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize)));
+                                clampBoundsOrFallback(mv.bounds, videoArea(mv)));
                             hasVirtualCursor = true;
                             syncMouseCaptureForWindow(window);
                         } else {
@@ -892,7 +916,7 @@ static void installInput(NSWindow *window) {
                         posX += (int)round(e.deltaX);
                         posY += (int)round(e.deltaY);
                     } else if (mouseCaptured) {
-                        CGRect bounds = clampBoundsOrFallback(mv.bounds, videoRect(mv.bounds, videoSize));
+                        CGRect bounds = clampBoundsOrFallback(mv.bounds, videoArea(mv));
                         if (!hasVirtualCursor) {
                             virtualCursorPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
                             hasVirtualCursor = true;
@@ -977,7 +1001,7 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
         NSRect image = view.bounds;
         if (!relativeMode) {
             packet[16] = 1;
-            image = clampBoundsOrFallback(view.bounds, videoRect(view.bounds, videoSize));
+            image = clampBoundsOrFallback(view.bounds, videoArea(view));
         }
         if (mouseCaptured || grabbed || NSPointInRect(pt, image)) {
             const unsigned buttons = typing ? pointerButtons(unsigned(NSEvent.pressedMouseButtons),
@@ -2406,9 +2430,11 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 -(void)windowDidMiniaturize:(NSNotification *)notification {
     (void)notification;
+    keepDisplayAwake(false);
     setMouseCapturedState(false);
 }
 -(void)windowDidDeminiaturize:(NSNotification *)notification {
+    keepDisplayAwake(true);
     syncMouseCaptureForWindow(notification.object);
 }
 -(void)windowWillClose:(NSNotification *)notification {
@@ -2426,6 +2452,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
 }
 -(void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
     if (size.width > 0 && size.height > 0) {
+        if (view.window) refreshTopInset(view.window);
         self.needsRedraw = YES;
         renderNeedsRedraw.store(true, std::memory_order_release);
         if (mouseCaptured && view.window) syncMouseCaptureForWindow(view.window);
@@ -2437,7 +2464,13 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
         }
     }
 }
+-(void)windowDidChangeScreen:(NSNotification *)notification {
+    refreshTopInset(notification.object);
+    self.needsRedraw = YES;
+    renderNeedsRedraw.store(true, std::memory_order_release);
+}
 -(void)windowDidEnterFullScreen:(NSNotification *)notification {
+    refreshTopInset(notification.object);
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     pendingNonClientActivate = false;
     syncMouseCaptureForWindow(notification.object);
@@ -2451,6 +2484,7 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
     }
 }
 -(void)windowDidExitFullScreen:(NSNotification *)notification {
+    refreshTopInset(notification.object);
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     syncMouseCaptureForWindow(notification.object);
     self.needsRedraw = YES;
@@ -2549,7 +2583,8 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
         clean = CGRectMake(0, 0, double(w), double(h));
     }
     CGRect bounds = CGRectMake(0, 0, texture.width, texture.height);
-    CGRect target = videoRect(bounds, clean.size);
+    CGRect target = videoRect(clearOfNotch(bounds, clean.size,
+        gTopInset.load(std::memory_order_relaxed) * bounds.size.height, false), clean.size);
     ShaderUniforms uni{};
     uni.rectMin[0] = float(target.origin.x / bounds.size.width);
     uni.rectMin[1] = float(target.origin.y / bounds.size.height);
@@ -2743,7 +2778,8 @@ fragment float4 fragPlanar3(VertexOut in [[stage_in]],
             self.lastImage = [CIImage imageWithCVPixelBuffer:sourcePixel options:@{kCIImageToneMapHDRtoSDR: @YES}];
         }
         static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        renderVideo(self.context, self.lastImage, texture, commands, space);
+        renderVideo(self.context, self.lastImage, texture, commands, space,
+            gTopInset.load(std::memory_order_relaxed));
     }
 
     [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
@@ -2996,6 +3032,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
         [window setStyleMask:NSWindowStyleMaskBorderless];
         window.hasShadow = NO;
         [window setFrame:targetFrame display:YES];
+        refreshTopInset(window);
         [window setLevel:NSMainMenuWindowLevel + 1];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -3022,6 +3059,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
             [window setFrame:NSMakeRect(0, 0, 960, 540) display:YES];
             [window center];
         }
+        refreshTopInset(window);
         if (desktopInput) {
             inputTitle(window);
         } else {
@@ -3279,8 +3317,9 @@ int main() {
 
         mouseToast = [[MouseToastView alloc] initWithFrame:NSZeroRect];
         [view addSubview:mouseToast];
+        gToastTop = [mouseToast.topAnchor constraintEqualToAnchor:view.topAnchor constant:14];
         [NSLayoutConstraint activateConstraints:@[
-            [mouseToast.topAnchor constraintEqualToAnchor:view.topAnchor constant:14],
+            gToastTop,
             [mouseToast.centerXAnchor constraintEqualToAnchor:view.centerXAnchor]
         ]];
 
@@ -3398,6 +3437,7 @@ int main() {
             if (overlayVisible && overlayHud) [overlayHud applySnapshot:snap];
         }];
 
+        keepDisplayAwake(true);
         [window center];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];

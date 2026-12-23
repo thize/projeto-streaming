@@ -39,7 +39,7 @@ const SETTINGS: [(&str, usize, &str); 32] = [
     ("Bitrate", 1, "bitrate"),
     ("Codec de vídeo", 1, "codec"),
     ("Texto nítido (YUV 4:4:4)", 1, "yuv444"),
-    ("HDR / 10 bits", 1, "hdr"),
+    ("10 bits", 1, "hdr cor"),
     ("V-Sync", 1, "vsync"),
     ("Frame Pacing", 1, "pacing"),
     ("Overlay de estatísticas", 1, "overlay"),

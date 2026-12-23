@@ -1120,7 +1120,7 @@ extension Client {
                           field: bitrateNumberField, unit: "Mbps", reset: bitrateResetButton),
                 popupRow("Codec", codecPopup),
                 switchRow("Texto nítido (YUV 4:4:4)", yuv444Option),
-                switchRow("HDR / 10 bits", hdrOption),
+                switchRow("10 bits", hdrOption),
                 switchRow("V-Sync (evita tearing)", vsyncOption),
                 switchRow("Suavização de quadros (Frame Pacing)", framePacingOption),
                 switchRow("Overlay de estatísticas", overlayOption, hint: "Ctrl+Alt+Shift+O durante a sessão.")
@@ -1248,7 +1248,7 @@ extension Client {
             (0, "Onde transmitir", "monitor virtual tela"), (0, "Resolução", "1080p 1440p 4k ultrawide personalizada"),
             (0, "Escala da resolução", "zoom"), (0, "Janela", "tela cheia"),
             (1, "Taxa de quadros (FPS)", "fps frame rate"), (1, "Bitrate", "mbps banda automático"),
-            (1, "Codec", "h264 hevc h265 av1"), (1, "Texto nítido (YUV 4:4:4)", "444 cor"), (1, "HDR / 10 bits", "cor"),
+            (1, "Codec", "h264 hevc h265 av1"), (1, "Texto nítido (YUV 4:4:4)", "444 cor"), (1, "10 bits", "hdr cor"),
             (1, "V-Sync", "tearing"), (1, "Frame Pacing", "suavização"), (1, "Overlay de estatísticas", "hud telemetria"),
             (2, "Som do computador", "áudio canais surround"), (2, "Microfone", "mic voz"),
             (3, "Modo do mouse", "absoluto relativo jogo"), (3, "Atalhos do sistema", "teclado"), (3, "Controles Xbox", "gamepad vibração"),

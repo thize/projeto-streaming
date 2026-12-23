@@ -487,11 +487,17 @@ static bool convertFrameToBgra(const AVFrame* f,std::vector<uint8_t>& out){
 }
 
 static void resizeActiveOutput();
+// Watching without touching the keyboard counts as idle for Windows. The request belongs to this
+// thread and ends with it.
+static void keepDisplayAwake(bool on){
+    SetThreadExecutionState(ES_CONTINUOUS|(on?ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED:0));
+}
 static LRESULT CALLBACK windowProc(HWND h,UINT msg,WPARAM w,LPARAM l){
 #ifdef STREAM_DXGI_LAB
     if(m2::lab.key(h,msg,w,l))return 0;
 #endif
     if(msg==WM_SIZE){
+        keepDisplayAwake(w!=SIZE_MINIMIZED);
         if(w==SIZE_MINIMIZED){
             controls.event(h,msg,w,l);
             return 0;
