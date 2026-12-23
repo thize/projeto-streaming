@@ -282,7 +282,8 @@ static bool pollStdinCommands(HANDLE control,bool commands,int& rate,int& digits
                 }
                 if(ch=='\n'&&digits==6&&pendingRate>=500&&pendingRate<=500000)
                     requested=pendingRate;
-                if(ch=='I')force=true;
+                // Without reference invalidation (ddagrab), a lost frame is repaired by a keyframe.
+                if(ch=='I'||(ch=='V'&&!rfi))force=true;
                 if(ch=='R'&&canRecover)recover=true;
                 digits=-1;
             }

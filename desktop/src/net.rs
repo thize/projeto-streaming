@@ -202,6 +202,9 @@ impl DesktopInputRouter {
     }
 }
 
+/// A 256x256 pointer takes 262,165 bytes: 21 of header plus RGBA.
+const CURSOR_MESSAGE_MAX: usize = 300_000;
+
 /// Micro-burst deadline pacer for QUIC datagrams (`send_datagram` bypasses BBR stream pacing).
 /// Small/medium P-frames (<= 14-24 KiB) incur zero pacing delay; large P-frames and massive
 /// keyframes spread smoothly at ~2-3x the negotiated bitrate to avoid Tailscale/WAN queue drops.
@@ -617,7 +620,7 @@ impl RawFrameReader {
                     let mut msg_len_buf = [0u8; 4];
                     pipe.read_exact(&mut msg_len_buf).await?;
                     let msg_len = u32::from_le_bytes(msg_len_buf) as usize;
-                    ensure!(msg_len > 0 && msg_len <= 262_144, "cursor inválido");
+                    ensure!(msg_len > 0 && msg_len <= CURSOR_MESSAGE_MAX, "cursor inválido");
                     let mut buf = vec![0u8; msg_len];
                     pipe.read_exact(&mut buf).await?;
                     return Ok(Some(RawStreamItem::Cursor(buf)));
@@ -2551,7 +2554,7 @@ pub(crate) async fn client_with_status(
             let mut msg = Vec::new();
             while stream.read_exact(&mut len_buf).await.is_ok() {
                 let len = u32::from_le_bytes(len_buf) as usize;
-                if len == 0 || len > 262_144 {
+                if len == 0 || len > CURSOR_MESSAGE_MAX {
                     break;
                 }
                 msg.resize(len, 0);

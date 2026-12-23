@@ -1341,7 +1341,7 @@ static void readCursorStream(int fd) {
         if (!readExactFd(fd, lenBytes, 4)) break;
         const uint32_t len = uint32_t(lenBytes[0]) | (uint32_t(lenBytes[1]) << 8) |
                              (uint32_t(lenBytes[2]) << 16) | (uint32_t(lenBytes[3]) << 24);
-        if (len == 0 || len > 262144) break;
+        if (len == 0 || len > 300000) break; // A 256x256 pointer takes 262,165 bytes.
         buf.resize(len);
         if (!readExactFd(fd, buf.data(), len)) break;
         ParsedCursorMsg parsed{};
