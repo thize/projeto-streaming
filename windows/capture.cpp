@@ -32,6 +32,7 @@ static void check(int r,const char* op){
 #include "nv12.h"
 #include "nvenc_native.h"
 #include "curtain.h"
+#include "gpu_power.h"
 #include <mmsystem.h>
 #pragma comment(lib,"gdi32.lib")
 #pragma comment(lib,"dxgi.lib")
@@ -1509,6 +1510,7 @@ int main(int argc,char** argv){
     if(!channel().empty())return id==1&&!strcmp(argv[1],"gfxcapture")?relay(limit):8;
     // Before any device exists.
     raiseGpuSchedulingPriority();
+    gpu_power::prepare();
 
     const bool desktop=!strcmp(argv[1],"ddagrab");
     DisplayAwakeGuard awakeGuard(desktop);
