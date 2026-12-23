@@ -388,6 +388,24 @@ int main(){
             assert(mouseMotion(true,usual,plain).dx==1&&mouseMotion(true,usual,plain).dy==0);
             assert(mouseMotion(true,usual,none).dx==3&&mouseMotion(true,usual,none).dy==4);
         }
+        // A slow notch of a common wheel is one whole step. A trackpad keeps its fractions.
+        {
+            auto turned=[&](double lines,bool precise){
+                CGEventRef event=CGEventCreateScrollWheelEvent(nullptr,
+                    precise?kCGScrollEventUnitPixel:kCGScrollEventUnitLine,1,1);
+                CGEventSetDoubleValueField(event,precise?kCGScrollWheelEventPointDeltaAxis1:
+                    kCGScrollWheelEventFixedPtDeltaAxis1,lines);
+                NSEvent *e=[NSEvent eventWithCGEvent:event];CFRelease(event);
+                assert(bool(e.hasPreciseScrollingDeltas)==precise&&fabs(e.scrollingDeltaY-lines)<.01);
+                hasLastScrollSent=false;wheel(e);
+                uint8_t p[24];assert(read(channel[0],p,24)==24&&p[4]==17);
+                return int(int16_t(p[5]<<8|p[6]));
+            };
+            assert(turned(.1,false)==120&&turned(-.1,false)==-120);
+            assert(turned(1,false)==120&&turned(-2.4,false)==-360);
+            assert(turned(4,true)==12);
+            assert(wheelSteps(0,false)==0);
+        }
         // Exercise non-blocking AsyncInputWriter batching & ordered delivery.
         startAsyncInputWriter();
         for (int i = 0; i < 8; ++i) {

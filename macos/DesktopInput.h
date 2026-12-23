@@ -583,10 +583,14 @@ static void flushWheel(){
     }
     report(p);
 }
+static double wheelSteps(double delta,bool precise){
+    // macOS reports a slow notch of a common wheel as a tenth of a line. Windows expects a whole step.
+    return precise?delta*3:copysign(ceil(fabs(delta)),delta)*120;
+}
 static void wheel(NSEvent *e){
-    const double factor=e.hasPreciseScrollingDeltas?3:120;
-    scrollPending[0]+=e.scrollingDeltaY*factor;
-    scrollPending[1]+=-e.scrollingDeltaX*factor;
+    const bool precise=e.hasPreciseScrollingDeltas;
+    scrollPending[0]+=wheelSteps(e.scrollingDeltaY,precise);
+    scrollPending[1]-=wheelSteps(e.scrollingDeltaX,precise);
     auto now=std::chrono::steady_clock::now();
     if(!hasLastScrollSent||std::chrono::duration<double>(now-lastScrollSent).count()>=0.008){
         flushWheel();
