@@ -90,8 +90,8 @@ pub struct Game {
     bounds_checked_at: Option<Instant>,
     scan_codes: std::collections::BTreeSet<u8>,
     keyboard_at: Option<Instant>,
-    relative: bool,
-    last_mode_seq: Option<u32>,
+    mode: engine::control::Mode,
+    edges: engine::control::Edges,
 }
 impl Game {
     #[allow(dead_code)]
@@ -193,11 +193,18 @@ impl Game {
         bounds
     }
     pub fn ordered(&mut self, p: &[u8; 24]) {
+        self.deliver(p, true);
+    }
+    /// The unordered copy of a packet, which may be lost or arrive late.
+    pub fn datagram(&mut self, p: &[u8; 24]) {
+        self.deliver(p, false);
+    }
+    fn deliver(&mut self, p: &[u8; 24], ordered: bool) {
         let Some(bounds) = self.current_bounds() else {
             return;
         };
         match p[4] {
-            10 => self.desktop_input(p, bounds, true),
+            10 => self.desktop_input(p, bounds, true, ordered),
             16 => match p[5] {
                 0 | 1 => {
                     self.keyboard_at = Some(Instant::now());
@@ -232,27 +239,31 @@ impl Game {
     fn desktop_input(
         &mut self,
         p: &[u8],
-        (left, top, width, height): (i32, i32, u32, u32),
+        bounds: crate::display::Bounds,
         full: bool,
+        ordered: bool,
     ) {
         if !matches!(p.len(), 18 | 24) || p[4] != 10 {
             return;
         }
         let seq = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-        if full && self.relative != (p[16] == 0) {
-            // Ignore a late backup packet from before a mode switch.
-            if self
-                .last_mode_seq
-                .is_some_and(|prev| (seq.wrapping_sub(prev) as i32) <= 0)
-            {
-                return;
+        let counted = full && engine::control::Edges::count(p).is_some();
+        // An edge can be news even when the rest of its packet is not.
+        let edge = counted && self.edges.take(p, ordered);
+        if full {
+            match self.mode.see(seq, p[16] == 0) {
+                engine::control::Turn::Same => {}
+                engine::control::Turn::Switched => {
+                    self.rx = Default::default();
+                    self.clear_pointer();
+                }
+                engine::control::Turn::Stale => {
+                    if edge {
+                        self.late_edge(p, bounds);
+                    }
+                    return;
+                }
             }
-            self.relative = p[16] == 0;
-            self.last_mode_seq = Some(seq);
-            self.rx = Default::default();
-            self.clear_pointer();
-        } else if full {
-            self.last_mode_seq = Some(seq);
         }
         let Some(event) = self.rx.receive_with_timeout(
             p,
@@ -260,9 +271,16 @@ impl Game {
             Instant::now(),
             std::time::Duration::from_millis(250),
         ) else {
+            if edge {
+                self.late_edge(p, bounds);
+            }
             return;
         };
-        let buttons = event.buttons | if full { p[18] & 28 } else { 0 };
+        let buttons = if counted {
+            self.edges.held()
+        } else {
+            event.buttons | if full { p[18] & 28 } else { 0 }
+        };
         if event.focused && full && !event.absolute {
             if event.motion.dx != 0 || event.motion.dy != 0 {
                 let mi = MOUSEINPUT {
@@ -283,13 +301,7 @@ impl Game {
             self.clear_pointer();
             return;
         }
-        let project = |start: i32, len: u32, q: i32| {
-            start + ((i64::from(len - 1) * i64::from(q) + 32767) / 65535) as i32
-        };
-        let pt = (
-            project(left, width, event.motion.dx),
-            project(top, height, event.motion.dy),
-        );
+        let pt = Self::project(bounds, event.motion.dx, event.motion.dy);
         // Avoid fighting the local cursor between movements. Reposition on every press.
         if self.absolute != Some(pt) || buttons & !self.buttons != 0 {
             if !self.place(pt) {
@@ -299,6 +311,30 @@ impl Game {
             self.absolute = Some(pt);
         }
         self.set_buttons(buttons);
+    }
+    fn project((left, top, width, height): crate::display::Bounds, x: i32, y: i32) -> (i32, i32) {
+        let axis = |start: i32, len: u32, q: i32| {
+            start + ((i64::from(len - 1) * i64::from(q) + 32767) / 65535) as i32
+        };
+        (axis(left, width, x), axis(top, height, y))
+    }
+    /// A click from the ordered channel that newer movement already passed by. It lands where
+    /// it was made, and the next packet puts the pointer back.
+    fn late_edge(&mut self, p: &[u8], bounds: crate::display::Bounds) {
+        if p[14] == 1 && p[16] == 1 && !self.mode.relative() {
+            let q = |at: usize| i32::from_be_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
+            let (x, y) = (q(6), q(10));
+            if !(0..=65535).contains(&x) || !(0..=65535).contains(&y) {
+                return;
+            }
+            let pt = Self::project(bounds, x, y);
+            if !self.place(pt) {
+                self.clear_pointer();
+                return;
+            }
+            self.absolute = Some(pt);
+        }
+        self.set_buttons(self.edges.held());
     }
     #[cfg(not(test))]
     fn place(&mut self, (x, y): (i32, i32)) -> bool {
@@ -368,8 +404,8 @@ impl Game {
             bounds_checked_at: None,
             scan_codes: Default::default(),
             keyboard_at: None,
-            relative: false,
-            last_mode_seq: None,
+            mode: Default::default(),
+            edges: Default::default(),
         }
     }
     #[cfg(test)]
@@ -480,7 +516,7 @@ impl Game {
             if p.get(4) == Some(&10)
                 && let Some(bounds) = self.current_bounds()
             {
-                self.desktop_input(p, bounds, false);
+                self.desktop_input(p, bounds, false, false);
             }
             return;
         }
@@ -679,6 +715,33 @@ fn full_input_is_separate_and_releases_on_blur_or_timeout() {
     game.keyboard_at = Some(Instant::now() - std::time::Duration::from_secs(1));
     game.expire();
     assert!(game.scan_codes.is_empty());
+}
+
+#[test]
+fn a_click_lost_on_the_way_is_played_from_the_ordered_copy() {
+    let mut game = Game::default();
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        0, 0, 1920, 1080,
+    ))));
+    let mut stamp = engine::control::EdgeStamp::default();
+    let mut sent = |seq: u8, buttons: u8, x: i32| {
+        let mut p = [0; 24];
+        p[3] = seq;
+        p[4] = 10;
+        p[6..10].copy_from_slice(&x.to_be_bytes());
+        p[14..17].copy_from_slice(&[1, buttons, 1]);
+        stamp.stamp(&mut p);
+        p
+    };
+    let (down, up) = (sent(1, 1, 0), sent(2, 0, 65535));
+    game.datagram(&up);
+    assert_eq!((game.absolute, game.buttons), (Some((1919, 0)), 0));
+    game.ordered(&down);
+    assert_eq!((game.absolute, game.buttons), (Some((0, 0)), 1));
+    game.ordered(&up);
+    assert_eq!((game.absolute, game.buttons), (Some((1919, 0)), 0));
+    game.ordered(&down);
+    assert_eq!(game.buttons, 0);
 }
 
 #[test]

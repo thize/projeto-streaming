@@ -79,6 +79,108 @@ impl Receiver {
         })
     }
 }
+/// Byte 19 of a pointer packet says that bytes 20..24 count the button changes.
+const EDGE_MARK: usize = 19;
+
+fn pointer_buttons(p: &[u8; 24]) -> u8 {
+    if p[14] == 1 {
+        p[15] & 3 | p[18] & 28
+    } else {
+        0
+    }
+}
+
+/// Client side of the count. Both copies of a packet carry the same number.
+#[derive(Default)]
+pub struct EdgeStamp {
+    count: u32,
+    held: u8,
+}
+
+impl EdgeStamp {
+    pub fn stamp(&mut self, p: &mut [u8; 24]) {
+        if p[4] != 10 {
+            return;
+        }
+        let held = pointer_buttons(p);
+        if held != self.held {
+            self.held = held;
+            self.count = self.count.wrapping_add(1);
+        }
+        p[EDGE_MARK] = 1;
+        p[EDGE_MARK + 1..].copy_from_slice(&self.count.to_be_bytes());
+    }
+}
+
+/// Host side. Buttons change one numbered edge at a time, so a lost or late copy
+/// never drops or repeats a click. Older clients send no count.
+#[derive(Default)]
+pub struct Edges {
+    count: u32,
+    held: u8,
+}
+
+impl Edges {
+    pub fn count(p: &[u8]) -> Option<u32> {
+        let p: &[u8; 24] = p.try_into().ok()?;
+        (p[4] == 10 && p[EDGE_MARK] == 1).then(|| u32::from_be_bytes([p[20], p[21], p[22], p[23]]))
+    }
+    /// True when this packet brings the buttons forward. A datagram may only bring the next
+    /// edge; the ordered channel brings every one. Losing focus drops what was pending.
+    pub fn take(&mut self, p: &[u8], ordered: bool) -> bool {
+        let (Some(count), Ok(p)) = (Self::count(p), <&[u8; 24]>::try_from(p)) else {
+            return false;
+        };
+        let ahead = count.wrapping_sub(self.count) as i32;
+        if ahead <= 0 || (ahead > 1 && !ordered && p[14] == 1) {
+            return false;
+        }
+        self.count = count;
+        self.held = pointer_buttons(p);
+        true
+    }
+    pub fn held(&self) -> u8 {
+        self.held
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turn {
+    Same,
+    Switched,
+    /// A late copy from before the last mode switch.
+    Stale,
+}
+
+/// Relative or absolute pointer. Only a newer packet may change it.
+#[derive(Default)]
+pub struct Mode {
+    relative: bool,
+    last_seq: Option<u32>,
+}
+
+impl Mode {
+    pub fn relative(&self) -> bool {
+        self.relative
+    }
+    pub fn see(&mut self, seq: u32, relative: bool) -> Turn {
+        let newer = self
+            .last_seq
+            .is_none_or(|prev| (seq.wrapping_sub(prev) as i32) > 0);
+        if newer {
+            self.last_seq = Some(seq);
+        }
+        match (relative != self.relative, newer) {
+            (false, _) => Turn::Same,
+            (true, false) => Turn::Stale,
+            (true, true) => {
+                self.relative = relative;
+                Turn::Switched
+            }
+        }
+    }
+}
+
 // The player and the XInput-to-keyboard mapper each start their own sequence.
 #[derive(Default)]
 pub struct Sources {
@@ -238,6 +340,87 @@ mod tests {
         p[15] = buttons;
         p[16] = absolute.into();
         p
+    }
+    /// The client stamps a packet for each button state.
+    fn clicks(states: &[u8]) -> Vec<[u8; 24]> {
+        let mut stamp = EdgeStamp::default();
+        states
+            .iter()
+            .zip(1..)
+            .map(|(&buttons, seq)| {
+                let mut p = packet(seq, 0, buttons & 3, 0, false);
+                p[18] = buttons & 28;
+                stamp.stamp(&mut p);
+                p
+            })
+            .collect()
+    }
+    /// The button states the host goes through.
+    fn replay(arrivals: &[([u8; 24], bool)]) -> Vec<u8> {
+        let mut edges = Edges::default();
+        let mut states = Vec::new();
+        for (p, ordered) in arrivals {
+            if edges.take(p, *ordered) {
+                states.push(edges.held());
+            }
+        }
+        states
+    }
+    #[test]
+    fn a_lost_press_comes_back_from_the_ordered_copy_once() {
+        let p = clicks(&[1, 0]);
+        let states = replay(&[(p[1], false), (p[0], true), (p[1], true)]);
+        assert_eq!(states, [1, 0]);
+    }
+    #[test]
+    fn edges_apply_once_in_order_and_with_duplicates() {
+        let p = clicks(&[1, 1, 0, 1, 0]);
+        let both: Vec<_> = p.iter().flat_map(|&p| [(p, false), (p, true)]).collect();
+        assert_eq!(replay(&both), [1, 0, 1, 0]);
+        let late: Vec<_> = both.iter().chain(&both).copied().collect();
+        assert_eq!(replay(&late), [1, 0, 1, 0]);
+        // Movement after a lost press brings the press, which is the next edge.
+        assert_eq!(replay(&[(p[1], false), (p[0], true)]), [1]);
+    }
+    #[test]
+    fn two_buttons_together_and_one_at_a_time() {
+        let p = clicks(&[3, 0]);
+        assert_eq!(replay(&[(p[1], false), (p[0], true), (p[1], true)]), [3, 0]);
+        let p = clicks(&[1, 1 | 8, 8, 0]);
+        let states = replay(&[
+            (p[2], false),
+            (p[0], true),
+            (p[1], true),
+            (p[3], false),
+            (p[2], true),
+            (p[3], true),
+        ]);
+        assert_eq!(states, [1, 9, 8, 0]);
+    }
+    #[test]
+    fn losing_focus_drops_the_pending_edges() {
+        let mut stamp = EdgeStamp::default();
+        let mut sent = |seq, buttons, focused: bool| {
+            let mut p = packet(seq, 0, buttons, 0, false);
+            p[14] = focused.into();
+            stamp.stamp(&mut p);
+            p
+        };
+        let (down, up, blur) = (sent(1, 1, true), sent(2, 0, true), sent(3, 0, false));
+        assert_eq!(replay(&[(blur, false), (down, true), (up, true)]), [0]);
+        // A client without the count changes nothing here.
+        assert!(replay(&[(packet(1, 0, 1, 0, false), true)]).is_empty());
+    }
+    #[test]
+    fn a_late_copy_never_switches_the_mode_back() {
+        let mut mode = Mode::default();
+        assert_eq!(mode.see(u32::MAX, true), Turn::Switched);
+        assert_eq!(mode.see(2, true), Turn::Same);
+        // An older packet in the same mode must not move the mark back.
+        assert_eq!(mode.see(u32::MAX, true), Turn::Same);
+        assert_eq!(mode.see(1, false), Turn::Stale);
+        assert!(mode.relative());
+        assert_eq!(mode.see(3, false), Turn::Switched);
     }
     #[test]
     fn independent_sequences_and_expiry() {

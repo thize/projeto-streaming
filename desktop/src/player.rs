@@ -374,6 +374,7 @@ async fn read_input(mut out: ChildStdout, controls: Arc<Controls>, ask: mpsc::Se
             }
             continue;
         };
+        router.edges.stamp(&mut state);
         match router.route(&state, Instant::now()) {
             DesktopRoute::Unknown(kind) => {
                 eprintln!("evento de desktop desconhecido ignorado: {kind}");

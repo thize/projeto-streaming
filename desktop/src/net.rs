@@ -108,6 +108,7 @@ pub(crate) enum DesktopRoute {
 #[derive(Default)]
 pub(crate) struct DesktopInputRouter {
     last_reliable_mouse: Option<(u8, u8, u8, u8)>,
+    pub(crate) edges: engine::control::EdgeStamp,
     // One bit per full scancode. Bit 7 tells right Ctrl/Alt and arrows from their left/numpad twins.
     held_scans: [u128; 2],
     last_reliable_kb_at: Option<Instant>,
@@ -2055,7 +2056,7 @@ pub(crate) async fn send_session_with_hello(
                                     }
                                 }
                             }
-                            #[cfg(windows)] game.ordered(pkt);
+                            #[cfg(windows)] game.datagram(pkt);
                             #[cfg(target_os="macos")]
                             if let Some(input)=mac_input.as_mut(){input.deliver(pkt).await?;}
                         }
