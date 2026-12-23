@@ -525,6 +525,9 @@ static void testScenario5_PauseToggleAndRepeatBounce() {
     gMock.keyPackets.clear();
     in.event(h, WM_KEYDOWN, 'K', makeKeyLParam(0x25)); // re-enables sys shortcuts
     assert(in.shouldCaptureSysShortcuts());
+    // Turning them on releases every key at the host first.
+    assert((gMock.keyPackets == std::vector<std::pair<unsigned char, unsigned char>>{{2, 0}}));
+    gMock.keyPackets.clear();
     assert(in.processLowLevelKey('K', 0x25, 0, true)); // repeat in LL hook suppressed!
     assert(gMock.actions.empty());
     assert(in.shouldCaptureSysShortcuts());
