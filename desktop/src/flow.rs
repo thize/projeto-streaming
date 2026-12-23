@@ -590,6 +590,12 @@ impl Flow {
         {
             self.ceiling = None;
         }
+        // An encoder at its coarsest sends more than it is asked to. When all of that arrives, the
+        // limit is gone.
+        if pct(self.target, 140) < self.received && self.ceiling.is_some_and(|c| c < self.received)
+        {
+            self.ceiling = None;
+        }
         let near = self.ceiling.map_or(self.maximum, |c| pct(c, 95));
         let waited = since(self.raised);
         let next = if self.target < near {
@@ -752,6 +758,8 @@ mod sim {
         pub activity: Box<dyn Fn(u64) -> u32>,
         /// Most that the picture needs, in kbps, whatever the encoder is allowed.
         pub scene: u32,
+        /// Least that the encoder can use for it.
+        pub least: u32,
         /// Size of a keyframe, in ordinary frames. NVENC keeps it near one, others do not.
         pub key: usize,
         /// The congestion window of quinn grows without end while the stream does not fill it, so in
@@ -767,6 +775,7 @@ mod sim {
                 noise: 0,
                 activity: Box::new(|_| 100),
                 scene: u32::MAX,
+                least: 0,
                 key: 5,
                 open: true,
             }
@@ -831,7 +840,7 @@ mod sim {
                         holding = true;
                     }
                 }
-                let video = video_kbps(target, fec).min(link.scene);
+                let video = video_kbps(target, fec).max(link.least).min(link.scene);
                 let mut bytes = (video as usize * 125 / 60) * (link.activity)(now) as usize / 100;
                 if key {
                     key_at = None;
@@ -1130,6 +1139,22 @@ mod sim {
                 assert!(o.at(50_000) >= scene, "{:?}", o.changes);
             }
         }
+    }
+
+    /// Measured too: NVENC does not go below 6.5 Mbps on a busy 2880x1808 picture.
+    #[test]
+    fn a_rate_below_what_the_encoder_can_do_does_not_last() {
+        let link = Link {
+            key: 1,
+            kbps: stepped(&[(0, 100_000), (6_000, 4_000), (18_000, 100_000)]),
+            queue: 75_000,
+            scene: 23_000,
+            least: 5_900,
+            ..Default::default()
+        };
+        let o = run(53_000, new(53_000), &link, 50_000);
+        assert!(o.at(25_000) > 5_000, "{:?}", o.changes);
+        assert!(o.at(35_000) > 23_000, "{:?}", o.changes);
     }
 
     #[test]
