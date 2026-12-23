@@ -1341,6 +1341,7 @@ static bool readExactFd(int fd, void *buf, size_t count) {
 }
 
 static void readCursorStream(int fd) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     bool loggedActive = false;
     std::vector<uint8_t> buf;
     for (;;) {
@@ -1772,6 +1773,7 @@ static void decodeRawAv1(MTKView *view) {
 }
 
 static void decodeRaw(MTKView *view) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     uint8_t codecId = 0;
     if (!readExactFd(STDIN_FILENO, &codecId, 1) || codecId < 1 || codecId > 3) {
         failure = 5; done = true; requestDraw(view); return;
@@ -2091,6 +2093,7 @@ static void decodeRaw(MTKView *view) {
 static const char *overlayCodecName(int id);
 
 static void decode(bool mkv, MTKView *view) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     const bool reportFormat = enabledFlag("STREAM_VIDEO_FORMATS");
     OSType lastFormat = 0;
     size_t lastWidth = 0, lastHeight = 0;
