@@ -1396,6 +1396,7 @@ pub(crate) async fn send_session_with_hello(
             game_mode,
             virtual_display,
             target_display_key: virtual_display_key.clone(),
+            pes_length: false,
         }
     } else {
         media::VideoRequest {
@@ -1425,6 +1426,8 @@ pub(crate) async fn send_session_with_hello(
     {
         video_req.display_matched = display.matched_mode();
     }
+    // Bit 6 is how the phone apps ask for TS.
+    video_req.pes_length = caps && hello[3] & 64 != 0;
     let budget = std::env::var("STREAM_MAX_KBPS").map_or(Ok(0), |v| v.parse::<u32>())?;
     ensure!(
         budget == 0 || (500..=600_000).contains(&budget),
@@ -1562,6 +1565,9 @@ pub(crate) async fn send_session_with_hello(
     pacer.start(&c);
     let budget_epoch = Instant::now();
     let immediate = fast || std::env::var("STREAM_PUSH").as_deref() == Ok("1");
+    // A read takes all the encoder has ready, so writing after each one never holds
+    // the end of a frame. The viewer counts blocks from the total bytes.
+    let push = immediate || header == b"RTS1";
     let mut buf = vec![
         0;
         if use_reliable_stream && immediate && budget == 0 {
@@ -2042,7 +2048,7 @@ pub(crate) async fn send_session_with_hello(
                 n = pipe.as_mut().unwrap().read(&mut buf[filled..]) => {
                     let n = n?;
                     filled += n;
-                    if filled == buf.len() || (immediate || n == 0) && filled > 0 {
+                    if filled == buf.len() || (push || n == 0) && filled > 0 {
                         ensure!(tx.count<u32::MAX-10,"limite da geração de vídeo");
                         if let Some(s)=stream.as_mut(){
                             pacer.wait(filled,&c).await;

@@ -102,6 +102,8 @@ pub struct VideoRequest {
     pub game_mode: bool,
     pub virtual_display: bool,
     pub target_display_key: Option<String>,
+    // Phones show a frame once PES_packet_length is met, without waiting for the next.
+    pub pes_length: bool,
 }
 
 #[cfg(windows)]
@@ -746,30 +748,29 @@ pub fn source(
                 return Ok((capture, None));
             }
             let pipe: Stdio = capture.stdout.take().unwrap().try_into()?;
-            let mux = c
-                .stdin(pipe)
-                .args([
-                    "-fflags",
-                    "+genpts",
-                    "-probesize",
-                    "32768",
-                    "-analyzeduration",
-                    "1",
-                    "-r",
-                    &fps.to_string(),
-                    "-f",
-                    codec,
-                    "-i",
-                    "pipe:0",
-                    "-c:v",
-                    "copy",
-                    "-muxdelay",
-                    "0",
-                    "-f",
-                    "mpegts",
-                    "pipe:1",
-                ])
-                .spawn()?;
+            c.stdin(pipe).args([
+                "-fflags",
+                "+genpts",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "1",
+                "-r",
+                &fps.to_string(),
+                "-f",
+                codec,
+                "-i",
+                "pipe:0",
+                "-c:v",
+                "copy",
+                "-muxdelay",
+                "0",
+            ]);
+            if video_req.pes_length {
+                // FFmpeg still writes zero for a frame that does not fit 16 bits.
+                c.args(["-omit_video_pes_length", "0"]);
+            }
+            let mux = c.args(["-f", "mpegts", "pipe:1"]).spawn()?;
             return Ok((mux, Some(capture)));
         }
         #[cfg(target_os = "linux")]
@@ -865,7 +866,7 @@ pub fn source(
     if codec == "av1" {
         c.args(["-f", "matroska", "-live", "1", "-cluster_time_limit", "5"]);
     } else {
-        if fast_ts(mode) || env::var("STREAM_PES").as_deref() == Ok("1") {
+        if video_req.pes_length || fast_ts(mode) || env::var("STREAM_PES").as_deref() == Ok("1") {
             c.args(["-omit_video_pes_length", "0"]);
         }
         c.args(["-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts"]);

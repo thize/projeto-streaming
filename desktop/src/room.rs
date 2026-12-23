@@ -288,7 +288,10 @@ impl Feed {
             false,
             &route,
             rate,
-            &media::VideoRequest::default(),
+            &media::VideoRequest {
+                pes_length: true,
+                ..media::VideoRequest::default()
+            },
             #[cfg(target_os = "macos")]
             media::MacSource::Shared,
         )?;
