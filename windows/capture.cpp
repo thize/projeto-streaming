@@ -179,7 +179,7 @@ static void setOptIfSupported(AVCodecContext* c,AVDictionary** opts,const char* 
     }
 }
 static AVCodecContext* openNvencEncoder(const AVCodec* encoder,const char* encName,AVBufferRef* hwFramesCtx,
-                                        int width,int height,int fps,int rate,bool convert,bool tenBit){
+                                        int width,int height,int fps,int rate,bool convert,bool tenBit,bool headerWritten=false){
     AVCodecContext* c=avcodec_alloc_context3(encoder);
     if(!c)exit(2);
     auto hw=(AVHWFramesContext*)hwFramesCtx->data;
@@ -208,7 +208,10 @@ static AVCodecContext* openNvencEncoder(const AVCodec* encoder,const char* encNa
     setOptIfSupported(c,&opts,"spatial-aq","0");
     setOptIfSupported(c,&opts,"temporal-aq","0");
     setOptIfSupported(c,&opts,"no-scenecut","1");
-    check(avcodec_open2(c,encoder,&opts),"encoder");
+    const int opened=avcodec_open2(c,encoder,&opts);
+    // The codec byte is already out; a stream cannot switch codecs, so the host has to reopen it.
+    if(opened<0&&headerWritten)fprintf(stderr,"direct_dxgi=fallback_abort reason=%s_unavailable_after_header\n",encName);
+    check(opened,"encoder");
     if(av_dict_count(opts)){
         AVDictionaryEntry* e=nullptr;
         while((e=av_dict_get(opts,"",e,AV_DICT_IGNORE_SUFFIX)))
@@ -805,7 +808,8 @@ static unsigned parseOutputIdx(const char* selector){
 
 // Returns 0 on clean exit, 100 to request fallback to legacy ddagrab filter, or exits on fatal error.
 static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCodec* encoder,int fps,int& rate,int limit,bool tenBit,
-                         const wchar_t* expected,const wchar_t* identity,HANDLE control,bool commands){
+                         const wchar_t* expected,const wchar_t* identity,HANDLE control,bool commands,
+                         bool& headerWritten,bool& localCursorActive){
     UINT currentAdapterIdx=0;
     auto openHwDeviceForAdapter=[](UINT adapterIdx,AVBufferRef*& outHwDev,AVD3D11VADeviceContext*& outD3dCtx)->bool{
         av_buffer_unref(&outHwDev);
@@ -840,10 +844,9 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
     const bool gameMode=getenv("STREAM_GAME_MODE")&&!strcmp(getenv("STREAM_GAME_MODE"),"1");
     const bool wantNativeNvenc=!getenv("STREAM_NATIVE_NVENC")||strcmp(getenv("STREAM_NATIVE_NVENC"),"0")!=0;
     const bool cursorSyncEnabled=getenv("STREAM_CURSOR_SYNC")&&!strcmp(getenv("STREAM_CURSOR_SYNC"),"1");
-    bool localCursorActive=cursorSyncEnabled;
+    localCursorActive=cursorSyncEnabled;
     bool pendingCursor=false;
     bool cursorModeChanged=false;
-    bool codecHeaderWritten=false;
     RfiParser rfiParser;
     CursorSyncEmitter cursorEmitter;
     CaptureRecovery recovery;
@@ -1115,7 +1118,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             compositor.shapeBytes.clear();
                         }
                     }
-                    if(cursorSyncEnabled&&codecHeaderWritten&&(syncShapeDirty||prevVis!=compositor.visible)){
+                    if(cursorSyncEnabled&&headerWritten&&(syncShapeDirty||prevVis!=compositor.visible)){
                         cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
                     }
                 }
@@ -1291,14 +1294,14 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                         if(nativeKey){++keys;lastKey=count;}
                         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(nativeKey));
                         if(trace)fprintf(stderr,"CAP %d %.7f %.7f conv=%.3f enc=%.3f bytes=%u copy=%.3f\n",count,capStart,encDone,nativeNvenc.lastConvMs,nativeNvenc.lastEncMs,outSize,copyMs);
-                        if(count==1){
+                        if(!headerWritten){
                             if(fwrite(&encId,1,1,stdout)!=1)exit(7);
                             start=now();
                         }
                         if(fwrite(&outSize,4,1,stdout)!=1||fwrite(nativeOut.data(),outSize,1,stdout)!=1||fflush(stdout))exit(7);
                         tick.encoded(ms,(now()-encDone)*1000);
-                        if(!codecHeaderWritten){
-                            codecHeaderWritten=true;
+                        if(!headerWritten){
+                            headerWritten=true;
                             if(cursorSyncEnabled){
                                 cursorEmitter.emitActive();
                                 if(seenMouseUpdate){
@@ -1387,9 +1390,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             if(packet->flags&AV_PKT_FLAG_KEY){++keys;lastKey=count;}
             if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(bool(packet->flags&AV_PKT_FLAG_KEY)));
             if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capStart,encDone,converted,packet->size);
-            if(count==1){
-                unsigned char id=!strcmp(encName,"h264_nvenc")?1:!strcmp(encName,"hevc_nvenc")?2:3;
-                if(fwrite(&id,1,1,stdout)!=1)exit(7);
+            if(!headerWritten){
+                if(fwrite(&encId,1,1,stdout)!=1)exit(7);
                 start=now();
                 if(!emittedFirstFrame){
                     emittedFirstFrame=true;
@@ -1399,8 +1401,8 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             }
             if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))exit(7);
             tick.encoded(ms,(now()-encDone)*1000);
-            if(!codecHeaderWritten){
-                codecHeaderWritten=true;
+            if(!headerWritten){
+                headerWritten=true;
                 if(cursorSyncEnabled){
                     cursorEmitter.emitActive();
                     if(seenMouseUpdate){
@@ -1466,8 +1468,11 @@ int main(int argc,char** argv){
     if(!encoder)return 2;
 
     const bool forceDdagrab=getenv("STREAM_CAPTURE_DDAGRAB")&&!strcmp(getenv("STREAM_CAPTURE_DDAGRAB"),"1");
+    // One codec byte per stream, shared by every path that can write it.
+    bool headerWritten=false,separateCursor=false;
     if(desktop&&!forceDdagrab){
-        int rc=runDirectDxgi(argv[2],argv[3],encoder,fps,rate,limit,tenBit,expected,identity,control,commands);
+        int rc=runDirectDxgi(argv[2],argv[3],encoder,fps,rate,limit,tenBit,expected,identity,control,commands,
+                             headerWritten,separateCursor);
         if(rc!=100)return rc;
     }
 
@@ -1589,7 +1594,7 @@ int main(int argc,char** argv){
         }
         if(!c){
             if(!width){width=frame->width;height=frame->height;outW=width;outH=height;}
-            c=openNvencEncoder(encoder,argv[3],frame->hw_frames_ctx,frame->width,frame->height,fps,rate,convert,tenBit);
+            c=openNvencEncoder(encoder,argv[3],frame->hw_frames_ctx,frame->width,frame->height,fps,rate,convert,tenBit,headerWritten);
             fresh=false;
         }
         if(firstPacket){
@@ -1619,11 +1624,15 @@ int main(int argc,char** argv){
         if(packet->flags&AV_PKT_FLAG_KEY){++keys;lastKey=count;}
         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(bool(packet->flags&AV_PKT_FLAG_KEY)));
         if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capture,ready,converted,packet->size);
-        if(count==1){
+        const bool takeover=headerWritten&&count==1;
+        if(!headerWritten){
             if(fwrite(&id,1,1,stdout)!=1)return 7;
-            start=now();
+            headerWritten=true;
         }
+        if(count==1)start=now();
         if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))return 7;
+        // ddagrab draws the pointer into the picture: hide the client's copy once that keyframe is out.
+        if(takeover&&separateCursor)CursorSyncEmitter{}.emitHide();
         recovery.submitted(fps);
         av_packet_unref(packet);
     }
