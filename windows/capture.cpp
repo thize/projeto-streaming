@@ -160,6 +160,20 @@ static void setGpuRealtimePriority(ID3D11Device* d3dDevice){
         dxgi->SetGPUThreadPriority(7);
     }
 }
+// Scheduling class of the whole process, so a heavy game does not starve capture and encode.
+// HIGH only: REALTIME can freeze the desktop.
+static void raiseGpuSchedulingPriority(){
+    const char* wanted=getenv("STREAM_GPU_PRIORITY");
+    if(wanted&&!strcmp(wanted,"normal")){fprintf(stderr,"gpu_priority=normal reason=disabled\n");return;}
+    using SetClass=LONG(WINAPI*)(HANDLE,int);
+    constexpr int kHigh=4; // D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH
+    HMODULE gdi=LoadLibraryW(L"gdi32.dll");
+    auto set=gdi?reinterpret_cast<SetClass>(reinterpret_cast<void*>(
+        GetProcAddress(gdi,"D3DKMTSetProcessSchedulingPriorityClass"))):nullptr;
+    if(!set){fprintf(stderr,"gpu_priority=normal reason=unavailable\n");return;}
+    const LONG status=set(GetCurrentProcess(),kHigh);
+    fprintf(stderr,"gpu_priority=%s status=%08lx\n",status>=0?"high":"normal",static_cast<unsigned long>(status));
+}
 static void computeTargetSize(int srcW,int srcH,int& outW,int& outH){
     outW=srcW&~1;outH=srcH&~1;
     int maxW=0,maxH=0;
@@ -1480,6 +1494,8 @@ int main(int argc,char** argv){
     if(!id)return 1;
     _setmode(_fileno(stdout),_O_BINARY);
     if(!channel().empty())return id==1&&!strcmp(argv[1],"gfxcapture")?relay(limit):8;
+    // Before any device exists.
+    raiseGpuSchedulingPriority();
 
     const bool desktop=!strcmp(argv[1],"ddagrab");
     DisplayAwakeGuard awakeGuard(desktop);

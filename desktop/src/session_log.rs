@@ -363,6 +363,7 @@ const KEY_STDERR_TOKENS: &[&str] = &[
     "av1_decode",
     "direct_vt",
     "direct_dxgi",
+    "gpu_priority",
     "virtual_display",
     "zero_copy_dxgi",
     "detected_encoder",
