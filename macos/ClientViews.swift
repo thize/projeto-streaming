@@ -1142,6 +1142,8 @@ extension Client {
         case 3:
             var rows = [
                 segmentRow("Modo do mouse", mouseModeControl, hint: mouseModeHint, lines: 2),
+                switchRow("Mouse sem aceleração do macOS", rawMouseOption,
+                          hint: "Vale só no modo Jogo (relativo)."),
                 segmentRow("Atalhos do sistema no Host", shortcutCaptureControl, hint: shortcutCaptureHint, lines: 2),
                 switchRow("Command funciona como Control", commandAsControlOption,
                           hint: "Envia Command como Control, e Control como a tecla Windows.")

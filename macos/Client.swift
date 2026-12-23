@@ -293,6 +293,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let micOption: NSButton = Switch("Enviar microfone")
     let mouseModeControl = Segmented(["Desktop (absoluto)", "Jogo (relativo)"])
     let mouseModeHint = NSTextField(wrappingLabelWithString: "Mouse preso à janela · Ctrl+Alt+Shift+Z libera/captura · Ctrl+Alt+Shift+M alterna.")
+    let rawMouseOption: NSButton = Switch("Mouse sem aceleração do macOS")
     let shortcutCaptureControl = Segmented(["Nunca", "Tela cheia", "Sempre"])
     let commandAsControlOption: NSButton = Switch("Command funciona como Control")
     let shortcutCaptureHint = NSTextField(wrappingLabelWithString: "")
@@ -742,6 +743,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
         let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
         mouseModeControl.selectedSegment = mKey == "relative" ? 1 : 0
+        rawMouseOption.state = defaults.bool(forKey: "client.rawMouse") ? .on : .off
 
         let scKey = defaults.string(forKey: "client.captureSystemShortcuts") ?? "fullscreen"
         if let idx = Self.shortcutCaptureOptions.firstIndex(where: { $0.key == scKey }) {
@@ -800,6 +802,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         defaults.set(selectedAudioChannelsKey(), forKey: "client.audioChannels")
         defaults.set(micOption.state == .on, forKey: "client.mic")
         defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
+        defaults.set(rawMouseOption.state == .on, forKey: "client.rawMouse")
         defaults.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
         defaults.set(commandAsControlOption.state == .on, forKey: "client.commandAsControl")
         defaults.set(gamepadsOption.state == .on, forKey: "client.gamepads")
@@ -1517,6 +1520,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (audioChannelsPopup, #selector(optionChanged)),
             (micOption, #selector(authorizeMic(_:))),
             (shortcutAccessButton, #selector(openClientAccessibility)),
+            (rawMouseOption, #selector(optionChanged)),
             (commandAsControlOption, #selector(optionChanged)),
             (gamepadsOption, #selector(optionChanged)),
             (rumbleOption, #selector(optionChanged)),
@@ -1745,6 +1749,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_VIRTUAL_PAD": gamepadsOption.state == .on ? "1" : "0",
             "STREAM_RUMBLE": rumbleOption.state == .on ? "1" : "0",
             "STREAM_MOUSE": mouseKey,
+            "STREAM_MOUSE_RAW": rawMouseOption.state == .on ? "1" : "0",
             "STREAM_CAPTURE_SYS_KEYS": selectedShortcutCaptureKey(),
             "STREAM_CMD_AS_CTRL": commandAsControlOption.state == .on ? "1" : "0",
             "STREAM_LISTEN": audioOption.state == .on ? "1" : "0",

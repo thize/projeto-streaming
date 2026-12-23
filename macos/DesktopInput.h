@@ -144,6 +144,26 @@ static void (*onMouseCaptureSync)(NSWindow *window) = nullptr;
 static void (*onToastMessage)(NSString *text, bool persistent) = nullptr;
 static void (*onMicChanged)(NSWindow *window) = nullptr;
 static NSMenuItem *gSysShortcutMenuItem = nil;
+// Relative motion not sent yet. It keeps the fraction of each axis between events.
+static double mouseOwed[2];
+static void clearMouseOwed() { mouseOwed[0] = mouseOwed[1] = 0; }
+// Both axes come from one source. With no unaccelerated movement in the event (older systems,
+// synthetic events) the usual deltas are used.
+static CGVector mouseMotion(bool raw, CGVector usual, CGVector unaccelerated) {
+    return raw && (unaccelerated.dx != 0 || unaccelerated.dy != 0) ? unaccelerated : usual;
+}
+static void oweMouse(bool raw, NSEvent *e) {
+    CGEventRef event = e.CGEvent;
+    CGVector unaccelerated = CGVectorMake(0, 0);
+    if (raw && event) {
+        unaccelerated = CGVectorMake(
+            CGEventGetDoubleValueField(event, kCGEventUnacceleratedPointerMovementX),
+            CGEventGetDoubleValueField(event, kCGEventUnacceleratedPointerMovementY));
+    }
+    const CGVector motion = mouseMotion(raw, CGVectorMake(e.deltaX, e.deltaY), unaccelerated);
+    mouseOwed[0] += motion.dx;
+    mouseOwed[1] += motion.dy;
+}
 
 static SysShortcutMode parseSysShortcutMode(const char *v) {
     if (!v) return SysShortcutMode::Fullscreen;
@@ -180,6 +200,24 @@ static void send(const uint8_t *p) {
     if(write(STDOUT_FILENO,p,24)!=24)emitInput=false;
 }
 static void report(const uint8_t *p) { if(emitInput)send(p); }
+// The host moves at most 512 per axis for each packet.
+static int takeMouse(double &owed) {
+    const double step = fmax(-512.0, fmin(512.0, trunc(owed)));
+    owed -= step;
+    return int(step);
+}
+// Sends the pointer packet, and copies of it while relative motion is still owed.
+static void reportPointer(uint8_t *packet, uint32_t &sequence, bool moving) {
+    if (!moving) clearMouseOwed();
+    for (double &owed : mouseOwed) owed = fmax(-4096.0, fmin(4096.0, owed));
+    do {
+        posX += takeMouse(mouseOwed[0]);
+        posY += takeMouse(mouseOwed[1]);
+        uint32_t s = htonl(sequence++), x = htonl(posX), y = htonl(posY);
+        memcpy(packet, &s, 4); memcpy(packet + 6, &x, 4); memcpy(packet + 10, &y, 4);
+        report(packet);
+    } while (fabs(mouseOwed[0]) >= 1 || fabs(mouseOwed[1]) >= 1);
+}
 static bool physicalKeys[128];
 static bool cmdChordKeys[128];
 static bool heldModifiers[9];
@@ -273,6 +311,7 @@ static void setMouseCapturedState(bool capture) {
     absolute = !relativeMode;
     if (!mouseCaptured) {
         swallowMouseUpMask = 0;
+        clearMouseOwed();
     }
     syncCapturedCursorHiddenState();
     if (onCursorStateChanged) onCursorStateChanged();
@@ -300,6 +339,7 @@ static void setRelativeMouseMode(bool rel, NSWindow *window, bool showToast = fa
     absolute = !relativeMode;
     grabbed = mouseCaptured && relativeMode;
     if (relativeMode) posX = posY = 0;
+    clearMouseOwed();
     if (mouseCaptured) {
         syncCapturedCursorHiddenState();
         if (onMouseCaptureSync) onMouseCaptureSync(window);

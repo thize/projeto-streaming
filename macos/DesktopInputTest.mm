@@ -358,6 +358,36 @@ int main(){
         simple(c,1,1);
         [c.extendedGamepad.buttonY setValue:0];simple(c,1,1);
         [c.extendedGamepad.buttonY setValue:1];simple(c,65,1);
+        // Relative motion keeps fractions and empties in steps the host takes.
+        {
+            uint32_t seq=0;
+            auto moved=[&](int32_t x,int32_t y){
+                uint8_t p[24];assert(read(channel[0],p,24)==24);
+                uint32_t wx,wy;memcpy(&wx,p+6,4);memcpy(&wy,p+10,4);
+                assert(p[4]==10&&p[15]==1&&int32_t(ntohl(wx))==x&&int32_t(ntohl(wy))==y);
+            };
+            auto send=[&](bool moving){
+                uint8_t p[24]={};p[4]=10;p[15]=1;
+                reportPointer(p,seq,moving);
+            };
+            posX=posY=0;clearMouseOwed();
+            mouseOwed[0]=.4;mouseOwed[1]=-.4;send(true);moved(0,0);quiet();
+            mouseOwed[0]+=.4;mouseOwed[1]-=.4;send(true);moved(0,0);
+            mouseOwed[0]+=.4;mouseOwed[1]-=.4;send(true);moved(1,-1);quiet();
+            posX=posY=0;clearMouseOwed();
+            mouseOwed[0]=1100;mouseOwed[1]=-3;send(true);
+            moved(512,-3);moved(1024,-3);moved(1100,-3);quiet();
+            posX=posY=0;mouseOwed[0]=-9000;send(true);
+            for(int i=1;i<=8;i++)moved(-512*i,0);
+            quiet();assert(seq==14&&mouseOwed[0]==0);
+            mouseOwed[0]=700;send(false);moved(-4096,0);quiet();assert(mouseOwed[0]==0);
+            mouseOwed[0]=.9;setRelativeMouseMode(true,nil);assert(mouseOwed[0]==0);
+            mouseOwed[1]=.9;setMouseCapturedState(false);assert(mouseOwed[1]==0);
+            const CGVector usual=CGVectorMake(3,4),plain=CGVectorMake(1,0),none=CGVectorMake(0,0);
+            assert(mouseMotion(false,usual,plain).dx==3);
+            assert(mouseMotion(true,usual,plain).dx==1&&mouseMotion(true,usual,plain).dy==0);
+            assert(mouseMotion(true,usual,none).dx==3&&mouseMotion(true,usual,none).dy==4);
+        }
         // Exercise non-blocking AsyncInputWriter batching & ordered delivery.
         startAsyncInputWriter();
         for (int i = 0; i < 8; ++i) {

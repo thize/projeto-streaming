@@ -34,7 +34,7 @@ static uint8_t keys;
 static CGSize videoSize;
 static std::atomic<int> gVideoW{0}, gVideoH{0};
 static void sendInput(MTKView *view, NSEvent *event = nullptr, bool heartbeat = false);
-static bool emitInput, mouse, pad, absolute, mic, muted, initialRelative;
+static bool emitInput, mouse, pad, absolute, mic, muted, initialRelative, rawMouse;
 static bool enabledFlag(const char *name) {
     const char *v = getenv(name);
     return v && !strcmp(v, "1");
@@ -767,6 +767,7 @@ static void installInput(NSWindow *window) {
     desktopInput = enabledFlag("STREAM_DESKTOP_INPUT");
     sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
     cmdAsControl = enabledFlag("STREAM_CMD_AS_CTRL");
+    rawMouse = enabledFlag("STREAM_MOUSE_RAW");
     isWindowFullscreenFn = isPlayerFullscreen;
     onFullscreenToggle = togglePlayerFullscreen;
     onMinimizeWindow = minimizePlayerWindow;
@@ -921,8 +922,7 @@ static void installInput(NSWindow *window) {
                         syncMouseCaptureForWindow(window);
                     }
                     if (relativeMode) {
-                        posX += (int)round(e.deltaX);
-                        posY += (int)round(e.deltaY);
+                        oweMouse(rawMouse, e);
                     } else if (mouseCaptured) {
                         CGRect bounds = clampBoundsOrFallback(mv.bounds, videoArea(mv));
                         if (!hasVirtualCursor) {
@@ -939,8 +939,7 @@ static void installInput(NSWindow *window) {
                         [mv enforceCursorForPoint:curPt force:NO];
                     }
                 } else if (relativeMode) {
-                    posX += (int)round(e.deltaX);
-                    posY += (int)round(e.deltaY);
+                    oweMouse(rawMouse, e);
                 }
                 sendInputCoalesced((MTKView *)window.contentView, e);
             }
@@ -1032,9 +1031,7 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
         extraInput(controller, packet, active);
         simplePad(active ? controller.extendedGamepad : nil, packet);
     }
-    uint32_t s = htonl(seqNo++), x = htonl(posX), y = htonl(posY);
-    memcpy(packet, &s, 4); memcpy(packet + 6, &x, 4); memcpy(packet + 10, &y, 4);
-    report(packet);
+    reportPointer(packet, seqNo, active && mouse && relativeMode);
 }
 
 static void sendInput(MTKView *view, NSEvent *event, bool heartbeat) {

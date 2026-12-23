@@ -170,6 +170,15 @@ enum ClientTest {
         client.sessionModeChanged()
         client.savePersistedClientSettings()
 
+        precondition(client.sessionEnvironment()["STREAM_MOUSE_RAW"] == "0")
+        client.rawMouseOption.state = .on
+        client.savePersistedClientSettings()
+        client.rawMouseOption.state = .off
+        client.loadPersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_MOUSE_RAW"] == "1")
+        client.rawMouseOption.state = .off
+        client.savePersistedClientSettings()
+
         precondition(client.sessionEnvironment()["STREAM_CMD_AS_CTRL"] == "0")
         client.commandAsControlOption.state = .on
         client.savePersistedClientSettings()
