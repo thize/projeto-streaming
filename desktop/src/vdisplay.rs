@@ -398,32 +398,55 @@ fn attached_display_names() -> BTreeSet<String> {
     names
 }
 
-fn apply_display_mode_best_effort(device_name: &str, width: u32, height: u32, fps: u32) {
-    let wide = string_to_wide_fixed(device_name);
+/// Size and refresh rate in use on the monitor.
+fn active_mode(device_name: &[u16]) -> Option<DEVMODEW> {
     let mut dm = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
-    // SAFETY: reads and optionally updates mode on the virtual monitor we just created.
-    unsafe {
-        if EnumDisplaySettingsExW(wide.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
-            return;
-        }
-        if dm.dmPelsWidth == width && dm.dmPelsHeight == height && dm.dmDisplayFrequency == fps {
-            return;
-        }
+    // SAFETY: the name is NUL terminated and the structure carries its size.
+    let found =
+        unsafe { EnumDisplaySettingsExW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) };
+    (found != 0).then_some(dm)
+}
+
+/// Windows reports rates such as 59 Hz for a 60 Hz mode.
+fn mode_matches(actual: (u32, u32, u32), wanted: (u32, u32, u32)) -> bool {
+    actual.0 == wanted.0 && actual.1 == wanted.1 && actual.2.abs_diff(wanted.2) <= 1
+}
+
+/// Returns true only when the monitor ends up in the requested mode.
+fn apply_display_mode_best_effort(device_name: &str, width: u32, height: u32, fps: u32) -> bool {
+    let wide = string_to_wide_fixed(device_name);
+    let wanted = (width, height, fps);
+    let Some(mut dm) = active_mode(&wide) else {
+        eprintln!("virtual_display_mode_warn: {device_name} sem modo ativo");
+        return false;
+    };
+    if (dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency) != wanted {
         dm.dmPelsWidth = width;
         dm.dmPelsHeight = height;
         dm.dmDisplayFrequency = fps;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-        let status =
-            ChangeDisplaySettingsExW(wide.as_ptr(), &dm, null_mut(), CDS_UPDATEREGISTRY, null());
+        // SAFETY: updates the mode of the virtual monitor we just created.
+        let status = unsafe {
+            ChangeDisplaySettingsExW(wide.as_ptr(), &dm, null_mut(), CDS_UPDATEREGISTRY, null())
+        };
         if status != DISP_CHANGE_SUCCESSFUL {
             eprintln!(
                 "virtual_display_mode_warn: {device_name} {width}x{height}@{fps} status={status}"
             );
         }
     }
+    let actual = active_mode(&wide).map(|m| (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency));
+    let matched = actual.is_some_and(|actual| mode_matches(actual, wanted));
+    if !matched {
+        let (w, h, hz) = actual.unwrap_or_default();
+        eprintln!(
+            "virtual_display_mode_mismatch: {device_name} modo_real={w}x{h}@{hz} pedido={width}x{height}@{fps}"
+        );
+    }
+    matched
 }
 
 fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
@@ -445,6 +468,7 @@ enum Backend {
 
 pub struct VirtualDisplayGuard {
     device_name: String,
+    matched: bool,
     backend: Option<Backend>,
     stop: Arc<AtomicBool>,
     ping_thread: Option<JoinHandle<()>>,
@@ -453,6 +477,11 @@ pub struct VirtualDisplayGuard {
 impl VirtualDisplayGuard {
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    /// The monitor is really in the size and rate that were asked for.
+    pub fn matched_mode(&self) -> bool {
+        self.matched
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -617,9 +646,10 @@ fn create_sudovda(
         );
     };
 
-    apply_display_mode_best_effort(&device_name, width, height, fps);
+    let matched = apply_display_mode_best_effort(&device_name, width, height, fps);
     Ok(VirtualDisplayGuard {
         device_name,
+        matched,
         backend: Some(Backend::SudoVda { handle, guid }),
         stop,
         ping_thread,
@@ -699,9 +729,10 @@ fn create_parsec(
         bail!("ParsecVDD não expôs um novo monitor ativo");
     };
 
-    apply_display_mode_best_effort(&device_name, width, height, fps);
+    let matched = apply_display_mode_best_effort(&device_name, width, height, fps);
     Ok(VirtualDisplayGuard {
         device_name,
+        matched,
         backend: Some(Backend::ParsecVdd { handle, index }),
         stop,
         ping_thread,
@@ -743,6 +774,14 @@ mod tests {
         assert_eq!(size_of::<VirtualDisplayAddOut>(), 12);
         assert_eq!(size_of::<VirtualDisplaySetRenderAdapterParams>(), 8);
         assert_eq!(size_of::<VirtualDisplayGetWatchdogOut>(), 8);
+    }
+
+    #[test]
+    fn mode_needs_the_same_size_and_a_close_rate() {
+        assert!(mode_matches((1920, 1080, 59), (1920, 1080, 60)));
+        assert!(!mode_matches((1920, 1080, 58), (1920, 1080, 60)));
+        assert!(!mode_matches((2560, 1440, 60), (1920, 1080, 60)));
+        assert!(!mode_matches((1920, 1200, 60), (1920, 1080, 60)));
     }
 
     #[test]

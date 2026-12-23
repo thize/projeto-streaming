@@ -1425,7 +1425,10 @@ pub(crate) async fn send_session_with_hello(
     })?;
     #[cfg(windows)]
     {
-        video_req.display_matched = display.matched_mode();
+        video_req.display_matched = display.matched_mode()
+            && _vdisplay_guard
+                .as_ref()
+                .is_none_or(|guard| guard.matched_mode());
     }
     // Bit 6 is how the phone apps ask for TS.
     video_req.pes_length = caps && hello[3] & 64 != 0;
