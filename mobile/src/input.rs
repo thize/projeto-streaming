@@ -1,0 +1,252 @@
+//! Bounded input queue. A slow link may skip intermediate movement, never a press or a release.
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Notify;
+
+const LIMIT: usize = 128;
+type Packet = [u8; 24];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Full,
+    Closed,
+}
+
+#[derive(Default)]
+struct State {
+    // The flag marks pure movement, the only kind that a newer one may replace.
+    queue: VecDeque<(Packet, bool)>,
+    mouse: Option<[u8; 4]>,
+    pads: [Option<[u8; 5]>; 4],
+    full: bool,
+    closed: bool,
+}
+
+impl State {
+    /// Records what the packet holds and tells if only positions differ from the one before it.
+    fn movement(&mut self, p: &Packet) -> bool {
+        match p[4] {
+            // Keys, focus, buttons and mode. The position is cumulative, so the newest one has it all.
+            10 => {
+                let held = [p[5], p[14], p[15], p[16]];
+                self.mouse.replace(held) == Some(held)
+            }
+            // Attached, buttons and triggers: only the sticks are movement.
+            7 => {
+                let held = [p[6], p[7], p[8], p[9], p[10]];
+                self.pads[usize::from(p[5] & 3)].replace(held) == Some(held)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    ready: Notify,
+    full: Notify,
+}
+
+pub struct Sender(Arc<Shared>);
+pub struct Receiver(Arc<Shared>);
+pub struct Overflow(Arc<Shared>);
+
+pub fn channel() -> (Sender, Receiver) {
+    let shared = Arc::new(Shared::default());
+    (Sender(shared.clone()), Receiver(shared))
+}
+
+impl Sender {
+    /// A full queue is final: what was queued is dropped and the session has to release and end.
+    pub fn push(&self, p: Packet) -> Result<(), Refused> {
+        let mut state = self.0.state.lock().unwrap();
+        if state.closed || state.full {
+            return Err(Refused::Closed);
+        }
+        let movement = state.movement(&p);
+        if movement
+            && let Some((last, true)) = state.queue.back_mut()
+            && last[4] == p[4]
+            && (p[4] != 7 || last[5] == p[5])
+        {
+            *last = p;
+            return Ok(());
+        }
+        if state.queue.len() == LIMIT {
+            state.full = true;
+            state.queue.clear();
+            self.0.ready.notify_one();
+            self.0.full.notify_one();
+            return Err(Refused::Full);
+        }
+        state.queue.push_back((p, movement));
+        self.0.ready.notify_one();
+        Ok(())
+    }
+}
+
+impl Receiver {
+    /// `None` means the queue overflowed. Safe to cancel.
+    pub async fn recv(&mut self) -> Option<Packet> {
+        loop {
+            {
+                let mut state = self.0.state.lock().unwrap();
+                if state.full {
+                    return None;
+                }
+                if let Some((p, _)) = state.queue.pop_front() {
+                    return Some(p);
+                }
+            }
+            self.0.ready.notified().await;
+        }
+    }
+    #[cfg(test)]
+    pub fn try_recv(&mut self) -> Option<Packet> {
+        let next = self.0.state.lock().unwrap().queue.pop_front();
+        next.map(|(p, _)| p)
+    }
+    /// Forget what is queued, for example after control of a shared room changes.
+    pub fn clear(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.queue.clear();
+        state.mouse = None;
+        state.pads = Default::default();
+    }
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.state.lock().unwrap().queue.is_empty()
+    }
+    pub fn overflow(&self) -> Overflow {
+        Overflow(self.0.clone())
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().closed = true;
+    }
+}
+
+impl Overflow {
+    pub async fn wait(&self) {
+        while !self.0.state.lock().unwrap().full {
+            self.0.full.notified().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse(keys: u8, buttons: u8, x: i32, absolute: u8) -> Packet {
+        let mut p = [0; 24];
+        p[4] = 10;
+        p[5] = keys;
+        p[6..10].copy_from_slice(&x.to_be_bytes());
+        p[14] = 1;
+        p[15] = buttons;
+        p[16] = absolute;
+        p
+    }
+    fn key(scan: u8, action: u8) -> Packet {
+        let mut p = [0; 24];
+        p[4] = 16;
+        p[5] = action;
+        p[6] = scan;
+        p
+    }
+    fn pad(slot: u8, buttons: u8, stick: u8) -> Packet {
+        let mut p = [0; 24];
+        p[4] = 7;
+        p[5] = slot;
+        p[6] = 1;
+        p[8] = buttons;
+        p[12] = stick;
+        p
+    }
+    fn drain(rx: &mut Receiver) -> Vec<Packet> {
+        std::iter::from_fn(|| rx.try_recv()).collect()
+    }
+
+    #[test]
+    fn movement_is_replaced_but_no_edge_is_lost_or_reordered() {
+        let (tx, mut rx) = channel();
+        let mut expected = Vec::new();
+        for (edge, keys, buttons, absolute) in [
+            (0, 0, 0, 0),
+            (1, 0, 1, 0),
+            (2, 1, 1, 0),
+            (3, 1, 0, 0),
+            (4, 0, 0, 1),
+        ] {
+            let first = mouse(keys, buttons, edge * 1000, absolute);
+            tx.push(first).unwrap();
+            for step in 1..=500 {
+                tx.push(mouse(keys, buttons, edge * 1000 + step, absolute))
+                    .unwrap();
+            }
+            // The edge keeps its own position; only the newest movement follows it.
+            expected.push(first);
+            expected.push(mouse(keys, buttons, edge * 1000 + 500, absolute));
+        }
+        for edge in [key(0x2a, 1), key(0x2a, 0)] {
+            tx.push(edge).unwrap();
+            expected.push(edge);
+        }
+        // A key between two movements keeps both on their own side of it.
+        tx.push(mouse(0, 0, 9000, 1)).unwrap();
+        expected.push(mouse(0, 0, 9000, 1));
+        assert_eq!(drain(&mut rx), expected);
+    }
+
+    #[test]
+    fn only_stick_movement_of_the_same_controller_is_replaced() {
+        let (tx, mut rx) = channel();
+        for p in [
+            pad(0, 0, 1),
+            pad(0, 0, 2),
+            pad(0, 0, 3),
+            pad(1, 0, 4),
+            pad(0, 1, 5),
+            pad(0, 0, 6),
+        ] {
+            tx.push(p).unwrap();
+        }
+        assert_eq!(
+            drain(&mut rx),
+            [
+                pad(0, 0, 1),
+                pad(0, 0, 3),
+                pad(1, 0, 4),
+                pad(0, 1, 5),
+                pad(0, 0, 6)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_ends_instead_of_dropping_an_edge() {
+        let (tx, mut rx) = channel();
+        let overflow = rx.overflow();
+        for i in 0..LIMIT {
+            tx.push(key(30, u8::from(i % 2 == 0))).unwrap();
+        }
+        assert_eq!(tx.push(key(30, 1)), Err(Refused::Full));
+        assert_eq!(tx.push(key(30, 0)), Err(Refused::Closed));
+        overflow.wait().await;
+        assert_eq!(rx.recv().await, None);
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn a_dropped_session_refuses_input() {
+        let (tx, rx) = channel();
+        drop(rx);
+        assert_eq!(tx.push(key(30, 1)), Err(Refused::Closed));
+    }
+}

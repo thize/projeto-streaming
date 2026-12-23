@@ -1,3 +1,4 @@
+mod input;
 mod opus_ts;
 mod ts;
 use anyhow::{Context, Result, ensure};
@@ -17,6 +18,7 @@ use tokio::{
 const WAIT: Duration = Duration::from_secs(6);
 const SEARCH: &[u8] = b"STREAM-NEARBY-1";
 const HELLO: &[u8] = b"STREAM-CERT-1";
+const OVERFLOW: &str = "Os comandos acumularam sem sair do aparelho. Teclas e botões foram soltos e a sessão foi encerrada.";
 type Event = extern "C" fn(*mut c_void, i32, *const u8, i32) -> i32;
 type Emit<'a> = dyn Fn(i32, &[u8]) -> bool + 'a;
 type Voice = [i16; 240];
@@ -41,8 +43,8 @@ pub struct Session {
     voice: mpsc::Sender<Voice>,
     capture: std::sync::Mutex<Option<mpsc::Receiver<Voice>>>,
     control: Control,
-    input: mpsc::Sender<[u8; 24]>,
-    rx: std::sync::Mutex<Option<mpsc::Receiver<[u8; 24]>>>,
+    input: input::Sender,
+    rx: std::sync::Mutex<Option<input::Receiver>>,
 }
 use stream_access::{
     lan::{bind_for, destination, local},
@@ -177,7 +179,7 @@ async fn exchange(
 async fn run(
     address: &str,
     saved: &str,
-    input: mpsc::Receiver<[u8; 24]>,
+    input: input::Receiver,
     voice: mpsc::Receiver<Voice>,
     outgoing: mpsc::Receiver<Extra>,
     control: &Control,
@@ -190,6 +192,7 @@ async fn run(
         endpoint: OnceLock::new(),
         media: OnceLock::new(),
     };
+    let overflow = input.overflow();
     let active = exchange_media(address, saved, input, voice, outgoing, &live, emit);
     tokio::pin!(active);
     tokio::select! {
@@ -200,6 +203,16 @@ async fn run(
                 let _ = timeout(Duration::from_millis(350),ep.wait_idle()).await;
             }
             Ok(())
+        }
+        _ = overflow.wait() => {
+            // Give the session a moment to release. A writer stuck behind a dead link must
+            // not hide the reason: closing also makes the computer let go of everything.
+            let _ = timeout(Duration::from_millis(350), &mut active).await;
+            if let Some(ep) = live.endpoint.get() {
+                ep.close(0u32.into(), b"input overflow");
+                let _ = timeout(Duration::from_millis(350),ep.wait_idle()).await;
+            }
+            anyhow::bail!(OVERFLOW)
         }
         result = &mut active => {
             if result.is_err() && retryable(live.media.get().and_then(quinn::Connection::close_reason)) {
@@ -225,7 +238,7 @@ fn retryable(reason: Option<quinn::ConnectionError>) -> bool {
 async fn exchange_media(
     address: &str,
     saved: &str,
-    mut input: mpsc::Receiver<[u8; 24]>,
+    mut input: input::Receiver,
     mut voice: mpsc::Receiver<Voice>,
     outgoing: mpsc::Receiver<Extra>,
     live: &LiveSession<'_>,
@@ -381,6 +394,7 @@ async fn exchange_media(
     let mut quality = stream_access::quality::Receiver::default();
     let mut mic_seq = 0u32;
     let mut held = 0u8;
+    let mut pointer = [0u8; 24];
     // The phone only reports changes; repeats and keep-alives are timed here.
     let mut pads = stream_access::pad::Sender::default();
     loop {
@@ -409,7 +423,7 @@ async fn exchange_media(
                     ticket=[0;16];
                 }
                 // Discard snapshots queued before the host transferred control.
-                for _ in 0..input.len(){let _=input.try_recv();}
+                input.clear();
                 pads.restart();
                 emit(22,if ticket==[0;16]{b"Observador"}else{b"Controle"});
             }
@@ -441,7 +455,27 @@ async fn exchange_media(
                 c.send_datagram(packet[..5+len].to_vec().into())?;
                 mic_seq=mic_seq.wrapping_add(1);
             }
-            Some(mut p)=input.recv()=>{
+            next=input.recv()=>{
+                let Some(mut p)=next else {
+                    seq=seq.wrapping_add(1);
+                    if let Some(tx)=ordered.as_mut() {
+                        let mut release=[0;24];release[..4].copy_from_slice(&seq.to_be_bytes());release[4]=16;release[5]=2;
+                        timeout(WAIT,tx.write_all(&release)).await??;
+                        // Closing discards unacknowledged data.
+                        tx.finish()?;
+                        let _=timeout(Duration::from_millis(250),tx.stopped()).await;
+                    } else if pointer[4]==10 && (!shared||ticket!=[0;16]) {
+                        pointer[..4].copy_from_slice(&seq.to_be_bytes());pointer[5]=0;pointer[15]=0;
+                        let mut packet=if shared {ticket.to_vec()} else {Vec::new()};
+                        packet.extend_from_slice(&pointer);
+                        c.send_datagram(packet.into())?;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    anyhow::bail!(OVERFLOW)
+                };
+                if p[4] == 10 {
+                    pointer=p;
+                }
                 if p[4] == 7 {
                     pads.set(usize::from(p[5]), p[6..19].try_into()?);
                     continue;
@@ -497,7 +531,7 @@ async fn exchange_media(
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn stream_new() -> *mut Session {
-    let (input, rx) = mpsc::channel(128);
+    let (input, rx) = input::channel();
     let (voice, capture) = mpsc::channel(12);
     let (text, outgoing) = mpsc::channel(4);
     Box::into_raw(Box::new(Session {
@@ -570,9 +604,8 @@ pub unsafe extern "C" fn stream_input(
     p[15] = buttons & 3;
     p[16] = absolute & 1;
     let s = unsafe { &*ptr };
-    if s.input.try_send(p).is_err() {
-        s.control.stop.notify_one()
-    }
+    // A full queue ends the session from inside, with the reason.
+    let _ = s.input.push(p);
 }
 
 /// Queue the state of a virtual Xbox 360 gamepad (packet type 7) for `slot < 4`.
@@ -613,7 +646,7 @@ pub unsafe extern "C" fn stream_gamepad(
         p[17..19].copy_from_slice(&ry.to_be_bytes());
     }
     let s = unsafe { &*ptr };
-    i32::from(s.input.try_send(p).is_ok())
+    i32::from(s.input.push(p).is_ok())
 }
 
 /// Queue a Set 1 keyboard scancode event (packet type 16) for desktop (`DTP1`) sessions.
@@ -637,7 +670,7 @@ pub unsafe extern "C" fn stream_key_scancode(
     p[5] = u8::from(pressed != 0);
     p[6] = (scan as u8) | if extended != 0 { 0x80 } else { 0 };
     let s = unsafe { &*ptr };
-    i32::from(s.input.try_send(p).is_ok())
+    i32::from(s.input.push(p).is_ok())
 }
 /// # Safety
 /// Pointer must refer to a live session.
@@ -822,7 +855,7 @@ mod tests {
             ("::", ""),
             ("2001:db8::1", ""),
         ] {
-            let (_, rx) = mpsc::channel(1);
+            let (_, rx) = input::channel();
             assert!(
                 run(
                     addr,

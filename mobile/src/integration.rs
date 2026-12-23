@@ -76,7 +76,7 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
         bind.parse()?,
     )?;
     let addr = server.local_addr()?.to_string();
-    let (keys, rx) = mpsc::channel(4);
+    let (keys, rx) = input::channel();
     let (mic, voice) = mpsc::channel(4);
     // SAFETY: the test owns the session and keeps its sender alive throughout run.
     let mut session = unsafe { Box::from_raw(stream_new()) };
@@ -85,9 +85,9 @@ async fn check(bind: &str, library: bool, revoke: bool) -> Result<()> {
     down[4] = 10;
     down[5] = 1;
     down[14] = 1;
-    keys.send(down).await?;
+    assert!(keys.push(down).is_ok());
     down[5] = 0;
-    keys.send(down).await?;
+    assert!(keys.push(down).is_ok());
     mic.send([0; 240]).await?;
     session.text.send((1, b"hello".to_vec())).await?;
     if !revoke {
@@ -274,7 +274,7 @@ async fn cancel_notifies_host_before_runtime_exits() -> Result<()> {
     let client = run(
         &addr,
         &token,
-        mpsc::channel(1).1,
+        input::channel().1,
         mpsc::channel(1).1,
         mpsc::channel(1).1,
         &stop,
@@ -325,8 +325,9 @@ fn gamepad_encoding_and_slot_validation() {
             assert_eq!(&p[4..7], &[7, slot, 0]);
             assert_eq!(&p[7..], &[0; 17]);
         }
-        for _ in 0..128 {
-            assert_eq!(stream_gamepad(ptr, 0, 1, 0, 0, 0, 0, 0, 0, 0), 1);
+        // Button changes are edges, so they pile up until the queue is full.
+        for i in 0..128 {
+            assert_eq!(stream_gamepad(ptr, 0, 1, i % 2, 0, 0, 0, 0, 0, 0), 1);
         }
         assert_eq!(stream_gamepad(ptr, 0, 1, 0, 0, 0, 0, 0, 0, 0), 0);
         drop(rx);
@@ -572,5 +573,61 @@ async fn virtual_camera_delivery_over_ext1() -> Result<()> {
         )
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_input_queue_releases_everything_and_reports_why() -> Result<()> {
+    let id = rcgen::generate_simple_self_signed(vec!["stream.local".into()])?;
+    let cert = id.cert.der().clone();
+    let token = format!("{}.{}", B64.encode(&cert), B64.encode([77; 32]));
+    let server = Endpoint::server(
+        quinn::ServerConfig::with_single_cert(
+            vec![cert],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+        )?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let addr = server.local_addr()?.to_string();
+    // SAFETY: the test owns the session until run completes.
+    let session = unsafe { Box::from_raw(stream_new()) };
+    let rx = session.rx.lock().unwrap().take().unwrap();
+    let voice = session.capture.lock().unwrap().take().unwrap();
+    let outgoing = session.outgoing.lock().unwrap().take().unwrap();
+    let ptr = std::ptr::from_ref(&*session).cast_mut();
+    let emit = |kind: i32, _: &[u8]| {
+        if kind == 4 {
+            // Fill the queue while the session cannot drain it.
+            // SAFETY: run borrows the live session during this callback.
+            unsafe { while stream_key_scancode(ptr, 30, 0, 1) == 1 {} }
+        }
+        false
+    };
+    let host = async {
+        let c = server.accept().await.unwrap().await?;
+        let (mut ctrl, mut auth) = c.accept_bi().await?;
+        let mut hello = [0; 36];
+        auth.read_exact(&mut hello).await?;
+        ctrl.write_all(b"DTP1RTS1").await?;
+        let mut ordered = c.accept_uni().await?;
+        ordered.read_exact(&mut [0; 24]).await?;
+        let mut video = c.open_uni().await?;
+        let mut p = [0; 188];
+        p[..8].copy_from_slice(&[71, 65, 0, 16, 0, 0, 1, 224]);
+        video.write_all(&p).await?;
+        let mut release = [0; 24];
+        ordered.read_exact(&mut release).await?;
+        assert_eq!(&release[4..6], &[16, 2]);
+        c.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        let error = run(&addr, &token, rx, voice, outgoing, &session.control, &emit)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), OVERFLOW);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(WAIT, async { tokio::try_join!(host, client) }).await??;
     Ok(())
 }
