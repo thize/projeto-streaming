@@ -1519,6 +1519,10 @@ async fn serve(addr: SocketAddr, commands: &mut mpsc::Receiver<String>) -> Resul
                             }
                         }
                         res=&mut session=>{
+                            // The endpoint is closed for good: accepting again would fail nonstop until the exit.
+                            if crate::leave::leaving() {
+                                return Ok(());
+                            }
                             if let Err(err)=res {
                                 eprintln!("session_error: {err:#}");
                                 crate::session_log::error("host", &format!("session_error: {err:#}"));
