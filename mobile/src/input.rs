@@ -82,6 +82,18 @@ impl Sender {
             *last = p;
             return Ok(());
         }
+        // Turns of the wheel add up, so that a stall does not fill the queue with one long scroll.
+        if p[4] == 17
+            && let Some((last, _)) = state.queue.back_mut()
+            && last[4] == 17
+        {
+            for at in [5, 7] {
+                let turn = |p: &Packet| i16::from_be_bytes([p[at], p[at + 1]]);
+                let sum = turn(last).saturating_add(turn(&p)).clamp(-2400, 2400);
+                last[at..at + 2].copy_from_slice(&sum.to_be_bytes());
+            }
+            return Ok(());
+        }
         if state.queue.len() == LIMIT {
             state.full = true;
             state.queue.clear();
@@ -296,6 +308,33 @@ mod tests {
         p[8] = buttons;
         p[12] = stick;
         p
+    }
+    fn wheel(vertical: i16, horizontal: i16) -> Packet {
+        let mut p = [0; 24];
+        p[4] = 17;
+        p[5..7].copy_from_slice(&vertical.to_be_bytes());
+        p[7..9].copy_from_slice(&horizontal.to_be_bytes());
+        p
+    }
+    #[test]
+    fn a_long_scroll_adds_up_and_keeps_its_place() {
+        let (tx, mut rx) = channel();
+        tx.push(mouse(0, 0, 10, 1)).unwrap();
+        for _ in 0..LIMIT * 4 {
+            tx.push(wheel(-3, 1)).unwrap();
+        }
+        tx.push(mouse(0, 0, 20, 1)).unwrap();
+        tx.push(wheel(2000, 0)).unwrap();
+        tx.push(wheel(2000, -5)).unwrap();
+        assert_eq!(
+            drain(&mut rx),
+            [
+                mouse(0, 0, 10, 1),
+                wheel(-1536, 512),
+                mouse(0, 0, 20, 1),
+                wheel(2400, -5)
+            ]
+        );
     }
     fn drain(rx: &mut Receiver) -> Vec<Packet> {
         std::iter::from_fn(|| rx.try_recv()).collect()

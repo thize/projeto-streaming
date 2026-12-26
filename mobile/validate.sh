@@ -56,6 +56,8 @@ if [[ -n "${STREAM_SIMULATOR:-}" ]]; then
     python3 mobile/ios/guest-smoke.py "$STREAM_SIMULATOR" --synthetic --temporary
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR"
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --direct --no-build
+    python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --scroll --no-build
+    python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --scroll --direct --no-build
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --catalog-denied --no-build
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --catalog --no-build
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR" --text-denied --no-build

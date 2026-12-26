@@ -251,6 +251,46 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Adicionar por IP"].waitForExistence(timeout:8))
     }
 
+    func testTwoFingerScroll() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let invitation = env["STREAM_LOOPBACK"] else {
+            throw XCTSkip("Start with session-ui.py --scroll")
+        }
+        let direct = env["STREAM_SCROLL_DIRECT"] == "1"
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment = ["STREAM_TEST_PAD":"1", "STREAM_TEST_TOKEN":invitation]
+        app.launchArguments = ["-relative",direct ? "NO" : "YES","-hosts","()","-AppleLanguages","(pt-BR)","-AppleLocale","pt_BR"]
+        app.launch()
+        let pad = app.descendants(matching:.any)[direct ? "session.direct" : "session.touchpad"].firstMatch
+        XCTAssertTrue(pad.waitForExistence(timeout:20))
+        let ready = NSPredicate(format:"exists == false")
+        wait(for:[expectation(for:ready,evaluatedWith:app.staticTexts["Aguardando vídeo…"])],timeout:10)
+        let area = pad.frame
+        let middle = CGPoint(x:area.midX,y:area.midY)
+        func seen() -> String { (pad.value as? String ?? "").replacingOccurrences(of:",",with:"") }
+        // The pointer goes under the fingers in direct touch, and no button is pressed in either mode.
+        let here = direct ? "0" : ""
+        StreamTwoFingerDrag(middle,CGPoint(x:middle.x,y:middle.y-150),0.5,0.3)
+        XCTAssertEqual(seen(),here+"d")
+        StreamTwoFingerDrag(middle,CGPoint(x:middle.x,y:middle.y+150),0.5,0.3)
+        XCTAssertEqual(seen(),here+"d"+here+"u")
+        StreamTwoFingerDrag(middle,CGPoint(x:middle.x-110,y:middle.y+4),0.5,0.3)
+        XCTAssertEqual(seen(),here+"d"+here+"u"+here+"r")
+        pad.twoFingerTap()
+        XCTAssertTrue(seen().hasSuffix("r20"),seen())
+        // A flick goes on by itself. The next tap only stops it, and the one after it clicks.
+        StreamTwoFingerDrag(middle,CGPoint(x:middle.x,y:middle.y-200),0.12,0)
+        pad.tap()
+        XCTAssertTrue(seen().hasSuffix("20d"),seen())
+        pad.tap()
+        XCTAssertTrue(seen().hasSuffix("d10"),seen())
+        app.buttons["Sair"].tap()
+        XCTAssertTrue(app.buttons["Adicionar por IP"].waitForExistence(timeout:8))
+    }
+
     func testVideoControls() throws {
         guard let invitation = ProcessInfo.processInfo.environment["STREAM_LOOPBACK"] else {
             throw XCTSkip("Start with mobile/ios/session-ui.py and a simulator UDID")
@@ -262,7 +302,8 @@ final class SessionTests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
         }
         app.launchEnvironment = ["STREAM_TEST_PAD":"1", "STREAM_TEST_TOKEN":invitation, "STREAM_AUDIO_PROBE":"1", "STREAM_TEST_ENERGY":"1"]
-        app.launchArguments = ["-relative","YES","-hosts","()","-AppleLanguages","(pt-BR)","-AppleLocale","pt_BR"]
+        // The phone chooses the rate, and not the computer.
+        app.launchArguments = ["-videoMbps","5","-relative","YES","-hosts","()","-AppleLanguages","(pt-BR)","-AppleLocale","pt_BR"]
         app.launch()
         let controls = app.buttons["Controles"]
         XCTAssertTrue(controls.waitForExistence(timeout:20))
@@ -308,7 +349,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(rate.label.contains("Medindo autonomia"))
         let target = app.staticTexts["session.target"]
         XCTAssertTrue(target.waitForExistence(timeout:5))
-        XCTAssertTrue(target.label.contains("5600 kbps"))
+        XCTAssertTrue(target.label.contains("5000 kbps"),target.label)
         XCTAssertTrue(target.label.contains("Meta inicial do computador"))
         let stats = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         stats.name = "controles"

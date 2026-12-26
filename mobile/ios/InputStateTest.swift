@@ -30,6 +30,35 @@
         precondition(stroke.finish() == HardwareInput())
         precondition(stroke.finish() == nil && stroke.move(1,2) == nil)
         print("OK touchpad drag, fractional motion, cancellation and release")
+        var wheel = ScrollStroke()
+        typealias Turn = ScrollStroke.Turn
+        precondition(abs(ScrollStroke.rate(width:393,height:700,videoWidth:1965,videoHeight:1000)-6) < 1e-9)
+        precondition(ScrollStroke.rate(width:0,height:700,videoWidth:1,videoHeight:1) == 2.4)
+        precondition(ScrollStroke.rate(width:4000,height:4000,videoWidth:100,videoHeight:100) == 1)
+        // The content follows the fingers: down brings what is above. Small steps add up.
+        wheel.begin(rate:2.5)
+        precondition(wheel.move(0,3) == nil && wheel.move(1,3) == Turn(vertical:15))
+        precondition(wheel.move(1,0.2) == nil && wheel.move(0,0.2) == Turn(vertical:1))
+        precondition(wheel.move(0,-10) == Turn(vertical:-25) && wheel.move(.nan,1) == nil)
+        precondition(wheel.move(0,5000) == Turn(vertical:2400))
+        wheel.begin(rate:2)
+        precondition(wheel.move(-20,3) == Turn(horizontal:40) && wheel.move(10,90) == Turn(horizontal:-20))
+        wheel.begin(rate:2)
+        precondition(wheel.move(10,10) == Turn(vertical:20,horizontal:-20))
+        precondition(!wheel.release(40,40))
+        wheel.begin(rate:1)
+        precondition(!wheel.release(0,900))
+        precondition(wheel.move(0,-10) == Turn(vertical:-10) && wheel.release(500,-1000))
+        var far = 0, frames = 0
+        while let step = wheel.coast(1.0/60) {
+            if let step {
+                precondition(step.vertical < 0 && step.horizontal == 0)
+                far -= Int(step.vertical)
+            }
+            frames += 1
+        }
+        precondition((480...500).contains(far) && (90...150).contains(frames), "\(far) \(frames)")
+        print("OK two-finger scroll, direction, straight line, fractions and flick")
         var gate = InputLatch()
         var game = HardwareInput(keys:16, clicks:1, dx:14)
         game.directions(horizontal:-1,vertical:1)

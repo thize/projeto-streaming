@@ -4,7 +4,7 @@ import os, subprocess as sp, sys, select
 root = Path(__file__).resolve().parents[2]
 env = {k:v for k,v in os.environ.items() if not k.startswith("STREAM_")}
 test = "testOfflineTransfer" if "--transfer" in sys.argv else "testVideoControls"
-env.update(STREAM_SECONDS="180" if "--transfer" in sys.argv else "90", STREAM_RELIABLE="1", STREAM_FPS="30", STREAM_ENCODER="libx264", STREAM_KBPS="5600")
+env.update(STREAM_SECONDS="180" if "--transfer" in sys.argv else "90", STREAM_RELIABLE="1", STREAM_FPS="30", STREAM_ENCODER="libx264")
 if "--resume" in sys.argv:
     test = "testSavedReconnect"
 catalog = "--catalog" in sys.argv
@@ -21,10 +21,13 @@ if text_mode or text_denied:
         raise SystemExit("Choose one scenario")
     test = "testTextExchange"
     env["STREAM_SECONDS"] = "180"
-if "--direct" in sys.argv:
+scroll = "--scroll" in sys.argv
+if "--direct" in sys.argv or scroll:
     if test != "testVideoControls":
         raise SystemExit("Choose one scenario")
-    test = "testDirectTouch"
+    test = "testTwoFingerScroll" if scroll else "testDirectTouch"
+    # Only this source grants full control, which the wheel needs.
+    if scroll: env["STREAM_DEMO_SESSIONS"] = "1"
 build = "--no-build" not in sys.argv
 if build:
     sp.run(["xcodegen","generate"],cwd=root/"mobile/ios",check=True)
@@ -161,8 +164,8 @@ if text_mode or text_denied:
             host.terminate()
             host.wait(timeout=8)
     sys.exit(0)
-binary = root/("target/debug/stream" if catalog else "target/release/stream")
-host = sp.Popen([binary,"host","demo-catalog" if catalog else "demo","127.0.0.1:4343"],
+binary = root/("target/debug/stream" if catalog or scroll else "target/release/stream")
+host = sp.Popen([binary,"host","demo-catalog" if catalog or scroll else "demo","127.0.0.1:4343"],
                 env=env,stdout=sp.PIPE,text=True)
 try:
     assert select.select([host.stdout],[],[],10)[0]
@@ -171,7 +174,8 @@ try:
     assert "." in token
     result = sp.run(args+["test-without-building"],cwd=root/"mobile/ios",timeout=240,
                     env={**os.environ, ("TEST_RUNNER_STREAM_CATALOG_LOOPBACK" if catalog or denied else "TEST_RUNNER_STREAM_LOOPBACK"): token,
-                         "TEST_RUNNER_STREAM_CATALOG_DENIED": "1" if denied else "0"},
+                         "TEST_RUNNER_STREAM_CATALOG_DENIED": "1" if denied else "0",
+                         "TEST_RUNNER_STREAM_SCROLL_DIRECT": "1" if "--direct" in sys.argv else "0"},
                     stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
     print(result.stdout.replace(token,"[removed]"))
     result.check_returncode()

@@ -397,10 +397,10 @@ struct Home: View {
                             Text("Toque direto").tag(true)
                             Text("Touchpad").tag(false)
                         }
-                        if !model.absolute {
-                            Text("Toque para clicar. Use dois dedos para o botão direito. Segure e deslize para arrastar.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text((model.absolute ? "O clique vai para onde você toca, e deslizar um dedo arrasta. "
+                                             : "Deslize um dedo para mover o ponteiro e toque para clicar. Segure e deslize para arrastar. ")
+                             + "Deslize com dois dedos para rolar. Toque com dois dedos para o botão direito.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Section {
                         Picker("Resolução", selection: $videoResolution) {
@@ -588,6 +588,10 @@ struct SessionView: View {
         previousHeld = held | clicks
         stream_input(worker.ptr, x, y, clicks, held, direct ? 1 : 0)
     }
+    private func scroll(_ turn: ScrollStroke.Turn) -> Bool {
+        guard phase == .active, model.canSendDesktopScancode, let worker = model.worker else { return false }
+        return worker.sendScroll(vertical:turn.vertical, horizontal:turn.horizontal)
+    }
     func neutralize() {
         typing.reset()
         padEpoch &+= 1
@@ -746,7 +750,7 @@ struct SessionView: View {
                     Group {
                         if direct {
                             video.overlay {
-                                DirectSurface(video:model.dimensions) { point, pressed in
+                                DirectSurface(video:model.dimensions, scroll:scroll) { point, pressed in
                                     x = point.x
                                     y = point.y
                                     buttons = pressed
@@ -755,7 +759,7 @@ struct SessionView: View {
                             }
                         } else {
                             video.overlay {
-                                RemoteTouchpad { input in
+                                RemoteTouchpad(video:model.dimensions, scroll:scroll) { input in
                                     x &+= input.dx
                                     y &+= input.dy
                                     buttons = input.clicks

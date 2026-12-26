@@ -1,3 +1,5 @@
+import Foundation
+
 // The remote protocol carries a seven-key mask, two mouse buttons and a pointer.
 // A key held across a focus change must return to neutral before it is sent again.
 struct HardwareInput: Equatable {
@@ -93,6 +95,78 @@ struct TouchpadStroke {
         guard active else { return nil }
         self = TouchpadStroke()
         return HardwareInput()
+    }
+}
+
+// Two fingers turn the wheel of the computer. 120 units are a notch, up and right are positive.
+struct ScrollStroke {
+    struct Turn: Equatable {
+        var vertical: Int16 = 0
+        var horizontal: Int16 = 0
+    }
+    private enum Axis { case undecided, vertical, horizontal, both }
+    private var axis = Axis.undecided
+    private var rate = 2.4
+    private var travel = (x: 0.0, y: 0.0)
+    private var owed = (x: 0.0, y: 0.0)
+    private var speed = (x: 0.0, y: 0.0)
+
+    // Wheel units for each point, so that the content moves what the fingers moved.
+    // Browsers and current programs move 100 pixels for a notch, as in macos/Scroll.h.
+    static func rate(width: Double, height: Double, videoWidth: Double, videoHeight: Double) -> Double {
+        guard [width,height,videoWidth,videoHeight].allSatisfy({ $0.isFinite && $0 > 0 }) else { return 2.4 }
+        return min(8, max(1, 1.2 / min(width/videoWidth, height/videoHeight)))
+    }
+
+    mutating func begin(rate: Double) {
+        self = ScrollStroke()
+        self.rate = rate
+    }
+
+    mutating func move(_ dx: Double, _ dy: Double) -> Turn? {
+        guard dx.isFinite, dy.isFinite, abs(dx) <= 100_000, abs(dy) <= 100_000 else { return nil }
+        travel.x += dx
+        travel.y += dy
+        if axis == .undecided {
+            // A page does not slide sideways because the fingers were not quite straight.
+            let across = abs(travel.x), along = abs(travel.y)
+            guard max(across,along) >= 4 else { return nil }
+            axis = along > across*1.5 ? .vertical : across > along*1.5 ? .horizontal : .both
+            return turn(travel.x,travel.y)
+        }
+        return turn(dx,dy)
+    }
+
+    private mutating func turn(_ dx: Double, _ dy: Double) -> Turn? {
+        if axis != .vertical { owed.x -= dx*rate }
+        if axis != .horizontal { owed.y += dy*rate }
+        func take(_ value: inout Double) -> Int16 {
+            let whole = min(2400, max(-2400, value.rounded(.towardZero)))
+            value -= whole
+            return Int16(whole)
+        }
+        let next = Turn(vertical:take(&owed.y), horizontal:take(&owed.x))
+        return next == Turn() ? nil : next
+    }
+
+    // Points per second when the fingers left. False when it was a stop and not a flick.
+    mutating func release(_ x: Double, _ y: Double) -> Bool {
+        guard x.isFinite, y.isFinite, axis != .undecided else { return false }
+        speed.x = axis == .vertical ? 0 : min(6000, max(-6000, x))
+        speed.y = axis == .horizontal ? 0 : min(6000, max(-6000, y))
+        return hypot(speed.x,speed.y) >= 150
+    }
+
+    // The deceleration of the lists of the system. Nil once it has stopped.
+    mutating func coast(_ seconds: Double) -> Turn?? {
+        guard seconds.isFinite, seconds >= 0, hypot(speed.x,speed.y) >= 20 else { return .none }
+        let decay = log(0.998)*1000
+        let left = exp(decay*min(seconds,0.1))
+        let share = (left-1)/decay
+        let step = (x: speed.x*share, y: speed.y*share)
+        speed.x *= left
+        speed.y *= left
+        return .some(turn(step.x,step.y))
     }
 }
 

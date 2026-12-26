@@ -71,12 +71,70 @@ struct HoldKey: UIViewRepresentable {
     }
 }
 
+// Two fingers on the image turn the wheel. After a flick it goes on for a while, until the next touch.
+final class WheelGesture: NSObject {
+    let pan = UIPanGestureRecognizer()
+    var video = CGSize.zero
+    var began: ((CGPoint) -> Void)?
+    var emit: ((ScrollStroke.Turn) -> Void)?
+    private var stroke = ScrollStroke()
+    private var link: CADisplayLink?
+    private var lastMove = 0.0
+
+    func install(on view: UIView) {
+        pan.minimumNumberOfTouches = 2
+        pan.maximumNumberOfTouches = 2
+        pan.addTarget(self, action:#selector(moved(_:)))
+        view.addGestureRecognizer(pan)
+    }
+    @objc private func moved(_ gesture: UIPanGestureRecognizer) {
+        guard let view = gesture.view else { return }
+        if gesture.state == .began {
+            stop()
+            stroke.begin(rate:ScrollStroke.rate(width:view.bounds.width, height:view.bounds.height,
+                                                videoWidth:video.width, videoHeight:video.height))
+            began?(gesture.location(in:view))
+        }
+        if [.began,.changed].contains(gesture.state) {
+            let delta = gesture.translation(in:view)
+            gesture.setTranslation(.zero, in:view)
+            lastMove = CACurrentMediaTime()
+            if let turn = stroke.move(delta.x,delta.y) { emit?(turn) }
+        }
+        // Fingers that rest before leaving do not throw, but the system still tells their last speed.
+        if gesture.state == .ended, CACurrentMediaTime()-lastMove < 0.08 {
+            let speed = gesture.velocity(in:view)
+            if stroke.release(speed.x,speed.y) {
+                let next = CADisplayLink(target:self, selector:#selector(coast(_:)))
+                next.add(to:.main, forMode:.common)
+                link = next
+            }
+        }
+    }
+    @objc private func coast(_ link: CADisplayLink) {
+        guard let turn = stroke.coast(link.targetTimestamp-link.timestamp) else { stop(); return }
+        if let turn { emit?(turn) }
+    }
+    // True when it was still turning: that touch only stops it.
+    @discardableResult
+    func stop() -> Bool {
+        defer { link = nil }
+        link?.invalidate()
+        return link != nil
+    }
+}
+
 // UIKit arbitrates taps and holds on the video separately from the virtual keys.
 struct RemoteTouchpad: UIViewRepresentable {
+    let video: CGSize
+    let scroll: (ScrollStroke.Turn) -> Bool
     let update: (HardwareInput) -> Void
 
-    final class Pad: UIView {
+    final class Pad: UIView, UIGestureRecognizerDelegate {
         var emit: ((HardwareInput) -> Void)?
+        let wheel = WheelGesture()
+        private let pointer = UIPanGestureRecognizer()
+        private var stopping = false
         private var stroke = TouchpadStroke()
         private var origin = CGPoint.zero
         #if DEBUG && targetEnvironment(simulator)
@@ -88,33 +146,52 @@ struct RemoteTouchpad: UIViewRepresentable {
             isAccessibilityElement = true
             accessibilityIdentifier = "session.touchpad"
             accessibilityLabel = "Touchpad remoto"
-            accessibilityHint = "Toque para clicar. Toque com dois dedos para o botão direito. Segure e deslize para arrastar."
+            accessibilityHint = "Toque para clicar. Toque com dois dedos para o botão direito. Deslize com dois dedos para rolar. Segure e deslize para arrastar."
             accessibilityTraits = [.allowsDirectInteraction]
             for fingers in 1...2 {
                 let tap = UITapGestureRecognizer(target:self, action:#selector(click(_:)))
                 tap.numberOfTouchesRequired = fingers
                 addGestureRecognizer(tap)
             }
-            let pan = UIPanGestureRecognizer(target:self, action:#selector(pan(_:)))
-            pan.maximumNumberOfTouches = 1
-            addGestureRecognizer(pan)
+            pointer.addTarget(self, action:#selector(pan(_:)))
+            pointer.maximumNumberOfTouches = 1
+            pointer.delegate = self
+            addGestureRecognizer(pointer)
+            wheel.install(on:self)
+            // The second finger may land when the first one is already moving the pointer.
+            wheel.began = { [weak self] _ in
+                guard let self else { return }
+                self.send(self.stroke.finish())
+            }
             let hold = UILongPressGestureRecognizer(target:self, action:#selector(hold(_:)))
             hold.minimumPressDuration = 0.4
             addGestureRecognizer(hold)
         }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            gesture === pointer && other === wheel.pan
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            // Only the first finger tells: the second one of a tap finds the wheel already still.
+            let turning = wheel.stop()
+            if event?.touches(for:self)?.count == touches.count { stopping = turning }
+            super.touchesBegan(touches, with:event)
+        }
         private func send(_ input: HardwareInput?) {
             guard let input else { return }
             emit?(input)
+            record(String(input.clicks) + (input.dx != 0 || input.dy != 0 ? "m" : ""))
+        }
+        func record(_ mark: String) {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["STREAM_TEST_PAD"] == "1" {
-                let mark = String(input.clicks) + (input.dx != 0 || input.dy != 0 ? "m" : "")
                 if events.last != mark { events.append(mark) }
                 accessibilityValue = events.suffix(8).joined(separator:",")
             }
             #endif
         }
         @objc private func click(_ gesture: UITapGestureRecognizer) {
-            guard gesture.state == .ended, !stroke.active else { return }
+            guard gesture.state == .ended, !stroke.active, !stopping else { return }
             send(HardwareInput(clicks: gesture.numberOfTouchesRequired == 2 ? 2 : 1))
             send(HardwareInput())
         }
@@ -147,60 +224,150 @@ struct RemoteTouchpad: UIViewRepresentable {
         view.install()
         return view
     }
-    func updateUIView(_ view: Pad, context: Context) { view.emit = update }
-    static func dismantleUIView(_ view: Pad, coordinator: ()) { view.emit = nil }
+    func updateUIView(_ view: Pad, context: Context) {
+        view.emit = update
+        view.wheel.video = video
+        view.wheel.emit = { [weak view] turn in
+            if scroll(turn) { view?.record(turn.mark) }
+        }
+    }
+    static func dismantleUIView(_ view: Pad, coordinator: ()) {
+        view.wheel.stop()
+        view.wheel.emit = nil
+        view.emit = nil
+    }
+}
+
+extension ScrollStroke.Turn {
+    // For the interface tests: the direction, and not how far it went.
+    var mark: String { vertical > 0 ? "u" : vertical < 0 ? "d" : horizontal > 0 ? "r" : "l" }
 }
 
 struct DirectSurface: UIViewRepresentable {
     let video: CGSize
+    let scroll: (ScrollStroke.Turn) -> Bool
     let update: (DirectStroke.Point, UInt8) -> Void
 
     final class SurfaceView: UIView {
-        var video = CGSize.zero
+        // One finger presses where it is. Two never land together, so the button waits a moment
+        // for the second one: otherwise every scroll would begin with a click.
+        private enum Contact { case none, waiting(CGPoint), pressed, several }
+        private static let patience = 0.07
+        var video = CGSize.zero { didSet { wheel.video = video } }
         var emit: ((DirectStroke.Point, UInt8) -> Void)?
+        let wheel = WheelGesture()
         private var stroke = DirectStroke()
+        private var contact = Contact.none
+        private var press: DispatchWorkItem?
+        private var stopping = false
+
+        func install() {
+            isMultipleTouchEnabled = true
+            wheel.install(on:self)
+            wheel.began = { [weak self] point in
+                guard let self, let point = self.position(point) else { return }
+                self.report(point, 0)
+            }
+            let tap = UITapGestureRecognizer(target:self, action:#selector(secondary(_:)))
+            tap.numberOfTouchesRequired = 2
+            addGestureRecognizer(tap)
+        }
+        private func position(_ p: CGPoint) -> DirectStroke.Point? {
+            DirectStroke.map(x:p.x, y:p.y, width:bounds.width, height:bounds.height,
+                             videoWidth:video.width, videoHeight:video.height)
+        }
         private func position(_ touches: Set<UITouch>) -> DirectStroke.Point? {
-            guard let p = touches.first?.location(in:self) else { return nil }
-            return DirectStroke.map(x:p.x, y:p.y, width:bounds.width, height:bounds.height,
-                                    videoWidth:video.width, videoHeight:video.height)
+            touches.first.flatMap { position($0.location(in:self)) }
         }
         private func send(_ point: DirectStroke.Point?) {
             guard let point else { return }
-            let pressed = stroke.last != nil
-            emit?(point, pressed ? 1 : 0)
+            report(point, stroke.last != nil ? 1 : 0)
+        }
+        private func report(_ point: DirectStroke.Point, _ buttons: UInt8) {
+            emit?(point, buttons)
+            record(String(buttons))
+        }
+        func record(_ mark: String) {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["STREAM_TEST_PAD"] == "1" {
-                let next = pressed ? "1" : "0"
                 let prior = accessibilityValue ?? ""
-                if !prior.hasSuffix(next) { accessibilityValue = String((prior + next).suffix(8)) }
+                if !prior.hasSuffix(mark) { accessibilityValue = String((prior + mark).suffix(8)) }
             }
             #endif
         }
+        @objc private func secondary(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, !stopping, let point = position(gesture.location(in:self)) else { return }
+            report(point, 2)
+            report(point, 0)
+        }
+        private func pressNow() {
+            guard case .waiting(let start) = contact else { return }
+            press?.cancel()
+            contact = .pressed
+            send(stroke.begin(position(start)))
+        }
+        func cancel() {
+            press?.cancel()
+            press = nil
+            contact = .none
+            send(stroke.finish())
+            wheel.stop()
+        }
+        private func lifted(_ event: UIEvent?) {
+            let left = event?.touches(for:self)?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
+            if !left { contact = .none }
+        }
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            send(stroke.begin(position(touches)))
+            let turning = wheel.stop()
+            if case .none = contact { stopping = turning }
+            guard case .none = contact, touches.count == 1, !turning, let touch = touches.first else {
+                press?.cancel()
+                if case .pressed = contact { send(stroke.finish()) }
+                contact = .several
+                return
+            }
+            contact = .waiting(touch.location(in:self))
+            let work = DispatchWorkItem { [weak self] in self?.pressNow() }
+            press = work
+            DispatchQueue.main.asyncAfter(deadline:.now()+Self.patience, execute:work)
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            send(stroke.move(position(touches)))
+            if case .waiting(let start) = contact, let now = touches.first?.location(in:self),
+               hypot(now.x-start.x, now.y-start.y) > 8 { pressNow() }
+            if case .pressed = contact { send(stroke.move(position(touches))) }
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            send(stroke.finish())
+            pressNow()
+            if case .pressed = contact { send(stroke.finish()) }
+            lifted(event)
         }
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            send(stroke.finish())
+            press?.cancel()
+            if case .waiting = contact { contact = .several }
+            if case .pressed = contact { send(stroke.finish()) }
+            lifted(event)
         }
     }
     func makeUIView(context: Context) -> SurfaceView {
         let view = SurfaceView()
-        view.isMultipleTouchEnabled = false
+        view.install()
         view.isAccessibilityElement = true
         view.accessibilityLabel = "Vídeo remoto"
         view.accessibilityIdentifier = "session.direct"
+        view.accessibilityHint = "Toque para clicar. Toque com dois dedos para o botão direito. Deslize com dois dedos para rolar."
         view.accessibilityTraits = [.allowsDirectInteraction]
         return view
     }
     func updateUIView(_ view: SurfaceView, context: Context) {
         view.video = video
         view.emit = update
+        view.wheel.emit = { [weak view] turn in
+            if scroll(turn) { view?.record(turn.mark) }
+        }
     }
-    static func dismantleUIView(_ view: SurfaceView, coordinator: ()) { view.emit = nil }
+    static func dismantleUIView(_ view: SurfaceView, coordinator: ()) {
+        view.emit = nil
+        view.wheel.emit = nil
+        view.cancel()
+    }
 }
