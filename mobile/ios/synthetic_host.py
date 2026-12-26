@@ -4,7 +4,13 @@ import subprocess as sp
 import time
 
 
-def install_synthetic_source(folder: Path):
+# Lines that only describe a session in progress. The tests follow the others.
+DETAILS = {"session-profile"}
+
+
+def install_synthetic_source(folder: Path, *, chosen=False):
+    """`chosen`: a registered device chooses the picture, so any frame rate may be asked for.
+    Its video goes in datagrams, one slice per picture: two threads would cut each picture in two."""
     path = folder/"screen-host"
     path.write_text("""#!/bin/sh
 set -eu
@@ -13,6 +19,12 @@ test "$2" = 30
 test "$STREAM_MAC_CODEC" = h264
 exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
     -t "$STREAM_LIMIT" -c:v libx264 -threads 2 -preset ultrafast -tune zerolatency \\
+    -bf 0 -g 30 -pix_fmt yuv420p -f h264 pipe:1
+""" if not chosen else """#!/bin/sh
+set -eu
+test "$1" = 0
+exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
+    -t "$STREAM_LIMIT" -c:v libx264 -threads 1 -preset ultrafast -tune zerolatency \\
     -bf 0 -g 30 -pix_fmt yuv420p -f h264 pipe:1
 """)
     path.chmod(0o700)
@@ -48,6 +60,6 @@ class VideoProbe:
         codec,frame_count=self.video.read_text().split()
         sent,completed,errors,_,_=map(int,self.metal.read_text().split())
         if codec!="H264" or int(frame_count)<minimum or not (sent>=completed>0) or errors:
-            raise RuntimeError("Missing H.264 playback or Metal completion")
+            raise RuntimeError(f"Missing H.264 playback or Metal completion: {codec} {frame_count} decoded, {sent} sent, {completed} completed, {errors} errors")
         print("OK iOS",codec,frame_count,"decoded,",completed,"Metal completions",flush=True)
         self.reset()

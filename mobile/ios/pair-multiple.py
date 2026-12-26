@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 
-from synthetic_host import install_synthetic_source, VideoProbe
+from synthetic_host import DETAILS, install_synthetic_source, VideoProbe
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = "local.stream.mobile"
@@ -38,7 +38,7 @@ def sharing(exe, enroll=False):
 
     def reader():
         for line in host.stdout:
-            if line.strip():
+            if line.strip() and line.split()[0] not in DETAILS:
                 events.put(line.split())
         events.put(["EOF"])
 
@@ -48,7 +48,7 @@ def sharing(exe, enroll=False):
         except queue.Empty:
             raise RuntimeError("Timeout waiting for " + name) from None
         if row[0] != name:
-            raise RuntimeError(f"Expected {name}, got {row[0]}")
+            raise RuntimeError(f"Expected {name}, got {row}")
         return row
 
     def approve():
@@ -79,7 +79,7 @@ def run(device):
         path = Path(folder)
         exe, vault = path/"stream", path/"peer-vault"
         shutil.copy2(ROOT/"target/release/stream",exe)
-        install_synthetic_source(path)
+        install_synthetic_source(path, chosen=True)
         source = (ROOT/"macos/PeerVault.swift").read_text()
         if source.count("local.stream.pair.v1") != 1:
             raise RuntimeError("Cannot isolate Mac vault")
@@ -167,6 +167,7 @@ def run(device):
             probe.reset()
             launch(first)
             # A rejected saved key returns to idle without viewing or a new JOIN.
+            assert expect("host-error")[1] == "auth-failed"
             expect("view")
             # finishProbe writes zero counters even when authentication fails.
             probe.verify_denied()

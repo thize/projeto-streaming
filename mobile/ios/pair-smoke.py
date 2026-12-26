@@ -3,7 +3,7 @@
 The host uses an isolated service on loopback. Use --synthetic for generated
 media, or --capture for a short screen capture. No screenshots are saved. Run after mobile/ios/build.sh.
 """
-from synthetic_host import install_synthetic_source, VideoProbe
+from synthetic_host import DETAILS, install_synthetic_source, VideoProbe
 import json, os, pathlib, queue, shutil, subprocess as sp, sys, tempfile, threading, time, uuid
 root = pathlib.Path(__file__).resolve().parents[2]
 clean_env = {k:v for k,v in os.environ.items() if not k.startswith(("STREAM_", "SIMCTL_CHILD_STREAM_"))}
@@ -19,7 +19,7 @@ def run():
         exe = path / "stream"
         shutil.copy2(root / "target/release/stream",exe)
         if sys.argv[2]=="--synthetic":
-            install_synthetic_source(path)
+            install_synthetic_source(path, chosen=True)
         else:
             shutil.copy2(root / "target/release/screen-host",path/"screen-host")
         source = (root / "macos/PeerVault.swift").read_text()
@@ -36,7 +36,7 @@ def run():
         lines = queue.Queue()
         def reader():
             for line in host.stdout:
-                lines.put(line.strip().split())
+                if line.split()[:1] and line.split()[0] not in DETAILS: lines.put(line.split())
         threading.Thread(target=reader,daemon=True).start()
         def expect(event):
             data = lines.get(timeout=18)
