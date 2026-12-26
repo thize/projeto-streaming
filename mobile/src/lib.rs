@@ -1,5 +1,6 @@
 mod input;
 mod opus_ts;
+mod password;
 mod rfd;
 mod ts;
 use anyhow::{Context, Result, ensure};
@@ -33,6 +34,7 @@ struct Control {
     revoked: std::sync::atomic::AtomicU8,
     keys: std::sync::Mutex<input::Keys>,
     profile: std::sync::Mutex<Option<StreamProfile>>,
+    device: std::sync::Mutex<password::Device>,
     keyframe: Notify,
 }
 impl Control {
@@ -157,7 +159,9 @@ async fn lookup(addr: SocketAddr) -> Result<Vec<u8>> {
         ensure!(response.len() > 1 && response[0] <= 1);
         return Ok(response.to_vec());
     }
-    anyhow::bail!("Sem resposta. Confira o IP, a rede e o compartilhamento. De fora de casa, o roteador precisa encaminhar UDP 4343 e 4344.")
+    anyhow::bail!(
+        "Sem resposta. Confira o IP, a rede e o compartilhamento. De fora de casa, o roteador precisa encaminhar UDP 4343 e 4344."
+    )
 }
 async fn pair(addr: SocketAddr, emit: &Emit<'_>) -> Result<String> {
     let response = lookup(addr).await?;
@@ -316,6 +320,9 @@ async fn exchange_media(
     let addr = destination(address).context("Use um endereço IPv4 ou IPv6 válido")?;
     let token = if saved.is_empty() {
         pair(addr, emit).await?
+    } else if let Some(typed) = saved.strip_prefix("hp:") {
+        let device = live.control.device.lock().unwrap().clone();
+        password::enter(addr, typed, &device, emit).await?
     } else {
         saved.to_owned()
     };
@@ -336,7 +343,7 @@ async fn exchange_media(
     if let Some(pass) = password {
         key = stream_access::guest(&c, pass, false)
             .await
-            .context("Senha incorreta ou expirada. Confira o modo de acesso no Mac.")?
+            .context("Senha incorreta ou expirada. Confira no computador se o acesso por senha está ativo.")?
             .to_vec();
     }
     let (mut auth, mut ctrl) = c.open_bi().await?;
@@ -769,6 +776,20 @@ pub unsafe extern "C" fn stream_profile(
     }
     let s = unsafe { &*ptr };
     *s.control.profile.lock().unwrap() = Some(chosen_profile(width, height, fps, kbps));
+}
+/// Say how this device appears on the computer, before `stream_run`. `id` has 32 hexadecimal digits
+/// kept by the app: a new access with the password replaces the previous one of the same device.
+///
+/// # Safety
+/// Pointer must refer to a live session and the strings must be NUL terminated until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_device(ptr: *mut Session, name: *const c_char, id: *const c_char) {
+    if ptr.is_null() || name.is_null() || id.is_null() {
+        return;
+    }
+    let (name, id) = unsafe { (CStr::from_ptr(name), CStr::from_ptr(id)) };
+    let device = password::Device::new(&name.to_string_lossy(), &id.to_string_lossy());
+    *unsafe { &*ptr }.control.device.lock().unwrap() = device;
 }
 /// The app dropped pictures or its decoder started over: ask the computer for a keyframe.
 /// Does nothing while the video comes in a reliable stream.

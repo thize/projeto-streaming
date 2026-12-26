@@ -30,7 +30,7 @@ struct TVAddComputer: View {
     @State private var guest = false
     @Environment(\.dismiss) private var dismiss
 
-    private var token: String? { guest ? AccessForm.code(secret, guest: true) : "" }
+    private var token: String? { guest ? AccessForm.code(secret, password: true) : "" }
 
     var body: some View {
         VStack(spacing: 32) {
@@ -44,9 +44,9 @@ struct TVAddComputer: View {
             }
             Toggle("Entrar com senha", isOn: $guest)
             if guest {
-                SecureField("Senha de visualização", text: $secret)
+                SecureField("Senha do computador", text: $secret)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text("O acesso é só para visualizar e a senha não fica salva. " + AccessForm.passwordHint)
+                Text("Use a senha permanente definida no Stream do computador. Esta TV fica registrada. Com a senha compartilhada de um Mac, o acesso é só para visualizar. " + AccessForm.passwordHint)
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("No primeiro acesso, confirme o código no computador e escolha as permissões.")

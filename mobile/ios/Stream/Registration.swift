@@ -16,6 +16,8 @@ final class Registration: @unchecked Sendable {
         }
     }
 
+    var stored: Bool { lock.withLock { created } }
+
     func close() -> Bool {
         lock.withLock {
             open = false

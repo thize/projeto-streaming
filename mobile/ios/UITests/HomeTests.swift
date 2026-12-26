@@ -43,7 +43,7 @@ final class HomeTests: XCTestCase {
         address.tap()
         address.typeText("192.168.1.72")
         let guest = app.switches["Entrar com senha"].firstMatch
-        let password = app.secureTextFields["Senha de visualização"]
+        let password = app.secureTextFields["Senha do computador"]
         let connect = app.buttons["Conectar"]
         guest.coordinate(withNormalizedOffset:CGVector(dx:0.93,dy:0.5)).tap()
         XCTAssertTrue(password.waitForExistence(timeout:5))
@@ -229,11 +229,16 @@ final class HomeTests: XCTestCase {
         XCTAssertTrue(connect.isEnabled)
         let toggle = app.switches["Entrar com senha"].firstMatch
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.93,dy:0.5)).tap()
-        XCTAssertTrue(app.secureTextFields["Senha de visualização"].waitForExistence(timeout:4))
+        XCTAssertTrue(app.secureTextFields["Senha do computador"].waitForExistence(timeout:4))
         XCTAssertFalse(connect.isEnabled)
         let password = app.secureTextFields.firstMatch
         password.tap()
-        password.typeText("test-only-pass ")
+        password.typeText("abc")
+        XCTAssertFalse(connect.isEnabled)
+        password.typeText("1")
+        XCTAssertTrue(connect.isEnabled)
+        capture("senha")
+        password.typeText(" ")
         XCTAssertFalse(connect.isEnabled)
         password.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(connect.isEnabled)
@@ -283,7 +288,7 @@ final class HomeTests: XCTestCase {
         let password = app.buttons["Entrar com senha"]
         XCTAssertTrue(password.waitForExistence(timeout:6))
         password.tap()
-        let field = app.secureTextFields["Senha de visualização"]
+        let field = app.secureTextFields["Senha do computador"]
         XCTAssertTrue(field.waitForExistence(timeout:5))
         XCTAssertEqual(app.textFields.firstMatch.value as? String, "192.168.1.73")
         XCTAssertFalse(app.buttons["Conectar"].firstMatch.isEnabled)

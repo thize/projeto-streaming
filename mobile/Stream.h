@@ -19,6 +19,11 @@ Session *stream_new(void);
 void stream_profile(Session *, uint16_t width, uint16_t height, uint16_t fps, uint32_t kbps);
 // Ask for a keyframe once after dropping pictures or restarting the decoder. No effect on reliable video.
 void stream_keyframe(Session *);
+// Choose how this device appears on the computer, before stream_run. id: 32 hexadecimal digits kept by the app.
+void stream_device(Session *, const char *name, const char *id);
+// credential: empty asks for approval, "hp:<password>" enters with the password set on the computer
+// (event 3 delivers the credential to keep, unless the computer only shares by password),
+// "pw:<password>" only watches, anything else is a saved credential.
 void stream_run(Session *, const char *address, const char *credential, void *, StreamEvent);
 void stream_input(Session *, int32_t x, int32_t y, uint8_t buttons, uint8_t keys, uint8_t absolute);
 // Queue Xbox 360 gamepad state (packet type 7) for slot 0..3. attached == 0 unplugs it from the host.

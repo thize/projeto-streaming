@@ -41,7 +41,7 @@ private struct ManualConnection: View {
     @Binding var submitAddress: Bool
     @State private var useInvitation = false
     private var validAccess: Bool {
-        guard let code = AccessForm.code(invitation,guest:guest) else { return false }
+        guard let code = AccessForm.code(invitation,password:guest) else { return false }
         return !useInvitation || !code.isEmpty
     }
 
@@ -60,13 +60,13 @@ private struct ManualConnection: View {
                     Toggle("Entrar com senha", isOn: $guest)
                         .onChange(of: guest) { _,_ in invitation = ""; useInvitation = false }
                     if guest {
-                        SecureField("Senha de visualização", text: $invitation)
-                            .textContentType(.oneTimeCode).keyboardType(.asciiCapable)
+                        SecureField("Senha do computador", text: $invitation)
+                            .textContentType(.oneTimeCode)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                 } footer: {
                     if guest {
-                        Text("Use a senha permanente ou temporária do computador. O acesso é só para visualizar e a senha não fica salva. " + AccessForm.passwordHint)
+                        Text("Use a senha permanente definida no Stream do computador. Este aparelho fica registrado e entra sem senha nas próximas vezes. Com a senha compartilhada de um Mac, o acesso é só para visualizar e nada fica salvo. " + AccessForm.passwordHint)
                     } else if !useInvitation {
                         Text("Se for o primeiro acesso, confirme o código no computador e escolha as permissões. O registro vale até ser removido.")
                     }
@@ -81,7 +81,7 @@ private struct ManualConnection: View {
                         .onChange(of:useInvitation) { _, expanded in if !expanded { invitation = "" } }
                     } footer: {
                         if useInvitation {
-                            Text(AccessForm.code(invitation,guest:false) == nil
+                            Text(AccessForm.code(invitation,password:false) == nil
                                  ? "Confira o convite. Para usar uma senha, selecione Entrar com senha."
                                  : "Após autenticar, este computador fica salvo no aparelho até você escolher Esquecer.")
                         }
@@ -137,10 +137,6 @@ struct Home: View {
         guard phase == .active, review == nil else { return }
         let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ip.isEmpty else { return }
-        if token.hasPrefix("pw:") {
-            // Viewing passwords never grant a return channel.
-            model.clearTemporaryAccess()
-        }
         let items = model.requestedAccess
         if items.isEmpty {
             model.start(ip, token: token)
@@ -341,7 +337,7 @@ struct Home: View {
         }
         .sheet(isPresented: $adding, onDismiss: {
             if submitAddress && phase == .active {
-                if let code = AccessForm.code(invitation,guest:guest) { requestConnection(address,token:code) }
+                if let code = AccessForm.code(invitation,password:guest) { requestConnection(address,token:code) }
             }
             submitAddress = false
             invitation = ""
@@ -483,7 +479,7 @@ struct Home: View {
                 model.start("127.0.0.1", token: env["STREAM_TEST_TOKEN"] ?? "")
                 return
             }
-            if env["STREAM_TEST_PAIR"] != nil { model.start("127.0.0.1"); return }
+            if env["STREAM_TEST_PAIR"] != nil { model.start("127.0.0.1", token: env["STREAM_TEST_TOKEN"] ?? ""); return }
             if env["STREAM_TEST_TEXT"] == "1" { model.text = true }
             if let token = env["STREAM_TEST_TOKEN"] { model.start(env["STREAM_TEST_IPV6"] == "1" ? "::1" : "127.0.0.1", token: token); return }
             #endif

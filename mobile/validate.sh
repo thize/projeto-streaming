@@ -21,6 +21,8 @@ swiftc mobile/ios/Stream/SessionBitrate.swift mobile/ios/SessionBitrateTest.swif
 target/test-ios-bitrate
 swiftc mobile/ios/Stream/Registration.swift mobile/ios/RegistrationTest.swift -o target/test-ios-registration
 target/test-ios-registration
+swiftc mobile/ios/Stream/AccessForm.swift mobile/ios/AccessFormTest.swift -o target/test-ios-access
+target/test-ios-access
 swiftc mobile/ios/Stream/EnergyLog.swift mobile/ios/EnergyLogTest.swift -o target/test-ios-energy
 target/test-ios-energy
 python3 ferramentas/g08-field-test.py
@@ -49,6 +51,7 @@ if [[ -n "${STREAM_SIMULATOR:-}" ]]; then
     python3 mobile/ios/smoke.py "$STREAM_SIMULATOR" h264 --ipv6 --economy --energy-interval
     python3 mobile/ios/pair-smoke.py "$STREAM_SIMULATOR" --synthetic
     python3 mobile/ios/pair-multiple.py "$STREAM_SIMULATOR"
+    python3 mobile/ios/password-smoke.py "$STREAM_SIMULATOR"
     python3 mobile/ios/guest-smoke.py "$STREAM_SIMULATOR" --synthetic
     python3 mobile/ios/guest-smoke.py "$STREAM_SIMULATOR" --synthetic --temporary
     python3 mobile/ios/session-ui.py "$STREAM_SIMULATOR"

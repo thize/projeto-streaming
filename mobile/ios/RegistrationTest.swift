@@ -8,6 +8,7 @@ struct RegistrationTest {
         precondition(!cancelled.save { fatalError("Write after cancel") })
         let failed = Registration()
         precondition(!failed.save { false })
+        precondition(!failed.stored)
         precondition(!failed.close())
 
         let saved = Registration()
@@ -36,11 +37,11 @@ struct RegistrationTest {
         precondition(savedResult.wait(timeout:.now()+5) == .success)
         precondition(closed.wait(timeout:.now()+5) == .success)
         precondition(!saved.save { fatalError("Duplicate write") })
-        precondition(saved.close())
+        precondition(saved.close() && saved.stored)
 
         let valid = "-_8." + String(repeating:"A", count:43)
         precondition(Registration.readable(Data(valid.utf8)) == valid)
-        for bad in [""," ", "pw:password", valid + "=", valid + ".", String(valid.dropLast()),
+        for bad in [""," ", "pw:password", "hp:password", valid + "=", valid + ".", String(valid.dropLast()),
                     "." + String(repeating:"A",count:43), "AB."+String(repeating:"A", count:43),
                     "+/8." + String(repeating:"A",count:43), String(repeating:"a",count:4096)+valid] {
             precondition(Registration.readable(Data(bad.utf8)) == nil)

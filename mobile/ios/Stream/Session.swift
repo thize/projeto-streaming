@@ -68,13 +68,17 @@ enum Vault {
 final class Worker {
     let ptr = stream_new()!
     let ip: String
-    let registeredAccess: Bool
+    private let registered: Bool
+    // The password may register this device or only open a session to watch. The computer decides.
+    private let byPassword: Bool
+    var registeredAccess: Bool { byPassword ? registration.stored : registered }
     let invitationToSave: String?
     let registration = Registration()
     let resuming: Bool
     fileprivate func saveRegistration(_ data: Data) -> Bool {
-        guard registeredAccess, !ip.isEmpty, Registration.readable(data) != nil else { return false }
-        return registration.save { Vault.save(data,ip) }
+        guard registered || byPassword, !ip.isEmpty, Registration.readable(data) != nil else { return false }
+        // A new access by password replaces a credential that the computer may have removed.
+        return registration.save { byPassword ? Vault.upsert(data,ip) : Vault.save(data,ip) }
     }
     var retryable = false
     let audio: Bool
@@ -145,9 +149,21 @@ final class Worker {
     var mic: Microphone?
     let player: Player?
     weak var model: Model?
-    init(_ ip: String, _ model: Model, registeredAccess: Bool, resuming: Bool, invitationToSave: String? = nil) {
+    // How the computer lists this device. The number only tells it apart from others with the same name.
+    private static var deviceID: String {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: "deviceID"), UUID(uuidString: saved) != nil {
+            return saved.replacingOccurrences(of: "-", with: "")
+        }
+        let id = UUID().uuidString
+        defaults.set(id, forKey: "deviceID")
+        return id.replacingOccurrences(of: "-", with: "")
+    }
+    init(_ ip: String, _ model: Model, registeredAccess: Bool, resuming: Bool, byPassword: Bool = false,
+         invitationToSave: String? = nil) {
         self.resuming = resuming
-        self.registeredAccess = registeredAccess
+        self.registered = registeredAccess
+        self.byPassword = byPassword
         self.invitationToSave = invitationToSave
         self.ip = ip
         self.model = model
@@ -163,6 +179,7 @@ final class Worker {
         let picture = Picture.stored(.standard).request(economy: UserDefaults.standard.bool(forKey: "economy"),
                                                        screenFPS: UIScreen.main.maximumFramesPerSecond)
         stream_profile(ptr, picture.width, picture.height, picture.fps, picture.kbps)
+        if byPassword { stream_device(ptr, UIDevice.current.name, Self.deviceID) }
     }
     deinit { stream_free(ptr) }
     func start(_ token: String) {
@@ -445,7 +462,7 @@ final class Model: ObservableObject {
             }
         }
         var invitationToSave: String?
-        if !ip.isEmpty && !registered && !access.isEmpty && !access.hasPrefix("pw:") &&
+        if !ip.isEmpty && !registered && !access.isEmpty && !AccessForm.isPassword(access) &&
             Registration.readable(Data(access.utf8)) != nil {
             var isFixture = false
             #if DEBUG && targetEnvironment(simulator)
@@ -456,7 +473,8 @@ final class Model: ObservableObject {
             #endif
             if !isFixture { invitationToSave = access }
         }
-        let current = Worker(ip, self, registeredAccess: registered && !ip.isEmpty, resuming: resuming, invitationToSave: invitationToSave)
+        let current = Worker(ip, self, registeredAccess: registered && !ip.isEmpty, resuming: resuming,
+                             byPassword: !ip.isEmpty && access.hasPrefix("hp:"), invitationToSave: invitationToSave)
         worker = current
         if !ip.isEmpty { resumeIP = nil }
         current.player?.dimensions = { [weak self, weak current] size, codec in

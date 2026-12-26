@@ -24,9 +24,9 @@ Se você cancelar quando o iPhone já tiver gravado a chave, o computador contin
 
 ## Senhas e convidados
 
-No iPhone, no iPad e no Android, a aprovação pelo computador é o caminho inicial. Um registro já salvo é reutilizado. **Entrar com senha** abre o acesso de visualização com senha permanente ou temporária. Para uma sessão avulsa com um convite existente, abra **Já tenho um convite**. Ao recolher essa opção o app apaga o convite. Com a opção aberta, o botão de conexão aguarda o preenchimento para evitar um pedido de registro acidental.
+No iPhone, no iPad e no Android, a aprovação pelo computador é o caminho inicial. Um registro já salvo é reutilizado. No iPhone e no iPad, **Entrar com senha** aceita a senha permanente definida no Stream do computador (Windows, Mac ou Linux), com 4 a 128 caracteres: o aparelho fica registrado sem ninguém aprovar no computador e entra sem senha nas próximas vezes. Se o computador não tiver essa senha, o app tenta o acesso só de visualização, descrito abaixo. No Android, **Entrar com senha** abre só o acesso de visualização. Para uma sessão avulsa com um convite existente, abra **Já tenho um convite**. Ao recolher essa opção o app apaga o convite. Com a opção aberta, o botão de conexão aguarda o preenchimento para evitar um pedido de registro acidental.
 
-A senha precisa ter de 12 a 128 caracteres ASCII visíveis, sem espaços. Selecione o modo de senha antes de digitar. Os clientes recusam espaços no começo ou no fim e caracteres acentuados conforme a regra do servidor. A troca de modo apaga o campo.
+A senha de visualização precisa ter de 12 a 128 caracteres ASCII visíveis, sem espaços. Selecione o modo de senha antes de digitar. Os clientes recusam espaços no começo ou no fim e caracteres acentuados conforme a regra do servidor. A troca de modo apaga o campo.
 
 Em **Compartilhar este Mac**, troque **Aparelhos registrados** por **Senha temporária** ou **Senha permanente**. Defina a permanente nas Chaves com 12 a 128 caracteres ASCII sem espaços. O botão **Definir senha** permite também apagá-la. A temporária aparece no painel e é substituída após uma sessão ou dois minutos de espera. O prazo vale para iniciar a sessão.
 
@@ -44,7 +44,7 @@ No celular abra **Adicionar por IP** e marque o acesso por senha. No Mac cliente
 
 Quando você ativa a câmera, o microfone, a biblioteca ou a troca de texto, a tela **Computadores** mostra os recursos selecionados. No Android, use **Desligar todos os acessos** para limpar a seleção. No iPhone e no iPad, use **Desativar todos**. O som recebido e as preferências do ponteiro permanecem como estavam.
 
-Depois de escolher um computador, confira o IP e os recursos na mensagem de confirmação. **Cancelar** permite voltar e ajustar a seleção. **Confirmar e conectar** vale para uma tentativa. O computador também precisa autorizar os recursos. Ao entrar com senha de visualização ou retomar uma sessão interrompida, os acessos opcionais são descartados. Ao ir para segundo plano, a confirmação perde a validade.
+Depois de escolher um computador, confira o IP e os recursos na mensagem de confirmação. **Cancelar** permite voltar e ajustar a seleção. **Confirmar e conectar** vale para uma tentativa. O computador também precisa autorizar os recursos. Ao retomar uma sessão interrompida, os acessos opcionais são descartados. A senha de visualização não dá acesso a eles. Ao ir para segundo plano, a confirmação perde a validade.
 
 ### Ajustes no Android
 
@@ -66,9 +66,9 @@ Nos aparelhos compatíveis, **Baixa latência** solicita o modo ao MediaCodec. D
 
 No formulário de IP, use o endereço local do computador, por exemplo `192.168.1.10` ou `fd12::10`. Para uma porta personalizada, use `192.168.1.10:4567` ou `[fd12::10]:4567`. O botão de conexão fica indisponível enquanto o endereço estiver incompleto ou fora da rede permitida.
 
-Na primeira vez, toque em **Adicionar por IP** ou procure o computador na rede. Para usar o acesso de convidado, selecione **Entrar com senha**. O convite e a senha são descartados ao cancelar. Se você tiver um registro salvo, deslize a linha para a direita e escolha **Favorito** para priorizá-lo. O app mostra cada endereço uma vez. O primeiro registro detectado na rede recebe o botão **Conectar**. Após uma interrupção, o computador da sessão anterior assume o primeiro lugar, com **Reconectar**. O status **Não detectado** indica que a busca local não encontrou o endereço salvo. Ainda é possível tentar a conexão.
+Na primeira vez, toque em **Adicionar por IP** ou procure o computador na rede. Para usar a senha do computador ou o acesso de convidado, selecione **Entrar com senha**. O convite e a senha são descartados ao cancelar. Se você tiver um registro salvo, deslize a linha para a direita e escolha **Favorito** para priorizá-lo. O app mostra cada endereço uma vez. O primeiro registro detectado na rede recebe o botão **Conectar**. Após uma interrupção, o computador da sessão anterior assume o primeiro lugar, com **Reconectar**. O status **Não detectado** indica que a busca local não encontrou o endereço salvo. Ainda é possível tentar a conexão.
 
-Para usar uma senha em vez do vínculo salvo, mantenha pressionada a linha do computador e escolha **Entrar com senha**. Confira o endereço antes de inserir a senha. Esse acesso temporário preserva o vínculo anterior.
+Para usar uma senha em vez do vínculo salvo, mantenha pressionada a linha do computador e escolha **Entrar com senha**. Confira o endereço antes de inserir a senha. A senha permanente do computador troca o vínculo salvo por um novo, útil quando o computador removeu este aparelho. O acesso só de visualização preserva o vínculo anterior.
 
 Toque no botão de personalização do computador registrado para mudar o nome, o som ou o ponteiro neste aparelho. **Usar ajustes gerais** remove as duas preferências sem mudar o nome. Apague o nome para voltar a mostrar o endereço. Esquecer o vínculo remove também o perfil local. Os perfis não concedem acesso à câmera, ao microfone, ao texto nem à biblioteca.
 
@@ -102,7 +102,7 @@ O código funciona sem internet. Contém só o som, o modo do ponteiro e a ordem
 - No iPhone e iPad abra o botão de controle para mostrar WASD, espaço, E e F. O teclado físico e o Game Controller também têm mapeamento básico. No Android há uma barra de teclas e suporte a teclado e botões físicos. O mapeamento móvel ainda não substitui um controle Xbox completo.
 - O áudio do sistema chega em Opus estéreo se o host o habilitar. O microfone é opcional por sessão, exige consentimento local e permissão do computador. No Windows configure a saída de retorno. No painel do Mac selecione o aplicativo controlado e a saída para a voz do aparelho. A captura de som do sistema fica desligada nesse caso. A reprodução em uma saída não cria um microfone virtual. A voz física não foi validada.
 - No iOS e Android, habilite a troca de texto nos ajustes antes de conectar a um host pareado que também a permita. O envio é manual, limitado a 16 KiB de texto UTF-8, sem caracteres nulos. Se o computador negar a troca, a transmissão de vídeo pode continuar. Confira a prévia antes de copiar. Quando chega outra mensagem, revise o novo conteúdo antes de copiá-lo. Desativar a troca no aparelho impede novos envios e descarta os próximos textos recebidos até o fim da sessão. Isso não desfaz envios anteriores. O aplicativo Mac no papel de cliente tem uma opção diferente de sincronização automática. Pode incluir senhas e sobrescrever a área de transferência.
-- Ao sair para segundo plano, o cliente fecha os fluxos. No iOS e Android, uma sessão com cadastro salvo oferece retomada manual ao voltar ao app ou após uma queda de rede confirmada. Use o botão de reconexão para abrir outra sessão ou dispense a sugestão. Câmera, microfone, texto e biblioteca ficam desligados ao retomar. Sair, usar convite temporário ou entrar com senha não cria essa sugestão. O convite manual é destinado a uma sessão e não é salvo. Para o host por linha de comando use `STREAM_RELIABLE=1`.
+- Ao sair para segundo plano, o cliente fecha os fluxos. No iOS e Android, uma sessão com cadastro salvo oferece retomada manual ao voltar ao app ou após uma queda de rede confirmada. Use o botão de reconexão para abrir outra sessão ou dispense a sugestão. Câmera, microfone, texto e biblioteca ficam desligados ao retomar. Sair, usar convite temporário ou entrar com senha de visualização não cria essa sugestão. O convite manual é destinado a uma sessão e não é salvo. Para o host por linha de comando use `STREAM_RELIABLE=1`.
 
 Com um vínculo de controle e o aplicativo escolhido no Mac, o painel pode habilitar **Prévia da câmera** e **Escolher apps**. Habilite também cada recurso no celular antes da conexão. A prévia frontal usa 160 × 90 e até três imagens por segundo. Ela não substitui uma câmera virtual para outros programas. O celular recebe nomes e o estado dos aplicativos. O caminho completo fica no Mac, onde cada pedido exige confirmação em até 30 segundos. A autorização de controle permanece no processo original. O catálogo de até 24 aplicativos é limpo ao parar e fica indisponível com imagem restrita a um app.
 
@@ -135,6 +135,7 @@ python3 mobile/ios/session-ui.py UDID --transfer
 python3 mobile/ios/session-ui.py UDID --resume
 python3 ferramentas/j06-interop.py
 python3 mobile/ios/pair-smoke.py UDID --synthetic
+python3 mobile/ios/password-smoke.py UDID
 python3 mobile/ios/pair-multiple.py UDID
 python3 mobile/ios/guest-smoke.py UDID --synthetic
 python3 mobile/ios/guest-smoke.py UDID --synthetic --temporary
