@@ -118,6 +118,12 @@ struct ParsedCursorMsg {
     uint16_t srcH = 0;
     const uint8_t *rgba = nullptr;
     size_t rgbaLen = 0;
+    // Tag 5: a program there took the pointer, or gave it back at this place (0 to 65535).
+    bool held = false;
+    uint16_t x = 0;
+    uint16_t y = 0;
+    // Tag 6: its screen and its wheel.
+    HostTraits traits;
 };
 
 static inline uint16_t readU16Le(const uint8_t *p) {
@@ -142,6 +148,27 @@ static bool parseCursorMessage(const uint8_t *buf, size_t len, ParsedCursorMsg &
         out.hash = readU64Le(buf + 1);
         return true;
     }
+    if (out.tag == 5) {
+        if (len != 6 || buf[1] > 1) return false;
+        out.held = buf[1] == 1;
+        out.x = readU16Le(buf + 2);
+        out.y = readU16Le(buf + 4);
+        return true;
+    }
+    if (out.tag == 6) {
+        // A newer host may say more after these fields.
+        if (len < 8) return false;
+        const uint16_t dpi = readU16Le(buf + 1), lines = readU16Le(buf + 3), chars = readU16Le(buf + 5);
+        if (dpi < 48 || dpi > 960) return false;
+        out.traits.known = true;
+        out.traits.scale = dpi / 96.0;
+        out.traits.wheelPages = lines == 0xffff;
+        // Zero turns the wheel off there, whatever it is sent.
+        if (lines && !out.traits.wheelPages) out.traits.wheelLines = lines;
+        if (chars) out.traits.wheelChars = chars;
+        out.traits.syncsLocks = buf[7] & 1;
+        return true;
+    }
     if (out.tag == 4) {
         if (len < 21) return false;
         out.hash = readU64Le(buf + 1);
@@ -163,25 +190,12 @@ static bool parseCursorMessage(const uint8_t *buf, size_t len, ParsedCursorMsg &
 }
 
 static NSCursor *buildSyncedNSCursor(const uint8_t *rgba, uint16_t w, uint16_t h,
-                                     uint16_t hotX, uint16_t hotY,
-                                     double scaleX, double scaleY) {
+                                     uint16_t hotX, uint16_t hotY, CGSize size) {
     if (!rgba || w == 0 || h == 0 || w > 256 || h > 256 || hotX >= w || hotY >= h) return nil;
-    double ptW = double(w) * (scaleX > 0.0 ? scaleX : 1.0);
-    double ptH = double(h) * (scaleY > 0.0 ? scaleY : 1.0);
-    double maxDim = fmax(ptW, ptH);
-    if (maxDim < 12.0 && maxDim > 0.0) {
-        const double k = 12.0 / maxDim;
-        ptW *= k;
-        ptH *= k;
-    } else if (maxDim > 128.0) {
-        const double k = 128.0 / maxDim;
-        ptW *= k;
-        ptH *= k;
-    }
-    double hsX = (double(hotX) / double(w)) * ptW;
-    double hsY = (double(hotY) / double(h)) * ptH;
-    hsX = fmin(fmax(0.0, hsX), fmax(0.0, ptW - 1.0));
-    hsY = fmin(fmax(0.0, hsY), fmax(0.0, ptH - 1.0));
+    double hsX = (double(hotX) / double(w)) * size.width;
+    double hsY = (double(hotY) / double(h)) * size.height;
+    hsX = fmin(fmax(0.0, hsX), fmax(0.0, size.width - 1.0));
+    hsY = fmin(fmax(0.0, hsY), fmax(0.0, size.height - 1.0));
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
@@ -199,7 +213,7 @@ static NSCursor *buildSyncedNSCursor(const uint8_t *rgba, uint16_t w, uint16_t h
         dst[i * 4 + 2] = uint8_t((uint16_t(b) * a + 127) / 255);
         dst[i * 4 + 3] = a;
     }
-    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(ptW, ptH)];
+    NSImage *img = [[NSImage alloc] initWithSize:size];
     [img addRepresentation:rep];
     return [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(hsX, hsY)];
 }
@@ -217,38 +231,34 @@ struct StoredCursorShape {
 
 static bool hostCursorSync = false;
 static bool hostCursorVisible = true;
+static bool hostHoldsPointer = false;
+static bool gameSession = false;
 static uint64_t activeHostCursorHash = 0;
 static std::unordered_map<uint64_t, StoredCursorShape> gCursorShapes;
 static std::vector<uint64_t> gCursorShapeOrder;
 static NSMutableDictionary<NSString *, NSCursor *> *gSyncedCursorCache = nil;
 
+// An older host does not tell its scale, but its pointer does.
+static double hostScale(const StoredCursorShape &shape) {
+    return hostTraits.known ? hostTraits.scale : scaleFromPointer(shape.width, shape.height);
+}
 static NSCursor *currentSyncedCursorForView(NSView *view) {
     auto it = gCursorShapes.find(activeHostCursorHash);
     if (it == gCursorShapes.end()) return [NSCursor arrowCursor];
     const StoredCursorShape &shape = it->second;
-    double scaleX = 1.0, scaleY = 1.0;
+    CGSize videoScale = CGSizeMake(1, 1);
     CGRect imgRect = videoArea(view);
     if (shape.srcW > 0 && shape.srcH > 0 && !CGRectIsEmpty(imgRect)) {
-        scaleX = imgRect.size.width / double(shape.srcW);
-        scaleY = imgRect.size.height / double(shape.srcH);
+        videoScale = CGSizeMake(imgRect.size.width / shape.srcW, imgRect.size.height / shape.srcH);
     }
-    double ptW = double(shape.width) * (scaleX > 0.0 ? scaleX : 1.0);
-    double ptH = double(shape.height) * (scaleY > 0.0 ? scaleY : 1.0);
-    double maxDim = fmax(ptW, ptH);
-    if (maxDim < 12.0 && maxDim > 0.0) {
-        const double k = 12.0 / maxDim;
-        ptW *= k; ptH *= k;
-    } else if (maxDim > 128.0) {
-        const double k = 128.0 / maxDim;
-        ptW *= k; ptH *= k;
-    }
+    const CGSize size = hostPointerSize(CGSizeMake(shape.width, shape.height), hostScale(shape), videoScale);
     if (!gSyncedCursorCache) gSyncedCursorCache = [NSMutableDictionary dictionary];
     NSString *key = [NSString stringWithFormat:@"%llx:%lld:%lld",
-        (unsigned long long)shape.hash, llround(ptW * 2.0), llround(ptH * 2.0)];
+        (unsigned long long)shape.hash, llround(size.width * 2.0), llround(size.height * 2.0)];
     NSCursor *cached = gSyncedCursorCache[key];
     if (cached) return cached;
     NSCursor *built = buildSyncedNSCursor(shape.rgba.data(), shape.width, shape.height,
-                                          shape.hotX, shape.hotY, scaleX, scaleY);
+                                          shape.hotX, shape.hotY, size);
     if (!built) return [NSCursor arrowCursor];
     if (gSyncedCursorCache.count >= 64) [gSyncedCursorCache removeAllObjects];
     gSyncedCursorCache[key] = built;
@@ -258,14 +268,51 @@ static NSCursor *currentSyncedCursorForView(NSView *view) {
 static NSCursor *currentSyncedCursorForView(NSView *view);
 static void showMouseToast(NSString *text, bool persistent);
 static void syncMouseCaptureForWindow(NSWindow *window);
+static bool isPlayerFullscreen(NSWindow *window);
+static bool pointerRoams();
+
+// In a window the pointer comes and goes. Outside the image it belongs to this Mac, except for a drag
+// that began in the image. One that began outside does not come in.
+struct PointerVisit {
+    bool outside = false;
+    unsigned held = 0; // buttons pressed in the image
+    bool away() const { return outside && !held; }
+    // True while there is a place to tell: in the image, in a drag from it, or just gone.
+    bool move(bool inImage, bool pressed) {
+        const bool was = away();
+        outside = !inImage || (was && pressed);
+        return !was || !away();
+    }
+    bool press(unsigned button, bool inImage) {
+        if (!inImage && !held) return false;
+        held |= button;
+        return true;
+    }
+};
+static PointerVisit gVisit;
 
 static bool shouldHideOsCursorWhenCaptured() {
-    return relativeMode || !hostCursorSync || !hostCursorVisible;
+    return relativeMode || (!gVisit.outside && (!hostCursorSync || !hostCursorVisible));
 }
 
 static bool shouldCaptureMouseForWindow(NSWindow *window) {
     return mouse && window && NSApp.active && window.isKeyWindow &&
            !paused && !inLiveResize && !pendingNonClientActivate && !window.isMiniaturized;
+}
+
+// Missing from the public headers. SDL confines the pointer with it since macOS 13.2.
+@interface NSWindow (StreamPointer)
+@property NSRect mouseConfinementRect;
+@end
+static bool canConfinePointer() {
+    static const bool can = [NSWindow instancesRespondToSelector:@selector(setMouseConfinementRect:)];
+    return can;
+}
+
+// A host that tells its traits also tells when a program takes the pointer. Without that there is no
+// telling what a game does with it.
+static bool autoWantsRelative() {
+    return hostCursorSync && hostTraits.known ? hostHoldsPointer : gameSession;
 }
 
 static void warpCursorToViewPoint(NSWindow *window, NSView *view, CGPoint viewPt) {
@@ -319,6 +366,10 @@ static bool handleClickToRecapture(NSWindow *window, NSView *view, NSEvent *e) {
     return true;
 }
 
+static unsigned buttonBit(NSEvent *e) {
+    return e.buttonNumber >= 0 && e.buttonNumber < 5 ? 1u << unsigned(e.buttonNumber) : 0;
+}
+
 static bool consumeSwallowedMouseUp(NSEvent *e) {
     if (!e || swallowMouseUpMask == 0) return false;
     const unsigned bit = 1u << (unsigned(e.buttonNumber) & 31u);
@@ -330,6 +381,7 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
 @interface StreamMetalView : MTKView
 @property(strong) NSTrackingArea *cursorArea;
 @property(strong) NSCursor *lastAppliedCursor;
+-(NSCursor *)capturedCursor;
 -(NSCursor *)desiredCursorForPoint:(NSPoint)pt;
 -(void)refreshCursor;
 -(void)enforceCursorForPoint:(NSPoint)pt force:(BOOL)force;
@@ -353,11 +405,12 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
         [self refreshCursor];
     }
 }
+-(NSCursor *)capturedCursor {
+    if (relativeMode || !hostCursorSync || !hostCursorVisible) return invisibleCursor();
+    return currentSyncedCursorForView(self);
+}
 -(NSCursor *)desiredCursorForPoint:(NSPoint)pt {
-    if (mouseCaptured) {
-        if (relativeMode || !hostCursorSync || !hostCursorVisible) return invisibleCursor();
-        return currentSyncedCursorForView(self);
-    }
+    if (mouseCaptured) return gVisit.outside ? [NSCursor arrowCursor] : [self capturedCursor];
     CursorDisplayMode mode = resolveClientCursorMode(
         usableBounds(self), videoSize, pt, mouse, paused,
         self.window.isKeyWindow, NSApp.active, grabbed,
@@ -369,11 +422,12 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
 -(void)resetCursorRects {
     [self discardCursorRects];
     if (mouse && !paused && self.window.isKeyWindow && NSApp.active) {
-        NSRect area = (mouseCaptured || grabbed)
+        NSRect area = (mouseCaptured || grabbed) && !pointerRoams()
             ? self.bounds
             : NSIntersectionRect(self.bounds, videoArea(self));
         if (!NSIsEmptyRect(area)) {
-            NSCursor *cur = [self desiredCursorForPoint:NSMakePoint(NSMidX(area), NSMidY(area))];
+            NSCursor *cur = mouseCaptured ? [self capturedCursor]
+                : [self desiredCursorForPoint:NSMakePoint(NSMidX(area), NSMidY(area))];
             [self addCursorRect:area cursor:cur];
         }
     }
@@ -381,6 +435,8 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
 -(void)enforceCursorForPoint:(NSPoint)pt force:(BOOL)force {
     NSCursor *desired = [self desiredCursorForPoint:pt];
     if (cursorHidden && desired == [NSCursor arrowCursor]) return;
+    // Out there the arrow is set once: the border of the window has pointers of its own.
+    if (gVisit.outside && self.lastAppliedCursor == desired) return;
     if (!force && self.lastAppliedCursor == desired) return;
     self.lastAppliedCursor = desired;
     [desired set];
@@ -420,6 +476,58 @@ static bool consumeSwallowedMouseUp(NSEvent *e) {
 static __weak StreamMetalView *gStreamView = nil;
 static __weak NSWindow *gPlayerWindow = nil;
 
+// False from the moment the pointer comes back to the system until it is put in its place.
+static bool nativePointerPlaced = false;
+
+// Only full screen keeps the system pointer in the image. In a window it is free to leave.
+static bool windowFreesPointer() {
+    return !relativeMode && canConfinePointerFn && canConfinePointerFn() && !isPlayerFullscreen(gPlayerWindow);
+}
+static bool pointerRoams() { return mouseCaptured && windowFreesPointer(); }
+
+// The last place of the pointer in the image, from 0 to 1 and from the top left, as the packets have
+// it. It is still right after the window changes size.
+static CGPoint gPlace = CGPointMake(0.5, 0.5);
+static CGPoint imagePoint(NSView *view, CGPoint place) {
+    const CGRect image = clampBoundsOrFallback(view.bounds, videoArea(view));
+    return CGPointMake(CGRectGetMinX(image) + place.x * image.size.width,
+        CGRectGetMinY(image) + (view.isFlipped ? place.y : 1.0 - place.y) * image.size.height);
+}
+static void keepPlace(NSView *view, CGPoint pt) {
+    const CGRect image = clampBoundsOrFallback(view.bounds, videoArea(view));
+    virtualCursorPt = pt;
+    hasVirtualCursor = true;
+    const double up = (pt.y - CGRectGetMinY(image)) / image.size.height;
+    gPlace = CGPointMake((pt.x - CGRectGetMinX(image)) / image.size.width, view.isFlipped ? up : 1.0 - up);
+}
+static bool inImage(NSView *view, NSPoint windowPt) {
+    return NSMouseInRect([view convertPoint:windowPt fromView:nil],
+        clampBoundsOrFallback(view.bounds, videoArea(view)), view.isFlipped);
+}
+// The first points of the image also resize the window. A click there is for this Mac.
+static bool clickInImage(NSView *view, NSPoint windowPt) {
+    return inImage(view, windowPt) && [view.superview hitTest:windowPt] == view;
+}
+static bool inFront(NSWindow *window, NSPoint windowPt) {
+    return [window.class windowNumberAtPoint:[window convertPointToScreen:windowPt]
+                 belowWindowWithWindowNumber:0] == window.windowNumber;
+}
+// Another window can be over the image. Asking takes some 45 us, so the answer lasts a little, and a
+// pointer that stops meanwhile is looked at once more.
+static CFTimeInterval gCoverAskedAt = 0;
+static bool gCoverGuessed = false;
+static bool pointerOnImage(NSWindow *window, NSView *view, NSPoint windowPt) {
+    static bool covered = false;
+    gCoverGuessed = false;
+    if (!inImage(view, windowPt)) { gCoverAskedAt = 0; return false; }
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (now - gCoverAskedAt > 0.03) {
+        gCoverAskedAt = now;
+        covered = !inFront(window, windowPt);
+    } else gCoverGuessed = true;
+    return !covered;
+}
+
 static void syncMouseCaptureForWindow(NSWindow *window) {
     NSWindow *w = window ?: gPlayerWindow;
     if (!shouldCaptureMouseForWindow(w)) {
@@ -433,35 +541,87 @@ static void syncMouseCaptureForWindow(NSWindow *window) {
     if (!view || CGRectIsEmpty(view.bounds)) return;
     CGRect bounds = clampBoundsOrFallback(view.bounds, videoArea(view));
     CGPoint centerPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-    const bool wasCaptured = mouseCaptured;
-    if (!wasCaptured || !hasVirtualCursor) {
-        NSPoint cur = [view convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
+    const bool wasCaptured = mouseCaptured, wasNative = pointerIsNative();
+    const NSPoint at = w.mouseLocationOutsideOfEventStream, cur = [view convertPoint:at fromView:nil];
+    const bool returning = wasCaptured && hasVirtualCursor && !(wasNative && nativePointerPlaced);
+    const bool roams = windowFreesPointer();
+    if (returning) {
+        virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
+        gVisit.outside = false;
+    } else if (roams) {
+        const bool here = pointerOnImage(w, view, at);
+        const unsigned pressed = unsigned(NSEvent.pressedMouseButtons) & 31;
+        if (!wasCaptured) gVisit.held = here ? pressed & ~swallowMouseUpMask : 0;
+        gVisit.move(here, pressed);
+        keepPlace(view, gVisit.away() && hasVirtualCursor ? imagePoint(view, gPlace)
+                                                          : clampPointToRect(CGPointMake(cur.x, cur.y), bounds));
+    } else {
         virtualCursorPt = NSPointInRect(cur, view.bounds)
             ? clampPointToRect(CGPointMake(cur.x, cur.y), bounds)
             : centerPt;
         hasVirtualCursor = true;
-    } else {
-        virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
+        gVisit.outside = false;
     }
     setMouseCapturedState(true);
-    if (mouseCaptured) {
+    if (roams && !returning) {
+        nativePointerPlaced = true; // it is where the person left it
+    } else if (pointerIsNative()) {
+        if (hypot(virtualCursorPt.x - cur.x, virtualCursorPt.y - cur.y) > 1.0) {
+            warpCursorToViewPoint(w, view, virtualCursorPt);
+            // Right after a warp the system holds the mouse back, unless it is associated again.
+            setMouseAssociated(true);
+        }
+        nativePointerPlaced = true;
+    } else if (mouseCaptured) {
         CGPoint warpTarget = (relativeMode || !hostCursorSync || !hostCursorVisible) ? centerPt : virtualCursorPt;
         warpCursorToViewPoint(w, view, warpTarget);
     }
 }
 
-static void handleCursorStateChanged() {
-    syncCapturedCursorHiddenState();
+// Keeps the system pointer inside the image in full screen, or lets it go. An area given together with
+// a new window size is worked out by the system with the old size, and changing between full screen
+// and window would leave part of the image out of reach. It takes the right one some 50 ms later.
+static void syncConfinement() {
+    static NSSize sized = NSZeroSize;
+    static CFTimeInterval readyAt = 0;
+    NSWindow *w = gPlayerWindow;
     StreamMetalView *v = gStreamView;
-    if (mouseCaptured && v && gPlayerWindow && !relativeMode && hostCursorSync && hostCursorVisible && hasVirtualCursor) {
+    if (!w || !canConfinePointer()) return;
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (!NSEqualSizes(w.frame.size, sized)) {
+        sized = w.frame.size;
+        readyAt = now + 0.15;
+    }
+    const NSRect rect = v && pointerIsNative() && !pointerRoams() && now >= readyAt
+        ? [v convertRect:clampBoundsOrFallback(v.bounds, videoArea(v)) toView:nil]
+        : NSZeroRect;
+    if (!NSEqualRects(w.mouseConfinementRect, rect)) w.mouseConfinementRect = rect;
+}
+
+static void syncPointerSources();
+static void syncScrollTap(bool closing = false);
+static void handleCursorStateChanged() {
+    StreamMetalView *v = gStreamView;
+    const bool native = v && pointerIsNative();
+    if (!native) gVisit.outside = false;
+    if (!mouseCaptured) gVisit.held = 0;
+    syncCapturedCursorHiddenState();
+    syncConfinement();
+    if (!native) nativePointerPlaced = false;
+    if (!native && mouseCaptured && v && gPlayerWindow && !relativeMode && hostCursorSync && hostCursorVisible && hasVirtualCursor) {
         CGRect bounds = clampBoundsOrFallback(v.bounds, videoArea(v));
         virtualCursorPt = clampPointToRect(virtualCursorPt, bounds);
         warpCursorToViewPoint(gPlayerWindow, v, virtualCursorPt);
     }
+    syncPointerSources();
+    syncScrollTap();
     if (v) [v refreshCursor];
 }
 
-static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat);
+// moveOnly repeats the buttons of the last packet. The state of the hardware can be ahead of the
+// clicks still in the queue, and reading it here would play them twice.
+static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat,
+                              bool moveOnly = false);
 static CFTimeInterval lastMouseSent = 0;
 static BOOL mouseTrailingScheduled = NO;
 static bool hasPendingMousePt = false;
@@ -471,10 +631,10 @@ static void sendInputCoalesced(MTKView *view, NSEvent *event) {
     if (now - lastMouseSent >= 0.002) {
         hasPendingMousePt = false;
         lastMouseSent = now;
-        sendInput(view, event, false);
+        sendInputInternal(view, event, nullptr, false, !event);
         return;
     }
-    pendingMouseWinPt = event.locationInWindow;
+    pendingMouseWinPt = event ? event.locationInWindow : view.window.mouseLocationOutsideOfEventStream;
     hasPendingMousePt = true;
     if (mouseTrailingScheduled) return;
     mouseTrailingScheduled = YES;
@@ -484,8 +644,201 @@ static void sendInputCoalesced(MTKView *view, NSEvent *event) {
         NSPoint pt = pendingMouseWinPt;
         hasPendingMousePt = false;
         lastMouseSent = CACurrentMediaTime();
-        sendInputInternal(view, nil, &pt, false);
+        sendInputInternal(view, nil, &pt, false, true);
     });
+}
+
+// The system moved the pointer: read where it is instead of adding up its movement. False when the
+// other computer has nothing to hear.
+static bool followNativePointer(NSWindow *window, StreamMetalView *view, NSPoint windowPt) {
+    const NSPoint pt = [view convertPoint:windowPt fromView:nil];
+    const CGRect bounds = clampBoundsOrFallback(view.bounds, videoArea(view));
+    const CGPoint inside = CGPointMake(fmin(CGRectGetMaxX(bounds), fmax(CGRectGetMinX(bounds), pt.x)),
+                                       fmin(CGRectGetMaxY(bounds), fmax(CGRectGetMinY(bounds), pt.y)));
+    if (pointerRoams()) {
+        const bool wasOutside = gVisit.outside;
+        const bool told = gVisit.move(pointerOnImage(window, view, windowPt), NSEvent.pressedMouseButtons != 0);
+        if (told) keepPlace(view, inside);
+        if (gVisit.outside != wasOutside) {
+            syncCapturedCursorHiddenState();
+            [view refreshCursor];
+        }
+        return told;
+    }
+    keepPlace(view, inside);
+    // The confinement does not reach a pointer moved by another program.
+    if (hypot(inside.x - pt.x, inside.y - pt.y) <= 1.0) return true;
+    virtualCursorPt = clampPointToRect(inside, bounds);
+    warpCursorToViewPoint(window, view, virtualCursorPt);
+    setMouseAssociated(true);
+    return true;
+}
+
+// AppKit hands over the movement of the mouse once per refresh of the screen, up to 16 ms late.
+// The place of the pointer is always current, and reading it takes less than a microsecond.
+static CGPoint gPointerSeen = CGPointZero;
+static void forgetSeenPointer() { gPointerSeen = CGPointMake(INFINITY, INFINITY); }
+static void readNativePointer() {
+    StreamMetalView *v = gStreamView;
+    NSWindow *w = gPlayerWindow;
+    if (!v || !w || !pointerIsNative()) return;
+    syncConfinement();
+    if (localUiOwnsInput(NSRunLoop.currentRunLoop.currentMode)) return;
+    CGEventRef now = CGEventCreate(nullptr);
+    if (!now) return;
+    const CGPoint at = CGEventGetLocation(now);
+    CFRelease(now);
+    const bool guessed = gCoverGuessed && CACurrentMediaTime() - gCoverAskedAt > 0.03;
+    if (CGPointEqualToPoint(at, gPointerSeen) && !guessed) return;
+    gPointerSeen = at;
+    const CGFloat primaryH = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if (followNativePointer(w, v, [w convertPointFromScreen:NSMakePoint(at.x, primaryH - at.y)]))
+        sendInputInternal(v, nil, nullptr, false, true);
+}
+
+// A click lands where it was made. The next reading brings the pointer back.
+static void placeNativeClick(NSWindow *window, StreamMetalView *view, NSEvent *e) {
+    if (!pointerIsNative()) return;
+    followNativePointer(window, view, e.locationInWindow);
+    forgetSeenPointer();
+}
+
+// In relative mode there is no place to read. A tap that only listens gets each movement on time,
+// when the person allowed Accessibility. Without it AppKit's events are used.
+static CFMachPortRef gMotionTap = nullptr;
+static bool gMotionTapOn = false;
+static CGEventRef motionTapped(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (gMotionTapOn) CGEventTapEnable(gMotionTap, true);
+        return event;
+    }
+    StreamMetalView *v = gStreamView;
+    if (!gMotionTapOn || !v || localUiOwnsInput(NSRunLoop.currentRunLoop.currentMode)) return event;
+    oweMotion(rawMouse, CGEventGetDoubleValueField(event, kCGMouseEventDeltaX),
+              CGEventGetDoubleValueField(event, kCGMouseEventDeltaY), event);
+    sendInputCoalesced(v, nil);
+    return event;
+}
+static bool ensureMotionTap() {
+    if (gMotionTap || !AXIsProcessTrusted()) return gMotionTap != nullptr;
+    gMotionTap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly,
+        CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged),
+        motionTapped, nullptr);
+    if (!gMotionTap) return false;
+    CGEventTapEnable(gMotionTap, false);
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gMotionTap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRelease(source);
+    return true;
+}
+static void syncPointerSources() {
+    static dispatch_source_t clock = nullptr;
+    static bool ticking = false;
+    const bool native = pointerIsNative();
+    if (native != ticking) {
+        ticking = native;
+        forgetSeenPointer();
+        if (!clock) {
+            clock = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+            dispatch_source_set_event_handler(clock, ^{ readNativePointer(); });
+            dispatch_resume(clock);
+        }
+        dispatch_source_set_timer(clock, native ? DISPATCH_TIME_NOW : DISPATCH_TIME_FOREVER, 2 * NSEC_PER_MSEC, 0);
+    }
+    const bool stuck = mouseCaptured && relativeMode && ensureMotionTap();
+    if (stuck != gMotionTapOn) {
+        gMotionTapOn = stuck;
+        CGEventTapEnable(gMotionTap, stuck);
+    }
+}
+
+// The image has to be what is under the pointer, seen now: the scroll may come long after the last
+// movement.
+static bool scrollsImage(NSWindow *window, NSView *view) {
+    const CGRect image = clampBoundsOrFallback(view.bounds, videoArea(view));
+    const NSPoint pt = [view convertPoint:[window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+    const CGPoint inside = clampPointToRect(pt, image);
+    // Kept at an edge, the pointer can be a fraction of a point out.
+    if (hypot(inside.x - pt.x, inside.y - pt.y) > 1.0) return false;
+    return inFront(window, [view convertPoint:inside toView:nil]);
+}
+static WheelRate hostWheelRate(NSView *view) {
+    // Another Mac turns these units into its own scrolling, and says nothing of its screen.
+    if (!hostCursorSync && !hostTraits.known) return {3, 3};
+    const CGRect image = clampBoundsOrFallback(view.bounds, videoArea(view));
+    ScrollPlace place;
+    place.hostWidth = videoSize.width;
+    place.imageWidth = image.size.width;
+    place.imageHeight = image.size.height;
+    place.scale = hostTraits.scale;
+    place.lines = hostTraits.wheelLines;
+    place.chars = hostTraits.wheelChars;
+    place.pages = hostTraits.wheelPages;
+    const auto shape = gCursorShapes.find(activeHostCursorHash);
+    if (hostCursorSync && shape != gCursorShapes.end()) {
+        // The video can be smaller than the screen it shows.
+        if (shape->second.srcW) place.hostWidth = shape->second.srcW;
+        place.scale = hostScale(shape->second);
+    }
+    return wheelRate(place);
+}
+static bool playsGame() { return relativeMode || hostHoldsPointer; }
+static void scrolled(NSEvent *e) {
+    NSWindow *w = gPlayerWindow;
+    StreamMetalView *v = gStreamView;
+    if (!w || !v) return;
+    if (localUiOwnsInput(NSRunLoop.currentRunLoop.currentMode)) { stopGestures(false); return; }
+    wheel(e, hostWheelRate(v), playsGame(), [&] { return scrollsImage(w, v); });
+}
+static void pinched(NSEvent *e, NSWindow *window, NSView *view) {
+    pinch(e.magnification, e.phase, playsGame(), [&] { return scrollsImage(window, view); });
+}
+// One of the two buttons below while a swipe presses it.
+static unsigned swipedButton = 0;
+static void swiped(NSEvent *e, NSWindow *window, MTKView *view) {
+    const unsigned button = swipeButton(e.deltaX);
+    if (!button || playsGame() || !scrollsImage(window, view)) return;
+    endTextGesture();
+    for (unsigned down : {button, 0u}) {
+        swipedButton = down;
+        sendInputInternal(view, nil, nullptr, false, true);
+    }
+}
+
+// AppKit hands over the scrolling once per refresh of the screen too. The same kind of tap hears
+// each event when it happens.
+static CFMachPortRef gScrollTap = nullptr;
+static bool gScrollTapOn = false;
+static CGEventRef scrollTapped(CGEventTapProxy, CGEventType type, CGEventRef event, void *) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (gScrollTapOn) CGEventTapEnable(gScrollTap, true);
+    } else if (gScrollTapOn) {
+        @autoreleasepool {
+            if (NSEvent *e = [NSEvent eventWithCGEvent:event]) scrolled(e);
+        }
+    }
+    return event;
+}
+static bool ensureScrollTap() {
+    if (gScrollTap || !AXIsProcessTrusted()) return gScrollTap != nullptr;
+    gScrollTap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly,
+        CGEventMaskBit(kCGEventScrollWheel), scrollTapped, nullptr);
+    if (!gScrollTap) return false;
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gScrollTap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRelease(source);
+    return true;
+}
+static void syncScrollTap(bool closing) {
+    static bool closed = false, listening = false;
+    closed = closed || closing;
+    const bool listen = desktopInput && !closed && !paused && NSApp.active && gPlayerWindow.isKeyWindow;
+    if (listen == listening) return;
+    listening = listen;
+    if (!listen) stopGestures(false);
+    gScrollTapOn = listen && ensureScrollTap();
+    if (gScrollTap) CGEventTapEnable(gScrollTap, gScrollTapOn);
 }
 
 static CFMachPortRef gSysKeyTap = nullptr;
@@ -575,6 +928,43 @@ static void minimizePlayerWindow(NSWindow *window);
 
 static bool isPlayerFullscreen(NSWindow *window) {
     return gTrueFullscreen || (window && (window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+}
+
+// Shape of the image before the first one arrives: the one that was asked for.
+static CGSize expectedVideo() {
+    if (videoSize.width > 0 && videoSize.height > 0) return videoSize;
+    const char *w = getenv("STREAM_CLIENT_WIDTH"), *h = getenv("STREAM_CLIENT_HEIGHT");
+    return w && h && atoi(w) > 0 && atoi(h) > 0 ? CGSizeMake(atoi(w), atoi(h)) : CGSizeMake(16, 9);
+}
+static CGFloat titleHeight(NSWindow *window) {
+    return window.frame.size.height - [window contentRectForFrameRect:window.frame].size.height;
+}
+static void placeFirstTime(NSWindow *window) {
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    if (screen) [window setFrame:firstFrame(screen.visibleFrame, expectedVideo(), titleHeight(window)) display:YES];
+}
+
+// The next session opens as this one was left. Only a window has a place to remember.
+static NSString *const kPlayerFrame = @"StreamPlayer";
+static void rememberWindow(NSWindow *window) {
+    if (!window || gFullscreenTransition) return;
+    const bool full = isPlayerFullscreen(window);
+    [NSUserDefaults.standardUserDefaults setBool:full forKey:@"player.fullscreen"];
+    if (!full && !inLiveResize && !window.miniaturized) [window saveFrameUsingName:kPlayerFrame];
+}
+
+// A window has the shape of the video, without black bars, and keeps it while it is resized. The
+// system forgets the shape when the window goes through full screen.
+static void fitWindowToVideo(NSWindow *window) {
+    if (!window || inLiveResize || gFullscreenTransition || isPlayerFullscreen(window)) return;
+    if (videoSize.width <= 0 || videoSize.height <= 0) return;
+    window.contentAspectRatio = videoSize;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    if (!screen) return;
+    const NSRect next = reshapedFrame(window.frame, videoSize, titleHeight(window), screen.visibleFrame);
+    if (NSEqualRects(next, window.frame)) return;
+    [window setFrame:next display:YES];
+    rememberWindow(window);
 }
 
 static void refreshTopInset(NSWindow *window) {
@@ -768,6 +1158,10 @@ static void installInput(NSWindow *window) {
     desktopInput = enabledFlag("STREAM_DESKTOP_INPUT");
     sysShortcutMode = parseSysShortcutMode(getenv("STREAM_CAPTURE_SYS_KEYS"));
     cmdAsControl = enabledFlag("STREAM_CMD_AS_CTRL");
+    macShortcuts = enabledFlag("STREAM_MAC_SHORTCUTS");
+    hostHoldsPointerFn = [] { return hostHoldsPointer; };
+    keyboardFocusedFn = [] { NSWindow *w = gPlayerWindow; return w && NSApp.active && w.isKeyWindow; };
+    onHostTraitsChanged = syncCapsLock;
     rawMouse = enabledFlag("STREAM_MOUSE_RAW");
     isWindowFullscreenFn = isPlayerFullscreen;
     onFullscreenToggle = togglePlayerFullscreen;
@@ -776,9 +1170,14 @@ static void installInput(NSWindow *window) {
     gPlayerWindow = window;
     const char *mode = getenv("STREAM_MOUSE");
     initialRelative = mode && !strcmp(mode, "relative");
-    relativeMode = initialRelative;
+    autoMouse = autoOffered = mode && !strcmp(mode, "auto");
+    const char *session = getenv("STREAM_SESSION_MODE");
+    gameSession = session && !strcmp(session, "game");
+    canConfinePointerFn = canConfinePointer;
+    autoWantsRelativeFn = autoWantsRelative;
+    relativeMode = initialRelative || (autoMouse && autoWantsRelative());
     absolute = !relativeMode;
-    mouse = (mode && !strcmp(mode, "absolute")) || initialRelative;
+    mouse = (mode && !strcmp(mode, "absolute")) || initialRelative || autoMouse;
     pad = !desktopInput && enabledFlag("STREAM_PAD");
     mic = enabledFlag("STREAM_MIC_GRANTED");
     emitInput = mouse || pad || mic;
@@ -796,6 +1195,7 @@ static void installInput(NSWindow *window) {
         syncSysKeyTap(window);
         if (desktopInput) inputTitle(window);
         syncMouseCaptureForWindow(window);
+        syncCapsLock();
         handleCursorStateChanged();
     }];
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
@@ -807,11 +1207,13 @@ static void installInput(NSWindow *window) {
         handleCursorStateChanged();
     }];
     [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        syncScrollTap(true);
+        rememberWindow(window);
         setMouseCapturedState(false);
         teardownSysKeyTap();
         stopAsyncInputWriter();
     }];
-    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
+    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel|NSEventMaskMagnify|NSEventMaskSwipe|NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged|NSEventMaskFlagsChanged|NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|NSEventMaskRightMouseDragged|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp)
       handler:^NSEvent *(NSEvent *e) {
         bool isKeyEvent = (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp || e.type == NSEventTypeFlagsChanged);
         if (!NSApp.active || !window.isKeyWindow || (isKeyEvent ? (e.window != nil && e.window != window) : (e.window != window))) return e;
@@ -834,7 +1236,7 @@ static void installInput(NSWindow *window) {
                 return nil;
             }
             if (mouse && !paused && down && !e.isARepeat && e.keyCode == 46 && (e.modifierFlags & local) == local) {
-                setRelativeMouseMode(!relativeMode, window, true);
+                toggleMouseMode(window);
                 return nil;
             }
             if (mouse && down && !e.isARepeat && e.keyCode == 12 && (e.modifierFlags & local) == local) {
@@ -859,7 +1261,13 @@ static void installInput(NSWindow *window) {
             if (paused) return e;
             if (mouse) {
                 StreamMetalView *mv = (StreamMetalView *)window.contentView;
+                const unsigned button = buttonBit(e);
+                if (pointerRoams() && !(gVisit.held & button)) {
+                    forgetSeenPointer(); // a drag from outside ends here: the pointer may come in now
+                    return e;
+                }
                 if ([mv isKindOfClass:StreamMetalView.class]) {
+                    placeNativeClick(window, mv, e);
                     NSPoint pt = (mouseCaptured && hasVirtualCursor)
                         ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
                         : [mv convertPoint:e.locationInWindow fromView:nil];
@@ -868,6 +1276,7 @@ static void installInput(NSWindow *window) {
                 hasPendingMousePt = false;
                 lastMouseSent = CACurrentMediaTime();
                 sendInput((MTKView *)window.contentView, e, false);
+                gVisit.held &= ~button;
             }
         } else if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown || e.type == NSEventTypeOtherMouseDown) {
             StreamMetalView *mv = (StreamMetalView *)window.contentView;
@@ -890,18 +1299,26 @@ static void installInput(NSWindow *window) {
                     hasVirtualCursor = true;
                     syncMouseCaptureForWindow(window);
                 }
+                // A click beside the image is for this Mac.
+                if (!gVisit.press(buttonBit(e), !pointerRoams() || clickInImage(mv, e.locationInWindow))) return e;
+                placeNativeClick(window, mv, e);
                 NSPoint curPt = (mouseCaptured && hasVirtualCursor)
                     ? NSMakePoint(virtualCursorPt.x, virtualCursorPt.y)
                     : pt;
                 [mv enforceCursorForPoint:curPt force:NO];
                 hasPendingMousePt = false;
                 lastMouseSent = CACurrentMediaTime();
+                endTextGesture();
                 sendInput((MTKView *)window.contentView, e, false);
             }
         } else if (paused) {
             return e;
         } else if (e.type == NSEventTypeScrollWheel) {
-            if (desktopInput) { wheel(e); }
+            if (desktopInput && !gScrollTapOn) scrolled(e);
+        } else if (e.type == NSEventTypeMagnify) {
+            if (desktopInput) pinched(e, window, window.contentView);
+        } else if (e.type == NSEventTypeSwipe) {
+            if (desktopInput) swiped(e, window, (MTKView *)window.contentView);
         } else if (e.type == NSEventTypeMouseMoved || e.type == NSEventTypeLeftMouseDragged ||
                    e.type == NSEventTypeRightMouseDragged || e.type == NSEventTypeOtherMouseDragged) {
             if (mouse) {
@@ -922,6 +1339,11 @@ static void installInput(NSWindow *window) {
                     if (!mouseCaptured && !inLiveResize) {
                         syncMouseCaptureForWindow(window);
                     }
+                    if (gMotionTapOn) return e;
+                    if (pointerIsNative()) {
+                        readNativePointer();
+                        return e;
+                    }
                     if (relativeMode) {
                         oweMouse(rawMouse, e);
                     } else if (mouseCaptured) {
@@ -930,7 +1352,8 @@ static void installInput(NSWindow *window) {
                             virtualCursorPt = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
                             hasVirtualCursor = true;
                         }
-                        virtualCursorPt = advanceVirtualCursor(virtualCursorPt, e.deltaX, e.deltaY, bounds, mv.isFlipped);
+                        const CGVector motion = mouseDelta(e.deltaX, e.deltaY);
+                        virtualCursorPt = advanceVirtualCursor(virtualCursorPt, motion.dx, motion.dy, bounds, mv.isFlipped);
                         if (hostCursorSync && hostCursorVisible) {
                             warpCursorCoalesced(window, mv, virtualCursorPt);
                         }
@@ -989,7 +1412,10 @@ static void extraInput(GCController *controller, uint8_t *packet, bool active) {
     posX += (int)fx; posY += (int)fy; fx -= trunc(fx); fy -= trunc(fy);
 }
 
-static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat) {
+static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *explicitWinPt, bool heartbeat,
+                              bool moveOnly) {
+    static unsigned sentButtons = 0;
+    unsigned held = 0;
     if (!emitInput) return;
     uint8_t packet[24] = {};
     const bool active = view.window.isKeyWindow && NSApp.active && !paused;
@@ -1012,10 +1438,14 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
             image = clampBoundsOrFallback(view.bounds, videoArea(view));
         }
         if (mouseCaptured || grabbed || NSPointInRect(pt, image)) {
-            const unsigned buttons = typing ? pointerButtons(unsigned(NSEvent.pressedMouseButtons),
-                event ? event.type : NSEventTypeApplicationDefined, event ? event.buttonNumber : -1) : 0;
+            unsigned buttons = !typing ? 0 : moveOnly ? sentButtons
+                : pointerButtons(unsigned(NSEvent.pressedMouseButtons),
+                    event ? event.type : NSEventTypeApplicationDefined, event ? event.buttonNumber : -1);
+            // In a window the hardware also reports the presses made outside the image.
+            if (typing && !moveOnly && windowFreesPointer()) buttons = gVisit.held &= buttons;
+            held = buttons;
             packet[15] = buttons & 3;
-            if (desktopInput) packet[18] = buttons & 28;
+            if (desktopInput) packet[18] = (buttons | swipedButton) & 28;
             if (!relativeMode && image.size.width > 0 && image.size.height > 0) {
                 double nx = fmin(1.0, fmax(0.0, (pt.x - NSMinX(image)) / image.size.width));
                 double rawY = (pt.y - NSMinY(image)) / image.size.height;
@@ -1027,6 +1457,7 @@ static void sendInputInternal(MTKView *view, NSEvent *event, const NSPoint *expl
             packet[14] = 0; packet[5] = 0;
         }
     }
+    sentButtons = held;
     if (pad) {
         GCController *controller = GCController.controllers.firstObject;
         extraInput(controller, packet, active);
@@ -1339,10 +1770,27 @@ static bool readExactFd(int fd, void *buf, size_t count) {
     return true;
 }
 
+static void setHostTraits(const HostTraits &traits) {
+    hostTraits = traits;
+    if (onHostTraitsChanged) onHostTraitsChanged();
+}
+
 static void forgetHostCursor() {
     hostCursorSync = false;
     hostCursorVisible = true;
+    hostHoldsPointer = false;
+    setHostTraits({});
     handleCursorStateChanged();
+    followHostPointer(gPlayerWindow);
+}
+
+// The pointer comes back where the other computer left it.
+static void setHostHold(bool held, uint16_t x, uint16_t y) {
+    hostHoldsPointer = held;
+    StreamMetalView *v = gStreamView;
+    if (held || !autoMouse || !relativeMode || !v) return;
+    keepPlace(v, clampPointToRect(imagePoint(v, CGPointMake(x / 65535.0, y / 65535.0)),
+                                  clampBoundsOrFallback(v.bounds, videoArea(v))));
 }
 
 static void readCursorStream(int fd) {
@@ -1368,6 +1816,9 @@ static void readCursorStream(int fd) {
         const uint16_t w = parsed.width, h = parsed.height;
         const uint16_t hotX = parsed.hotX, hotY = parsed.hotY;
         const uint16_t srcW = parsed.srcW, srcH = parsed.srcH;
+        const bool held = parsed.held;
+        const uint16_t atX = parsed.x, atY = parsed.y;
+        const HostTraits traits = parsed.traits;
         NSData *rgbaData = (tag == 4 && parsed.rgba && parsed.rgbaLen > 0)
             ? [NSData dataWithBytes:parsed.rgba length:parsed.rgbaLen]
             : nil;
@@ -1411,8 +1862,14 @@ static void readCursorStream(int fd) {
                 }
                 activeHostCursorHash = hash;
                 hostCursorVisible = true;
+            } else if (tag == 5) {
+                hostCursorSync = true;
+                setHostHold(held, atX, atY);
+            } else if (tag == 6) {
+                setHostTraits(traits);
             }
             handleCursorStateChanged();
+            followHostPointer(gPlayerWindow);
         });
     }
     dispatch_async(dispatch_get_main_queue(), ^{ forgetHostCursor(); });
@@ -2473,6 +2930,7 @@ static CGColorSpaceRef sdrLayerColorSpace() {
     syncMouseCaptureForWindow(w);
     syncSysKeyTap(w);
     if (desktopInput) { padsInput(NSApp.active && !paused); inputTitle(w); }
+    syncCapsLock();
     handleCursorStateChanged();
 }
 -(void)windowDidResignKey:(NSNotification *)notification {
@@ -2492,11 +2950,14 @@ static CGColorSpaceRef sdrLayerColorSpace() {
 }
 -(void)windowDidEndLiveResize:(NSNotification *)notification {
     inLiveResize = false;
+    fitWindowToVideo(notification.object);
+    rememberWindow(notification.object);
     pendingNonClientActivate = true;
     syncMouseCaptureForWindow(notification.object);
 }
 -(void)windowDidMove:(NSNotification *)notification {
     if (mouseCaptured) syncMouseCaptureForWindow(notification.object);
+    rememberWindow(notification.object);
 }
 -(void)windowDidMiniaturize:(NSNotification *)notification {
     (void)notification;
@@ -2509,6 +2970,7 @@ static CGColorSpaceRef sdrLayerColorSpace() {
 }
 -(void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    syncScrollTap(true);
     setMouseCapturedState(false);
     teardownSysKeyTap();
     closeFrames();
@@ -2541,6 +3003,7 @@ static CGColorSpaceRef sdrLayerColorSpace() {
 }
 -(void)windowDidEnterFullScreen:(NSNotification *)notification {
     refreshTopInset(notification.object);
+    rememberWindow(notification.object);
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     pendingNonClientActivate = false;
     syncMouseCaptureForWindow(notification.object);
@@ -2555,6 +3018,8 @@ static CGColorSpaceRef sdrLayerColorSpace() {
 }
 -(void)windowDidExitFullScreen:(NSNotification *)notification {
     refreshTopInset(notification.object);
+    fitWindowToVideo(notification.object);
+    rememberWindow(notification.object);
     if (desktopInput) { syncSysKeyTap(notification.object); inputTitle(notification.object); }
     syncMouseCaptureForWindow(notification.object);
     self.needsRedraw = YES;
@@ -2847,6 +3312,7 @@ static CGColorSpaceRef sdrLayerColorSpace() {
     if (vw != prevW || vh != prevH) {
         dispatch_async(dispatch_get_main_queue(), ^{
             videoSize = CGSizeMake(vw, vh);
+            fitWindowToVideo(gPlayerWindow);
             if (mouseCaptured && gPlayerWindow) syncMouseCaptureForWindow(gPlayerWindow);
             else handleCursorStateChanged();
         });
@@ -2948,6 +3414,10 @@ struct OverlaySnapshot {
     bool hdr = false;
     bool yuv444 = false;
     const char *sessionMode = nullptr;
+    const char *profile = nullptr;
+    bool mouse = false;
+    bool relative = false;
+    bool automatic = false;
     double rxFps = 0;
     double renderFps = 0;
     double bitrateKbps = 0;
@@ -2999,6 +3469,20 @@ static NSString *formatOverlayLimit(const NetTelemetry &net) {
         formatOverlayKbps(net.targetKbps), formatOverlayKbps(net.maximumKbps)];
 }
 
+// What the mouse does now, which may differ from what the profile started with.
+static NSString *formatOverlayMode(const OverlaySnapshot &s) {
+    if (!s.mouse) return nil;
+    return [NSString stringWithFormat:@"Modo    %@  ·  %@", s.relative ? @"Jogo" : @"Desktop",
+        s.automatic ? @"automático" : @"fixo"];
+}
+
+static NSString *formatOverlayProfile(const OverlaySnapshot &s) {
+    NSString *name = s.profile && *s.profile ? [NSString stringWithUTF8String:s.profile] : nil;
+    if (!name && s.sessionMode && !strcmp(s.sessionMode, "game")) name = @"Jogos";
+    else if (!name && s.sessionMode && !strcmp(s.sessionMode, "desktop")) name = @"Desktop";
+    return name ? [@"Perfil  " stringByAppendingString:name] : nil;
+}
+
 static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     NSString *res = (s.width > 0 && s.height > 0)
         ? [NSString stringWithFormat:@"%d×%d", s.width, s.height]
@@ -3007,10 +3491,10 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     NSString *dec = s.decodeMs > 0.005 ? [NSString stringWithFormat:@"%.1f ms", s.decodeMs] : @"—";
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     NSString *chroma = s.yuv444 ? @"4:4:4" : @"4:2:0";
-    NSString *modeTag = (s.sessionMode && !strcmp(s.sessionMode, "game")) ? @"  ·  Jogo"
-        : ((s.sessionMode && !strcmp(s.sessionMode, "desktop")) ? @"  ·  Desktop" : @"");
-    [lines addObject:[NSString stringWithFormat:@"STREAM  ·  %s  ·  %@  ·  %@  ·  %@%@  ·  Metal",
-        overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR", chroma, modeTag]];
+    [lines addObject:[NSString stringWithFormat:@"STREAM  ·  %s  ·  %@  ·  %@  ·  %@  ·  Metal",
+        overlayCodecName(s.codecId), res, s.hdr ? @"HDR" : @"SDR", chroma]];
+    if (NSString *mode = formatOverlayMode(s)) [lines addObject:mode];
+    if (NSString *profile = formatOverlayProfile(s)) [lines addObject:profile];
     [lines addObject:[NSString stringWithFormat:@"FPS     %.1f rx  ·  %.1f tela", s.rxFps, s.renderFps]];
     [lines addObject:[NSString stringWithFormat:@"Taxa    %@  ·  Dec %@", rate, dec]];
     if (NSString *limit = formatOverlayLimit(s.net)) [lines addObject:limit];
@@ -3131,6 +3615,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
             syncSysKeyTap(window);
             return;
         }
+        rememberWindow(window);
         gSavedWindowedFrame = window.frame;
         gHasSavedWindowedFrame = true;
         NSScreen *screen = window.screen ?: NSScreen.mainScreen;
@@ -3154,6 +3639,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
         if (!gTrueFullscreen) return;
         gFullscreenTransition = true;
         gTrueFullscreen = false;
+        syncConfinement();
         @try {
             [NSApp setPresentationOptions:NSApplicationPresentationDefault];
         } @catch (NSException *) {}
@@ -3164,8 +3650,7 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
             gSavedWindowedFrame.size.height >= 240) {
             [window setFrame:gSavedWindowedFrame display:YES];
         } else {
-            [window setFrame:NSMakeRect(0, 0, 960, 540) display:YES];
-            [window center];
+            placeFirstTime(window);
         }
         refreshTopInset(window);
         if (desktopInput) {
@@ -3177,10 +3662,12 @@ static void setTrueFullscreen(NSWindow *window, bool enter) {
         }
         [window makeKeyAndOrderFront:nil];
         gFullscreenTransition = false;
+        fitWindowToVideo(window);
         syncMouseCaptureForWindow(window);
         syncSysKeyTap(window);
         requestFullscreenRedraw();
     }
+    rememberWindow(window);
 }
 
 static void togglePlayerFullscreen(NSWindow *window) {
@@ -3332,6 +3819,18 @@ static void showMouseToast(NSString *text, bool persistent) {
     }
 }
 
+// Short notices that arrive as one byte. They match `Notice` in desktop/src/notice.rs.
+static NSString *quickNotice(uint8_t code) {
+    switch (code) {
+    case 16: return @"Grande demais para copiar (limite de 3,9 MB)";
+    case 17: return @"Só dá para copiar um arquivo por vez";
+    case 18: return @"Atualize o Stream no outro computador para copiar textos grandes";
+    case 19: return @"Microfone desconectado";
+    case 20: return @"Microfone de volta";
+    default: return nil;
+    }
+}
+
 #ifndef STREAM_METAL_TEST
 static OverlayHUDView *overlayHud = nil;
 static StatusBannerView *statusBanner = nil;
@@ -3348,7 +3847,9 @@ static void drainStatsSocket() {
     for (int i = 0; i < 16; ++i) {
         const ssize_t size = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (size <= 0) break;
-        if (size == 1) {
+        if (size == 1 && buf[0] > 2) {
+            if (NSString *notice = quickNotice(buf[0])) showPlayerToast(notice, false);
+        } else if (size == 1) {
             linkLost = buf[0] == 1;
             captureLost = buf[0] == 2;
             // The next session in this window has its own first image.
@@ -3491,6 +3992,10 @@ int main() {
             snap.hdr = activeHdr.load(std::memory_order_relaxed);
             snap.yuv444 = activeYuv444.load(std::memory_order_relaxed);
             snap.sessionMode = getenv("STREAM_SESSION_MODE");
+            snap.profile = getenv("STREAM_PROFILE");
+            snap.mouse = mouse;
+            snap.relative = relativeMode;
+            snap.automatic = autoMouse;
             snap.rxFps = double(curDecoded - prevDecoded) / dt;
             snap.renderFps = double(curCompleted - prevCompleted) / dt;
             snap.bitrateKbps = double(curBytes - prevBytes) * 8.0 / (dt * 1000.0);
@@ -3572,7 +4077,7 @@ int main() {
         }];
 
         keepDisplayAwake(true);
-        [window center];
+        if (![window setFrameUsingName:kPlayerFrame]) placeFirstTime(window);
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         if (enabledFlag("STREAM_FULLSCREEN")) {
@@ -3581,6 +4086,7 @@ int main() {
                 syncSysKeyTap(window);
             });
         }
+        rememberWindow(window);
         syncMouseCaptureForWindow(window);
         [view refreshCursor];
         if (const char *cursorEnv = getenv("STREAM_CURSOR_FD")) {

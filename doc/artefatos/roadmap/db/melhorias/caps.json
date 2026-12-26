@@ -1,0 +1,18 @@
+{
+  "ordem": 9,
+  "nome": "Caps Lock",
+  "sente": "O Caps do PC fica sempre igual ao do Mac.",
+  "antes": "pode ficar invertido",
+  "depois": "sempre igual",
+  "mac": true,
+  "windows": true,
+  "muda": [
+    "O estado é acertado no começo, quando a janela volta à frente e a cada toque.",
+    "O teclado numérico do Mac sempre dá números no PC."
+  ],
+  "tecnico": "O Mac manda o estado, e não só o toque; o PC só toca a tecla se estiver diferente.",
+  "grupo": 2,
+  "etapa": 5,
+  "medido": false,
+  "nota": "Falta atualizar o PC"
+}

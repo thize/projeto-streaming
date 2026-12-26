@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px, rgb};
 
 const SHORTCUTS: [(&str, &str); 10] = [
     ("Ctrl+Alt+Shift+Z", "Liberar ou capturar o mouse"),
-    ("Ctrl+Alt+Shift+M", "Alternar mouse relativo e absoluto"),
+    ("Ctrl+Alt+Shift+M", "Alternar o mouse automático e o fixo"),
     ("Ctrl+Alt+Shift+X", "Tela cheia"),
     ("Ctrl+Alt+Shift+O", "Estatísticas ao vivo"),
     (

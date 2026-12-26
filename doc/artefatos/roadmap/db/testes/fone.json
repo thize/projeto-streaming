@@ -1,0 +1,11 @@
+{
+ "ordem": 13,
+ "onde": "mac",
+ "assunto": "Microfone",
+ "passo": "Durante uma sessão com microfone, desligue o fone e ligue de novo.",
+ "espera": "Aparece o aviso, e a voz volta sozinha.",
+ "melhorias": [
+  "microfone"
+ ],
+ "feito": false
+}

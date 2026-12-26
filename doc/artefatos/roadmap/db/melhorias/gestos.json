@@ -1,0 +1,18 @@
+{
+  "ordem": 3,
+  "nome": "Gestos do trackpad",
+  "sente": "Pinça dá zoom e três dedos voltam a página.",
+  "antes": "não fazem nada",
+  "depois": "zoom, voltar e avançar",
+  "mac": true,
+  "windows": false,
+  "muda": [
+    "Abrir e fechar os dedos vira Control com a roda no PC.",
+    "Deslizar com três dedos vira os botões de voltar e avançar, se o gesto estiver ligado no Mac.",
+    "Desligado durante jogos."
+  ],
+  "tecnico": "Eventos de ampliação e de deslizar do macOS.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": false
+}

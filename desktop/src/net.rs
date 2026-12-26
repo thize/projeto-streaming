@@ -1,5 +1,6 @@
 use crate::{
     media,
+    notice::Notice,
     player::{AbortOnDrop, FirstImage, Player, Purpose, Signal, Silence},
 };
 use anyhow::{Context, Result, ensure};
@@ -550,6 +551,18 @@ enum RawStreamMode {
 }
 
 const CURSOR_SENTINEL: u32 = 0xFFFF_FFFE;
+
+/// The message with this tag says what the host is like. The capture fills it, except for the bit of
+/// its last byte that says that this process understands the newer clipboard messages.
+const CURSOR_TRAITS: u8 = 6;
+const TRAITS_NEWER_CLIPBOARD: u8 = 2;
+
+fn traits_flags(message: &mut [u8]) -> Option<&mut u8> {
+    match message {
+        [CURSOR_TRAITS, _, _, _, _, _, _, flags, ..] => Some(flags),
+        _ => None,
+    }
+}
 
 const CURSOR_QUEUE: usize = 8;
 const CURSOR_WRITE: Duration = Duration::from_millis(250);
@@ -1962,7 +1975,10 @@ pub(crate) async fn send_session_with_hello(
                     break;
                 };
                 match item {
-                    RawStreamItem::Cursor(msg) => {
+                    RawStreamItem::Cursor(mut msg) => {
+                        if let Some(flags) = traits_flags(&mut msg) {
+                            *flags |= TRAITS_NEWER_CLIPBOARD;
+                        }
                         if cursor.send(msg) {
                             link.write(b"C1").await;
                         }
@@ -2331,11 +2347,11 @@ pub(crate) async fn send_session_with_hello(
             if let Some(DemoChannel::Catalog(catalog)) = demo {
                 catalog.channel(&c, extras).await
             } else {
-                crate::extras::channel(&c, true, extras, commands).await
+                crate::extras::channel(&c, None, extras, commands).await
             }
             #[cfg(not(debug_assertions))]
             {
-                crate::extras::channel(&c, true, extras, commands).await
+                crate::extras::channel(&c, None, extras, commands).await
             }
         };
         if let Err(e) = res {
@@ -2850,7 +2866,11 @@ async fn client_session(
         mute.set(true);
     }
     let report_sound = |service| {
-        crate::session_log::warn("client", &format!("sound stopped: {service:?}"));
+        if service == crate::audio::Service::MicrophoneBack {
+            crate::session_log::info("client", "microphone back");
+        } else {
+            crate::session_log::warn("client", &format!("sound stopped: {service:?}"));
+        }
         status(crate::audio::client_event(service));
     };
     while let Ok(service) = sound_rx.try_recv() {
@@ -2886,19 +2906,23 @@ async fn client_session(
     let player = slot.as_mut().context("player ausente")?;
     player.playing = None;
     let mut exit = player.exit();
+    let notices = player.notices();
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
+    let (newer_clipboard, told) = tokio::sync::watch::channel(false);
     #[cfg(any(windows, target_os = "macos"))]
     let _cursor_task = player.cursor.clone().map(|cursor| {
         let c = c.clone();
         AbortOnDrop(tokio::spawn(async move {
+            // An empty message tells the window to forget what the last session said. This one may
+            // not open the channel.
+            if cursor.send(vec![0; 4]).await.is_err() {
+                return;
+            }
             let Ok(mut stream) = c.accept_uni().await else {
                 return;
             };
             let mut magic = [0u8; 4];
             if stream.read_exact(&mut magic).await.is_err() || &magic != b"CUR1" {
-                return;
-            }
-            // An empty message tells the window to forget what the last channel said.
-            if cursor.send(vec![0; 4]).await.is_err() {
                 return;
             }
             let mut size = [0u8; 4];
@@ -2909,9 +2933,15 @@ async fn client_session(
                 }
                 let mut message = vec![0; 4 + len];
                 message[..4].copy_from_slice(&size);
-                if stream.read_exact(&mut message[4..]).await.is_err()
-                    || cursor.send(message).await.is_err()
+                if stream.read_exact(&mut message[4..]).await.is_err() {
+                    break;
+                }
+                if traits_flags(&mut message[4..])
+                    .is_some_and(|flags| *flags & TRAITS_NEWER_CLIPBOARD != 0)
                 {
+                    newer_clipboard.send_replace(true);
+                }
+                if cursor.send(message).await.is_err() {
                     break;
                 }
             }
@@ -2958,8 +2988,13 @@ async fn client_session(
     };
     let _extras_task = (extras != 0).then(|| {
         let c_ext = c.clone();
+        let viewer = crate::extras::Viewer {
+            host: addr,
+            told,
+            notices: notices.clone(),
+        };
         AbortOnDrop(tokio::spawn(async move {
-            if let Err(e) = crate::extras::channel(&c_ext, false, extras, None).await {
+            if let Err(e) = crate::extras::channel(&c_ext, Some(viewer), extras, None).await {
                 eprintln!("extras_channel_stopped: {e:#}");
             }
         }))
@@ -3098,7 +3133,14 @@ async fn client_session(
                     }
                 }
             }
-            Some(service) = sound_rx.recv() => report_sound(service),
+            Some(service) = sound_rx.recv() => {
+                report_sound(service);
+                match service {
+                    crate::audio::Service::Microphone => notices.over_image(Notice::MicrophoneLost),
+                    crate::audio::Service::MicrophoneBack => notices.over_image(Notice::MicrophoneBack),
+                    _ => {}
+                }
+            }
             Some(()) = player.keyframes.recv(), if rfd && end.is_none() => {
                 let now_ms = start.elapsed().as_millis() as u64;
                 cached_rtt_ms = c.rtt().as_millis() as u64;
@@ -3692,6 +3734,9 @@ struct Teller<'a, F: Fn(&str)> {
     resuming: std::cell::Cell<bool>,
     lost: std::cell::Cell<bool>,
     held: std::cell::RefCell<Vec<String>>,
+    /// Whether the app was told that the microphone is out, and what the attempt says of it.
+    mic_out: std::cell::Cell<bool>,
+    mic: std::cell::Cell<Option<bool>>,
 }
 
 impl<'a, F: Fn(&str)> Teller<'a, F> {
@@ -3701,9 +3746,16 @@ impl<'a, F: Fn(&str)> Teller<'a, F> {
             resuming: false.into(),
             lost: false.into(),
             held: Vec::new().into(),
+            mic_out: false.into(),
+            mic: None.into(),
         }
     }
     fn tell(&self, line: &str) {
+        let mic = match line {
+            "mic-on" | "mic-back" => Some(false),
+            "mic-unavailable" => Some(true),
+            _ => None,
+        };
         match line {
             "reconnecting" => {
                 if !self.lost.replace(true) {
@@ -3715,8 +3767,17 @@ impl<'a, F: Fn(&str)> Teller<'a, F> {
                     (self.status)(line);
                 }
             }
-            "video-ready" if self.resuming.replace(false) => self.tell("reconnected"),
+            "video-ready" if self.resuming.replace(false) => {
+                self.tell("reconnected");
+                // Each session opens the microphone again.
+                match self.mic.take() {
+                    Some(false) if self.mic_out.get() => self.tell("mic-back"),
+                    Some(true) if !self.mic_out.get() => self.tell("mic-unavailable"),
+                    _ => {}
+                }
+            }
             _ if self.resuming.get() => {
+                self.mic.set(mic.or(self.mic.get()));
                 let first = line.split(' ').next().unwrap_or_default();
                 if matches!(first, "error" | "revoked" | "certificate") {
                     self.held.borrow_mut().push(line.to_owned());
@@ -3724,12 +3785,16 @@ impl<'a, F: Fn(&str)> Teller<'a, F> {
                     (self.status)(line);
                 }
             }
-            _ => (self.status)(line),
+            _ => {
+                self.mic_out.set(mic.unwrap_or(self.mic_out.get()));
+                (self.status)(line);
+            }
         }
     }
     fn attempt(&self) {
         self.resuming.set(true);
         self.held.borrow_mut().clear();
+        self.mic.set(None);
         self.tell("reconnecting");
     }
     fn give_up(&self) {
@@ -3843,6 +3908,45 @@ pub async fn check() -> Result<()> {
     println!("{}", serde_json::to_string(&stats)?);
     ensure!(stats.delivered == sent && stats.bytes > 0 && stats.lost == 0);
     Ok(())
+}
+
+#[test]
+fn the_microphone_of_a_resumed_session_is_told_once() {
+    let said = std::cell::RefCell::new(Vec::new());
+    let status = |line: &str| said.borrow_mut().push(line.to_owned());
+    let teller = Teller::new(&status);
+    // How each attempt goes, and what the app hears of it.
+    let outage = |lines: &[&str], heard: &[&str]| {
+        teller.attempt();
+        for line in lines {
+            teller.tell(line);
+        }
+        assert_eq!(
+            said.take(),
+            [&["reconnecting", "reconnected"], heard].concat()
+        );
+    };
+    outage(&["mic-on", "video-ready"], &[]);
+    // It went away during the outage, or right after it.
+    outage(
+        &["mic-on", "mic-unavailable", "video-ready"],
+        &["mic-unavailable"],
+    );
+    outage(&["mic-on", "mic-unavailable", "video-ready"], &[]);
+    // It was plugged in again meanwhile.
+    outage(&["mic-on", "video-ready"], &["mic-back"]);
+    outage(
+        &["mic-on", "video-ready", "mic-unavailable"],
+        &["mic-unavailable"],
+    );
+    outage(&["video-ready", "mic-back"], &["mic-back"]);
+    // Only the attempt that worked counts.
+    teller.attempt();
+    teller.tell("mic-unavailable");
+    teller.attempt();
+    teller.tell("mic-on");
+    teller.tell("video-ready");
+    assert_eq!(said.take(), ["reconnecting", "reconnected"]);
 }
 
 #[tokio::test]
@@ -4530,6 +4634,16 @@ mod resume_tests {
         assert!(!resumable(&anyhow::anyhow!("player encerrado")));
         let pauses: Vec<_> = (0..5).map(|n| resume_pause(n).as_millis()).collect();
         assert_eq!(pauses, [250, 500, 1000, 2000, 2000]);
+    }
+}
+
+#[test]
+fn the_host_says_in_the_cursor_channel_that_it_knows_the_newer_clipboard() {
+    let mut traits = [6, 96, 0, 3, 0, 3, 0, 1, 9];
+    *traits_flags(&mut traits).unwrap() |= TRAITS_NEWER_CLIPBOARD;
+    assert_eq!(traits, [6, 96, 0, 3, 0, 3, 0, 3, 9]);
+    for other in [&mut [6, 96, 0, 3, 0, 3, 0][..], &mut [5; 8], &mut []] {
+        assert!(traits_flags(other).is_none());
     }
 }
 

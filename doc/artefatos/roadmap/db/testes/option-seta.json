@@ -1,0 +1,11 @@
+{
+ "ordem": 2,
+ "onde": "mac",
+ "assunto": "Atalhos",
+ "passo": "Num texto do PC, use Option + seta e Command + seta.",
+ "espera": "O cursor pula a palavra e vai ao começo ou fim da linha.",
+ "melhorias": [
+  "atalhos"
+ ],
+ "feito": false
+}

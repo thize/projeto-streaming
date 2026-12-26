@@ -10,6 +10,10 @@ const WINDOW: Duration = Duration::from_millis(300);
 const MEMORY: Duration = Duration::from_millis(1200);
 const FLOOR_MEMORY: Duration = Duration::from_secs(30);
 const SECOND: Duration = Duration::from_secs(1);
+/// Nothing left for this long: the picture stood still, and that time says nothing about the link.
+const IDLE: Duration = Duration::from_millis(200);
+/// Traffic that a rate needs behind it before it decides anything.
+const LEAST_MS: u64 = 100;
 
 /// Encoder bitrate that fits `target` together with `fec` percent of repair data.
 pub fn video_kbps(target: u32, fec: u8) -> u32 {
@@ -172,12 +176,16 @@ pub struct Flow {
     ceiling: Option<u32>,
     handed: u64,
     sent: VecDeque<(Instant, u64)>,
+    /// First send of the session, or after the last silence.
+    began: Option<Instant>,
     marks: VecDeque<Mark>,
     last_seq: Option<u32>,
     floor: Floor,
     inflated: u8,
     signal: Option<(Instant, Instant)>,
     cut: Option<Instant>,
+    /// Where a cut with none shortly before it goes straight back to, once, if the link stays calm.
+    bounce: Option<u32>,
     raised: Option<Instant>,
     near: Option<Instant>,
     hole: Option<Hole>,
@@ -212,6 +220,7 @@ pub enum Room {
 impl Flow {
     const FIRST_TRY: Duration = Duration::from_secs(4);
     const LAST_TRY: Duration = Duration::from_secs(20);
+    const BOUNCE_STEP: Duration = Duration::from_millis(400);
     pub fn new(maximum: u32) -> Self {
         Self {
             minimum: (maximum / 4).clamp(600, 2_000).min(maximum),
@@ -220,12 +229,14 @@ impl Flow {
             ceiling: None,
             handed: 0,
             sent: VecDeque::new(),
+            began: None,
             marks: VecDeque::new(),
             last_seq: None,
             floor: Floor::default(),
             inflated: 0,
             signal: None,
             cut: None,
+            bounce: None,
             raised: None,
             near: None,
             hole: None,
@@ -296,6 +307,13 @@ impl Flow {
         self.inflated > 0
     }
     pub fn sent(&mut self, bytes: usize, now: Instant) {
+        // While packets still wait on the way, the link is not idle.
+        if self.sent.back().is_none_or(|(last, _)| {
+            now.saturating_duration_since(*last) >= IDLE && self.inflated == 0
+        }) {
+            self.began = Some(now);
+            self.sent.push_back((now, self.handed));
+        }
         self.handed += bytes as u64;
         self.sent.push_back((now, self.handed));
         while self
@@ -305,6 +323,10 @@ impl Flow {
         {
             self.sent.pop_front();
         }
+    }
+    /// In the first second of traffic.
+    fn early(&self, t: Instant) -> bool {
+        self.began.is_some_and(|b| b <= t && t < b + SECOND)
     }
     fn sent_by(&self, t: Instant) -> u64 {
         let after = self.sent.partition_point(|(at, _)| *at <= t);
@@ -354,25 +376,47 @@ impl Flow {
         while self.marks.len() > 2 && now.saturating_duration_since(self.marks[1].at) >= MEMORY {
             self.marks.pop_front();
         }
-        let prior = prior?;
+        let Some(prior) = prior else {
+            // Before the first frames fill any queue: the round trip that later ones compare with.
+            self.floor.add(rtt, now);
+            return None;
+        };
         let gap = r.clock_ms.wrapping_sub(prior.clock_ms);
-        let silent = mark.raw == prior.raw && mark.sent.saturating_sub(prior.sent) > 2_400;
+        // When the traffic that lasts until now could first be heard of.
+        let began = self.began.map_or(now, |t| (t + rtt).min(now));
+        let silent = mark.raw == prior.raw
+            && mark.sent.saturating_sub(prior.sent) > 2_400
+            && prior.at >= began;
         if silent || u64::from(gap) >= 3 * REPORT_STEP_MS {
             let cut = self.hole.as_ref().is_some_and(|h| h.cut);
             self.hole = Some(Hole { end: now, cut });
         }
 
-        // The newest report at least one window old, so the window is as short as it can be.
+        // The newest report at least one window old, so the window is as short as it can be, or the
+        // last one before that traffic. Only the time with traffic counts. The first cut of a session
+        // may be far from enough, so the next look comes sooner.
+        let hurry = self
+            .cut
+            .is_some_and(|t| self.early(t) && now < t + 2 * SECOND);
+        let window = if hurry { WINDOW / 2 } else { WINDOW };
         let start = self
             .marks
             .iter()
             .rev()
-            .find(|m| now.saturating_duration_since(m.at) >= WINDOW)
+            .find(|m| now.saturating_duration_since(m.at) >= window || m.at <= began)
             .copied()?;
-        let span = u64::from(mark.clock_ms.wrapping_sub(start.clock_ms)).max(1);
-        let rate = |bytes: u64| (bytes * 8 / span).min(2_000_000) as u32;
-        let received = rate(mark.raw.saturating_sub(start.raw));
-        let sent = rate(mark.sent.saturating_sub(start.sent));
+        let span = u64::from(mark.clock_ms.wrapping_sub(start.clock_ms))
+            .min(now.saturating_duration_since(began).as_millis() as u64);
+        let measured = span >= LEAST_MS;
+        let rate = |bytes: u64, ms: u64| (bytes * 8 / ms.max(1)).min(2_000_000) as u32;
+        let (received, sent) = if measured {
+            (
+                rate(mark.raw.saturating_sub(start.raw), span),
+                rate(mark.sent.saturating_sub(start.sent), span),
+            )
+        } else {
+            (self.received, 0)
+        };
         if received > 0 {
             self.received = received;
         }
@@ -400,10 +444,14 @@ impl Flow {
                 }
             });
             self.signal = Some((since, now));
+            // Refused: from here on it goes up with care.
+            if self.raised > self.cut {
+                self.bounce = None;
+            }
         }
 
         // Too little traffic to compare: one frame at the edge of the window would decide.
-        let enough = mark.sent.saturating_sub(start.sent) >= 24_000;
+        let enough = measured && mark.sent.saturating_sub(start.sent) >= 24_000;
         let full = u64::from(sent) * 10 >= u64::from(self.target) * 8;
         // A calm picture uses less than it may. Only a cut below what it uses changes anything.
         let used = self.target.min(sent);
@@ -424,7 +472,7 @@ impl Flow {
         }
 
         // With frames piling up in this machine the link is full, whatever was sent meanwhile.
-        if self.draining || short && (lossy || delayed) {
+        if measured && self.draining || short && (lossy || delayed) {
             self.trial = None;
             if in_hole {
                 let hole = self.hole.as_mut()?;
@@ -446,6 +494,14 @@ impl Flow {
                 pct(received, 85).max(pct(used, 70))
             };
             let change = self.lower(next, used, Some(received), now);
+            // A hiccup holds packets and reports back and then lets them all go. The same amount in
+            // each report, on time, is a slower link, and going straight back would only fill it.
+            let last = rate(mark.raw.saturating_sub(prior.raw), gap.into());
+            let on_time = prior.at > start.at.max(began)
+                && now.saturating_duration_since(prior.at).as_millis() as u64 >= LEAST_MS;
+            if on_time && last.abs_diff(received) < pct(received, 10) {
+                self.bounce = None;
+            }
             // The picture is broken already, and a keyframe would be lost behind that queue.
             if change.is_some() && lossy && self.delay >= Duration::from_millis(60) {
                 self.pause = Some(now + self.delay.min(SECOND / 2));
@@ -453,7 +509,7 @@ impl Flow {
             return change;
         }
         if let Some(trial) = &self.trial {
-            if now.saturating_duration_since(trial.at) < 2 * SECOND {
+            if now.saturating_duration_since(trial.at) < 2 * SECOND || !measured {
                 return None;
             }
             let trial = self.trial.take()?;
@@ -508,10 +564,11 @@ impl Flow {
             let change = self.lower(pct(self.target, 85), used, None, now);
             if change.is_some() {
                 self.trial = Some(trial);
+                self.bounce = None;
             }
             return change;
         }
-        if losing > 0 {
+        if losing > 0 || self.draining {
             return None;
         }
         self.raise(u64::from(sent) * 2 >= u64::from(self.target), now)
@@ -527,7 +584,10 @@ impl Flow {
         let first = self
             .cut
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1500));
-        let next = if first { next.max(pct(used, 70)) } else { next }.max(self.minimum);
+        // Nothing has shown yet that the link takes what a session starts with.
+        let fresh = self.cut.is_none() && self.early(now);
+        let least = pct(used, if fresh { 55 } else { 70 });
+        let next = if first { next.max(least) } else { next }.max(self.minimum);
         if next >= self.target {
             return None;
         }
@@ -540,6 +600,7 @@ impl Flow {
             None if first => Some(self.target),
             None => self.ceiling,
         };
+        self.bounce = (!again).then_some(self.target);
         self.cut = Some(now);
         self.near = None;
         // Refused after a few steps: the limit is still there.
@@ -556,6 +617,21 @@ impl Flow {
     fn raise(&mut self, busy: bool, now: Instant) -> Option<Reason> {
         let since = |t: Option<Instant>| t.map(|t| now.saturating_duration_since(t));
         let quiet = since(self.signal.map(|(_, last)| last));
+        // A lone cut and then a whole second without any sign: it was a hiccup.
+        let calm = |d: Option<Duration>| d.is_none_or(|d| d >= SECOND);
+        if let Some(to) = self.bounce.map(|to| to.min(self.maximum))
+            && to > self.target
+            && calm(quiet)
+            && calm(since(self.cut))
+        {
+            if since(self.raised).is_some_and(|d| d < Self::BOUNCE_STEP) {
+                return None;
+            }
+            self.target = pct(self.target, 150).min(to);
+            self.raised = Some(now);
+            self.bounce = Some(to).filter(|to| *to > self.target);
+            return Some(Reason::Stable);
+        }
         if self.target >= self.maximum
             || quiet.is_some_and(|d| d < 2 * SECOND)
             || since(self.cut).is_some_and(|d| d < 2 * SECOND)
@@ -751,6 +827,10 @@ mod sim {
         /// The congestion window of quinn grows without end while the stream does not fill it, so in
         /// practice nothing waits in this machine.
         pub open: bool,
+        /// When the first frame leaves.
+        pub first: u64,
+        /// From when to when the link keeps what it has, without losing any of it.
+        pub held: (u64, u64),
     }
     impl Default for Link {
         fn default() -> Self {
@@ -764,6 +844,8 @@ mod sim {
                 least: 0,
                 key: 5,
                 open: true,
+                first: 0,
+                held: (0, 0),
             }
         }
     }
@@ -809,7 +891,7 @@ mod sim {
         let (mut next, mut shown) = (0u32, 0u64);
         for now in 0..length {
             // Encoder.
-            if now * 60 / 1000 != (now + 1) * 60 / 1000 {
+            if now >= link.first && now * 60 / 1000 != (now + 1) * 60 / 1000 {
                 let mut key = key_at.is_some_and(|t| now >= t);
                 let mut skip = holding && !key;
                 if let Control::New(flow, _) = &mut control {
@@ -922,7 +1004,9 @@ mod sim {
                 }
             }
             // Bottleneck.
-            credit += i64::from((link.kbps)(now)) / 8;
+            if !(link.held.0..link.held.1).contains(&now) {
+                credit += i64::from((link.kbps)(now)) / 8;
+            }
             while credit >= PACKET as i64
                 && let Some(p) = queue.pop_front()
             {
@@ -1234,6 +1318,73 @@ mod sim {
         }
     }
 
+    /// From a real session: 53 Mbps allowed, 28 ms each way, and a link that holds packets for a
+    /// moment right after the first frame. It ended at 7 Mbps and took 14 s to come back.
+    #[test]
+    fn a_pause_at_the_start_costs_little_and_not_for_long() {
+        for (key, scene, first, after, length, queue) in [
+            (5, 53_000, 510, 40, 400, 8_000_000),
+            (5, 16_000, 540, 0, 160, 400_000),
+            (2, 16_000, 480, 0, 200, 400_000),
+            (2, 16_000, 450, 0, 240, 400_000),
+            (1, 30_000, 570, 0, 120, 400_000),
+            (2, 3_000, 480, 0, 600, 8_000_000),
+        ] {
+            let end = first + after + length;
+            let link = Link {
+                key,
+                scene,
+                first,
+                held: (first + after, end),
+                queue,
+                ..Default::default()
+            };
+            let o = run(53_000, new(53_000), &link, end + 3_100);
+            let least = *o.track.iter().min().unwrap();
+            assert!(
+                least >= scene / 2 && o.last >= 47_700,
+                "{key} {scene} {first} {after} {length} {:?}",
+                o.changes
+            );
+        }
+    }
+
+    #[test]
+    fn a_lone_cut_is_undone_as_soon_as_the_link_is_calm() {
+        for (held, queue) in [((5_000, 5_400), 400_000), ((5_000, 5_200), 200_000)] {
+            let link = Link {
+                held,
+                queue,
+                key: 2,
+                ..Default::default()
+            };
+            let o = run(53_000, new(53_000), &link, 12_000);
+            let (cut, low) = o.changes[0];
+            assert!(low < 40_000, "{:?}", o.changes);
+            assert_eq!(o.at(cut + 1_000), low, "a whole second of calm comes first");
+            assert_eq!(o.at(cut + 2_500), 53_000, "{:?}", o.changes);
+            assert_eq!(o.last, 53_000);
+        }
+    }
+
+    #[test]
+    fn a_refused_return_is_not_repeated() {
+        let link = Link {
+            kbps: stepped(&[(0, 100_000), (5_000, 0), (5_700, 42_000)]),
+            key: 2,
+            ..Default::default()
+        };
+        let o = run(53_000, new(53_000), &link, 30_000);
+        let mut was = 53_000;
+        let mut leaps = 0;
+        for (_, kbps) in &o.changes {
+            leaps += u32::from(*kbps > was * 120 / 100);
+            was = *kbps;
+        }
+        assert_eq!(leaps, 1, "{:?}", o.changes);
+        assert!(o.at(12_000) < 42_000 && o.last > 30_000, "{:?}", o.changes);
+    }
+
     #[test]
     fn a_longer_route_costs_one_short_trial() {
         let link = Link {
@@ -1325,6 +1476,43 @@ mod tests {
             (2..20).map(|s| repair.percent(10, later(s))).last(),
             Some(10)
         );
+    }
+
+    #[test]
+    fn a_rate_counts_only_the_time_with_traffic() {
+        let (mut flow, t0) = (Flow::new(53_000), Instant::now());
+        let (ms, rtt) = (Duration::from_millis, Duration::from_millis(56));
+        let mut raw = 0;
+        let mut seen = 0;
+        // 16 Mbps in frames, from 470 ms on and again after two still seconds.
+        for now in 0..5_000u32 {
+            let (busy, at) = (|t| matches!(t, 470..2_000 | 4_000..), t0 + ms(now.into()));
+            if busy(now) && now % 16 == 0 {
+                flow.sent(32_000, at);
+            }
+            if now >= 56 && busy(now - 56) && (now - 56) % 16 == 0 {
+                raw += 32_000;
+            }
+            if now % 150 == 0 {
+                let r = Report {
+                    seq: now / 150 + 1,
+                    clock_ms: now,
+                    raw,
+                    ..Default::default()
+                };
+                assert_eq!(flow.report(r, rtt, 0, at), None);
+                // The first 100 ms say too little.
+                if busy(now) && busy(now.saturating_sub(156)) {
+                    seen += 1;
+                    assert!(
+                        (13_000..20_000).contains(&flow.received),
+                        "{now} {}",
+                        flow.received
+                    );
+                }
+            }
+        }
+        assert!(seen > 10 && flow.target() == 53_000);
     }
 
     #[test]

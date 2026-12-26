@@ -1,4 +1,5 @@
 //! Game profiles stay foreground-bound. Full input requires the separate Desktop grant.
+use crate::{flat_pointer, locks};
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::POINT,
@@ -8,6 +9,8 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
+/// In the order of `locks::SCANS`.
+const LOCKS: [u16; 3] = [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL];
 const KEYS: [u16; 7] = [VK_W, VK_A, VK_S, VK_D, VK_SPACE, VK_E, VK_F];
 pub fn foreground(pid: u32) -> bool {
     let mut current = 0;
@@ -16,6 +19,32 @@ pub fn foreground(pid: u32) -> bool {
         GetWindowThreadProcessId(GetForegroundWindow(), &mut current);
     }
     pid != 0 && current == pid
+}
+/// Which locks are on, in the bits of the packet. A thread keeps the state its message queue was
+/// made with until it reads key messages, and this one never does, so each reading takes a new one.
+#[cfg(not(test))]
+fn locks_on() -> Option<u8> {
+    let read = || {
+        let mut msg = MSG::default();
+        // SAFETY: msg is writable. PeekMessageW makes the queue; GetKeyState takes no pointers.
+        unsafe {
+            PeekMessageW(
+                &mut msg,
+                std::ptr::null_mut(),
+                WM_USER,
+                WM_USER,
+                PM_NOREMOVE,
+            );
+            (0..LOCKS.len()).fold(0, |on, i| {
+                on | ((GetKeyState(LOCKS[i].into()) & 1) as u8) << i
+            })
+        }
+    };
+    std::thread::Builder::new().spawn(read).ok()?.join().ok()
+}
+#[cfg(test)]
+fn locks_on() -> Option<u8> {
+    Some(LOCKS_ON.with(|v| v.get()))
 }
 pub struct Controller {
     pid: u32,
@@ -92,6 +121,7 @@ pub struct Game {
     keyboard_at: Option<Instant>,
     mode: engine::control::Mode,
     edges: engine::control::Edges,
+    flat: flat_pointer::Hold,
 }
 impl Game {
     #[allow(dead_code)]
@@ -99,6 +129,7 @@ impl Game {
         Self::desktop_for(None)
     }
     pub fn desktop_for(key_override: Option<&str>) -> anyhow::Result<Self> {
+        flat_pointer::recover();
         let mut game = Self::default();
         game.desktop = Some(crate::display::DesktopTarget::selected_for(key_override)?);
         Ok(game)
@@ -131,6 +162,38 @@ impl Game {
                 self.scan_codes.insert(code);
             } else {
                 self.scan_codes.remove(&code);
+            }
+        }
+    }
+    /// By the name of the key, as in Microsoft's own sample for the lights of the keyboard: by its
+    /// place alone, Num Lock is Pause while Ctrl is down.
+    fn match_locks(&mut self, mask: u8, wanted: u8) {
+        if mask & 7 == 0 {
+            return;
+        }
+        let Some(on) = locks_on() else {
+            return;
+        };
+        for i in locks::taps(mask, wanted, on, &self.scan_codes) {
+            let press = |up| {
+                let ki = KEYBDINPUT {
+                    wVk: LOCKS[i],
+                    wScan: locks::SCANS[i].into(),
+                    dwFlags: up
+                        | if LOCKS[i] == VK_NUMLOCK {
+                            KEYEVENTF_EXTENDEDKEY
+                        } else {
+                            0
+                        },
+                    ..Default::default()
+                };
+                Self::emit(INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 { ki },
+                })
+            };
+            if press(0) {
+                press(KEYEVENTF_KEYUP);
             }
         }
     }
@@ -215,6 +278,7 @@ impl Game {
                     self.clear_pointer();
                 }
                 3 => self.keyboard_at = Some(Instant::now()),
+                4 => self.match_locks(p[6], p[7]),
                 _ => {}
             },
             17 if self.rx.pointer_active() => {
@@ -254,8 +318,14 @@ impl Game {
             match self.mode.see(seq, p[16] == 0) {
                 engine::control::Turn::Same => {}
                 engine::control::Turn::Switched => {
+                    // A camera changes the mode with the button down. Letting go of it here would
+                    // give the pointer back, and the mode would change again.
                     self.rx = Default::default();
-                    self.clear_pointer();
+                    self.pen.release();
+                    self.absolute = None;
+                    if !self.mode.relative() {
+                        self.flat.end(&flat_pointer::PC);
+                    }
                 }
                 engine::control::Turn::Stale => {
                     if edge {
@@ -282,6 +352,7 @@ impl Game {
             event.buttons | if full { p[18] & 28 } else { 0 }
         };
         if event.focused && full && !event.absolute {
+            self.flat.relative(&flat_pointer::PC, Instant::now());
             if event.motion.dx != 0 || event.motion.dy != 0 {
                 let mi = MOUSEINPUT {
                     dwFlags: MOUSEEVENTF_MOVE,
@@ -406,6 +477,7 @@ impl Game {
             keyboard_at: None,
             mode: Default::default(),
             edges: Default::default(),
+            flat: Default::default(),
         }
     }
     #[cfg(test)]
@@ -588,6 +660,7 @@ impl Game {
         self.set_buttons(0);
     }
     pub fn expire(&mut self) {
+        self.flat.expire(&flat_pointer::PC, Instant::now());
         if self.desktop.is_some()
             && (!self.scan_codes.is_empty() || self.buttons != 0 || self.rx.active())
             && self.current_bounds().is_none()
@@ -623,7 +696,8 @@ impl Drop for Game {
     fn drop(&mut self) {
         self.release_keyboard();
         self.set_buttons(0);
-        self.set(0)
+        self.set(0);
+        self.flat.end(&flat_pointer::PC);
     }
 }
 #[test]
@@ -637,6 +711,7 @@ fn disabled_has_no_effect() {
 #[cfg(test)]
 thread_local! {
     static FAIL_EVENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOCKS_ON: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static KEY_LOG: std::cell::RefCell<Vec<(u8, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 #[test]
@@ -742,6 +817,52 @@ fn a_click_lost_on_the_way_is_played_from_the_ordered_copy() {
     assert_eq!((game.absolute, game.buttons), (Some((1919, 0)), 0));
     game.ordered(&down);
     assert_eq!(game.buttons, 0);
+}
+
+#[test]
+fn changing_the_mouse_mode_keeps_the_button_down() {
+    let mut game = Game::default();
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        0, 0, 1920, 1080,
+    ))));
+    let mut mouse = [0; 24];
+    mouse[4] = 10;
+    mouse[14..17].copy_from_slice(&[1, 2, 1]);
+    game.ordered(&mouse);
+    assert_eq!((game.absolute, game.buttons), (Some((0, 0)), 2));
+    for relative in [true, false] {
+        // Any event here would take the failure that is waiting.
+        FAIL_EVENT.with(|v| v.set(true));
+        mouse[3] += 1;
+        mouse[16] = u8::from(!relative);
+        game.ordered(&mouse);
+        assert_eq!((game.absolute.is_none(), game.buttons), (relative, 2));
+        assert_eq!(game.flat.active(), relative);
+        assert!(FAIL_EVENT.with(|v| v.replace(false)));
+    }
+}
+
+#[test]
+fn locks_follow_the_packet_without_changing_the_held_keys() {
+    let mut game = Game::default();
+    game.desktop = Some(crate::display::DesktopTarget::Simulated(Some((
+        0, 0, 1920, 1080,
+    ))));
+    let send = |game: &mut Game, action: u8, a: u8, b: u8| {
+        let mut p = [0; 24];
+        p[4..8].copy_from_slice(&[16, action, a, b]);
+        KEY_LOG.with(|log| log.borrow_mut().clear());
+        game.ordered(&p);
+        KEY_LOG.with(|log| log.take())
+    };
+    LOCKS_ON.with(|v| v.set(2));
+    assert_eq!(send(&mut game, 4, 3, 3), [(0x3a, true), (0x3a, false)]);
+    assert_eq!(send(&mut game, 4, 2, 0), [(0xc5, true), (0xc5, false)]);
+    assert_eq!(send(&mut game, 4, 0, 7), []);
+    assert!(game.scan_codes.is_empty() && game.keyboard_at.is_none());
+    send(&mut game, 1, 0x3a, 0);
+    assert_eq!(send(&mut game, 4, 5, 5), [(0x46, true), (0x46, false)]);
+    assert!(game.scan_codes.contains(&0x3a));
 }
 
 #[test]

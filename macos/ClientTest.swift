@@ -114,14 +114,15 @@ enum ClientTest {
         precondition(!client.discoveredHostHasPassword("100.110.60.42"))
 
         // Persistent settings, display targets, scaling, unified webcam & mode switching.
-        // yuv444 now defaults to false (matching backend fix to prevent black screens).
         client.accessibilityGranted = { true }
         client.loadPersistedClientSettings()
-        precondition(client.yuv444Option.state == .off)
-        client.sessionModeControl.selectedSegment = 0
-        client.sessionModeChanged()
-        precondition(client.yuv444Option.state == .off)
-        precondition(client.mouseModeControl.selectedSegment == 0)
+        checkProfiles(client)
+        // The rest edits every setting, so it runs in a profile of the person.
+        client.profiles.choose("auto")
+        client.profiles.create("Teste")
+        client.loadPersistedClientSettings()
+        client.yuv444Option.state = .off
+        precondition(client.selectedMouseMode() == "auto")
         let desktopEnv = client.sessionEnvironment()
         precondition(desktopEnv["STREAM_CLIENT_YUV444"] == "0")
         precondition(desktopEnv["STREAM_CLIENT_GAME_MODE"] == "0")
@@ -167,7 +168,7 @@ enum ClientTest {
         client.autoBitrateOption.state = .on
         client.shortcutCaptureControl.selectedSegment = 2 // always
         client.sessionModeControl.selectedSegment = 1
-        client.sessionModeChanged()
+        client.yuv444Option.state = .off
         client.savePersistedClientSettings()
 
         precondition(client.sessionEnvironment()["STREAM_MOUSE_RAW"] == "0")
@@ -185,8 +186,28 @@ enum ClientTest {
         client.commandAsControlOption.state = .off
         client.loadPersistedClientSettings()
         precondition(client.sessionEnvironment()["STREAM_CMD_AS_CTRL"] == "1")
+        client.syncNumericControls()
+        precondition(client.macShortcutsOption.isEnabled)
         client.commandAsControlOption.state = .off
         client.savePersistedClientSettings()
+        client.syncNumericControls()
+        precondition(!client.macShortcutsOption.isEnabled)
+
+        // The text shortcuts are on until someone turns them off.
+        client.profiles.choose("auto")
+        client.defaults.removeObject(forKey: "client.macShortcuts")
+        client.macShortcutsOption.state = .off
+        client.loadPersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_MAC_SHORTCUTS"] == "1")
+        client.macShortcutsOption.state = .off
+        client.savePersistedClientSettings()
+        client.macShortcutsOption.state = .on
+        client.loadPersistedClientSettings()
+        precondition(client.sessionEnvironment()["STREAM_MAC_SHORTCUTS"] == "0")
+        client.macShortcutsOption.state = .on
+        client.savePersistedClientSettings()
+        client.profiles.choose(client.profiles.custom[0].id)
+        client.loadPersistedClientSettings()
 
         // A manual bitrate is a ceiling unless the fixed rate was asked for.
         assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
@@ -196,7 +217,7 @@ enum ClientTest {
         client.fixedRateOption.state = .on
         client.savePersistedClientSettings()
         assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "0")
-        assert(client.defaults.bool(forKey: "client.fixedRate"))
+        assert(client.profiles.bool(forKey: "client.fixedRate") && !client.defaults.bool(forKey: "client.fixedRate"))
         client.autoBitrateOption.state = .on
         assert(client.sessionEnvironment()["STREAM_CLIENT_ADAPT"] == "1")
         client.fixedRateOption.state = .off
@@ -218,7 +239,15 @@ enum ClientTest {
         precondition(vEnv["STREAM_CLIENT_HDR"] == "1")
         precondition(vEnv["STREAM_CLIENT_YUV444"] == "0")
         precondition(vEnv["STREAM_CLIENT_GAME_MODE"] == "1")
-        precondition(vEnv["STREAM_MOUSE"] == "relative")
+        precondition(vEnv["STREAM_MOUSE"] == "auto") // the session mode leaves it alone
+        for mode in ["relative", "absolute", "auto"] {
+            client.mouseModeControl.selectedSegment = Client.mouseModes.firstIndex(of: mode)!
+            client.savePersistedClientSettings()
+            client.mouseModeControl.selectedSegment = 1
+            client.defaults.set("relative", forKey: "client.mouseMode") // left by an older version
+            client.loadPersistedClientSettings()
+            precondition(client.sessionEnvironment()["STREAM_MOUSE"] == mode)
+        }
         precondition(vEnv["STREAM_CAPTURE_SYS_KEYS"] == "always")
         client.loadPersistedClientSettings()
         precondition(client.selectedShortcutCaptureKey() == "always")
@@ -347,6 +376,25 @@ enum ClientTest {
         precondition(client.sessionEnvironment()["STREAM_CLIENT_CODEC"] == "h264")
         precondition(client.yuv444Option.state == .off && client.hdrOption.state == .off)
 
+        // The next session opens as the last one ended. A session that never opened the player, or that
+        // did not change it, leaves the choice of the person alone.
+        for (opened, last) in [(false, true), (true, false)] {
+            client.windowModeControl.selectedSegment = opened ? 1 : 0
+            client.savePersistedClientSettings()
+            client.openedFullscreen = opened
+            testDefaults.set(last, forKey: "player.fullscreen")
+            client.finish(true)
+            precondition(client.windowModeControl.selectedSegment == (last ? 1 : 0))
+            precondition(client.profiles.string(forKey: "client.windowMode") == (last ? "fullscreen" : "windowed"))
+            precondition(client.profiles.bool(forKey: "client.fullscreen") == last)
+            precondition(client.sessionEnvironment()["STREAM_FULLSCREEN"] == (last ? "1" : "0"))
+            client.windowModeControl.selectedSegment = opened ? 1 : 0
+            client.finish(true)
+            client.openedFullscreen = last
+            client.finish(true)
+            precondition(client.windowModeControl.selectedSegment == (opened ? 1 : 0))
+        }
+
         // Never drop lastErrorLine when failing after "connected"!
         client.ip.stringValue = "100.64.10.42"
         client.unsaved = false
@@ -392,10 +440,287 @@ enum ClientTest {
         precondition(CommandPalette.matching(sample, "gravacao TELA").count == 1)
         precondition(CommandPalette.matching(sample, "microfone").isEmpty)
 
+        // A lost microphone and its return are both told in the session notes.
+        precondition(client.devices("mic-unavailable") && client.devices("mic-back"))
+        precondition(client.notes.last == "Microfone de volta")
+
+        checkProfileCard(client)
+        checkClipboard(client)
+
         // Session log redaction check.
         let redacted = StreamLogStore.redact("pin 4829 password=supersecret")
         precondition(!redacted.contains("4829") && !redacted.contains("supersecret"))
 
-        print("OK ResolutionCatalog, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, saved devices, structured errors, focus preservation, and log redaction")
+        print("OK ResolutionCatalog, quick profiles, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, saved devices, structured errors, focus preservation, clipboard, and log redaction")
+    }
+
+    /// Copy and paste between the computers, on a pasteboard of its own.
+    // What a ready profile promises reaches the player and cannot be edited; a custom one keeps everything.
+    private static func checkProfiles(_ client: Client) {
+        func sent() -> [String?] {
+            let env = client.sessionEnvironment()
+            return ["STREAM_PROFILE", "STREAM_SESSION_MODE", "STREAM_CLIENT_GAME_MODE", "STREAM_CLIENT_YUV444", "STREAM_MOUSE",
+                    "STREAM_VSYNC", "STREAM_CLIENT_CODEC"].map { env[$0] }
+        }
+        let work = ["Trabalho / Desktop", "desktop", "0", "1", "absolute", "0", "auto"]
+        precondition(client.profiles.activeID == "auto")
+        precondition(sent() == ["Automático", "desktop", "0", "1", "auto", "0", "auto"])
+        client.chooseProfile("desktop")
+        precondition(sent() == work)
+        client.syncNumericControls()
+        for control in [client.yuv444Option, client.codecPopup, client.vsyncOption] as [NSControl] { precondition(!control.isEnabled) }
+        precondition(!client.mouseModeControl.isEnabled && !client.sessionModeControl.isEnabled && client.hdrOption.isEnabled)
+
+        // Even a control moved by code leaves a ready profile as it was; the rest is general.
+        client.yuv444Option.state = .off
+        client.mouseModeControl.selectedSegment = 2
+        client.framePacingOption.state = .on
+        client.applyFps(120)
+        client.chooseProfile("game")
+        precondition(sent() == ["Jogos", "game", "1", "0", "relative", "0", "auto"])
+        precondition(client.framePacingOption.state == .on && client.selectedFps() == 120)
+        client.syncNumericControls()
+        precondition(client.codecPopup.isEnabled && !client.yuv444Option.isEnabled)
+        client.codecPopup.selectItem(at: 1)
+        client.optionChanged()
+        client.chooseProfile("desktop")
+        precondition(sent() == work)
+        client.chooseProfile("game")
+        precondition(client.sessionEnvironment()["STREAM_CLIENT_CODEC"] == "h264")
+        client.codecPopup.selectItem(at: 0)
+        client.optionChanged()
+
+        // A custom profile starts as a copy, takes every change and gives none to the others.
+        client.chooseProfile("desktop")
+        let notebook = client.profiles.create("Notebook")
+        client.loadPersistedClientSettings()
+        precondition(sent() == ["Notebook"] + work.dropFirst())
+        client.syncNumericControls()
+        precondition(client.yuv444Option.isEnabled && client.mouseModeControl.isEnabled && client.codecPopup.isEnabled)
+        client.mouseModeControl.selectedSegment = 2
+        client.sessionModeControl.selectedSegment = 1
+        client.vsyncOption.state = .on
+        client.framePacingOption.state = .off
+        client.overlayOption.state = .on
+        client.applyFps(30)
+        client.chooseProfile("desktop")
+        precondition(sent() == work && client.selectedFps() == 120)
+        precondition(client.framePacingOption.state == .on && client.overlayOption.state == .on) // the overlay is general
+        client.chooseProfile(notebook)
+        precondition(sent() == ["Notebook", "game", "1", "1", "relative", "1", "auto"] && client.selectedFps() == 30)
+
+        // Another start of the app finds the same profiles.
+        let again = ProfileStore(defaults: client.defaults)
+        precondition(again.activeID == notebook && again.activeTitle == "Notebook" && again.integer(forKey: "client.fps") == 30)
+
+        // Names never repeat, not even the ones of the ready profiles.
+        client.profiles.create("  notebook ")
+        precondition(client.profiles.activeTitle == "notebook 2")
+        client.profiles.rename(client.profiles.activeID, "Jogos")
+        precondition(client.profiles.activeTitle == "Jogos 2")
+        client.profiles.rename(client.profiles.activeID, "Jogos 2")
+        precondition(client.profiles.activeTitle == "Jogos 2")
+        client.profiles.rename("game", "Outro")
+        precondition(client.profiles.title("game") == "Jogos")
+        client.removeProfile(client.profiles.activeID)
+        precondition(client.profiles.activeID == "auto" && client.profiles.custom.map(\.name) == ["Notebook"])
+        client.removeProfile("game")
+        precondition(client.profiles.exists("game"))
+
+        // H.264 has no room in a profile with the codec fixed: it goes to one of the person, always the same.
+        client.chooseProfile("desktop")
+        client.fallbackToH264()
+        precondition(sent() == ["Compatível (H.264)", "desktop", "0", "0", "absolute", "0", "h264"])
+        client.chooseProfile("desktop")
+        precondition(sent() == work)
+        client.fallbackToH264()
+        precondition(client.profiles.custom.count == 2 && client.sessionEnvironment()["STREAM_CLIENT_CODEC"] == "h264")
+
+        // The window left by a session belongs to the profile it was opened with.
+        client.chooseProfile("desktop")
+        client.windowModeControl.selectedSegment = 0
+        client.optionChanged()
+        for (opened, kept) in [("desktop", 1), ("game", 0)] {
+            client.windowModeControl.selectedSegment = 0
+            client.optionChanged()
+            client.openedFullscreen = false
+            client.sessionProfile = opened
+            client.defaults.set(true, forKey: "player.fullscreen")
+            client.keepWindowMode()
+            precondition(client.windowModeControl.selectedSegment == kept)
+        }
+        client.optionChanged()
+        client.sessionProfile = nil
+
+        checkOlderSettings()
+        for profile in client.profiles.custom { client.removeProfile(profile.id) }
+        client.applyFps(60)
+        client.framePacingOption.state = .off
+        client.overlayOption.state = .off
+        client.optionChanged()
+    }
+
+    // Settings saved before the profiles existed keep doing the same thing.
+    private static func checkOlderSettings() {
+        let cases: [([String: Any], String, [String: String])] = [
+            ([:], "Automático", [:]),
+            (["client.sessionMode": "desktop", "client.yuv444": false, "client.pointerMode": "auto", "client.codec": "auto"], "Automático", [:]),
+            (["client.sessionMode": "game", "client.yuv444": false, "client.pointerMode": "auto", "client.framePacing": true], "Jogos", [:]),
+            (["client.sessionMode": "desktop", "client.yuv444": true, "client.pointerMode": "absolute"], "Trabalho / Desktop", [:]),
+            (["client.sessionMode": "desktop", "client.yuv444": true, "client.pointerMode": "auto"], "Automático", [:]),
+            (["client.sessionMode": "game", "client.yuv444": true, "client.pointerMode": "auto"], "Meus ajustes",
+             ["client.sessionMode": "game", "client.pointerMode": "auto"]),
+            (["client.sessionMode": "desktop", "client.codec": "h264"], "Meus ajustes", ["client.codec": "h264"])
+        ]
+        for (stored, title, kept) in cases {
+            let suite = "local.stream.test.profiles.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            stored.forEach { defaults.set($0.value, forKey: $0.key) }
+            let store = ProfileStore(defaults: defaults)
+            precondition(store.activeTitle == title, "\(stored) -> \(store.activeTitle)")
+            for (key, value) in kept { precondition(store.string(forKey: key) == value) }
+            precondition(ProfileStore(defaults: defaults).activeTitle == title)
+        }
+        // A list someone broke by hand does not take the app down.
+        let suite = "local.stream.test.profiles.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set([["id": "game", "name": "Falso"], ["name": "Sem id"], "texto", ["id": "a", "name": "\n"]] as [Any], forKey: ProfileStore.listKey)
+        defaults.set("sumiu", forKey: ProfileStore.activeKey)
+        let store = ProfileStore(defaults: defaults)
+        precondition(store.activeID == "auto" && store.custom.map(\.name) == ["Meu perfil"])
+    }
+
+    // The card lists every profile, marks the one in use and keeps the rows while nothing changes.
+    private static func checkProfileCard(_ client: Client) {
+        client.chooseProfile("auto")
+        client.rebuildClientHome()
+        func rows() -> [ProfileButton] { client.quickProfileCard.subviews.compactMap { $0 as? ProfileButton } }
+        precondition(rows().map(\.title) == ["Automático", "Trabalho / Desktop", "Jogos", "Teste"])
+        precondition(rows().filter(\.selected).map(\.title) == ["Automático"])
+        let before = rows()
+        client.rebuildClientHome()
+        precondition(zip(before, rows()).allSatisfy { $0 === $1 })
+        before[1].onClick?()
+        precondition(client.profiles.activeID == "desktop" && client.sessionEnvironment()["STREAM_MOUSE"] == "absolute")
+        client.rebuildClientHome()
+        precondition(rows().filter(\.selected).map(\.title) == ["Trabalho / Desktop"])
+        // Only the profiles of the person can be renamed or removed.
+        let icons = client.quickProfileCard.subviews.compactMap { $0 as? Btn }.filter(\.iconOnly).map(\.title)
+        precondition(icons == ["Renomear Teste", "Excluir Teste"])
+        precondition(client.quickProfileCard.subviews.allSatisfy { client.quickProfileCard.bounds.contains($0.frame) || $0.isHidden })
+        precondition(client.paletteItems().filter { $0.group == "Perfis" }.map(\.title)
+            == ["Perfil Automático", "Perfil Trabalho / Desktop", "Perfil Jogos", "Perfil Teste"])
+    }
+
+    private static func checkClipboard(_ client: Client) {
+        let board = NSPasteboard(name: NSPasteboard.Name("local.stream.test.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("stream-clip-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func image(_ side: Int, noise: Bool = false) -> NSBitmapImageRep {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: side * 4, bitsPerPixel: 32)!
+            var random = SystemRandomNumberGenerator()
+            for i in 0..<(side * side * 4) { rep.bitmapData![i] = noise && i % 4 != 3 ? UInt8.random(in: 0...255, using: &random) : 255 }
+            return rep
+        }
+        let png = image(8).representation(using: .png, properties: [:])!
+        let warn = { (code: UInt8) in Data([5, code]) }
+        func sent(_ expected: [(Int, Data)], _ line: UInt = #line, _ fill: () -> Void) {
+            board.clearContents()
+            fill()
+            let got = Client.clipMessages(board)
+            precondition(got.map(\.kind) == expected.map(\.0) && got.map(\.data) == expected.map(\.1),
+                "line \(line): \(got.map { "\($0.kind) \([UInt8]($0.data.prefix(8))) \($0.data.count)" })", line: line)
+        }
+        func text(_ value: String) { board.setString(value, forType: .string) }
+        func both(_ value: String) -> Data {
+            let bytes = Data(value.utf8)
+            return Data([4, UInt8(bytes.count >> 24), UInt8(bytes.count >> 16 & 255), UInt8(bytes.count >> 8 & 255), UInt8(bytes.count & 255)]) + bytes + png
+        }
+
+        sent([]) {}
+        sent([(1, Data("ação\n🔊".utf8))]) { text("ação\n🔊") }
+        sent([(1, Data("ab".utf8))]) { text("a\0b") }
+        let short = String(repeating: "x", count: 16384), long = short + "é"
+        sent([(1, Data(short.utf8))]) { text(short) }
+        sent([(32, Data([3]) + Data(long.utf8))]) { text(long) }
+        let limit = String(repeating: "x", count: Client.clipLimit)
+        sent([(32, Data([3]) + Data(limit.utf8))]) { text(limit) }
+        sent([(32, warn(1))]) { text(limit + "x") }
+
+        sent([(32, Data([1]) + png)]) { board.setData(png, forType: .png) }
+        for value in ["A1\tB1", "https://a.com/x.png", long] {
+            sent([(32, both(value))]) { text(value); board.setData(png, forType: .png) }
+        }
+        sent([(32, warn(1)), (32, Data([1]) + png)]) { text(limit + "x"); board.setData(png, forType: .png) }
+        // Only TIFF, as in most programs of the Mac.
+        board.clearContents()
+        text("A1"); board.setData(image(8).tiffRepresentation!, forType: .tiff)
+        let converted = Client.clipMessages(board)
+        precondition(converted.count == 1 && converted[0].kind == 32 && converted[0].data.prefix(7) == Data([4, 0, 0, 0, 2]) + Data("A1".utf8))
+        precondition(converted[0].data.dropFirst(7).starts(with: HostPanel.pngSig))
+        // An image over the limit stays behind when there is text, and warns on its own.
+        let heavy = image(1100, noise: true).representation(using: .png, properties: [:])!
+        precondition(heavy.count > Client.clipLimit)
+        sent([(1, Data("A1".utf8))]) { text("A1"); board.setData(heavy, forType: .png) }
+        sent([(32, warn(1))]) { board.setData(heavy, forType: .png) }
+
+        let small = dir.appendingPathComponent("nota é.txt"), other = dir.appendingPathComponent("b.txt"), big = dir.appendingPathComponent("filme.bin")
+        let folder = dir.appendingPathComponent("pasta", isDirectory: true)
+        try! Data("ola".utf8).write(to: small)
+        try! Data("b".utf8).write(to: other)
+        try! Data(count: Client.clipLimit + 1).write(to: big)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func files(_ urls: [URL], named: Bool = false) {
+            board.writeObjects(urls.map { url in
+                let item = NSPasteboardItem()
+                item.setString(url.absoluteString, forType: .fileURL)
+                // Finder also puts the name and the icon there.
+                if named { item.setString(url.lastPathComponent, forType: .string); item.setData(png, forType: .png) }
+                return item
+            })
+        }
+        let name = Data(small.lastPathComponent.utf8)
+        sent([(32, Data([2, 0, UInt8(name.count)]) + name + Data("ola".utf8))]) { files([small], named: true) }
+        sent([(32, warn(1)), (1, Data("filme.bin".utf8))]) { files([big], named: true) }
+        sent([(32, warn(1))]) { files([big]) }
+        sent([(32, warn(2))]) { files([small, other]) }
+        sent([(32, warn(2)), (1, name + Data("\nb.txt".utf8))]) { files([small, other], named: true) }
+        sent([(32, warn(2))]) { files([folder]) }
+        sent([(32, warn(2))]) { files([dir.appendingPathComponent("sumiu.txt")]) }
+
+        // What arrives replaces the copy only when it is whole.
+        func arrives(_ raw: Data) -> Bool {
+            board.clearContents()
+            let before = board.changeCount
+            let done = HostPanel.applyRichClipboard(raw, to: board) != nil
+            precondition(done == (board.changeCount != before))
+            return done
+        }
+        precondition(arrives(Data([3]) + Data(long.utf8)))
+        precondition(board.string(forType: .string) == long && board.data(forType: .png) == nil)
+        for value in ["A1\tB1", long] {
+            precondition(arrives(both(value)))
+            precondition(board.string(forType: .string) == value && board.data(forType: .png) == png)
+            precondition(board.pasteboardItems?.count == 1)
+        }
+        precondition(arrives(Data([1]) + png) && board.data(forType: .png) == png && board.string(forType: .string) == nil)
+        let whole = both("A1")
+        let broken: [[UInt8]] = [[], [3], [3, 0], [3, 0xff], [3, 97, 0], [4], [4, 0, 0, 0, 1], [4, 255, 255, 255, 255, 65],
+            [5, 0], [5, 1], [5, 2], [6, 1]]
+        for bytes in broken { precondition(!arrives(Data(bytes))) }
+        let empty: Data = Data([4, 0, 0, 0, 0]) + png, over: Data = Data([3]) + Data((limit + "x").utf8)
+        precondition(!arrives(empty) && !arrives(over) && !arrives(Data(whole.prefix(whole.count - png.count + 4))))
+
+        client.notes = []
+        for code in ["16", "17", "17", "18"] { precondition(client.devices("notice " + code)) }
+        precondition(client.devices("notice 99"))
+        precondition(client.notes == [HostPanel.notices["16"]!, HostPanel.notices["17"]!, HostPanel.notices["18"]!])
+        client.notes = []
     }
 }

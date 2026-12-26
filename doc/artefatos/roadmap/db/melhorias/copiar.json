@@ -1,0 +1,20 @@
+{
+  "ordem": 7,
+  "nome": "Copiar e colar",
+  "sente": "Textos grandes passam, e texto com imagem chega inteiro.",
+  "antes": "até 16 KB, e só a imagem",
+  "depois": "até 3,9 MB, texto e imagem",
+  "mac": true,
+  "windows": true,
+  "muda": [
+    "Texto de até 3,9 MB, 240 vezes mais que hoje.",
+    "Copiar do Excel ou do Word leva o texto e a imagem; o programa de destino escolhe.",
+    "Aviso na tela quando algo não cabe.",
+    "Imagem do Mac cola também no Paint e em programas antigos do PC."
+  ],
+  "tecnico": "Funciona com o outro lado antigo do jeito que já era: só usa o formato novo quando os dois entendem.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": false,
+  "nota": "Falta atualizar o PC"
+}

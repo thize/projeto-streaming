@@ -10,6 +10,8 @@ mod display;
 #[cfg(windows)]
 mod exclusive;
 mod extras;
+#[cfg(any(windows, test))]
+mod flat_pointer;
 mod flow;
 #[cfg(windows)]
 mod gamepads;
@@ -19,10 +21,13 @@ mod leave;
 #[cfg(any(test, target_os = "linux"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
+#[cfg(any(windows, test))]
+mod locks;
 mod media;
 mod metrics;
 mod nearby;
 mod net;
+mod notice;
 mod pair;
 #[cfg(windows)]
 mod pen;

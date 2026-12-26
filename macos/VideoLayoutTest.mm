@@ -80,6 +80,46 @@ int main() {
             assert(level(2)<10&&level(17)<10&&level(22)>245&&level(57)>245&&level(62)<200&&level(97)>90);
         }
         CGColorSpaceRelease(space);
+        // First place of the window: whole, in the middle and without black bars.
+        const CGRect screens[]={CGRectMake(0,117,1710,956),CGRectMake(0,0,2560,1415),CGRectMake(-3440,25,3440,1415)};
+        for(CGRect free : screens)for(CGSize video : {CGSizeMake(2880,1808),CGSizeMake(16,9)}){
+            const CGRect frame=firstFrame(free,video,32);
+            const CGFloat w=frame.size.width, h=frame.size.height-32;
+            assert(CGRectContainsRect(free,frame)&&fabs(w/h/(video.width/video.height)-1)<0.002);
+            assert(fabs(CGRectGetMidX(frame)-CGRectGetMidX(free))<=0.5&&fabs(CGRectGetMidY(frame)-CGRectGetMidY(free))<=0.5);
+            assert(w<=free.size.width*0.8+1&&h<=free.size.height*0.8+1);
+            assert(fabs(w-free.size.width*0.8)<=1||fabs(h-free.size.height*0.8)<=1);
+        }
+        assert(CGRectEqualToRect(firstFrame(screens[0],CGSizeMake(2880,1808),32),CGRectMake(246,197,1218,797)));
+        assert(CGRectEqualToRect(firstFrame(screens[1],CGSizeMake(16,9),32),CGRectMake(274,126,2012,1164)));
+        assert(CGSizeEqualToSize(firstFrame(CGRectMake(0,0,700,450),CGSizeMake(16,9),32).size,CGSizeMake(640,392)));
+        assert(CGSizeEqualToSize(firstFrame(CGRectMake(0,0,500,900),CGSizeMake(16,9),32).size,CGSizeMake(500,313)));
+        // Another shape of video: same area and same top left corner.
+        const CGRect old=CGRectMake(100,200,960,572), fit=reshapedFrame(old,CGSizeMake(2880,1808),32,screens[0]);
+        assert(fit.origin.x==100&&CGRectGetMaxY(fit)==772&&fit.size.width==909&&fit.size.height==603);
+        assert(fabs(fit.size.width*(fit.size.height-32)/(960*540.0)-1)<0.002);
+        assert(CGRectEqualToRect(reshapedFrame(fit,CGSizeMake(2880,1808),32,screens[0]),fit));
+        assert(CGRectEqualToRect(reshapedFrame(CGRectMake(100,200,960,574),CGSizeMake(16,9),32,screens[0]),CGRectMake(100,200,960,574)));
+        assert(CGRectEqualToRect(reshapedFrame(old,CGSizeMake(21,9),32,CGRectMake(0,0,1100,900)),CGRectMake(0,772-503,1100,503)));
+        // At the edge of the screen it comes back in, and it is never larger than the free part.
+        const CGRect edge=reshapedFrame(CGRectMake(1200,117,510,832),CGSizeMake(16,9),32,screens[0]);
+        assert(CGRectGetMaxX(edge)==1710&&CGRectGetMaxY(edge)==949&&edge.size.width==852);
+        const CGRect most=reshapedFrame(CGRectMake(0,117,1710,956),CGSizeMake(9,16),32,screens[0]);
+        assert(CGRectEqualToRect(most,CGRectMake(0,117,520,956)));
+
+        // The standard pointer is as big as the Mac's at any scale of Windows and in any window.
+        auto pointer=[](double w,double h,double scale,double video){
+            return hostPointerSize(CGSizeMake(w,h),scale,CGSizeMake(video,video));
+        };
+        for(double scale : {1.0,1.25,1.5,2.0})for(double video : {0.2,0.6}){
+            const CGSize size=pointer(32*scale,32*scale,scale,video);
+            assert(fabs(size.width-28.8)<0.01&&fabs(size.height-28.8)<0.01);
+        }
+        assert(fabs(pointer(32,32,2,0.6).width-14.4)<0.01&&fabs(pointer(35,20,1,0.6).height-18)<0.01);
+        assert(fabs(pointer(16,16,1,0.6).width-14.4)<0.01&&fabs(pointer(8,4,1,0.6).height-6)<0.01);
+        // A big one covers a part of the screen there: it follows the video, from 12 to 128 points.
+        assert(fabs(pointer(48,48,1,0.5).width-24)<0.01&&fabs(pointer(128,64,1,0.5).height-32)<0.01);
+        assert(fabs(pointer(36,36,1,0.2).width-12)<0.01&&fabs(pointer(256,128,1,0.9).height-64)<0.01);
         printf("Metal verified %d layouts at 1x and 2x\n",count);
     }
 }

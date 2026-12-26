@@ -55,9 +55,11 @@ const RX_QUEUE_CAP: usize = 64;
 pub enum Service {
     Capture,
     Microphone,
+    /// Not a failure: the microphone reported as stopped works again.
+    MicrophoneBack,
     Output,
 }
-/// Called once each time a service stops working.
+/// Called once each time a service stops working, and when a lost microphone comes back.
 pub type Notice = Arc<dyn Fn(Service) + Send + Sync>;
 /// Lines read by the host panel.
 pub fn host_event(service: Service) -> &'static str {
@@ -70,11 +72,19 @@ pub fn host_event(service: Service) -> &'static str {
 pub fn client_event(service: Service) -> &'static str {
     match service {
         Service::Microphone => "mic-unavailable",
+        Service::MicrophoneBack => "mic-back",
         _ => "audio-unavailable",
     }
 }
 /// How long a session waits for the sound devices before going on without knowing the result.
 const OPENING: Duration = Duration::from_secs(2);
+/// Time between two looks at the capture device.
+const LOOK: Duration = Duration::from_secs(1);
+/// A microphone that stops calling for this long is gone: on macOS cpal says nothing when that
+/// happens to the default device.
+const QUIET: Duration = Duration::from_millis(1500);
+/// A Bluetooth headset may take seconds to change profile before its first call.
+const FIRST: Duration = Duration::from_secs(8);
 
 /// Waits 1, 2, 4 up to 30 s between attempts on the same device. Another device is tried at once.
 #[derive(Default)]
@@ -174,7 +184,13 @@ struct CaptureStream {
 impl Drop for CaptureStream {
     fn drop(&mut self) {
         // Stop cpal callbacks first so no further blocks are enqueued, then join the encoder thread.
-        self.stream.take();
+        if let Some(stream) = self.stream.take()
+            && cfg!(target_os = "macos")
+        {
+            // A device opened by name is referenced by its own disconnect listener in cpal: after
+            // the drop alone it would go on recording.
+            let _ = stream.pause();
+        }
         self.stop.store(true, Relaxed);
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
@@ -206,6 +222,178 @@ fn microphone_device(chosen: Option<&str>) -> Result<Device> {
     ensure!(matches.next().is_none(), "nome de microfone ambíguo");
     Ok(device)
 }
+/// What the callbacks of one open device tell the thread that looks after it.
+struct Pulse {
+    start: Instant,
+    /// Milliseconds from `start` to the last call, plus one. Zero while there was none.
+    last: AtomicU64,
+    failed: AtomicBool,
+}
+impl Pulse {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            last: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
+        }
+    }
+    /// Runs on the audio thread, for every call: a muted or silent microphone keeps beating.
+    fn beat(&self, now: Instant) {
+        let ms = now.saturating_duration_since(self.start).as_millis() as u64;
+        self.last.store(ms + 1, Relaxed);
+    }
+    fn last(&self) -> Option<Instant> {
+        let ms = self.last.load(Relaxed).checked_sub(1)?;
+        Some(self.start + Duration::from_millis(ms))
+    }
+}
+/// No call since the last one, the opening or the end of a machine sleep, whichever is latest.
+fn quiet(last: Option<Instant>, since: Instant, now: Instant) -> bool {
+    let (from, limit) = last.map_or((since, FIRST), |at| (at.max(since), QUIET));
+    now.saturating_duration_since(from) >= limit
+}
+/// On macOS the audio unit of a device that disappears moves to the default input by itself and
+/// goes on calling, now with the sound of another microphone. Only the dead device tells.
+fn exists(device: &Device) -> bool {
+    !cfg!(target_os = "macos") || device.name().is_ok()
+}
+/// Monotonic time that also runs while the machine sleeps. On macOS `Instant` stops meanwhile.
+fn sleepless() -> Duration {
+    #[cfg(target_os = "macos")]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        START.elapsed()
+    }
+}
+
+struct Live<S, D> {
+    _stream: S,
+    device: D,
+    name: Option<String>,
+    pulse: Arc<Pulse>,
+    since: Instant,
+}
+/// Keeps one capture device open. `S` is the open stream and `D` the device.
+struct Keeper<S, D> {
+    mic: bool,
+    chosen: Option<String>,
+    backoff: Backoff,
+    down: bool,
+    live: Option<Live<S, D>>,
+}
+impl<S, D> Keeper<S, D> {
+    fn new(mic: bool) -> Self {
+        Self {
+            mic,
+            chosen: None,
+            backoff: Backoff::default(),
+            down: false,
+            live: None,
+        }
+    }
+    fn label(&self) -> &'static str {
+        if self.mic {
+            "microfone"
+        } else {
+            "captura de som"
+        }
+    }
+    /// The attempt that ends here failed. Only the first one in a row is reported.
+    fn failed(&mut self, now: Instant, error: &str) -> Option<Service> {
+        self.backoff.failed(now);
+        if std::mem::replace(&mut self.down, true) {
+            return None;
+        }
+        eprintln!("{} indisponível — {error}", self.label());
+        Some(if self.mic {
+            Service::Microphone
+        } else {
+            Service::Capture
+        })
+    }
+    /// One look, repeated every second: opens the device again if it was lost. `slept` tells that
+    /// the machine slept since the last look. Returns what the person should know.
+    fn look(
+        &mut self,
+        clock: impl Fn() -> Instant,
+        slept: bool,
+        exists: impl FnOnce(&D) -> bool,
+        find: impl FnOnce(Option<&str>) -> Result<(D, Option<String>)>,
+        open: impl FnOnce(&D, Arc<Pulse>) -> Result<S>,
+    ) -> Option<Service> {
+        let now = clock();
+        let mut told = None;
+        let mut lost = true;
+        if let Some(live) = &mut self.live {
+            if slept {
+                live.since = now;
+            }
+            let last = live.pulse.last();
+            lost = live.pulse.failed.load(Relaxed);
+            // The sound of the computer is different: no calls while nothing plays.
+            if self.mic {
+                let gone = !exists(&live.device);
+                if !lost && (gone || quiet(last, live.since, now)) {
+                    eprintln!("microfone parou de responder");
+                    lost = true;
+                }
+                // A device that is gone may be back already under another id: look for it now.
+                if lost && !gone && last.is_none() {
+                    self.live = None;
+                    told = self.failed(now, "o aparelho abriu, mas não manda som");
+                } else if !lost && last.is_some() {
+                    self.backoff.clear();
+                    if std::mem::take(&mut self.down) {
+                        eprintln!("microfone de volta");
+                        told = Some(Service::MicrophoneBack);
+                    }
+                }
+            }
+        }
+        if !lost && self.mic {
+            return told;
+        }
+        let device = find(self.chosen.as_deref());
+        let name = device.as_ref().ok().and_then(|(_, name)| name.clone());
+        let keep =
+            !lost && (device.is_err() || self.live.as_ref().is_some_and(|live| live.name == name));
+        if keep || !self.backoff.ready(&name, now) {
+            return told;
+        }
+        drop(self.live.take());
+        let pulse = Arc::new(Pulse::new(clock()));
+        match device.and_then(|(device, _)| Ok((open(&device, pulse.clone())?, device))) {
+            Ok((stream, device)) => {
+                // A microphone is only back once it calls.
+                if !self.mic {
+                    if std::mem::take(&mut self.down) {
+                        eprintln!("{} de volta", self.label());
+                    }
+                    self.backoff.clear();
+                }
+                self.chosen = Some(name.clone().unwrap_or_default());
+                self.live = Some(Live {
+                    _stream: stream,
+                    device,
+                    name,
+                    pulse,
+                    since: clock(),
+                });
+                told
+            }
+            Err(e) => told.or(self.failed(clock(), &format!("{e:#}"))),
+        }
+    }
+}
 impl Recording {
     /// The receiver gets the result of the first attempt.
     fn start(
@@ -218,82 +406,55 @@ impl Recording {
         let (stop, quit) = sync_channel(1);
         let mute = Mute::default();
         let state = mute.clone();
-        let (service, label) = if mic {
-            (Service::Microphone, "microfone")
-        } else {
-            (Service::Capture, "captura de som")
-        };
         std::thread::Builder::new()
             .name("audio-capture".into())
             .spawn(move || {
                 let seq = Arc::new(AtomicU32::new(0));
                 let mut opening = Some(tx);
-                let mut chosen: Option<String> = None;
-                let mut backoff = Backoff::default();
-                let mut down = false;
-                let mut live: Option<(CaptureStream, Option<String>, Arc<AtomicBool>)> = None;
+                let mut keeper = Keeper::new(mic);
+                let mut slept = false;
                 loop {
-                    let lost = live
-                        .as_ref()
-                        .is_none_or(|(_, _, failed)| failed.load(Relaxed));
-                    if lost || !mic {
-                        let device = if mic {
-                            microphone_device(chosen.as_deref())
-                        } else {
-                            system_sound()
-                        };
-                        let name = device.as_ref().ok().and_then(|d| d.name().ok());
-                        let keep = !lost
-                            && (device.is_err()
-                                || live.as_ref().is_some_and(|(_, old, _)| *old == name));
-                        if !keep && backoff.ready(&name, Instant::now()) {
-                            drop(live.take());
-                            let failed = Arc::new(AtomicBool::new(false));
-                            let opened = device.and_then(|d| {
-                                record(
-                                    c.clone(),
-                                    mic,
-                                    d,
-                                    seq.clone(),
-                                    state.clone(),
-                                    failed.clone(),
-                                    mix.clone(),
-                                )
-                            });
-                            match opened {
-                                Ok(stream) => {
-                                    if down {
-                                        eprintln!("{label} de volta");
-                                    }
-                                    down = false;
-                                    backoff.clear();
-                                    chosen = Some(name.clone().unwrap_or_default());
-                                    live = Some((stream, name, failed));
-                                }
-                                Err(e) => {
-                                    backoff.failed(Instant::now());
-                                    if !down {
-                                        eprintln!("{label} indisponível — {e:#}");
-                                        notice(service);
-                                    }
-                                    down = true;
-                                }
-                            }
-                        }
+                    let told = keeper.look(
+                        Instant::now,
+                        slept,
+                        exists,
+                        |chosen| {
+                            let device = if mic {
+                                microphone_device(chosen)
+                            } else {
+                                system_sound()
+                            }?;
+                            let name = device.name().ok();
+                            Ok((device, name))
+                        },
+                        |device, pulse| {
+                            record(
+                                c.clone(),
+                                mic,
+                                device,
+                                seq.clone(),
+                                state.clone(),
+                                pulse,
+                                mix.clone(),
+                            )
+                        },
+                    );
+                    if let Some(service) = told {
+                        notice(service);
                     }
                     if let Some(tx) = opening.take() {
-                        let _ = tx.send(!down);
+                        let _ = tx.send(!keeper.down);
                     }
                     // Trying again is only for a microphone the person was already using.
-                    if mic && chosen.is_none() {
+                    if mic && keeper.chosen.is_none() {
                         return;
                     }
-                    if !matches!(
-                        quit.recv_timeout(Duration::from_secs(1)),
-                        Err(RecvTimeoutError::Timeout)
-                    ) {
+                    let before = sleepless();
+                    if !matches!(quit.recv_timeout(LOOK), Err(RecvTimeoutError::Timeout)) {
                         return;
                     }
+                    // Much later than asked: silence is only counted from here on.
+                    slept = sleepless().saturating_sub(before) >= LOOK + LOOK / 2;
                 }
             })?;
         Ok((Self { mute, _stop: stop }, rx))
@@ -315,10 +476,10 @@ enum EncodeQueue {
 fn record(
     c: Route,
     mic: bool,
-    device: Device,
+    device: &Device,
     sequence: Arc<AtomicU32>,
     mute: Mute,
-    failed: Arc<AtomicBool>,
+    pulse: Arc<Pulse>,
     mix: (bool, Option<mix::Reference>),
 ) -> Result<CaptureStream> {
     let cfg = if mic {
@@ -457,9 +618,13 @@ fn record(
     let mut turn = mute.turn();
     let rate = cfg.sample_rate().0;
     let mut converter = rate::Clock::default();
+    let calls = pulse.clone();
     let s = device.build_input_stream(
         &cfg.config(),
         move |data: &[f32], _| {
+            if mic {
+                calls.beat(Instant::now());
+            }
             let now = mute.turn();
             if now != turn {
                 // This block still holds sound from before the change.
@@ -507,7 +672,7 @@ fn record(
                 });
             }
         },
-        move |_| failed.store(true, Relaxed),
+        move |_| pulse.failed.store(true, Relaxed),
         None,
     )?;
     s.play()?;
@@ -956,6 +1121,239 @@ fn attempts_slow_down_and_start_over_on_another_device() {
     assert!(wait.ready(&desk, now));
     wait.failed(now);
     assert!(wait.ready(&desk, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn only_missing_calls_count_as_a_quiet_microphone() {
+    let opened = Instant::now();
+    let at = |ms| opened + Duration::from_millis(ms);
+    // A muted or silent microphone keeps calling: what the samples hold is never looked at.
+    assert!(!quiet(Some(at(9_990)), opened, at(10_000)));
+    assert!(!quiet(Some(at(8_501)), opened, at(10_000)));
+    assert!(quiet(Some(at(8_500)), opened, at(10_000)));
+    // Opened and never called: a slow headset gets longer.
+    assert!(!quiet(None, opened, at(7_999)));
+    assert!(quiet(None, opened, at(8_000)));
+    // The machine slept for an hour and the loop resumed at `woke`: the hour does not count.
+    let woke = 3_601_000;
+    assert!(!quiet(Some(at(1_000)), at(woke), at(woke + 1_499)));
+    assert!(quiet(Some(at(1_000)), at(woke), at(woke + 1_500)));
+    assert!(!quiet(Some(at(woke + 900)), at(woke), at(woke + 2_000)));
+    assert!(!quiet(None, at(woke), at(woke + 7_999)));
+    assert!(quiet(None, at(woke), at(woke + 8_000)));
+
+    let pulse = Pulse::new(opened);
+    assert_eq!(pulse.last(), None);
+    pulse.beat(opened);
+    assert_eq!(pulse.last(), Some(opened));
+    pulse.beat(at(20));
+    assert_eq!(pulse.last(), Some(at(20)));
+    let before = sleepless();
+    std::thread::sleep(Duration::from_millis(5));
+    assert!((5..1_000).contains(&(sleepless() - before).as_millis()));
+}
+
+/// A microphone that exists only here, looked at once per second of a clock moved by hand.
+#[cfg(test)]
+struct Desk {
+    now: Instant,
+    keeper: Keeper<(), u32>,
+    /// The device present now. It gets another id every time it is plugged in.
+    plugged: Option<u32>,
+    calling: bool,
+    /// As on macOS: without the device the calls go on, with the sound of another one.
+    moves: bool,
+    opened: usize,
+    asked: Vec<Option<String>>,
+}
+#[cfg(test)]
+impl Desk {
+    fn new() -> Self {
+        let mut desk = Self {
+            now: Instant::now(),
+            keeper: Keeper::new(true),
+            plugged: Some(1),
+            calling: true,
+            moves: false,
+            opened: 0,
+            asked: Vec::new(),
+        };
+        assert_eq!(desk.look(false), None);
+        assert_eq!((desk.opened, desk.keeper.down), (1, false));
+        desk
+    }
+    fn look(&mut self, slept: bool) -> Option<Service> {
+        let (now, plugged, moves) = (self.now, self.plugged, self.moves);
+        self.keeper.look(
+            || now,
+            slept,
+            |id| !moves || plugged == Some(*id),
+            |chosen| {
+                self.asked.push(chosen.map(str::to_owned));
+                Ok((plugged.context("desconectado")?, Some("Fone".into())))
+            },
+            |_, _| {
+                self.opened += 1;
+                Ok(())
+            },
+        )
+    }
+    /// One second goes by, with the device calling until its end if it works.
+    fn second(&mut self) -> Option<Service> {
+        self.now += LOOK;
+        if self.calling
+            && (self.moves || self.plugged.is_some())
+            && let Some(live) = &self.keeper.live
+        {
+            live.pulse.beat(self.now);
+        }
+        self.look(false)
+    }
+}
+
+#[test]
+fn an_unplugged_microphone_is_reported_once_and_comes_back_by_name() {
+    let mut desk = Desk::new();
+    for _ in 0..60 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!((desk.opened, desk.asked.len()), (1, 1));
+    // Unplugged without any warning from the system: the calls stop.
+    desk.plugged = None;
+    assert_eq!(desk.second(), None);
+    assert_eq!(desk.second(), Some(Service::Microphone));
+    for _ in 0..120 {
+        assert_eq!(desk.second(), None);
+    }
+    assert!(desk.keeper.live.is_none() && desk.opened == 1);
+    // Plugged in again: opened at the next look, announced once it calls.
+    desk.plugged = Some(2);
+    assert_eq!(desk.second(), None);
+    assert_eq!(desk.opened, 2);
+    assert_eq!(desk.second(), Some(Service::MicrophoneBack));
+    for _ in 0..60 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!(desk.opened, 2);
+    assert_eq!(desk.asked[0], None);
+    assert!(
+        desk.asked[1..]
+            .iter()
+            .all(|name| name.as_deref() == Some("Fone"))
+    );
+}
+
+#[test]
+fn a_stalled_microphone_is_opened_again_without_bothering_the_person() {
+    let mut desk = Desk::new();
+    assert_eq!(desk.second(), None);
+    desk.calling = false;
+    assert_eq!(desk.second(), None);
+    assert_eq!((desk.second(), desk.opened), (None, 2));
+    desk.calling = true;
+    for _ in 0..10 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!(desk.opened, 2);
+    // The same when the system does tell.
+    let pulse = desk.keeper.live.as_ref().unwrap().pulse.clone();
+    pulse.failed.store(true, Relaxed);
+    assert_eq!((desk.second(), desk.opened), (None, 3));
+    assert_eq!(desk.second(), None);
+}
+
+#[test]
+fn a_microphone_that_opens_and_never_calls_is_lost_and_tried_less_often() {
+    let mut desk = Desk::new();
+    desk.calling = false;
+    for _ in 1..8 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!(desk.second(), Some(Service::Microphone));
+    let mut tries = Vec::new();
+    for second in 1..=70 {
+        let before = desk.opened;
+        assert_eq!(desk.second(), None);
+        if desk.opened > before {
+            tries.push(second);
+        }
+    }
+    // Eight seconds to give up on each one, then a wait of 1, 2, 4, 8 and 16 s.
+    assert_eq!(tries, [1, 11, 23, 39, 63]);
+    desk.calling = true;
+    assert_eq!(desk.second(), Some(Service::MicrophoneBack));
+}
+
+#[test]
+fn a_slow_headset_may_take_seconds_until_its_first_call() {
+    let mut desk = Desk::new();
+    desk.calling = false;
+    for _ in 1..4 {
+        assert_eq!(desk.second(), None);
+    }
+    desk.calling = true;
+    for _ in 0..10 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!((desk.opened, desk.keeper.down), (1, false));
+    // From the first call on, silence is short again.
+    desk.calling = false;
+    assert_eq!(desk.second(), None);
+    assert_eq!((desk.second(), desk.opened), (None, 2));
+}
+
+#[test]
+fn calls_from_another_microphone_do_not_hide_that_the_chosen_one_is_gone() {
+    let mut desk = Desk::new();
+    desk.moves = true;
+    assert_eq!(desk.second(), None);
+    desk.plugged = None;
+    assert_eq!(desk.second(), Some(Service::Microphone));
+    assert!(desk.keeper.live.is_none());
+    for _ in 0..60 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!(desk.opened, 1);
+    desk.plugged = Some(2);
+    assert_eq!((desk.second(), desk.opened), (None, 2));
+    assert_eq!(desk.second(), Some(Service::MicrophoneBack));
+    // Reconnected between two looks: same name, another id, nothing to tell.
+    desk.plugged = Some(3);
+    assert_eq!((desk.second(), desk.opened), (None, 3));
+    // Once more before the first call of the new one.
+    desk.calling = false;
+    desk.plugged = Some(4);
+    assert_eq!((desk.second(), desk.opened), (None, 4));
+    desk.calling = true;
+    for _ in 0..10 {
+        assert_eq!(desk.second(), None);
+    }
+    assert_eq!((desk.opened, desk.keeper.down), (4, false));
+    assert!(
+        desk.asked[1..]
+            .iter()
+            .all(|name| name.as_deref() == Some("Fone"))
+    );
+}
+
+#[test]
+fn waking_up_gives_the_microphone_time_to_call_again() {
+    let mut desk = Desk::new();
+    assert_eq!(desk.second(), None);
+    // Asleep for an hour. The calls come back 1.4 s after the machine does.
+    desk.now += Duration::from_secs(3600);
+    assert_eq!(desk.look(true), None);
+    desk.calling = false;
+    assert_eq!(desk.second(), None);
+    desk.calling = true;
+    assert_eq!(desk.second(), None);
+    assert_eq!((desk.opened, desk.keeper.down), (1, false));
+    // This time they do not come back.
+    desk.now += Duration::from_secs(3600);
+    assert_eq!(desk.look(true), None);
+    desk.plugged = None;
+    assert_eq!(desk.second(), None);
+    assert_eq!(desk.second(), Some(Service::Microphone));
 }
 
 #[test]

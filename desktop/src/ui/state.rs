@@ -32,6 +32,9 @@ pub(crate) enum Modal {
     Forget(SocketAddr),
     Revoke(quick::HostPeer),
     HostPassword,
+    /// Creates a profile (`None`) or renames one of the person.
+    ProfileName(Option<String>),
+    DropProfile(String),
 }
 
 #[derive(Default)]

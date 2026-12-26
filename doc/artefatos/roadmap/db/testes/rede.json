@@ -1,0 +1,11 @@
+{
+ "ordem": 14,
+ "onde": "pc",
+ "assunto": "Imagem",
+ "passo": "Use a sessão por um tempo pela internet.",
+ "espera": "Depois de um engasgo, a nitidez volta em poucos segundos.",
+ "melhorias": [
+  "qualidade"
+ ],
+ "feito": false
+}

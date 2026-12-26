@@ -1,0 +1,19 @@
+{
+  "ordem": 2,
+  "nome": "Atalhos de texto do Mac",
+  "sente": "Command e Option com as setas funcionam no texto do PC.",
+  "antes": "Option + seta volta a página",
+  "depois": "Option + seta pula a palavra",
+  "mac": true,
+  "windows": false,
+  "muda": [
+    "Command com as setas vai ao começo e ao fim da linha e do texto.",
+    "Option com as setas pula palavras; com apagar, apaga a palavra.",
+    "Command + Tab troca de programa no PC.",
+    "Um ajuste liga e desliga tudo."
+  ],
+  "tecnico": "Vale com Command funcionando como Control e fora de jogo.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": false
+}

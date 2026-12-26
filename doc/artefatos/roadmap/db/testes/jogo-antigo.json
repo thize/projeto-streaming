@@ -1,0 +1,11 @@
+{
+ "ordem": 11,
+ "onde": "pc",
+ "assunto": "Jogos",
+ "passo": "Abra um jogo e gire a câmera; depois veja a velocidade do mouse no Windows.",
+ "espera": "O giro segue a mão, e o ajuste do Windows continua o seu.",
+ "melhorias": [
+  "jogos"
+ ],
+ "feito": false
+}

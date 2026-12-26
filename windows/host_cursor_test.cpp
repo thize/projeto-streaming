@@ -53,6 +53,13 @@ static void testParsing() {
     assert(!parses(shapeMessage(1, 0, 4)) && !parses(shapeMessage(1, 4, 0)));
     assert(!parses(shapeMessage(1, 257, 1)) && !parses(shapeMessage(1, 1, 257)));
     assert(!parses(shapeMessage(1, 4, 4, 4, 0)) && !parses(shapeMessage(1, 4, 4, 0, 4)));
+
+    const std::vector<uint8_t> taken{5, 1, 0xff, 0xff, 0x01, 0x80};
+    assert(parseCursorMessage(taken.data(), taken.size(), out) && out.held && out.x == 65535 && out.y == 0x8001);
+    assert(parses({5, 0, 0, 0, 0, 0}));
+    assert(!parses({5, 1, 0, 0, 0}) && !parses({5, 1, 0, 0, 0, 0, 0}) && !parses({5, 2, 0, 0, 0, 0}));
+    // What a newer host says is let through, whatever its size.
+    assert(parses({6, 144, 0, 5, 0, 2, 0, 1}) && parses({6}) && parses({77, 1, 2}));
 }
 
 static void testState() {
@@ -65,7 +72,7 @@ static void testState() {
         return m;
     };
     assert(!cursor.shows(false));
-    assert(!send({7}) && !cursor.sync);
+    assert(send({77}) && !cursor.told && send({6, 144, 0, 5, 0, 2, 0, 1}) && cursor.told && !cursor.sync);
     assert(send({1}) && cursor.shows(false) && !cursor.shows(true) && !cursor.shape());
 
     assert(send(shapeMessage(1, 8, 8)) && cursor.shape()->hash == 1);
@@ -75,11 +82,63 @@ static void testState() {
     assert(send(known(1)) && cursor.shows(false));
 
     cursor.forget();
-    assert(!cursor.shows(false) && cursor.visible);
+    assert(!cursor.shows(false) && cursor.visible && !cursor.told);
     assert(send({1}) && cursor.shape()->hash == 1);
 
     for (uint64_t hash = 2; hash <= 33; ++hash) send(shapeMessage(hash, 8, 8));
     assert(cursor.shapes.size() == 32 && !cursor.find(1) && cursor.find(2) && cursor.shape()->hash == 33);
+}
+
+static void testHold() {
+    HostCursor cursor;
+    auto send = [&](const std::vector<uint8_t>& m) { return cursor.apply(m.data(), m.size()); };
+    assert(send({5, 1, 1, 0, 2, 0}) && cursor.sync && cursor.held && cursor.atX == 1 && cursor.atY == 2);
+    assert(!send({5, 2, 0, 0, 0, 0}) && !send({5, 0}) && cursor.held);
+    assert(send({6}) && send({77}) && send({2}) && cursor.held);
+    assert(send({5, 0, 3, 0, 4, 0}) && !cursor.held && cursor.atX == 3 && cursor.atY == 4);
+
+    // A channel that drops or starts again holds nothing.
+    assert(send({5, 1, 0, 0, 0, 0}) && cursor.held);
+    cursor.forget();
+    assert(!cursor.held && !cursor.sync);
+    assert(send({1}) && cursor.sync && !cursor.held);
+}
+
+static void testAutoMouse() {
+    HostCursor none, old, open, taken;
+    old.sync = open.sync = taken.sync = taken.held = true;
+    open.told = taken.told = true;
+
+    AutoMouse desktop{"auto", "desktop"}, game{"auto", "game"}, bare{"auto", nullptr};
+    assert(desktop.on && desktop.offered && !desktop.relative(none) && !bare.relative(none));
+    assert(game.on && game.relative(none));
+    // An older host never says that a program took the pointer.
+    assert(game.relative(old) && !desktop.relative(old));
+    assert(!game.relative(open) && !desktop.relative(open));
+    assert(game.relative(taken) && desktop.relative(taken));
+
+    // Free: fixes the game mode, and the next one goes back to following.
+    assert(desktop.toggle(false, open) && !desktop.on);
+    assert(!desktop.toggle(true, open) && desktop.on);
+    // Taken: fixes the desktop mode.
+    assert(!desktop.toggle(true, taken) && !desktop.on);
+    assert(desktop.toggle(false, taken) && desktop.on);
+
+    for (const char* mode : {"absolute", "relative", "off", static_cast<const char*>(nullptr)}) {
+        AutoMouse fixed{mode, "game"};
+        assert(!fixed.on && !fixed.offered);
+        assert(fixed.toggle(false, taken) && !fixed.toggle(true, taken) && !fixed.on);
+    }
+}
+
+static void testPlace() {
+    assert(placeInArea(0, 100, 2020) == 100 && placeInArea(65535, 100, 2020) == 2019);
+    assert(placeInArea(32768, 0, 1001) == 500 && placeInArea(65535, -1920, 0) == -1);
+    assert(placeInArea(65535, 7, 8) == 7 && placeInArea(65535, 7, 7) == 7);
+    // The same pixel comes back from the place that a move there reports.
+    for (long pixel = 40; pixel < 1320; ++pixel) {
+        assert(placeInArea(uint16_t((pixel - 40) * 65535LL / 1279), 40, 1320) == pixel);
+    }
 }
 
 static CursorShape shapeOf(uint16_t w, uint16_t h, uint16_t hotX, uint16_t hotY, uint16_t srcW,
@@ -123,6 +182,9 @@ static void testResampling() {
 int main() {
     testParsing();
     testState();
+    testHold();
+    testAutoMouse();
+    testPlace();
     testSize();
     testResampling();
     puts("PASS host_cursor_test");

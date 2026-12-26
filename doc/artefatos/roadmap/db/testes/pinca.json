@@ -1,0 +1,11 @@
+{
+ "ordem": 4,
+ "onde": "mac",
+ "assunto": "Gestos",
+ "passo": "Faça a pinça numa página ou num mapa.",
+ "espera": "Dá zoom, e nada fica preso depois.",
+ "melhorias": [
+  "gestos"
+ ],
+ "feito": false
+}

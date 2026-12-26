@@ -1,0 +1,11 @@
+{
+ "ordem": 10,
+ "onde": "pc",
+ "assunto": "Copiar",
+ "passo": "Copie células do Excel do PC e cole numa nota do Mac.",
+ "espera": "Chega o texto, e não só uma imagem.",
+ "melhorias": [
+  "copiar"
+ ],
+ "feito": false
+}

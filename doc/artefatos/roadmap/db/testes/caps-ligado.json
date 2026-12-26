@@ -1,0 +1,11 @@
+{
+ "ordem": 12,
+ "onde": "pc",
+ "assunto": "Caps Lock",
+ "passo": "Ligue o Caps no PC, conecte com ele desligado no Mac e escreva.",
+ "espera": "Sai em minúsculas.",
+ "melhorias": [
+  "caps"
+ ],
+ "feito": false
+}

@@ -1,0 +1,18 @@
+{
+  "ordem": 11,
+  "nome": "Mouse automático no app do Windows",
+  "sente": "Usando um PC para acessar outro, o mouse troca sozinho entre área de trabalho e jogo.",
+  "antes": "só manual",
+  "depois": "automático, como no Mac",
+  "mac": false,
+  "windows": true,
+  "muda": [
+    "Três escolhas: Automático, Desktop e Jogo.",
+    "Trocar o perfil da sessão não muda mais o mouse."
+  ],
+  "tecnico": "O programa do Windows passa a entender o aviso de que um jogo tomou o ponteiro.",
+  "grupo": 2,
+  "etapa": 4,
+  "medido": false,
+  "nota": "Falta testar no PC"
+}

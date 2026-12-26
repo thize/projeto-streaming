@@ -9,6 +9,7 @@ mod access_panel;
 mod clipboard;
 mod devices;
 mod lobby_profiles;
+mod notice;
 mod quick;
 mod session_log;
 mod session_state;
@@ -867,6 +868,8 @@ struct Lobby {
     library: Library,
     saved_devices: SavedDevices,
     connecting_addr: Option<SocketAddr>,
+    /// Profile the open session was started with.
+    session_profile: String,
     connecting_cert: Option<String>,
     connecting_card: Option<String>,
     connecting_name: Option<String>,
@@ -1039,8 +1042,7 @@ impl Lobby {
 
     fn retry_client_connection(&mut self, force_h264: bool, cx: &mut Context<Self>) {
         if force_h264 {
-            self.settings.client.codec = "h264".into();
-            self.settings.client.yuv444 = false;
+            self.settings.use_h264();
             let _ = self.settings.save();
             session_log::info("launcher", "retry_h264_420 enabled by user");
         }
@@ -1465,6 +1467,7 @@ impl Lobby {
         match launch(
             &target,
             &self.settings.client,
+            &self.settings.profile_title(&self.settings.profile),
             self.client_native_size,
             mode,
             self.settings.debug_logs,
@@ -1472,6 +1475,7 @@ impl Lobby {
         ) {
             Ok((result, cmd_tx, cancel_tx)) => {
                 self.connecting_addr = Some(addr);
+                self.session_profile = self.settings.profile.clone();
                 self.connecting_cert = None;
                 self.connecting_card = None;
                 self.connecting_name = known_name;
@@ -2134,6 +2138,16 @@ impl Lobby {
         if key != "screen" {
             self.confirm = false;
         }
+        let fixed = match key {
+            "client-mode-desktop" | "client-mode-game" => "session",
+            "client-toggle-yuv444" => "yuv444",
+            "client-toggle-vsync" => "vsync",
+            "client-mouse-auto" | "client-mouse-absolute" | "client-mouse-relative" => "mouse",
+            _ => "",
+        };
+        if self.settings.is_fixed(fixed) {
+            return;
+        }
         let address = self.routes[self.route];
         if key.starts_with("tab-") || key.starts_with("focus-") {
             self.commit_number();
@@ -2230,18 +2244,20 @@ impl Lobby {
                 self.settings.client.match_host_display = false;
                 let _ = self.settings.save();
             }
+            "new-profile" => {
+                self.commit_number();
+                if self.settings.profiles.len() < settings::AppSettings::MAX_PROFILES {
+                    self.open_profile_name(None);
+                } else {
+                    self.toast("Limite de perfis atingido. Exclua um para criar outro.");
+                }
+            }
             "client-mode-desktop" => {
                 self.settings.client.session_mode = "desktop".into();
-                self.settings.client.yuv444 = true;
-                self.settings.client.mouse_mode = "absolute".into();
-                self.settings.client.vsync = false;
                 let _ = self.settings.save();
             }
             "client-mode-game" => {
                 self.settings.client.session_mode = "game".into();
-                self.settings.client.yuv444 = false;
-                self.settings.client.mouse_mode = "relative".into();
-                self.settings.client.vsync = false;
                 let _ = self.settings.save();
             }
             "client-toggle-yuv444" => {
@@ -2277,12 +2293,16 @@ impl Lobby {
                 self.settings.client.hdr = !self.settings.client.hdr;
                 let _ = self.settings.save();
             }
-            "client-toggle-mouse" => {
-                self.settings.client.mouse_mode = if self.settings.client.mouse_mode == "relative" {
-                    "absolute".into()
-                } else {
-                    "relative".into()
-                };
+            "client-mouse-auto" => {
+                self.settings.client.pointer_mode = "auto".into();
+                let _ = self.settings.save();
+            }
+            "client-mouse-absolute" => {
+                self.settings.client.pointer_mode = "absolute".into();
+                let _ = self.settings.save();
+            }
+            "client-mouse-relative" => {
+                self.settings.client.pointer_mode = "relative".into();
                 let _ = self.settings.save();
             }
             "client-shortcuts-never" => {
@@ -2558,6 +2578,17 @@ impl Lobby {
                     }
                     continue;
                 }
+                ["extra", "32", data] if self.client_catalog.mask & 1 != 0 => {
+                    devices::receive_rich(data, cx);
+                    continue;
+                }
+                ["notice", ..] => {
+                    if let Some(notice) = notice::Notice::read(&line) {
+                        self.status = notice.text().into();
+                        cx.notify();
+                    }
+                    continue;
+                }
                 ["extra", "16", data] if self.client_catalog.mask & 16 != 0 => {
                     if let Ok(bytes) = B64.decode(data)
                         && self.client_catalog.apply_frame(&bytes)
@@ -2596,6 +2627,18 @@ impl Lobby {
                 }
                 ["mic-on"] => {
                     self.status = "Microfone autorizado.".into();
+                    cx.notify();
+                    continue;
+                }
+                ["mic-back"] => {
+                    if self
+                        .client_alert
+                        .as_ref()
+                        .is_some_and(|a| a.code == "mic-unavailable")
+                    {
+                        self.client_alert = None;
+                    }
+                    self.status = "Microfone de volta.".into();
                     cx.notify();
                     continue;
                 }
@@ -3024,6 +3067,7 @@ impl Lobby {
                     match launch(
                         &target,
                         &self.settings.client,
+                        &self.settings.profile_title(&self.settings.profile),
                         self.client_native_size,
                         mode,
                         self.settings.debug_logs,
@@ -3197,15 +3241,8 @@ fn apply_client_env(
                 "desktop"
             },
         );
-    cmd.env(
-        "STREAM_MOUSE",
-        if prefs.mouse_mode == "relative" {
-            "relative"
-        } else {
-            "absolute"
-        },
-    )
-    .env("STREAM_CAPTURE_SYS_KEYS", &prefs.capture_system_shortcuts);
+    cmd.env("STREAM_MOUSE", &prefs.pointer_mode)
+        .env("STREAM_CAPTURE_SYS_KEYS", &prefs.capture_system_shortcuts);
     if is_nearby {
         let (base_w, base_h) = match prefs.resolution.as_str() {
             "client_native" | "client_safe" => client_native_size.unwrap_or((0, 0)),
@@ -3294,6 +3331,7 @@ fn apply_client_env(
 fn launch(
     host: &Host,
     prefs: &settings::ClientSettings,
+    profile: &str,
     client_native_size: Option<(u16, u16)>,
     mode: LaunchMode,
     debug_logs: bool,
@@ -3332,6 +3370,7 @@ fn launch(
         LaunchMode::Artemis { .. } | LaunchMode::HostPassword { .. }
     );
     apply_client_env(&mut cmd, prefs, client_native_size, is_nearby);
+    cmd.env("STREAM_PROFILE", profile);
     let mut initial_stdin = None;
     match mode {
         LaunchMode::Artemis { client_name } => {
@@ -3733,6 +3772,7 @@ fn main() -> anyhow::Result<()> {
                         library,
                         saved_devices,
                         connecting_addr: None,
+                        session_profile: String::new(),
                         connecting_cert: None,
                         connecting_card: None,
                         connecting_name: None,
@@ -3959,7 +3999,7 @@ mod tests {
             audio_channels: "5.1".into(),
             webcam_mode: "obs".into(),
             match_host_display: false,
-            mouse_mode: "relative".into(),
+            pointer_mode: "relative".into(),
             capture_system_shortcuts: "always".into(),
             audio: true,
             mute_host: true,
@@ -4058,6 +4098,29 @@ mod tests {
             Some("1")
         );
         assert_eq!(envs.get("STREAM_PREVIEW").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn the_mouse_choice_reaches_the_player_in_every_session_mode() {
+        assert_eq!(settings::ClientSettings::default().pointer_mode, "auto");
+        for session in ["desktop", "game"] {
+            for mouse in ["auto", "absolute", "relative"] {
+                let mut cmd = Command::new("true");
+                let prefs = settings::ClientSettings {
+                    session_mode: session.into(),
+                    pointer_mode: mouse.into(),
+                    ..Default::default()
+                };
+                apply_client_env(&mut cmd, &prefs, None, true);
+                let sent = |key: &str| {
+                    cmd.get_envs()
+                        .find(|(k, _)| *k == key)
+                        .and_then(|(_, v)| v?.to_str())
+                };
+                assert_eq!(sent("STREAM_MOUSE"), Some(mouse));
+                assert_eq!(sent("STREAM_SESSION_MODE"), Some(session));
+            }
+        }
     }
 
     #[test]
@@ -4189,6 +4252,8 @@ mod tests {
             assert_eq!(alert.code, legacy);
         }
         assert!(parse_client_stdout_alert("connected").is_none());
+        // Good news takes the warning away instead of becoming one.
+        assert!(parse_client_stdout_alert("mic-back").is_none());
     }
 
     #[test]

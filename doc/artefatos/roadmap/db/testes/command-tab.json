@@ -1,0 +1,11 @@
+{
+ "ordem": 3,
+ "onde": "mac",
+ "assunto": "Atalhos",
+ "passo": "Aperte Command + Tab com o PC na tela.",
+ "espera": "Abre a troca de programas do Windows, e soltar o Command escolhe.",
+ "melhorias": [
+  "atalhos"
+ ],
+ "feito": false
+}

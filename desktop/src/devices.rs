@@ -1,4 +1,5 @@
 use super::*;
+use crate::notice::Notice;
 use cpal::traits::{DeviceTrait, HostTrait};
 use gpui::Window;
 use std::{
@@ -238,6 +239,18 @@ fn sequence() -> u32 {
 #[cfg(not(windows))]
 fn sequence() -> u32 {
     0
+}
+/// Puts what the other computer copied on the clipboard. Long text goes the way of the short one.
+pub(crate) fn receive_rich(data: &str, cx: &mut gpui::App) -> bool {
+    use crate::clipboard::{ClipBin, apply_rich_bin, decode};
+    match B64.decode(data).ok().and_then(|raw| decode(&raw)) {
+        Some(ClipBin::Text(text)) => {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            true
+        }
+        Some(item) => apply_rich_bin(item),
+        None => false,
+    }
 }
 impl Devices {
     pub fn from_settings(s: &settings::HostSettings) -> Self {
@@ -819,7 +832,6 @@ impl Devices {
         {
             self.sequence = sequence();
             let token = token.clone();
-            let fallback_text = cx.read_from_clipboard().and_then(|i| i.text());
             if self.clip_tx.is_none() {
                 let (tx, rx) = std::sync::mpsc::sync_channel(2);
                 self.clip_tx = Some(tx);
@@ -836,12 +848,8 @@ impl Devices {
                         }
                     }
                     let _reset = Reset(busy);
-                    if let Some(bin) = crate::clipboard::read_rich_bin() {
-                        let _ = tx.try_send(format!("{token} 32 {}", B64.encode(bin)));
-                    } else if let Some(text) = fallback_text
-                        && (1..=16384).contains(&text.len())
-                    {
-                        let _ = tx.try_send(format!("{token} 1 {}", B64.encode(text)));
+                    for (kind, data) in crate::clipboard::read_rich_bin() {
+                        let _ = tx.try_send(format!("{token} {kind} {}", B64.encode(data)));
                     }
                 });
             }
@@ -866,11 +874,13 @@ impl Devices {
                 }
             }
             ["extra", "32", data] if self.active & 1 != 0 => {
-                if let Ok(bytes) = B64.decode(data)
-                    && crate::clipboard::apply_rich_bin(&bytes)
-                {
+                if receive_rich(data, cx) {
                     self.sequence = sequence();
                 }
+            }
+            ["notice", ..] => {
+                self.notice = Notice::read(line).map(Notice::text).or(self.notice);
+                cx.notify();
             }
             ["extra", "8", data] if self.active & 8 != 0 => {
                 if let Ok(bytes) = B64.decode(data)

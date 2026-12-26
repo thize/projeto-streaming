@@ -52,7 +52,8 @@
 - **Datagramas QUIC alinhados a quadro** (`engine/src/fec.rs`, `desktop/src/net.rs`) com **QUIC BBR** (janela inicial de `512 KiB`, `AckFrequency` de `5 ms` e MTU adaptativo até `1360 B`).
 - **Reed-Solomon FEC de Cauchy com SIMD** sobre GF(256) acelerado com **AVX2 / SSSE3 / ARM NEON** e **interleaving round-robin multi-bloco** para absorver rajadas de perda UDP sem disparar keyframes.
 - **FEC base dinâmico e micro-pacing:** Ajusta automaticamente a paridade base (`6%` LAN 4:2:0 → `8%` LAN 4:4:4 → `10%` WAN/Tailscale 4:2:0 → `12%` WAN/Tailscale 4:4:4) e aplica micro-espaçamento temporal em quadros grandes/IDRs (`1 ms` a cada 16 pacotes em quadros ≥ 32 shards).
-- **Cursor de hardware sincronizado (`CUR1`):** Movimento de cursor remoto com latência quase zero e renderização de cursor único.
+- **Volta rápida da qualidade (`desktop/src/flow.rs`):** Depois de um soluço rápido da rede, a imagem recupera a qualidade em um a três segundos. Se a rede ficou mesmo mais lenta, o host percebe e volta a subir com cuidado.
+- **Cursor de hardware sincronizado (`CUR1`):** Movimento de cursor remoto com latência quase zero e renderização de cursor único. No Mac, o ponteiro do Windows tem o tamanho do ponteiro do próprio Mac, em janela ou em tela cheia.
 
 ### Monitores virtuais nativos e privacidade
 
@@ -63,9 +64,11 @@
 ### Entrada, áudio, periféricos e produtividade
 
 - **Controle completo do desktop no Windows e macOS:** Mouse absoluto e relativo, mapeamento completo de teclado PC Set 1 (incluindo modo `Desktop inteiro` no macOS via `CGEvent` ou escopo por aplicativo), rolagem vertical/horizontal suave e liberação automática das teclas ao perder foco ou após `120 ms` sem atualização.
+- **O PC Windows com o jeito do Mac:** O ponteiro mantém a velocidade e a aceleração do Mac e passa sozinho para movimento relativo enquanto um jogo o prende. A rolagem anda a mesma distância dos dedos, a pinça dá zoom e deslizar com três dedos volta ou avança. Com **Command funciona como Control** ligado, `⌘`/`⌥` com as setas, `⌥⌫` e `⌘Tab` agem como no Mac. O Caps Lock segue o do Mac. A janela abre onde você a deixou, sem faixas pretas.
+- **Mouse 1:1 em jogos (host Windows):** Enquanto um jogo prende o ponteiro, a velocidade e a "precisão do ponteiro" do Windows ficam de lado. Os seus ajustes voltam depois, mesmo se o programa cair. O cliente Windows tem o mesmo mouse automático do Mac.
 - **Controles, toque e caneta:** Até **4 controles Xbox 360 virtuais** via ViGEmBus com vibração, multitoque, pressão/inclinação de caneta e mapeamento opcional de giroscópio / touchpad DualShock.
-- **Áudio e microfone bidirecional:** **Opus** 48 kHz estéreo e **5.1 Surround** com ocultação de perdas; envio do microfone do cliente com atalho de mudo (`Ctrl+Alt+Shift+F8`), AEC/noise gate/ganho opcionais e roteamento via VB-Audio Virtual Cable no Windows.
-- **Clipboard rico bidirecional (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** Texto simples, **imagens PNG** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIB`) e **arquivos únicos até 3,9 MB** (bloqueio de *path traversal*, salvamento sem sobrescrita em `Downloads/Stream Clipboard/` e envio direto para a área de transferência do SO pronto para `Ctrl+V`/`Cmd+V`).
+- **Áudio e microfone bidirecional:** **Opus** 48 kHz estéreo e **5.1 Surround** com ocultação de perdas; envio do microfone do cliente com atalho de mudo (`Ctrl+Alt+Shift+F8`), AEC/noise gate/ganho opcionais e roteamento via VB-Audio Virtual Cable no Windows. Se o microfone for desconectado, o cliente avisa, espera por ele mesmo e retoma quando ele volta.
+- **Clipboard rico bidirecional (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** **Texto de até 3,9 MB**, **imagens PNG** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIBV5`), texto e imagem juntos (Excel, Word) e **arquivos únicos até 3,9 MB** (bloqueio de *path traversal*, salvamento sem sobrescrita em `Downloads/Stream Clipboard/` e envio direto para a área de transferência do SO pronto para `Ctrl+V`/`Cmd+V`).
 - **Webcam virtual:** Prévia privada no launcher (`160×90`) ou transmissão ao vivo para a **OBS Virtual Camera** (`640×360` JPEG → DirectShow `OBSVirtualCamVideo`).
 - **Salas multiusuário, biblioteca autorizada e cliente web sem instalação:** Sala compartilhada com controle exclusivo transferível, salas isoladas com múltiplas fontes, catálogo autorizado de apps (`EXT1 LIBRARY`) e servidor **WebRTC** embutido (`stream web`) com Gamepad API + vibração, câmera/microfone opt-in, transferência de arquivos verificada por SHA-256 (até 4 MiB), medidor de cota/custo TURN e pausa automática ao ocultar a aba.
 
@@ -202,7 +205,7 @@ Abra o link privado do proprietário impresso no terminal para compartilhar uma 
 1. Abra `launcher.exe` no Windows ou `Stream.app` no macOS — o host passa a escutar imediatamente em UDP `4343/4344` (dual-stack).
 2. No cliente, escolha a máquina descoberta na aba **Cliente** (ou digite o IP da LAN ou Tailscale).
 3. Pareie uma vez usando o PIN de 4 dígitos (confirmado no host) ou a senha permanente do host.
-4. Escolha resolução, FPS, codec, `YUV 4:4:4`, monitor virtual e periféricos opcionais, e clique em **Conectar**.
+4. Escolha um perfil rápido (**Automático**, **Trabalho / Desktop**, **Jogos** ou um seu), ajuste resolução, FPS, codec, `YUV 4:4:4`, monitor virtual e periféricos opcionais, e clique em **Conectar**.
 
 ### Rodando testes e verificações
 
@@ -221,7 +224,7 @@ As suítes locais verificadas somam **165** testes Rust no Windows / **151** no 
 | Ação | Atalho |
 | :--- | :--- |
 | Alternar tela cheia sem bordas | `Ctrl+Alt+Shift+X` (ou `Ctrl+Alt+Shift+F`) |
-| Alternar cursor absoluto / mouse relativo de jogo | `Ctrl+Alt+Shift+M` |
+| Alternar entre o mouse automático e um modo fixo, absoluto ou relativo | `Ctrl+Alt+Shift+M` |
 | Alternar overlay de estatísticas ao vivo (HUD) | `Ctrl+Alt+Shift+O` |
 | Encerrar o player | `Ctrl+Alt+Shift+Q` |
 | Minimizar o player | `Ctrl+Alt+Shift+D` |

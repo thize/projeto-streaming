@@ -8,6 +8,8 @@
 #include <mutex>
 #include <pthread/qos.h>
 #include <thread>
+#include "MacShortcuts.h"
+#include "Scroll.h"
 static std::mutex gStdoutMu;
 
 struct AsyncInputWriter {
@@ -118,9 +120,28 @@ enum class DesktopKeyKind : int {
     FlagsChanged = 2,
 };
 
+// What the other computer says about itself, in the pointer's channel. An older one says nothing,
+// and these stay as Windows ships.
+struct HostTraits {
+    bool known = false;
+    double scale = 1;        // 1.5 with its screen at 150%
+    double wheelLines = 3;   // for each notch of a wheel
+    double wheelChars = 3;
+    bool wheelPages = false; // a whole page for each notch
+    bool syncsLocks = false; // understands action 4 of a key packet
+};
+static HostTraits hostTraits;
+static void (*onHostTraitsChanged)() = nullptr;
 static bool desktopInput, grabbed, paused, overlayVisible, cursorHidden;
 static bool mouseCaptured = false;
 static bool relativeMode = false;
+static bool cmdAsControl = false;
+static bool macShortcuts = false;
+// Automatic mode: relative only while the other computer asks for it. autoOffered says the session
+// started in it, so the shortcut can come back to it.
+static bool autoMouse = false, autoOffered = false;
+// False while the system pointer is stuck in place and only its movement arrives.
+static bool mouseAssociated = true;
 static bool inLiveResize = false;
 static bool pendingNonClientActivate = false;
 static bool hasVirtualCursor = false;
@@ -141,6 +162,12 @@ static void (*cursorHideFn)(bool hide) = nullptr;
 static void (*warpMouseFn)(CGPoint cgScreenPt) = nullptr;
 static bool (*shouldHideOsCursorWhenCapturedFn)() = nullptr;
 static void (*onMouseCaptureSync)(NSWindow *window) = nullptr;
+// True when the system can keep its own pointer inside the image.
+static bool (*canConfinePointerFn)() = nullptr;
+static bool (*autoWantsRelativeFn)() = nullptr;
+static bool (*hostHoldsPointerFn)() = nullptr;
+static bool (*keyboardFocusedFn)() = nullptr;
+static bool (*capsLockFn)() = nullptr;
 static void (*onToastMessage)(NSString *text, bool persistent) = nullptr;
 static void (*onMicChanged)(NSWindow *window) = nullptr;
 static NSMenuItem *gSysShortcutMenuItem = nil;
@@ -152,18 +179,25 @@ static void clearMouseOwed() { mouseOwed[0] = mouseOwed[1] = 0; }
 static CGVector mouseMotion(bool raw, CGVector usual, CGVector unaccelerated) {
     return raw && (unaccelerated.dx != 0 || unaccelerated.dy != 0) ? unaccelerated : usual;
 }
-static void oweMouse(bool raw, NSEvent *e) {
-    CGEventRef event = e.CGEvent;
+// With the pointer stuck, the next event adds the distance of a warp to the movement of the mouse.
+static CGVector warpedBy = {0, 0};
+static CGVector mouseDelta(double dx, double dy) {
+    const CGVector motion = CGVectorMake(dx - warpedBy.dx, dy - warpedBy.dy);
+    warpedBy = CGVectorMake(0, 0);
+    return motion;
+}
+static void oweMotion(bool raw, double dx, double dy, CGEventRef event) {
     CGVector unaccelerated = CGVectorMake(0, 0);
     if (raw && event) {
         unaccelerated = CGVectorMake(
             CGEventGetDoubleValueField(event, kCGEventUnacceleratedPointerMovementX),
             CGEventGetDoubleValueField(event, kCGEventUnacceleratedPointerMovementY));
     }
-    const CGVector motion = mouseMotion(raw, CGVectorMake(e.deltaX, e.deltaY), unaccelerated);
+    const CGVector motion = mouseMotion(raw, mouseDelta(dx, dy), unaccelerated);
     mouseOwed[0] += motion.dx;
     mouseOwed[1] += motion.dy;
 }
+static void oweMouse(bool raw, NSEvent *e) { oweMotion(raw, e.deltaX, e.deltaY, e.CGEvent); }
 
 static SysShortcutMode parseSysShortcutMode(const char *v) {
     if (!v) return SysShortcutMode::Fullscreen;
@@ -218,19 +252,37 @@ static void reportPointer(uint8_t *packet, uint32_t &sequence, bool moving) {
         report(packet);
     } while (fabs(mouseOwed[0]) >= 1 || fabs(mouseOwed[1]) >= 1);
 }
-static bool physicalKeys[128];
-static bool cmdChordKeys[128];
-static bool heldModifiers[9];
+static MacShortcuts macKeys;
+// A game reads the keys themselves, and Option or Command may be one of its controls.
+static bool macShortcutsApply() {
+    return cmdAsControl && macShortcuts && !relativeMode && !(hostHoldsPointerFn && hostHoldsPointerFn());
+}
 static void padsInput(bool active);
-static void keyReport(uint8_t action, uint8_t scan=0) {
+static void stopGestures(bool released);
+static void keyReport(uint8_t action, uint8_t scan=0, uint8_t value=0) {
     uint8_t p[24]={};
     if(action==2){
-        memset(physicalKeys,0,sizeof physicalKeys);
-        memset(cmdChordKeys,0,sizeof cmdChordKeys);
-        memset(heldModifiers,0,sizeof heldModifiers);
+        macKeys={};
+        stopGestures(true);
     }
-    p[4]=16;p[5]=action;p[6]=scan;
+    if(action==3&&!macShortcutsApply()){
+        MacShortcuts::Strokes loose;
+        macKeys.stop(loose);
+        for(const KeyStroke &s:loose)keyReport(s.down,s.code);
+    }
+    p[4]=16;p[5]=action;p[6]=scan;p[7]=value;
     report(p);
+}
+// The key only toggles, so a computer that already had it on would stay inverted for the session.
+// The keyboard itself is asked: the system may never hear of a press that goes to the other computer.
+static void syncCapsLock() {
+    if(!desktopInput||paused||!hostTraits.syncsLocks||!keyboardFocusedFn||!keyboardFocusedFn())return;
+    keyReport(4,1,capsLockFn?capsLockFn():
+        (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)&kCGEventFlagMaskAlphaShift)!=0);
+}
+// A text gesture ends where the mouse begins.
+static void endTextGesture() {
+    for(const KeyStroke &s:macKeys.pointer())keyReport(s.down,s.code);
 }
 static bool setMouseAssociated(bool associated) {
     if (associateMouseFn) return associateMouseFn(associated);
@@ -250,9 +302,15 @@ static void setOsCursorHidden(bool hide) {
 static void warpOsCursorToCGPoint(CGPoint pt) {
     if (warpMouseFn) {
         warpMouseFn(pt);
-    } else {
-        CGWarpMouseCursorPosition(pt);
+        return;
     }
+    if (CGEventRef now = CGEventCreate(nullptr)) {
+        const CGPoint from = CGEventGetLocation(now);
+        CFRelease(now);
+        warpedBy = mouseAssociated ? CGVectorMake(0, 0)
+            : CGVectorMake(warpedBy.dx + pt.x - from.x, warpedBy.dy + pt.y - from.y);
+    }
+    CGWarpMouseCursorPosition(pt);
 }
 static void showPlayerToast(NSString *text, bool persistent) {
     if (onToastMessage) onToastMessage(text, persistent);
@@ -264,6 +322,7 @@ static void ensureMouseAtExitSafety() {
         if (mouseCaptured) {
             CGAssociateMouseAndMouseCursorPosition(true);
             mouseCaptured = false;
+            mouseAssociated = true;
             grabbed = false;
         }
         if (cursorHidden) {
@@ -301,11 +360,23 @@ static void syncCapturedCursorHiddenState() {
         (shouldHideOsCursorWhenCapturedFn ? shouldHideOsCursorWhenCapturedFn() : true);
     setOsCursorHidden(hide);
 }
+// The pointer in the session is the system's own, so it keeps the speed, the acceleration and the
+// response of this Mac. Only relative mode takes it away.
+static bool pointerIsNative() {
+    return mouseCaptured && !relativeMode && canConfinePointerFn && canConfinePointerFn();
+}
 static void setMouseCapturedState(bool capture) {
     if (capture) ensureMouseAtExitSafety();
-    if (capture != mouseCaptured) {
-        if (!setMouseAssociated(!capture)) return;
-        mouseCaptured = capture;
+    const bool before = mouseCaptured;
+    mouseCaptured = capture;
+    const bool associated = !capture || pointerIsNative();
+    if (associated != mouseAssociated) {
+        if (!setMouseAssociated(associated)) {
+            mouseCaptured = before;
+            return;
+        }
+        mouseAssociated = associated;
+        warpedBy = CGVectorMake(0, 0);
     }
     grabbed = mouseCaptured && relativeMode;
     absolute = !relativeMode;
@@ -341,9 +412,8 @@ static void setRelativeMouseMode(bool rel, NSWindow *window, bool showToast = fa
     if (relativeMode) posX = posY = 0;
     clearMouseOwed();
     if (mouseCaptured) {
-        syncCapturedCursorHiddenState();
+        setMouseCapturedState(true);
         if (onMouseCaptureSync) onMouseCaptureSync(window);
-        if (onCursorStateChanged) onCursorStateChanged();
     }
     if (showToast) {
         showPlayerToast(
@@ -352,6 +422,25 @@ static void setRelativeMouseMode(bool rel, NSWindow *window, bool showToast = fa
                 : @"Mouse: Desktop (Absoluto) · Ctrl+Alt+Shift+M para alternar",
             false);
     }
+}
+static void inputTitle(NSWindow *window);
+static void followHostPointer(NSWindow *window) {
+    if (!autoMouse || !autoWantsRelativeFn) return;
+    const bool rel = autoWantsRelativeFn();
+    if (rel == relativeMode) return;
+    setRelativeMouseMode(rel, window);
+    if (desktopInput) inputTitle(window);
+}
+// In automatic mode the shortcut fixes the opposite of what is in use. The next one goes back.
+static void toggleMouseMode(NSWindow *window) {
+    if (autoOffered && !autoMouse) {
+        autoMouse = true;
+        followHostPointer(window);
+        showPlayerToast(@"Mouse: Automático · Ctrl+Alt+Shift+M para alternar", false);
+        return;
+    }
+    autoMouse = false;
+    setRelativeMouseMode(!relativeMode, window, true);
 }
 static void grabMouse(bool grab) {
     if (grab) {
@@ -376,7 +465,6 @@ static constexpr uint8_t pcScan[128]={
     0x3f,0x40,0x41,0x3d,0x42,0x43,0,0x57,0,0x64,0x67,0x65,0,0x44,0xdd,0x58,
     0,0x66,0xd2,0xc7,0xc9,0xd3,0x3e,0xcf,0x3c,0xd1,0x3b,0xcb,0xcd,0xd0,0xc8,0
 };
-static bool cmdAsControl = false;
 // Trades Command and Control only in what is sent: local shortcuts and the Command chord
 // bookkeeping stay on the physical keys.
 static uint8_t keyScan(unsigned k) {
@@ -454,6 +542,7 @@ static void setPausedState(NSWindow *window, bool nextPaused, bool notifyToast =
         pendingNonClientActivate = false;
         if (onMouseCaptureSync) onMouseCaptureSync(window);
         else setMouseCapturedState(true);
+        syncCapsLock();
         if (notifyToast) {
             showPlayerToast(@"Mouse capturado · Ctrl+Alt+Shift+Z para liberar", false);
         }
@@ -483,7 +572,7 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
                     setPausedState(window, !paused, true);
                     return;
                 case 46:
-                    if(!paused) setRelativeMouseMode(!relativeMode, window, true);
+                    if(!paused) toggleMouseMode(window);
                     break;
                 case 7:
                 case 3:
@@ -507,45 +596,22 @@ static bool desktopKeyRaw(NSWindow *window, DesktopKeyKind kind, unsigned k, uin
         return true;
     }
     if(paused||!scan)return false;
+    const bool gestures=macShortcutsApply();
+    MacShortcuts::Strokes strokes;
     if(kind==DesktopKeyKind::FlagsChanged){
-        if(k==57){keyReport(1,scan);keyReport(0,scan);return true;}
-        if(k>=54 && k<=62){
-            const unsigned idx=k-54;
-            const bool down=modifierFlagIsDown(k,flags);
-            const bool wasDown=heldModifiers[idx];
-            if(down==wasDown)return true;
-            heldModifiers[idx]=down;
-            // AppKit may omit KeyUp events for keys pressed while Command was held.
-            if(!fromTap && (k==54||k==55) && wasDown && !down){
-                for(unsigned i=0;i<128;i++){
-                    if(!cmdChordKeys[i])continue;
-                    cmdChordKeys[i]=false;
-                    if(!physicalKeys[i])continue;
-                    physicalKeys[i]=false;
-                    const uint8_t relScan=pcScan[i];
-                    if(!relScan)continue;
-                    bool shared=false;
-                    for(unsigned j=0;j<128;j++)
-                        if(j!=i&&physicalKeys[j]&&pcScan[j]==relScan){shared=true;break;}
-                    if(!shared)keyReport(0,relScan);
-                }
-            }
-            keyReport(down,scan);
+        if(k==57){
+            if(hostTraits.syncsLocks)keyReport(4,1,(flags&NSEventModifierFlagCapsLock)!=0);
+            else{keyReport(1,scan);keyReport(0,scan);}
+            return true;
         }
+        if(k>=54 && k<=62)strokes=macKeys.modifier(k,scan,modifierFlagIsDown(k,flags),fromTap,gestures);
     }else{
-        bool down=kind==DesktopKeyKind::KeyDown;
-        // Do not revive keys held through a focus loss or pause.
-        if((!down||isRepeat)&&!physicalKeys[k])return true;
-        physicalKeys[k]=down;
-        if(!fromTap){
-            if(down && (flags&NSEventModifierFlagCommand))cmdChordKeys[k]=true;
-            else if(!down)cmdChordKeys[k]=false;
-        }
-        // Main and keypad equals share a Set 1 code. Release only the last owner.
-        for(unsigned i=0;i<128;i++)
-            if(i!=k&&physicalKeys[i]&&pcScan[i]==scan)return true;
-        keyReport(down,scan);
+        const bool down=kind==DesktopKeyKind::KeyDown;
+        // The keypad of a Mac always types numbers.
+        if(down&&!isRepeat&&hostTraits.syncsLocks&&(k==65||(k>=82&&k<=92&&k!=90)))keyReport(4,2,2);
+        strokes=macKeys.key(k,scan,down,isRepeat,flags&NSEventModifierFlagCommand,fromTap,gestures);
     }
+    for(const KeyStroke &s:strokes)keyReport(s.down,s.code);
     return true;
 }
 static bool desktopKey(NSWindow *window,NSEvent *e){
@@ -556,52 +622,99 @@ static bool desktopKey(NSWindow *window,NSEvent *e){
     const bool isRepeat=(kind!=DesktopKeyKind::FlagsChanged)&&e.isARepeat;
     return desktopKeyRaw(window,kind,e.keyCode,e.modifierFlags,isRepeat,false);
 }
-static double scrollCarry[2]={};
-static double scrollPending[2]={};
-static std::chrono::steady_clock::time_point lastScrollSent{};
-static bool hasLastScrollSent=false;
-static BOOL scrollFlushScheduled=NO;
+static WheelDebt wheelDebt;
+static std::chrono::steady_clock::time_point wheelSentAt{};
 static void flushWheel(){
-    int16_t outVals[2]={};
-    bool any=false;
-    for(int i=0;i<2;i++){
-        double value=scrollCarry[i]+scrollPending[i];
-        scrollPending[i]=0;
-        double sent=fmin(2400,fmax(-2400,trunc(value)));
-        scrollCarry[i]=value-sent;
-        outVals[i]=(int16_t)sent;
-        if(outVals[i]!=0)any=true;
+    int16_t step[2];
+    while(wheelDebt.take(step)){
+        wheelSentAt=std::chrono::steady_clock::now();
+        uint8_t p[24]={};
+        p[4]=17;
+        for(int i=0;i<2;i++){
+            const uint16_t v=htons(step[i]);
+            memcpy(p+5+2*i,&v,2);
+        }
+        report(p);
     }
-    if(!any)return;
-    lastScrollSent=std::chrono::steady_clock::now();
-    hasLastScrollSent=true;
-    uint8_t p[24]={};
-    p[4]=17;
-    for(int i=0;i<2;i++){
-        uint16_t v=htons(outVals[i]);
-        memcpy(p+5+2*i,&v,2);
-    }
-    report(p);
 }
-static double wheelSteps(double delta,bool precise){
-    // macOS reports a slow notch of a common wheel as a tenth of a line. Windows expects a whole step.
-    return precise?delta*3:copysign(ceil(fabs(delta)),delta)*120;
-}
-static void wheel(NSEvent *e){
-    const bool precise=e.hasPreciseScrollingDeltas;
-    scrollPending[0]+=wheelSteps(e.scrollingDeltaY,precise);
-    scrollPending[1]-=wheelSteps(e.scrollingDeltaX,precise);
-    auto now=std::chrono::steady_clock::now();
-    if(!hasLastScrollSent||std::chrono::duration<double>(now-lastScrollSent).count()>=0.008){
-        flushWheel();
-        return;
-    }
-    if(scrollFlushScheduled)return;
-    scrollFlushScheduled=YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        scrollFlushScheduled=NO;
+// At once, unless a packet left less than 2 ms ago.
+static void sendWheel(){
+    static bool scheduled=false;
+    const auto wait=std::chrono::duration_cast<std::chrono::nanoseconds>(
+        wheelSentAt+std::chrono::milliseconds(2)-std::chrono::steady_clock::now()).count();
+    if(wait<=0){flushWheel();return;}
+    if(scheduled)return;
+    scheduled=true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(),^{
+        scheduled=false;
         flushWheel();
     });
+}
+static GestureOwner scrollOwner,pinchOwner;
+// A pinch is the wheel with Control down, as in Windows. This says that we put it down there.
+static bool pinchControl=false;
+static uint32_t pinchTurn=0;
+static void endPinch(){
+    ++pinchTurn;
+    if(!pinchControl)return;
+    flushWheel();
+    wheelDebt.clear();
+    pinchControl=false;
+    // The person may have put down the same key meanwhile.
+    if(!macKeys.holds(0x9d))keyReport(0,0x9d);
+}
+// Whatever is going on has to begin again. released: the host already let go of every key.
+static void stopGestures(bool released){
+    if(released)pinchControl=false;
+    endPinch();
+    wheelDebt.clear();
+    scrollOwner.ours=pinchOwner.ours=false;
+}
+static GestureStep gestureStep(NSEventPhase phase,NSEventPhase momentum=NSEventPhaseNone){
+    const NSEventPhase begins=NSEventPhaseBegan|NSEventPhaseMayBegin,ends=NSEventPhaseEnded|NSEventPhaseCancelled;
+    if(phase!=NSEventPhaseNone)return phase&begins?GestureStep::Begin:phase&ends?GestureStep::End:GestureStep::Move;
+    if(momentum!=NSEventPhaseNone)return momentum&ends?GestureStep::Rest:GestureStep::Coast;
+    return GestureStep::Loose;
+}
+// over tells whether the pointer is on the image. It is asked only when a gesture begins.
+template<class Over> static void wheel(NSEvent *e,const WheelRate &rate,bool game,Over over){
+    const GestureStep step=gestureStep(e.phase,e.momentumPhase);
+    if(!scrollOwner.takes(step,grabbed,over))return;
+    wheelDebt.play(game);
+    if(step==GestureStep::Begin)wheelDebt.begin();
+    const double turned[]={e.scrollingDeltaY,-e.scrollingDeltaX},rates[]={rate.vertical,rate.horizontal};
+    if(turned[0]==0&&turned[1]==0)return;
+    endPinch();
+    endTextGesture();
+    for(int i=0;i<2;i++){
+        if(e.hasPreciseScrollingDeltas)wheelDebt.glide(i,turned[i],rates[i],step>=GestureStep::Coast);
+        else wheelDebt.notches(i,turned[i],rates[i]);
+    }
+    sendWheel();
+}
+template<class Over> static void pinch(double magnification,NSEventPhase phase,bool game,Over over){
+    const GestureStep step=gestureStep(phase);
+    const bool ours=pinchOwner.takes(step,grabbed,over)&&!game;
+    if(ours&&step==GestureStep::Begin){
+        // What was left of a scroll would zoom too.
+        scrollOwner.ours=false;
+        wheelDebt.clear();
+    }
+    if(ours&&magnification!=0){
+        if(macKeys.holds(0x9d))pinchControl=false;
+        else if(!pinchControl&&!macKeys.holds(0x1d)){
+            pinchControl=true;
+            keyReport(1,0x9d);
+        }
+        wheelDebt.play(false);
+        wheelDebt.add(0,magnification*360);
+        sendWheel();
+        const uint32_t turn=++pinchTurn;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if(pinchTurn==turn)endPinch();
+        });
+    }
+    if(!ours||step==GestureStep::End)endPinch();
 }
 #import <CoreHaptics/CoreHaptics.h>
 #include <sys/socket.h>

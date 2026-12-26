@@ -1,0 +1,20 @@
+{
+  "ordem": 5,
+  "nome": "Tamanho do ponteiro",
+  "sente": "O ponteiro do PC fica do tamanho do ponteiro do Mac, em qualquer janela.",
+  "antes": "7 pontos na janela",
+  "depois": "17 pontos, como no Mac",
+  "mac": true,
+  "windows": true,
+  "muda": [
+    "O tamanho não muda mais com o tamanho da janela.",
+    "Pincel de programa de desenho continua na escala da imagem."
+  ],
+  "tecnico": "Altura da seta na tela do Mac. A do próprio Mac tem 17 pontos; a do PC tem 11 em tela cheia e 7 na janela pequena.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": true,
+  "antesN": 7.1,
+  "depoisN": 17,
+  "nota": "Falta atualizar o PC"
+}

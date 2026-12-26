@@ -39,7 +39,7 @@ impl Lobby {
             return true;
         }
         match self.ui.modal.take() {
-            Some(Modal::Rename) => {
+            Some(Modal::Rename | Modal::ProfileName(_)) => {
                 self.rename_addr = None;
                 self.rename_input.clear();
                 self.focus_field = ClientField::None;
@@ -78,6 +78,34 @@ impl Lobby {
                 self.revoke_host_peer(peer, cx);
             }
             Some(Modal::HostPassword) => self.save_host_password(cx),
+            Some(Modal::ProfileName(id)) => {
+                if self.rename_input.trim().is_empty() {
+                    return;
+                }
+                match id {
+                    Some(id) => {
+                        self.settings.rename_profile(&id, &self.rename_input);
+                        self.toast("Nome salvo.");
+                    }
+                    None => {
+                        self.settings.create_profile(&self.rename_input);
+                        self.say_profile("criado");
+                    }
+                }
+                let _ = self.settings.save();
+                self.close_modal();
+            }
+            Some(Modal::DropProfile(id)) => {
+                let active = self.settings.profile == id;
+                self.settings.remove_profile(&id);
+                let _ = self.settings.save();
+                self.ui.modal = None;
+                if active {
+                    self.say_profile("em uso");
+                } else {
+                    self.toast("Perfil excluído.");
+                }
+            }
             None => {}
         }
         cx.notify();
@@ -133,6 +161,22 @@ impl Lobby {
                         )
                 }
                 Modal::HostPassword => self.host_password_modal(t, cx),
+                Modal::ProfileName(id) => self.profile_name_modal(t, id.is_some(), cx),
+                Modal::DropProfile(id) => {
+                    let title = format!("Excluir o perfil {}?", self.settings.profile_title(id));
+                    modal_card(t, 480.)
+                        .child(modal_title(title))
+                        .child(div().child(if self.settings.profile == *id {
+                            "Os ajustes dele serão perdidos e o perfil Automático entra no lugar."
+                        } else {
+                            "Os ajustes dele serão perdidos."
+                        }))
+                        .child(
+                            actions()
+                                .child(self.cancel_button(t, cx))
+                                .child(self.submit_button(t, "Excluir", false, cx)),
+                        )
+                }
             }
         };
         Some(
@@ -320,6 +364,51 @@ impl Lobby {
                 actions()
                     .child(self.cancel_button(t, cx))
                     .child(self.submit_button(t, "Salvar", false, cx)),
+            )
+    }
+
+    fn profile_name_modal(
+        &self,
+        t: &Theme,
+        rename: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let current = self.settings.profile_title(&self.settings.profile);
+        let (title, text, button) = if rename {
+            (
+                "Renomear perfil",
+                "O nome aparece só neste computador.".to_owned(),
+                "Salvar",
+            )
+        } else {
+            (
+                "Criar perfil",
+                format!(
+                    "Começa com os ajustes de {current}. O que você mudar depois fica salvo nele."
+                ),
+                "Criar",
+            )
+        };
+        modal_card(t, 480.)
+            .child(modal_title(title))
+            .child(note(t, text))
+            .child(
+                input(
+                    t,
+                    "profile-input",
+                    &self.rename_input,
+                    self.focus_field == ClientField::RenameDevice,
+                    "Ex.: Notebook, Edição de vídeo",
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.focus_field = ClientField::RenameDevice;
+                    cx.notify();
+                })),
+            )
+            .child(
+                actions()
+                    .child(self.cancel_button(t, cx))
+                    .child(self.submit_button(t, button, self.rename_input.trim().is_empty(), cx)),
             )
     }
 

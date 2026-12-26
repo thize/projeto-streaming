@@ -1,0 +1,12 @@
+{
+ "ordem": 8,
+ "onde": "pc",
+ "assunto": "Rolagem",
+ "passo": "Com o Windows em 150% ou 200%, role a mesma página.",
+ "espera": "A distância continua igual à do dedo.",
+ "melhorias": [
+  "rolagem",
+  "ponteiro"
+ ],
+ "feito": false
+}

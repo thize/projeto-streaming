@@ -197,7 +197,7 @@ class Btn: NSButton {
     var symbolSize: CGFloat?
     var reserve: [String] = []
     var onClick: (() -> Void)?
-    private var hovered = false
+    private(set) var hovered = false
     private var tracking: NSTrackingArea?
 
     init(_ title: String, _ kind: Kind = .normal, _ size: Size = .regular, symbol: String? = nil,
@@ -1017,6 +1017,46 @@ final class DeviceButton: Btn {
         (title as NSString).draw(in: NSRect(x: x, y: 2, width: bounds.width - x - 4, height: 17), withAttributes: [
             .font: UI.font(13, .semibold), .foregroundColor: Theme.text.color, .paragraphStyle: style])
         (detail as NSString).draw(in: NSRect(x: x, y: 19, width: bounds.width - x - 4, height: 15), withAttributes: [
+            .font: UI.font(11), .foregroundColor: Theme.muted.color, .paragraphStyle: style])
+    }
+}
+
+// Linha de um perfil: ícone, nome e o que ele faz. O escolhido fica com o fundo e a borda de destaque.
+final class ProfileButton: Btn {
+    private var detail = ""
+    var trailing: CGFloat = 8
+
+    convenience init(name: String, detail: String, symbol: String, onClick: @escaping () -> Void) {
+        self.init(name, .icon, .regular, symbol: symbol, onClick: onClick)
+        self.detail = detail
+        toolTip = "\(name): \(detail)"
+        setAccessibilityLabel("Perfil \(name), \(detail)")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Theme.radiusSmall, yRadius: Theme.radiusSmall)
+        if selected {
+            Theme.accent.alpha(0.16).setFill()
+            path.fill()
+            Theme.accent.alpha(0.55).setStroke()
+            path.stroke()
+        }
+        if isHighlighted || (hovered && !selected) {
+            Theme.text.alpha(isHighlighted ? 0.1 : 0.05).setFill()
+            path.fill()
+        }
+        let ink = selected ? Theme.accent.mix(Theme.text, 0.8) : Theme.muted.color
+        if let glyph = symbolName.flatMap({ UI.symbol($0, 14, ink) }) {
+            glyph.draw(in: NSRect(x: 8 + (22 - glyph.size.width) / 2, y: (bounds.height - glyph.size.height) / 2,
+                                  width: glyph.size.width, height: glyph.size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let x: CGFloat = 38, width = bounds.width - x - trailing
+        (title as NSString).draw(in: NSRect(x: x, y: 5, width: width, height: 17), withAttributes: [
+            .font: UI.font(13, .semibold), .foregroundColor: Theme.text.color, .paragraphStyle: style])
+        (detail as NSString).draw(in: NSRect(x: x, y: 22, width: width, height: 15), withAttributes: [
             .font: UI.font(11), .foregroundColor: Theme.muted.color, .paragraphStyle: style])
     }
 }

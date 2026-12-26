@@ -52,7 +52,8 @@
 - **Frame-aligned QUIC datagrams** (`engine/src/fec.rs`, `desktop/src/net.rs`) powered by **QUIC BBR** (`512 KiB` initial window, `5 ms` AckFrequency, adaptive MTU up to `1360 B`).
 - **SIMD Cauchy Reed-Solomon FEC** over GF(256) accelerated with **AVX2 / SSSE3 / ARM NEON** and **multi-block round-robin interleaving** to absorb UDP burst drops without triggering keyframes.
 - **Dynamic base FEC & micro-pacing:** Automatically scales base parity (`6%` LAN 4:2:0 → `8%` LAN 4:4:4 → `10%` WAN/Tailscale 4:2:0 → `12%` WAN/Tailscale 4:4:4) and applies gentle temporal spacing on large frames/IDRs (`1 ms` every 16 packets for frames ≥ 32 shards).
-- **Hardware cursor sync (`CUR1`):** Near-zero-latency remote cursor movement with single-cursor rendering.
+- **Quick recovery (`desktop/src/flow.rs`):** After a brief network hiccup the picture gets its quality back in one to three seconds. If the link really became slower, the host notices and climbs back with care.
+- **Hardware cursor sync (`CUR1`):** Near-zero-latency remote cursor movement with single-cursor rendering. On a Mac the Windows pointer has the size of the Mac's own pointer, in a window or in full screen.
 
 ### Native Virtual Displays & Privacy
 
@@ -63,9 +64,11 @@
 ### Input, Audio, Peripherals & Productivity
 
 - **Full desktop control on Windows & macOS:** Absolute and relative mouse modes, full PC Set 1 keyboard scancode mapping (including macOS `Desktop inteiro` via `CGEvent` or single-app scoping), smooth vertical/horizontal scrolling, and automatic neutral input release on focus loss or `120 ms` timeout.
+- **The Mac's own feel on a Windows PC:** The pointer keeps the speed and acceleration of the Mac and switches to relative movement by itself while a game holds it. Scrolling moves the content as far as your fingers, a pinch zooms and a three-finger swipe goes back or forward. With **Command works as Control** on, `⌘`/`⌥` with the arrows, `⌥⌫` and `⌘Tab` act as on the Mac. Caps Lock follows the Mac. The window opens where you left it, without black bars.
+- **1:1 mouse in games (Windows host):** While a game holds the pointer, the Windows pointer speed and "Enhance pointer precision" are set aside. Your settings come back afterwards, even after a crash. The Windows client offers the same automatic mouse as the Mac.
 - **Gamepads, touch & pen:** Up to **4 virtual Xbox 360 controllers** via ViGEmBus with rumble/haptics, multi-touch, pen pressure/tilt, and optional gyroscope / DualShock touchpad mapping.
-- **Audio & bidirectional microphone:** 48 kHz **Opus** stereo & **5.1 Surround** with loss concealment; client microphone streaming with mute hotkey (`Ctrl+Alt+Shift+F8`), optional AEC/noise gate/gain, and VB-Audio Virtual Cable routing on Windows.
-- **Bidirectional rich clipboard (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** Plain text, **PNG images** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIB`), and **single files up to 3.9 MB** (path-traversal validation, non-overwriting save in `Downloads/Stream Clipboard/`, placed directly on the OS clipboard for immediate `Ctrl+V`/`Cmd+V`).
+- **Audio & bidirectional microphone:** 48 kHz **Opus** stereo & **5.1 Surround** with loss concealment; client microphone streaming with mute hotkey (`Ctrl+Alt+Shift+F8`), optional AEC/noise gate/gain, and VB-Audio Virtual Cable routing on Windows. If the microphone is unplugged, the client says so, waits for that same one and resumes when it returns.
+- **Bidirectional rich clipboard (`EXT1` kind `32`, `desktop/src/clipboard.rs`):** **Text up to 3.9 MB**, **PNG images** (`NSPasteboard` ↔ Win32 `"PNG"`/`CF_DIBV5`), text and image together (Excel, Word), and **single files up to 3.9 MB** (path-traversal validation, non-overwriting save in `Downloads/Stream Clipboard/`, placed directly on the OS clipboard for immediate `Ctrl+V`/`Cmd+V`).
 - **Virtual webcam:** Private launcher preview (`160×90`) or live **OBS Virtual Camera** (`640×360` JPEG → DirectShow `OBSVirtualCamVideo`).
 - **Multi-user rooms, authorized library & zero-install web client:** Shared room with transferable exclusive control, isolated multi-source rooms, authorized app library (`EXT1 LIBRARY`), and built-in **WebRTC** server (`stream web`) with Gamepad API + rumble, opt-in camera/mic, SHA-256 verified file transfer (up to 4 MiB), TURN quota/cost meter, and tab-visibility auto-pause.
 
@@ -202,7 +205,7 @@ Open the private owner URL printed in the terminal to share a browser source or 
 1. Open `launcher.exe` on Windows or `Stream.app` on macOS — the host starts listening immediately on dual-stack UDP `4343/4344`.
 2. On the client, select the discovered machine in the **Client** tab (or type its LAN / Tailscale IP).
 3. Pair once using the 4-digit PIN (confirmed on the host) or the host's permanent password.
-4. Pick your resolution, FPS, codec, `YUV 4:4:4`, virtual display, and optional peripherals, then click **Connect**.
+4. Choose a quick profile (**Automatic**, **Work / Desktop**, **Games** or one of your own), adjust the resolution, FPS, codec, `YUV 4:4:4`, virtual display, and optional peripherals, then click **Connect**.
 
 ### Running Tests & Quality Checks
 
@@ -221,7 +224,7 @@ Verified local test suites include **165** Rust tests on Windows / **151** on ma
 | Action | Shortcut |
 | :--- | :--- |
 | Toggle borderless fullscreen | `Ctrl+Alt+Shift+X` (or `Ctrl+Alt+Shift+F`) |
-| Toggle absolute cursor / relative game mouse | `Ctrl+Alt+Shift+M` |
+| Switch between the automatic mouse and a fixed absolute or relative one | `Ctrl+Alt+Shift+M` |
 | Toggle live stats HUD overlay | `Ctrl+Alt+Shift+O` |
 | Quit player | `Ctrl+Alt+Shift+Q` |
 | Minimize player | `Ctrl+Alt+Shift+D` |
