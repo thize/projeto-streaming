@@ -2,6 +2,9 @@ name: desktop
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
@@ -9,6 +12,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -25,6 +29,10 @@ jobs:
       - run: cargo test --locked --all-features
       - run: cargo build --locked --release --features ui
       - if: runner.os == 'macOS'
+        timeout-minutes: 20
+        env:
+          # A key in the keychain makes codesign wait for a password dialog nobody can answer here.
+          STREAM_SIGN_IDENTITY: "-"
         run: |
           brew install ffmpeg pkgconf
           sh macos/build.sh
@@ -44,4 +52,35 @@ jobs:
             runs/
             target/release/stream.exe
             target/release/launcher.exe
-
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg JOBS="$(nproc)" -t stream-linux-build -f linux/Containerfile linux
+      - name: Test
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CARGO_INCREMENTAL stream-linux-build bash -ec '
+            cargo clippy --locked --all-features --all-targets -- -D warnings
+            cargo test --locked --all-features
+            python3 linux/test-deck-power.py
+            python3 ferramentas/soak_test.py
+            python3 ferramentas/partida_test.py'
+      - name: Package
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CI -e CARGO_INCREMENTAL -e STREAM_SKIP_TESTS=1 \
+            stream-linux-build bash -ec 'bash linux/package.sh && sh linux/test-update.sh target/release/stream'
+      - name: Clean distributions
+        run: bash linux/test-clean-distros.sh dist/local/Stream-*.AppImage
+        env:
+          CONTAINER: docker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ runner.arch }}
+          path: dist/local/

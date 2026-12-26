@@ -14,7 +14,7 @@ import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 
 /** A short-lived camera session. Only the UI thread calls the native worker. */
-class Preview(private val ui: MainActivity, private val owner: Worker) {
+class Preview(private val ui: android.app.Activity, private val owner: Worker) {
     private val thread = HandlerThread("stream-preview").apply { start() }
     private val handler = Handler(thread.looper)
     private var camera: CameraDevice? = null

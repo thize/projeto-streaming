@@ -102,7 +102,7 @@ impl Share {
         );
         quiet(&mut cmd);
         for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("STREAM_") {
+            if key.to_string_lossy().starts_with("STREAM_") && !kept(&key.to_string_lossy()) {
                 cmd.env_remove(key);
             }
         }
@@ -617,6 +617,23 @@ fn scan_clock_follows_window_and_session() {
     assert!(clock.due(at(66), false, true));
     assert!(!clock.due(at(200), true, true));
     assert!(clock.due(at(201), false, true));
+}
+
+/// What the Linux package sets to adapt the Host to the machine survives the cleanup.
+fn kept(key: &str) -> bool {
+    cfg!(target_os = "linux")
+        && matches!(
+            key,
+            "STREAM_HW"
+                | "STREAM_ACCEPT"
+                | "STREAM_FPS"
+                | "STREAM_KBPS"
+                | "STREAM_SYSTEM_FFPLAY"
+                | "STREAM_LINUX_PLAYER"
+                | "STREAM_LINUX_DECODER"
+                | "STREAM_LINUX_CAPTURE"
+                | "STREAM_LINUX_INPUT"
+        )
 }
 
 #[test]

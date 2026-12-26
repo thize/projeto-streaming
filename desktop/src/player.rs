@@ -206,11 +206,11 @@ pub(crate) struct Player {
     pub shown: bool,
     /// The window says when an image is on screen.
     pub reports_images: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub feedback: Option<std::os::unix::net::UnixDatagram>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub telemetry: Option<std::os::unix::net::UnixDatagram>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub cursor: Option<mpsc::Sender<Vec<u8>>>,
     /// Told once the codec byte, which the Windows window reads first, is in the pipe.
     #[cfg(windows)]
@@ -220,7 +220,7 @@ pub(crate) struct Player {
     exit: watch::Receiver<Option<ExitStatus>>,
     _process: AbortOnDrop,
     _input: Option<AbortOnDrop>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     _cursor: Option<AbortOnDrop>,
     _presence: Option<std::fs::File>,
 }
@@ -267,11 +267,11 @@ impl Player {
             playing: None,
             shown: false,
             reports_images: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             feedback: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             telemetry: None,
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             cursor: None,
             #[cfg(windows)]
             codec_sent: watch::channel(false).0,
@@ -280,7 +280,7 @@ impl Player {
             exit,
             _process: process,
             _input: input,
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             _cursor: None,
             _presence: presence,
         }
@@ -288,7 +288,7 @@ impl Player {
 
     /// Cursor messages can be larger than the socket buffer. They are written whole here, so a
     /// session that ends halfway does not leave the player reading the middle of an image.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn cursor_to(&mut self, mut socket: tokio::net::UnixStream) {
         let (tx, mut messages) = mpsc::channel::<Vec<u8>>(8);
         self.cursor = Some(tx);
@@ -347,7 +347,7 @@ impl Player {
 
     /// Shows or hides "Reconectando…" over the last frame.
     pub fn notice(&self, lost: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(socket) = &self.telemetry {
             let _ = socket.send(&[u8::from(lost)]);
         }
@@ -356,13 +356,13 @@ impl Player {
         if lost && self.codec.is_some() {
             let _ = self.frames.try_send(NOTICE_LOST.to_le_bytes().to_vec());
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = lost;
     }
 
     /// Says over the last frame that the computer cannot capture its screen.
     pub fn capture_notice(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(socket) = &self.telemetry {
             let _ = socket.send(&[2]);
         }

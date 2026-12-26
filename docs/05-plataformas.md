@@ -44,6 +44,16 @@ O contrato de mídia é comum, mas captura, apresentação, input e empacotament
 - Critério de decisão por modelo: se o cliente web sustenta o perfil e o controle, publicar o caminho web validado. Caso contrário, provar SDK específico e regras da loja. Se nenhum caminho atender, registrar incompatibilidade e recomendar cliente externo homologado.
 - Em Raspberry Pi, tratar como alvo Linux ARM opcional. Provar decoder local, DRM/KMS e gamepad antes de oferecer pacote.
 
+## Situação por plataforma
+
+| Plataforma | Situação | Guia |
+|---|---|---|
+| Linux | Host e cliente em AppImage, testados em laboratório. Faltam placas AMD e Intel, telas físicas e Steam Deck | [29](29-linux.md) |
+| Android TV, Google TV e Fire TV | Interface de controle remoto no APK do Android, testada em emulador | [33](33-android-tv.md) |
+| Apple TV | Código no projeto do iOS, ainda sem compilação com o SDK da Apple | [34](34-apple-tv.md) |
+| Samsung e LG | Página própria e cascos instaláveis, testados em navegadores e motores antigos | [32](32-tv-web.md) |
+| Fire OS e Raspberry Pi | Avaliação por modelo | [35](35-fireos-raspberry.md) |
+
 ## Artefato de homologação
 
 Uma linha por combinação de host, cliente, SO, driver, GPU, tela, API, codec, resolução, taxa, cor e rede. Estados permitidos: planejado, em ensaio, aprovado com limites, aprovado e reprovado. Anexar build, log sanitizado, duração, métricas, motivo e data. Emulador valida lógica e integração, nunca latência física, consumo ou HDR.

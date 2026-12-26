@@ -210,9 +210,9 @@ impl Seat {
     }
 }
 struct Control {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     game: crate::controls::Game,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pads: crate::gamepads::Pads,
     #[cfg(target_os = "macos")]
     mac: Option<crate::apple::Input>,
@@ -220,9 +220,9 @@ struct Control {
 impl Control {
     fn open(_live: bool) -> Result<Self> {
         Ok(Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             game: crate::controls::Game::new(_live),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             pads: crate::gamepads::Pads::new(
                 false,
                 std::env::var("STREAM_GAME_PID")
@@ -236,7 +236,7 @@ impl Control {
         })
     }
     async fn receive(&mut self, _data: &[u8]) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.game.receive(_data);
             self.pads.receive(_data)?;
@@ -248,7 +248,7 @@ impl Control {
         Ok(())
     }
     fn tick(&mut self, _c: &Connection) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.game.expire();
             self.pads.tick(_c, None)?;
@@ -432,6 +432,8 @@ pub async fn run(mode: &str, addr: SocketAddr, ids: &[String]) -> Result<()> {
                         peers[i]=Some(peer);
                         println!("joined {}",ids[i]);
                         if feed.is_none(){
+                            #[cfg(target_os="linux")]
+                            crate::net::linux_portal_for(mode,crate::linux_input::game_requested()).await?;
                             feed=Some(Feed::open(mode,Route::Group(group.clone()),video)?);
                         }
                     }

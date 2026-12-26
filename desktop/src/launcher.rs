@@ -201,9 +201,9 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
             "host-missing-accessibility" => (
-                "Permissão de Acessibilidade pendente no Mac Host".to_owned(),
+                "Permissão de controle pendente no Host".to_owned(),
                 fallback_msg(
-                    "No Mac Host, abra Ajustes do Sistema → Privacidade e Segurança → Acessibilidade, ative o Stream e reconecte.",
+                    "No Host, permita o controle: no Mac, em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade; no Linux, libere /dev/uinput ou aceite o controle no aviso do sistema. Depois reconecte.",
                 ),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
@@ -331,9 +331,9 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
         };
         let (title, message, actions) = match code {
             "host-missing-accessibility" => (
-                "Modo somente visualização (Acessibilidade pendente no Mac Host)".to_owned(),
+                "Modo somente visualização (controle não liberado no Host)".to_owned(),
                 fallback_msg(
-                    "O Mac Host está sem permissão de Acessibilidade. Autorize Acessibilidade no Mac Host para controlar mouse e teclado.",
+                    "O Host está sem permissão para controlar mouse e teclado. No Mac, autorize Acessibilidade; no Linux, libere /dev/uinput ou aceite o controle no aviso do sistema.",
                 ),
                 vec![AlertAction::OpenLogs],
             ),
@@ -497,6 +497,11 @@ fn parse_host_stdout_alert(line: &str) -> Option<UiAlert> {
                 "Permissão de Gravação de Tela pendente neste Host".to_owned(),
                 "Ative Gravação de Tela nas permissões do sistema operacional e reabra o aplicativo para transmitir a tela.",
             ),
+            "accessibility" if cfg!(target_os = "linux") => (
+                AlertKind::Warning,
+                "Controle não liberado neste Host".to_owned(),
+                "Libere /dev/uinput (regra do udev do Stream) ou aceite o controle no aviso do sistema para permitir mouse e teclado remotos.",
+            ),
             "accessibility" => (
                 AlertKind::Warning,
                 "Permissão de Acessibilidade pendente neste Host".to_owned(),
@@ -551,6 +556,9 @@ fn parse_host_stdout_alert(line: &str) -> Option<UiAlert> {
             "host-capture-failed" => "Falha ao iniciar captura/vídeo".to_owned(),
             "host-missing-screen-recording" => {
                 "Permissão de Gravação de Tela pendente neste Host".to_owned()
+            }
+            "host-missing-accessibility" if cfg!(target_os = "linux") => {
+                "Controle não liberado neste Host".to_owned()
             }
             "host-missing-accessibility" => {
                 "Permissão de Acessibilidade pendente neste Host".to_owned()
@@ -3352,6 +3360,8 @@ fn launch(
             ]
             .iter()
             .all(|file| native.join(file).is_file())
+        } else if cfg!(target_os = "linux") {
+            native.join("stream-player").is_file()
         } else {
             cfg!(target_os = "macos") && exe.with_file_name("metal-player").is_file()
         };
@@ -3499,6 +3509,24 @@ fn launch(
     Ok((rx, cmd_tx, cancel_tx))
 }
 
+/// GPUI closes the program when it finds none of the fonts it knows. The package brings one of
+/// them for systems without any, and it is the last in line everywhere else.
+#[cfg(target_os = "linux")]
+fn packaged_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("../share/stream/fonts")));
+    folder
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| file.path().extension().is_some_and(|e| e == "ttf"))
+        .filter_map(|file| std::fs::read(file.path()).ok())
+        .map(std::borrow::Cow::Owned)
+        .collect()
+}
+
 fn main() -> anyhow::Result<()> {
     let startup_settings = AppSettings::load_default();
     crate::session_log::init("launcher", startup_settings.debug_logs);
@@ -3508,6 +3536,10 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(ui::icons::Assets)
         .run(move |cx: &mut App| {
+        #[cfg(target_os = "linux")]
+        if let Err(e) = cx.text_system().add_fonts(packaged_fonts()) {
+            crate::session_log::info("launcher", &format!("packaged font refused: {e:#}"));
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -3595,7 +3627,10 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                     .detach();
-                    #[cfg(windows)]
+                    // Steam Deck and other pads move through the launcher.
+                    #[cfg(any(windows, target_os = "linux"))]
+                    let pad_window = window.window_handle();
+                    #[cfg(any(windows, target_os = "linux"))]
                     cx.spawn(async move |this, cx| {
                         let mut previous = 0;
                         loop {
@@ -3603,10 +3638,28 @@ fn main() -> anyhow::Result<()> {
                                 .timer(std::time::Duration::from_millis(80))
                                 .await;
                             let state = lobby_profiles::gamepad();
-                            let press = state & !previous;
+                            #[allow(unused_mut)]
+                            let mut press = state & !previous;
                             previous = state;
+                            // Windows filters by the focused window inside `gamepad`.
+                            #[cfg(target_os = "linux")]
+                            if press != 0
+                                && !pad_window
+                                    .update(cx, |_, window, _| window.is_window_active())
+                                    .unwrap_or(false)
+                            {
+                                press = 0;
+                            }
+                            #[cfg(windows)]
+                            let _ = pad_window;
                             if this
                                 .update(cx, |s, cx| {
+                                    // The pad belongs to the session while one is open.
+                                    if cfg!(target_os = "linux")
+                                        && (s.result.is_some() || !s.active.is_empty())
+                                    {
+                                        return;
+                                    }
                                     for (mask, key) in [
                                         (1, "up"),
                                         (2, "down"),
@@ -3835,8 +3888,11 @@ fn main() -> anyhow::Result<()> {
                         copied_ip: None,
                         status: "Informe o IP do Host. Na primeira vez, digite o PIN exibido aqui no Host (ou use a senha permanente).".into(),
                     };
+                    // On Wayland listening opens the system's sharing dialog, unless it was answered before.
                     let listen = simple
-                        && cfg!(any(windows, target_os = "macos"))
+                        && (cfg!(any(windows, target_os = "macos"))
+                            || cfg!(target_os = "linux")
+                                && (!devices::wayland_session() || devices::portal_remembered()))
                         && lobby.settings.host.auto_listen;
                     lobby.load_hardware(listen, cx);
                     if simple {

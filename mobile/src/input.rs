@@ -178,6 +178,58 @@ impl Pointer {
     }
 }
 
+/// After 250 ms without a pointer packet, or 120 ms in a game profile, the computer lets go of
+/// the buttons and takes the next position as a new starting point.
+const QUIET: Duration = Duration::from_millis(100);
+const HOLD: Duration = Duration::from_millis(50);
+
+/// The last pointer packet that left, to make up for what the computer forgets in a pause.
+#[derive(Default)]
+pub struct Rest {
+    last: Option<(Instant, Packet)>,
+    check: Option<Instant>,
+}
+
+impl Rest {
+    pub fn sent(&mut self, p: &Packet, now: Instant) {
+        self.last = Some((now, *p));
+        self.wait(now);
+    }
+    /// The old position, to send ahead of a movement that comes after a pause: alone, the
+    /// movement would only be the new starting point.
+    pub fn before(&self, next: &Packet, now: Instant) -> Option<Packet> {
+        let (at, last) = self.last?;
+        let relative = |p: &Packet| p[14] == 1 && p[16] == 0;
+        (relative(&last)
+            && relative(next)
+            && last[6..14] != next[6..14]
+            && Self::buttons(&last) == 0
+            && now.saturating_duration_since(at) >= QUIET)
+            .then_some(last)
+    }
+    /// When to repeat a packet that holds a button or a key.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.check
+    }
+    /// `alive` is false once the interface stopped reporting, and the computer lets go by itself.
+    pub fn repeat(&mut self, alive: bool, now: Instant) -> Option<Packet> {
+        self.wait(now);
+        self.last.filter(|_| alive).map(|(_, p)| p)
+    }
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+    fn wait(&mut self, now: Instant) {
+        self.check = self
+            .last
+            .filter(|(_, p)| p[14] == 1 && (p[5] | Self::buttons(p)) != 0)
+            .map(|_| now + HOLD);
+    }
+    fn buttons(p: &Packet) -> u8 {
+        p[15] | p[18] & 28
+    }
+}
+
 /// Scan codes held down, one bit each, with bit 7 marking the extended twin.
 #[derive(Default)]
 pub struct Keys {
@@ -199,6 +251,10 @@ impl Keys {
     pub fn alive(&mut self, now: Instant) {
         self.alive = Some(now);
     }
+    pub fn fresh(&self, now: Instant) -> bool {
+        self.alive
+            .is_some_and(|at| now.saturating_duration_since(at) < LEASE)
+    }
     /// Forget everything. True if there was anything for the computer to let go of.
     pub fn release(&mut self) -> bool {
         let had = self.alive.is_some() || self.held != [0; 2];
@@ -207,10 +263,7 @@ impl Keys {
     }
     /// `translated` are the keys that travel inside the pointer snapshot.
     pub fn due(&self, translated: u8, now: Instant) -> bool {
-        (self.held != [0; 2] || translated != 0)
-            && self
-                .alive
-                .is_some_and(|at| now.saturating_duration_since(at) < LEASE)
+        (self.held != [0; 2] || translated != 0) && self.fresh(now)
     }
 }
 
@@ -343,6 +396,39 @@ mod tests {
         assert!(!pointer.send(&mut mouse(1, 0, 13, 1), now));
         pointer.cancel();
         assert_eq!(pointer.take(), None);
+    }
+
+    #[test]
+    fn a_pause_neither_eats_a_nudge_nor_drops_a_held_button() {
+        let start = Instant::now();
+        let later = start + QUIET;
+        let mut rest = Rest::default();
+        assert_eq!(rest.before(&mouse(0, 0, 4, 0), start), None);
+        rest.sent(&mouse(0, 0, 4, 0), start);
+        assert_eq!(rest.deadline(), None);
+        // A steady stream needs no help, and neither does a click without movement.
+        assert_eq!(rest.before(&mouse(0, 0, 8, 0), start + HOLD), None);
+        assert_eq!(rest.before(&mouse(0, 1, 4, 0), later), None);
+        assert_eq!(
+            rest.before(&mouse(0, 0, 8, 0), later),
+            Some(mouse(0, 0, 4, 0))
+        );
+        // An absolute position is complete by itself.
+        assert_eq!(rest.before(&mouse(0, 0, 8, 1), later), None);
+        rest.sent(&mouse(0, 1, 8, 0), later);
+        assert_eq!(rest.deadline(), Some(later + HOLD));
+        let now = later + HOLD;
+        assert_eq!(rest.repeat(true, now), Some(mouse(0, 1, 8, 0)));
+        assert_eq!(rest.deadline(), Some(now + HOLD));
+        // A frozen interface stops holding, and the old press is never repeated by a movement.
+        assert_eq!(rest.repeat(false, now), None);
+        assert_eq!(rest.before(&mouse(0, 1, 9, 0), now + QUIET), None);
+        rest.sent(&mouse(1, 0, 9, 0), now);
+        assert!(rest.deadline().is_some());
+        rest.sent(&mouse(0, 0, 9, 0), now);
+        assert_eq!(rest.deadline(), None);
+        rest.clear();
+        assert_eq!(rest.before(&mouse(0, 0, 10, 0), now + QUIET), None);
     }
 
     #[test]

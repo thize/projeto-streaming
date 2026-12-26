@@ -176,8 +176,27 @@ fn output(name: Option<String>) -> Result<Device> {
     host.default_output_device().context("sem saída padrão")
 }
 
+/// Where sound is recorded from.
+enum Input {
+    Device(Device),
+    /// The system sound of a Linux Host.
+    #[cfg(target_os = "linux")]
+    Monitor(String),
+}
+impl Input {
+    fn name(&self) -> Option<String> {
+        match self {
+            Self::Device(device) => device.name().ok(),
+            #[cfg(target_os = "linux")]
+            Self::Monitor(name) => Some(name.clone()),
+        }
+    }
+}
+
 struct CaptureStream {
     stream: Option<Stream>,
+    #[cfg(target_os = "linux")]
+    monitor: Option<crate::linux_audio::Monitor>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -191,6 +210,8 @@ impl Drop for CaptureStream {
             // the drop alone it would go on recording.
             let _ = stream.pause();
         }
+        #[cfg(target_os = "linux")]
+        self.monitor.take();
         self.stop.store(true, Relaxed);
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
@@ -203,9 +224,14 @@ struct Recording {
     mute: Mute,
     _stop: SyncSender<()>,
 }
-fn system_sound() -> Result<Device> {
+#[cfg(not(target_os = "linux"))]
+fn system_sound() -> Result<Input> {
     ensure!(cfg!(windows), "loopback só no Windows");
-    output(None)
+    output(None).map(Input::Device)
+}
+#[cfg(target_os = "linux")]
+fn system_sound() -> Result<Input> {
+    crate::linux_audio::default_monitor().map(Input::Monitor)
 }
 /// `chosen` is the device the person was already using. It is never replaced by another one.
 fn microphone_device(chosen: Option<&str>) -> Result<Device> {
@@ -227,14 +253,14 @@ struct Pulse {
     start: Instant,
     /// Milliseconds from `start` to the last call, plus one. Zero while there was none.
     last: AtomicU64,
-    failed: AtomicBool,
+    failed: Arc<AtomicBool>,
 }
 impl Pulse {
     fn new(start: Instant) -> Self {
         Self {
             start,
             last: AtomicU64::new(0),
-            failed: AtomicBool::new(false),
+            failed: Arc::default(),
         }
     }
     /// Runs on the audio thread, for every call: a muted or silent microphone keeps beating.
@@ -254,8 +280,8 @@ fn quiet(last: Option<Instant>, since: Instant, now: Instant) -> bool {
 }
 /// On macOS the audio unit of a device that disappears moves to the default input by itself and
 /// goes on calling, now with the sound of another microphone. Only the dead device tells.
-fn exists(device: &Device) -> bool {
-    !cfg!(target_os = "macos") || device.name().is_ok()
+fn exists(input: &Input) -> bool {
+    !cfg!(target_os = "macos") || input.name().is_some()
 }
 /// Monotonic time that also runs while the machine sleeps. On macOS `Instant` stops meanwhile.
 fn sleepless() -> Duration {
@@ -419,19 +445,19 @@ impl Recording {
                         slept,
                         exists,
                         |chosen| {
-                            let device = if mic {
-                                microphone_device(chosen)
+                            let input = if mic {
+                                microphone_device(chosen).map(Input::Device)
                             } else {
                                 system_sound()
                             }?;
-                            let name = device.name().ok();
-                            Ok((device, name))
+                            let name = input.name();
+                            Ok((input, name))
                         },
-                        |device, pulse| {
+                        |input, pulse| {
                             record(
                                 c.clone(),
                                 mic,
-                                device,
+                                input,
                                 seq.clone(),
                                 state.clone(),
                                 pulse,
@@ -476,24 +502,32 @@ enum EncodeQueue {
 fn record(
     c: Route,
     mic: bool,
-    device: &Device,
+    input: &Input,
     sequence: Arc<AtomicU32>,
     mute: Mute,
     pulse: Arc<Pulse>,
     mix: (bool, Option<mix::Reference>),
 ) -> Result<CaptureStream> {
-    let cfg = if mic {
-        device.default_input_config()?
-    } else {
-        device.default_output_config()?
+    // Channels, rate and, for a device, what opens it.
+    let (n, rate, device) = match input {
+        Input::Device(device) => {
+            let cfg = if mic {
+                device.default_input_config()?
+            } else {
+                device.default_output_config()?
+            };
+            let (n, rate) = (cfg.channels() as usize, cfg.sample_rate().0);
+            ensure!(
+                (16000..=192000).contains(&rate)
+                    && cfg.sample_format() == SampleFormat::F32
+                    && n > 0,
+                "entrada requer Float32 de 16 a 192 kHz"
+            );
+            (n, rate, Some((device, cfg.config())))
+        }
+        #[cfg(target_os = "linux")]
+        Input::Monitor(_) => (2, 48000, None),
     };
-    let n = cfg.channels() as usize;
-    ensure!(
-        (16000..=192000).contains(&cfg.sample_rate().0)
-            && cfg.sample_format() == SampleFormat::F32
-            && n > 0,
-        "entrada requer Float32 de 16 a 192 kHz"
-    );
     // Only the channels with a known position are read from an unusual device.
     let used = if mic {
         1
@@ -608,6 +642,8 @@ fn record(
     let wake = worker.thread().clone();
     let mut handle = CaptureStream {
         stream: None,
+        #[cfg(target_os = "linux")]
+        monitor: None,
         stop,
         worker: Some(worker),
     };
@@ -616,62 +652,72 @@ fn record(
     let mut wide_buf = [0.; mix::MAX];
     let mut pos = 0;
     let mut turn = mute.turn();
-    let rate = cfg.sample_rate().0;
     let mut converter = rate::Clock::default();
     let calls = pulse.clone();
-    let s = device.build_input_stream(
-        &cfg.config(),
-        move |data: &[f32], _| {
-            if mic {
-                calls.beat(Instant::now());
+    let mut feed = move |data: &[f32]| {
+        if mic {
+            calls.beat(Instant::now());
+        }
+        let now = mute.turn();
+        if now != turn {
+            // This block still holds sound from before the change.
+            turn = now;
+            pos = 0;
+            converter = rate::Clock::default();
+            match &cb_queue {
+                EncodeQueue::Pcm(q) => {
+                    let _ = q.force_push(None);
+                }
+                EncodeQueue::Wide(q) => {
+                    let _ = q.force_push(None);
+                }
             }
-            let now = mute.turn();
-            if now != turn {
-                // This block still holds sound from before the change.
-                turn = now;
-                pos = 0;
-                converter = rate::Clock::default();
-                match &cb_queue {
-                    EncodeQueue::Pcm(q) => {
-                        let _ = q.force_push(None);
+            wake.unpark();
+            return;
+        }
+        if !mute.allows(turn) {
+            return;
+        }
+        for frame in data.chunks_exact(n) {
+            converter.push(&frame[..used], rate, 48000, |f| match &cb_queue {
+                EncodeQueue::Pcm(q) => {
+                    if mic {
+                        pcm_buf[pos] = f[0];
+                    } else {
+                        mix::map(f, &mut pcm_buf[pos..pos + count]);
                     }
-                    EncodeQueue::Wide(q) => {
-                        let _ = q.force_push(None);
+                    pos += count;
+                    if pos == SAMPLES * count {
+                        let _ = q.force_push(Some((turn, pcm_buf)));
+                        wake.unpark();
+                        pos = 0;
                     }
                 }
-                wake.unpark();
-                return;
-            }
-            if !mute.allows(turn) {
-                return;
-            }
-            for frame in data.chunks_exact(n) {
-                converter.push(&frame[..used], rate, 48000, |f| match &cb_queue {
-                    EncodeQueue::Pcm(q) => {
-                        if mic {
-                            pcm_buf[pos] = f[0];
-                        } else {
-                            mix::map(f, &mut pcm_buf[pos..pos + count]);
-                        }
-                        pos += count;
-                        if pos == SAMPLES * count {
-                            let _ = q.force_push(Some((turn, pcm_buf)));
-                            wake.unpark();
-                            pos = 0;
-                        }
+                EncodeQueue::Wide(q) => {
+                    mix::map(f, &mut wide_buf[pos..pos + count]);
+                    pos += count;
+                    if pos == SAMPLES * count {
+                        let _ = q.force_push(Some(wide_buf));
+                        wake.unpark();
+                        pos = 0;
                     }
-                    EncodeQueue::Wide(q) => {
-                        mix::map(f, &mut wide_buf[pos..pos + count]);
-                        pos += count;
-                        if pos == SAMPLES * count {
-                            let _ = q.force_push(Some(wide_buf));
-                            wake.unpark();
-                            pos = 0;
-                        }
-                    }
-                });
-            }
-        },
+                }
+            });
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Input::Monitor(name) = input {
+        handle.monitor = Some(crate::linux_audio::Monitor::start(
+            name,
+            feed,
+            pulse.failed.clone(),
+        )?);
+        return Ok(handle);
+    }
+    let (device, config) = device.context("sem dispositivo de entrada")?;
+    let s = device.build_input_stream(
+        &config,
+        move |data: &[f32], _| feed(data),
         move |_| pulse.failed.store(true, Relaxed),
         None,
     )?;

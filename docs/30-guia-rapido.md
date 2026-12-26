@@ -41,7 +41,20 @@ Para retirar a autorização, selecione o aparelho no Mac e clique em **Revogar 
 - **Falha após atualização.** Encerre o Stream e execute `ls dist/local/rollback` na pasta do projeto. Escolha uma cópia conhecida com `Stream.zip` e `Stream.sha256`. Substitua `ID_DA_COPIA` pelo nome dessa subpasta em `bash macos/install-local.sh --restore ID_DA_COPIA`. Se não houver cópia, a restauração por ID está indisponível. Depois de restaurar, reabra o aplicativo em `~/Applications`, confira as permissões e teste a conexão. O perfil e as Chaves permanecem.
 - **No Windows x64.** Para atualizar com manifesto Ed25519 e backup automático, execute `.\Atualizar.ps1 -InstallDir <pasta> -UpdateDir <pacote> -Channel beta|stable -PublicKey <chave.pub>`. Para reverter uma atualização preservando `%LOCALAPPDATA%\stream`, use `.\Atualizar.ps1 -InstallDir <pasta> -Restore <ID_DA_COPIA>`. Consulte [os resultados Windows](31-validacao-windows.md).
 
+## Usar Windows, Linux ou uma TV
+
+- **Windows.** Siga [a instalação](../windows/setup/CONTINUAR.md) e abra o Stream. Compartilhe pela aba do computador e aprove o aparelho quando o código aparecer.
+- **Linux.** Copie `Stream-x86_64.AppImage`, permita a execução e abra. Para receber teclado, mouse e controle, execute uma vez com `--install-input`. No Wayland, o sistema pergunta qual tela mostrar. Detalhes em [Linux](29-linux.md).
+- **Android TV, Google TV e Fire TV.** Instale o mesmo APK do Android e siga [o guia da TV](33-android-tv.md). O controle remoto move o ponteiro e **Voltar** abre o painel com **Sair**.
+- **Apple TV.** Exige compilar no Xcode com sua conta. Siga [o guia da Apple TV](34-apple-tv.md).
+- **Samsung e LG.** Abra o endereço da sala terminado em `/tv` e digite no computador o código mostrado. Exige HTTPS. Siga [o guia das TVs](32-tv-web.md).
+
+Em todos, o acesso aprovado aparece na lista de aparelhos do computador e pode ser revogado ali.
+
 ## Desinstalar
+
+No Windows, encerre o Stream e apague a pasta de instalação. No Linux, execute o AppImage com `--remove-input` e `--uninstall` e apague o arquivo. Na TV, desinstale pelo menu de aplicativos dela.
+
 
 Revogue o acesso e esqueça o perfil antes de remover os aplicativos. No iPhone ou iPad, mantenha o ícone pressionado, escolha **Remover App** e depois **Apagar App**. No Android, pressione o ícone do Stream e escolha **Desinstalar**. Apague o APK de Downloads se desejar. No Mac, pare o serviço e encerre o aplicativo. No Finder, use **Ir → Ir para a Pasta…**, abra `~/Applications` e mova apenas `Stream.app` para o Lixo. Em Privacidade e Segurança, retire as permissões que concedeu ao Stream e ao auxiliar.
 

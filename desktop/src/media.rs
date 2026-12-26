@@ -169,6 +169,26 @@ fn capture_format_comes_from_the_encoder_line() {
     assert_eq!(capture_format("native_nvenc=1 yuv444=1 fps=60"), None);
 }
 
+/// What a line of the native capture says about the session.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn capture_report(line: &str, report: Option<&FormatReport>) {
+    if let Ok(mut access) = CAPTURE_ACCESS.lock() {
+        access.line(line, Instant::now());
+    }
+    if let Some(report) = report
+        && let Some(format) = capture_format(line)
+    {
+        report
+            .0
+            .send_if_modified(|seen| seen.replace(format) != Some(format));
+    }
+    if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
+        && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
+    {
+        *slot = Some(line.to_owned());
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VideoRequest {
     pub max_width: u16,
@@ -254,7 +274,67 @@ fn detect_windows_backend() -> &'static str {
     })
 }
 
+/// The diagnostic scene uses options that the ffmpeg of older distributions does not have, so it takes
+/// the packaged one. Captures keep the system's, which is built for the drivers of this machine.
+#[cfg(target_os = "linux")]
+fn resolve_ffmpeg_bin(mode: &str) -> std::path::PathBuf {
+    (mode == "demo")
+        .then(env::current_exe)
+        .and_then(Result::ok)
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("libexec/ffmpeg")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| "ffmpeg".into())
+}
+
+/// The player that shows raw frames, next to this program.
+#[cfg(target_os = "linux")]
+pub fn native_player() -> Option<std::path::PathBuf> {
+    let path = env::current_exe()
+        .ok()?
+        .with_file_name("native")
+        .join("stream-player");
+    path.is_file().then_some(path)
+}
+
+/// True when this build has a player for raw video.
+pub fn has_raw_player() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        native_player().is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(windows, target_os = "macos"))
+    }
+}
+
+/// With the native capture, only encoders that really opened are offered.
+#[cfg(target_os = "linux")]
+fn native_encoder(mode: &str, codec: u8, accept: u8, backend: Option<&str>) -> Option<String> {
+    if mode == "demo" || crate::linux_host::capture_binary().is_none() {
+        return None;
+    }
+    let probed = crate::linux_host::usable(crate::linux_host::probe());
+    Some(crate::linux_host::choose_encoder(
+        &probed,
+        env::var("STREAM_ENCODER").ok().as_deref(),
+        backend,
+        codec,
+        accept,
+    ))
+}
+
 pub fn selection(mode: &str, accept: u8) -> (String, bool) {
+    #[cfg(target_os = "linux")]
+    if let Some(enc) = native_encoder(
+        mode,
+        0,
+        accept,
+        env::var("STREAM_ENCODER_BACKEND").ok().as_deref(),
+    ) {
+        // The native capture only delivers 8 bits.
+        return select(enc, accept, false);
+    }
     let enc = env::var("STREAM_ENCODER").unwrap_or_else(|_| {
         if mode == "demo" || cfg!(target_os = "linux") {
             "libx264".into()
@@ -286,6 +366,10 @@ pub fn selection_for_client(
         return selection(mode, accept);
     };
     let env_backend = env::var("STREAM_ENCODER_BACKEND").ok();
+    #[cfg(target_os = "linux")]
+    if let Some(enc) = native_encoder(mode, p.codec, accept, env_backend.as_deref()) {
+        return select(enc, accept, false);
+    }
     let env_encoder = env::var("STREAM_ENCODER").ok();
     select_with_backend(
         mode,
@@ -501,7 +585,7 @@ pub fn source(
     let (codec, backend) = enc.split_once('_').unwrap_or((&enc, "cpu"));
     ensure!(
         matches!(codec, "h264" | "hevc" | "av1" | "libx264")
-            && (cfg!(target_os = "linux") && backend == "vaapi"
+            && (cfg!(target_os = "linux") && matches!(backend, "vaapi" | "v4l2m2m")
                 || matches!(
                     backend,
                     "nvenc" | "amf" | "qsv" | "mf" | "videotoolbox" | "cpu"
@@ -509,6 +593,12 @@ pub fn source(
         "encoder inválido"
     );
     ensure!((backend == "cpu") == (enc == "libx264"));
+    #[cfg(target_os = "linux")]
+    if matches!(mode, "desktop" | "window" | "portal")
+        && let Some(binary) = crate::linux_host::capture_binary()
+    {
+        return crate::linux_host::source(&binary, mode, &enc, raw, fps, rate, video_req);
+    }
     #[cfg(windows)]
     let target = if mode == "desktop"
         && (raw
@@ -616,27 +706,15 @@ pub fn source(
             .spawn()?;
         let report = video_req.format_report.clone();
         spawn_stderr_drain(child.stderr.take(), "capture", move |line| {
-            if let Ok(mut access) = CAPTURE_ACCESS.lock() {
-                access.line(line, Instant::now());
-            }
-            if let Some(report) = &report
-                && let Some(format) = capture_format(line)
-            {
-                report
-                    .0
-                    .send_if_modified(|seen| seen.replace(format) != Some(format));
-            }
-            if (line.starts_with("CAPTURE_ERROR=") || line.starts_with("capture_status="))
-                && let Ok(mut slot) = LAST_CAPTURE_ERROR.lock()
-            {
-                *slot = Some(line.to_owned());
-            }
+            capture_report(line, report.as_ref());
         });
         return Ok((child, None));
     }
     #[cfg(windows)]
     let mut c = Command::new(resolve_ffmpeg_bin());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let mut c = Command::new(resolve_ffmpeg_bin(mode));
+    #[cfg(not(any(windows, target_os = "linux")))]
     let mut c = Command::new("ffmpeg");
     c.kill_on_drop(true)
         .stdout(Stdio::piped())
@@ -990,8 +1068,8 @@ pub fn source(
     let portal = None;
     Ok((c.arg("pipe:1").spawn()?, portal))
 }
-#[cfg(target_os = "macos")]
-pub struct MacSockets {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub struct PlayerSockets {
     pub feedback: Option<std::os::unix::net::UnixDatagram>,
     pub telemetry: Option<std::os::unix::net::UnixDatagram>,
     pub cursor: Option<std::os::unix::net::UnixStream>,
@@ -1003,13 +1081,11 @@ pub fn sink(
     raw: bool,
     mic: bool,
     desktop: bool,
-    #[cfg(target_os = "macos")] sockets: MacSockets,
+    #[cfg(any(target_os = "macos", target_os = "linux"))] sockets: PlayerSockets,
 ) -> Result<Child> {
     ensure!(
-        !raw || (cfg!(windows) || cfg!(target_os = "macos"))
-            && !headless
-            && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
-        "RAW1/RFD1 exige player nativo Windows ou macOS"
+        !raw || has_raw_player() && !headless && env::var("STREAM_NATIVE").as_deref() == Ok("1"),
+        "RAW1/RFD1 exige o player nativo"
     );
     #[cfg(not(windows))]
     let _ = (direct, mic, desktop);
@@ -1059,8 +1135,15 @@ pub fn sink(
         return Ok(proc.spawn()?);
     }
     #[cfg(target_os = "macos")]
-    if env::var("STREAM_NATIVE").as_deref() == Ok("1") && !headless {
-        let mut proc = Command::new(env::current_exe()?.with_file_name("metal-player"));
+    let player = Some(env::current_exe()?.with_file_name("metal-player"));
+    #[cfg(target_os = "linux")]
+    let player = native_player();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && !headless
+        && let Some(player) = player
+    {
+        let mut proc = Command::new(player);
         proc.env_remove("STREAM_RUMBLE_FD")
             .env_remove("STREAM_STATS_FD")
             .env_remove("STREAM_CURSOR_FD");
@@ -1108,6 +1191,8 @@ pub fn sink(
         if mic
             || env::var_os("STREAM_MOUSE").is_some()
             || env::var("STREAM_PAD").as_deref() == Ok("1")
+            // The Linux window asks for keyframes on its stdout when its decoder changes.
+            || cfg!(target_os = "linux")
         {
             proc.stdout(Stdio::piped());
         }

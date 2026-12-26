@@ -1,0 +1,33 @@
+{
+  "version": "a07483a+local",
+  "sha256": "db03958afdad4c134a24e0fe93e1924e06482d0f300c1c94f2a4ee6a0ef0c45b",
+  "system": "Linux 6.18.33.2-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "seconds": 6600,
+  "fps": 60,
+  "encoder": "libx264",
+  "reliable": true,
+  "elapsed": 6603.7,
+  "host": 0,
+  "client": 0,
+  "stats": {
+    "delivered": 4169070,
+    "recovered": 0,
+    "lost": 0,
+    "late": 0,
+    "bytes": 4702710960,
+    "nacks": 0
+  },
+  "peak_rss_bytes": 151339008,
+  "cpu_cores": 0.336,
+  "trend": {
+    "judged": true,
+    "rss_median_bytes": 151281664,
+    "rss_mib_per_day": 2.9,
+    "handles_per_day": 0.0,
+    "leaking": false
+  },
+  "approved": true,
+  "reasons": [],
+  "scope": "110 min, cena sintética, dois processos no Ubuntu do WSL2. Não conta como aceite de 24 h ou 72 h."
+}

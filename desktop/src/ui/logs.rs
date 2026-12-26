@@ -1,6 +1,6 @@
 //! Aba "Logs & Diagnóstico": tabela lida dos arquivos de `session_log`.
 use super::{
-    components::{Btn, MONO, btn, group, note, seg_item, seg_track, switch, tip},
+    components::{Btn, MONO, btn, group, note, seg_item, seg_track, switch, tip, with_emoji},
     theme::{Theme, tint},
 };
 use crate::{Lobby, session_log};
@@ -305,7 +305,7 @@ impl Lobby {
             .child(bar)
             .child(note(
                 t,
-                "🔒 Senhas, PINs e clipboard redigidos automaticamente",
+                with_emoji("🔒", "Senhas, PINs e clipboard redigidos automaticamente"),
             ))
             .child(self.log_table(t, cx))
             .child(self.diagnostics(t, cx))

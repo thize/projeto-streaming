@@ -134,7 +134,67 @@ fn card(ip: IpAddr) -> Option<[u8; 6]> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn card(ip: IpAddr) -> Option<[u8; 6]> {
+    use std::ffi::CStr;
+    let name = unsafe {
+        let mut first = std::ptr::null_mut();
+        if libc::getifaddrs(&mut first) != 0 {
+            return None;
+        }
+        let mut entry = first;
+        let mut found = None;
+        while let Some(current) = entry.as_ref() {
+            let address = current.ifa_addr;
+            if !address.is_null() {
+                let own = match i32::from((*address).sa_family) {
+                    libc::AF_INET => {
+                        let raw = (*address.cast::<libc::sockaddr_in>()).sin_addr.s_addr;
+                        Some(IpAddr::from(raw.to_ne_bytes()))
+                    }
+                    libc::AF_INET6 => Some(IpAddr::from(
+                        (*address.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr,
+                    )),
+                    _ => None,
+                };
+                if own == Some(ip) {
+                    found = CStr::from_ptr(current.ifa_name)
+                        .to_str()
+                        .ok()
+                        .map(str::to_owned);
+                    break;
+                }
+            }
+            entry = current.ifa_next;
+        }
+        libc::freeifaddrs(first);
+        found
+    }?;
+    parse_address(&std::fs::read_to_string(format!("/sys/class/net/{name}/address")).ok()?)
+}
+
+/// `aa:bb:cc:dd:ee:ff`, as sysfs writes it. Loopback and tunnels have no card to wake.
+#[cfg(any(test, target_os = "linux"))]
+fn parse_address(text: &str) -> Option<[u8; 6]> {
+    let mut parts = text.trim().split(':');
+    let mut mac = [0; 6];
+    for byte in &mut mac {
+        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    (parts.next().is_none() && mac != [0; 6] && mac[0] & 1 == 0).then_some(mac)
+}
+
+#[test]
+fn a_sysfs_address_is_read() {
+    assert_eq!(
+        parse_address("02:ab:00:01:02:03\n"),
+        Some([2, 0xab, 0, 1, 2, 3])
+    );
+    assert_eq!(parse_address("00:00:00:00:00:00"), None);
+    assert_eq!(parse_address("02:ab:00"), None);
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn card(_ip: IpAddr) -> Option<[u8; 6]> {
     None
 }

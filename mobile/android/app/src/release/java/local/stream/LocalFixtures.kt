@@ -2,4 +2,4 @@ package local.stream
 
 internal const val LOCAL_FIXTURES = false
 
-internal fun MainActivity.localFixture(): LocalFixture? = null
+internal fun android.app.Activity.localFixture(): LocalFixture? = null

@@ -104,11 +104,13 @@ Explore o relatório interativo em [benchmark.html](benchmark.html) e os dados b
 | :--- | :--- | :--- | :--- |
 | **Windows x64** | Host e Cliente | Rust + launcher GPUI, C++ DXGI/D3D11/NVENC 12.2, SudoVDA/ParsecVDD, ViGEmBus, OBS Virtual Camera | **Ativo e testado ao vivo** (NVIDIA NVENC verificado; AMD AMF e Intel QSV aguardam hardware real) |
 | **macOS 13+ (Apple Silicon)** | Host e Cliente | Swift/AppKit (`Stream.app`), Metal + VideoToolbox, ScreenCaptureKit, `CGVirtualDisplay`, `CGEvent` | **Ativo e testado ao vivo** (Mac ↔ Windows E2E verificado; notarização Apple Developer ID pendente) |
-| **Linux (ARM64 / x64)** | Host e Cliente (CLI + player SDL3/Vulkan opcional) | CLI Rust, XDG Desktop Portal + PipeWire/GStreamer, X11, VA-API/NVENC, AppImage | **Alfa (validado em VM)** (VM Debian ARM64 + Mac ↔ Linux via virtio; hardware físico e Steam Deck pendentes) |
+| **Linux (x64, ARM64)** | Host e Cliente | Rust + launcher GPUI, captura e player nativos em C (X11, portal do Wayland + PipeWire, KMS/DRM), SDL3, VA-API/NVENC/NVDEC/V4L2, `uinput`, AppImage | **Validado em laboratório** (WSL2 com RTX 4070 SUPER, VM Debian 13, seis distribuições limpas, Windows ↔ Linux; pacote ARM64 aberto só sob emulação; placas AMD/Intel, telas físicas e Steam Deck pendentes) |
 | **iOS e iPadOS** | Cliente | Swift/SwiftUI nativo + Metal + FFI Rust (`libstream_mobile.a`) | **Validado em simulador** (XCUITest, H.264/HEVC, Opus, controle, toque/touchpad; assinatura e testes térmicos em aparelho físico pendentes) |
-| **Android (ARM64)** | Cliente | Kotlin/Compose nativo + MediaCodec + Oboe + FFI JNI Rust | **Validado em emulador** (137 testes JUnit, 0 avisos de lint Kotlin, H.264/HEVC/Opus/controle/câmera virtual; testes de campo em aparelho real pendentes) |
+| **Android (ARM64, ARMv7, x64)** | Cliente | Kotlin/Compose nativo + MediaCodec + Oboe + FFI JNI Rust | **Validado em emulador** (164 testes JUnit, 0 avisos de lint Kotlin, H.264/HEVC/Opus/controle/câmera virtual; testes de campo em aparelho real pendentes) |
 | **Navegador Web** | Cliente (+ host via navegador) | TypeScript + WebRTC + Gamepad API + transferência SHA-256 | **Validado localmente** (Chrome, Edge, Firefox e WebKit direto + TURN local; WAN externa e Safari físico pendentes) |
-| **TV (tvOS / Android TV / Google TV)** | Cliente | — | **Planejado** (`M6B`, fora do escopo principal atual) |
+| **Android TV, Google TV e Fire TV** | Cliente | O mesmo APK do Android, com interface própria para controle remoto | **Validado em emulador** (Android TV 16 e Android 9, sessão de 10 minutos com host Linux; TV física pendente) |
+| **Apple TV (tvOS 17+)** | Cliente | SwiftUI + o código de vídeo, som e controle do iOS | **Código pronto, ainda não compilado** com o SDK da Apple |
+| **Samsung Tizen e LG webOS** | Cliente | Página WebRTC e cascos instaláveis (`.wgt` / `.ipk`) | **Validado em navegador** (Chrome e Edge atuais e motores Chromium 69–94; TV física pendente) |
 
 ---
 
@@ -215,7 +217,7 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo test --locked --all-features
 ```
 
-As suítes locais verificadas somam **165** testes Rust no Windows / **151** no macOS, **137** testes JUnit no Android, além de scripts Swift/Metal/Playwright/Python (`.\ferramentas\validar.ps1` no Windows, `sh macos/validate.sh` no macOS e `python3 ferramentas/benchmark.py` para benchmarks).
+As suítes locais verificadas somam **180** testes Rust no Windows / **163** no Linux / **151** no macOS, **164** testes JUnit no Android, além de scripts Swift/Metal/Playwright/Python (`.\ferramentas\validar.ps1` no Windows, `sh macos/validate.sh` no macOS, os scripts `linux/test-*` no Linux e `python3 ferramentas/benchmark.py` para benchmarks).
 
 ---
 
@@ -251,7 +253,7 @@ Acompanhe cada marco de forma interativa em [roadmap.html](roadmap.html) ou em [
 
 A partir de [planejamento.json](planejamento.json) (fora o escopo de TV, 70 tarefas centrais):
 
-- **Implementadas:** `91,4%` (`64 / 70` tarefas)
+- **Implementadas:** `92,9%` (`65 / 70` tarefas)
 - **Validadas localmente (suítes automatizadas):** `100%` (`70 / 70` tarefas)
 - **Homologadas formalmente em hardware físico:** `17 / 70` tarefas
 
@@ -260,7 +262,7 @@ Principais marcos restantes rumo à `1.0`:
 - Homologação de host AMD AMF e Intel QSV em GPUs reais
 - Medições ópticas de latência botão até pixel (fotodiodo / câmera de alta velocidade)
 - Certificação contínua de estabilidade por 24 h / 72 h
-- Validação física em iOS, iPadOS, Android, Linux bare-metal e Steam Deck
+- Validação física em iOS, iPadOS, Android, TVs, Linux bare-metal e Steam Deck
 - Assinatura comercial Windows Authenticode e notarização Apple Developer ID
 
 ---
@@ -271,6 +273,7 @@ Principais marcos restantes rumo à `1.0`:
 | :--- | :--- |
 | **Produto e arquitetura** | [01 · Produto](docs/01-produto.md) · [02 · Arquitetura](docs/02-arquitetura.md) · [03 · Sessão e rede](docs/03-sessao-rede.md) · [04 · Mídia](docs/04-midia.md) |
 | **Guias por plataforma** | [23 · Windows](docs/23-windows.md) · [Instalação Windows](windows/setup/CONTINUAR.md) · [24 · macOS](docs/24-macos.md) · [29 · Linux](docs/29-linux.md) · [27 · Mobile](docs/27-mobile.md) · [25 · Web](docs/25-web.md) |
+| **TVs e placas** | [33 · Android TV, Google TV e Fire TV](docs/33-android-tv.md) · [34 · Apple TV](docs/34-apple-tv.md) · [32 · Samsung e LG](docs/32-tv-web.md) · [35 · Fire OS e Raspberry Pi](docs/35-fireos-raspberry.md) |
 | **Validação e benchmarks** | [Benchmark interativo](benchmark.html) · [28 · Validação macOS/Mobile](docs/28-validacao-local.md) · [31 · Validação Windows](docs/31-validacao-windows.md) · [06 · Estratégia de validação](docs/06-validacao.md) |
 | **Roadmap e operação** | [Roadmap interativo](roadmap.html) · [07 · Roadmap](docs/07-roadmap.md) · [08 · Backlog](docs/08-backlog.md) · [09 · Operação](docs/09-operacao.md) |
 

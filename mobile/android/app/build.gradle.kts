@@ -2,6 +2,9 @@ plugins {
     id("com.android.application") version "9.3.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
+// Phones use arm64, many TVs are 32-bit and x86_64 is the emulator. -PstreamAbis=x86_64 speeds up local builds.
+val streamAbis = (findProperty("streamAbis") as String?)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 android {
     buildFeatures { prefab = true; compose = true }
     namespace = "local.stream"
@@ -14,15 +17,15 @@ android {
         versionCode = 1
         versionName = "0.2.0"
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += streamAbis }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
 }
 val rust by tasks.registering(Exec::class) {
     if (System.getProperty("os.name").lowercase().contains("windows")) {
-        commandLine("python", "../../build-core.py", "android")
+        commandLine(listOf("python", "../../build-core.py", "android") + streamAbis)
     } else {
-        commandLine("python3", "../../build-core.py", "android")
+        commandLine(listOf("python3", "../../build-core.py", "android") + streamAbis)
     }
 }
 tasks.named("preBuild") { dependsOn(rust) }
@@ -33,4 +36,5 @@ dependencies {
     implementation("com.google.oboe:oboe:1.9.3")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.compose.material3:material3:1.3.2")
+    implementation("com.google.zxing:core:3.5.3")
 }

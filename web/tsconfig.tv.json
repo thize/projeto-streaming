@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","compilerOptions":{"target":"ES2017"},"include":["tv.ts"],"exclude":[]}
