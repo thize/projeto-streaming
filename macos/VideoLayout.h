@@ -20,6 +20,45 @@ static inline CGRect clearOfNotch(CGRect bounds, CGSize video, CGFloat inset, bo
     return bounds;
 }
 
+// Window with an image of this width and shape under its title bar, no larger than the free part of
+// the screen.
+static inline CGSize framedSize(CGFloat width, CGFloat ratio, CGFloat title, CGSize free) {
+    width=round(MIN(width,MIN(free.width,(free.height-title)*ratio)));
+    return CGSizeMake(width,MIN(round(width/ratio)+title,free.height));
+}
+
+// First place of the player window: image and title bar in the middle of the free part of the screen,
+// taking 80% of its sides at most.
+static inline CGRect firstFrame(CGRect visible, CGSize video, CGFloat title) {
+    const CGFloat ratio=video.width/video.height;
+    const CGFloat width=0.8*MIN(visible.size.width,visible.size.height*ratio);
+    const CGSize size=framedSize(MAX(width,MAX(640,360*ratio)),ratio,title,visible.size);
+    return CGRectMake(round(CGRectGetMidX(visible)-size.width/2),round(CGRectGetMidY(visible)-size.height/2),
+                      size.width,size.height);
+}
+
+// The same area in the shape of the video, from the same top left corner. The corner only gives way
+// to stay in the free part of the screen.
+static inline CGRect reshapedFrame(CGRect frame, CGSize video, CGFloat title, CGRect visible) {
+    const CGFloat ratio=video.width/video.height, height=frame.size.height-title;
+    if (height<=0 || fabs(frame.size.width/height/ratio-1)<=0.005) return frame;
+    const CGSize size=framedSize(sqrt(frame.size.width*height*ratio),ratio,title,visible.size);
+    const CGFloat x=MAX(CGRectGetMinX(visible),MIN(CGRectGetMinX(frame),CGRectGetMaxX(visible)-size.width));
+    const CGFloat top=MIN(CGRectGetMaxY(visible),MAX(CGRectGetMaxY(frame),CGRectGetMinY(visible)+size.height));
+    return CGRectMake(x,top-size.height,size.width,size.height);
+}
+
+// Size in points of the pointer drawn by the other computer. A standard one is as big as the Mac's in
+// any window. A larger one, like the brush of a drawing program, covers a part of that screen and
+// follows the video.
+static inline CGSize hostPointerSize(CGSize pixels, double scale, CGSize videoScale) {
+    CGSize size=MAX(pixels.width,pixels.height)<=32*scale*1.1
+        ? CGSizeMake(pixels.width/scale*0.9,pixels.height/scale*0.9)
+        : CGSizeMake(pixels.width*videoScale.width,pixels.height*videoScale.height);
+    const CGFloat side=MAX(size.width,size.height), k=side<=0?1:MIN(128,MAX(12,side))/side;
+    return CGSizeMake(size.width*k,size.height*k);
+}
+
 // topInset is a share of the texture height. CoreImage puts y=0 in the first texture row, which is
 // the top of the screen, so the image is flipped to stay upright.
 static inline void renderVideo(CIContext *context, CIImage *source, id<MTLTexture> texture,

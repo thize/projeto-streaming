@@ -155,6 +155,10 @@ extension Client {
             ? (fixedRateOption.state == .on ? "Fixo: \(formatMbps(kbps))" : "Máximo: \(formatMbps(kbps))")
             : eff.w == 0 ? "Automático: o Host calcula pela tela dele" : "Automático: \(formatMbps(kbps))"
         videoSummaryLabel.stringValue = clientVideoSummary()
+        sessionModeHint.stringValue = hint("client.sessionMode", sessionModeControl.selectedSegment == 1
+            ? "O Host prepara o vídeo para responder mais rápido." : "O Host cuida mais da imagem parada.")!
+        mouseModeHint.stringValue = hint("client.pointerMode",
+            "Automático segue este Mac e só muda quando um jogo captura o mouse. Ctrl+Alt+Shift: Z libera, M alterna.")!
 
         let key = selectedShortcutCaptureKey()
         let needsAccess = key != "never" && !accessibilityGranted()
@@ -184,6 +188,12 @@ extension Client {
         fpsResetButton.isHidden = fps == 60
         bitrateResetButton.isHidden = auto
         fixedRateOption.isEnabled = !auto
+        codecPopup.isEnabled = !profiles.isFixed("client.codec")
+        yuv444Option.isEnabled = !profiles.isFixed("client.yuv444")
+        vsyncOption.isEnabled = !profiles.isFixed("client.vsync")
+        sessionModeControl.isEnabled = !profiles.isFixed("client.sessionMode")
+        mouseModeControl.isEnabled = !profiles.isFixed("client.pointerMode")
+        macShortcutsOption.isEnabled = commandAsControlOption.state == .on
     }
 
     func mbpsText(_ kbps: Int) -> String {
@@ -463,8 +473,7 @@ extension Client {
         }
         clientDoc.addSubview(manualConnectCard)
 
-        sessionModeControl.fillEqually = true
-        for view in [profileTitleLabel, sessionModeControl, videoSummaryLabel, adjustVideoButton] as [NSView] {
+        for view in [profileTitleLabel, profileNote, newProfileButton, videoSummaryLabel, adjustVideoButton] as [NSView] {
             quickProfileCard.addSubview(view)
         }
         clientDoc.addSubview(quickProfileCard)
@@ -495,15 +504,81 @@ extension Client {
 
     private func layoutProfileCard(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         profileTitleLabel.frame = NSRect(x: 13, y: 12, width: width - 26, height: 18)
-        sessionModeControl.frame = NSRect(x: 13, y: 37, width: width - 26, height: 30)
+        var cy = layoutProfileRows(y: 36, width: width) + 6
+
+        newProfileButton.isEnabled = profiles.custom.count < ProfileStore.maxProfiles
+        newProfileButton.toolTip = newProfileButton.isEnabled ? "Copia os ajustes de agora para um perfil seu"
+            : "Limite de \(ProfileStore.maxProfiles) perfis. Exclua um para criar outro."
+        quickProfileCard.addSubview(newProfileButton)
+        newProfileButton.frame = NSRect(x: 13, y: cy, width: newProfileButton.intrinsicContentSize.width, height: 26)
+        let buttonW = adjustVideoButton.intrinsicContentSize.width
+        adjustVideoButton.frame = NSRect(x: newProfileButton.frame.maxX + 6, y: cy, width: buttonW, height: 26)
+        cy += 34
+
+        let late = process != nil && sessionProfile != profiles.activeID
+        profileNote.isHidden = !late
+        if late {
+            profileNote.stringValue = "A sessão aberta usa outro perfil. Este vale na próxima conexão."
+            let noteH = UI.height(profileNote.stringValue, UI.font(11.5, .medium), width: width - 26)
+            profileNote.frame = NSRect(x: 13, y: cy, width: width - 26, height: noteH)
+            cy += noteH + 6
+        }
         videoSummaryLabel.stringValue = clientVideoSummary()
         let summaryH = UI.height(videoSummaryLabel.stringValue, UI.font(11.5), width: width - 26)
-        videoSummaryLabel.frame = NSRect(x: 13, y: 74, width: width - 26, height: summaryH)
-        let buttonW = adjustVideoButton.intrinsicContentSize.width
-        adjustVideoButton.frame = NSRect(x: 13, y: 74 + summaryH + 6, width: buttonW, height: 26)
-        let height = 74 + summaryH + 6 + 26 + 12
-        quickProfileCard.frame = NSRect(x: x, y: y, width: width, height: height)
-        return height
+        videoSummaryLabel.frame = NSRect(x: 13, y: cy, width: width - 26, height: summaryH)
+        cy += summaryH + 12
+        quickProfileCard.frame = NSRect(x: x, y: y, width: width, height: cy)
+        return cy
+    }
+
+    private func customProfileDetail(_ profile: CustomProfile) -> String {
+        let sharp = profile.values["client.yuv444"] as? Bool == true
+        let mouse = profile.values["client.pointerMode"] as? String ?? "auto"
+        return (sharp ? "Texto nítido" : "Texto comum") + " · "
+            + (mouse == "auto" ? "mouse automático" : (mouse == "absolute" ? "mouse de desktop" : "mouse de jogo"))
+    }
+
+    // As linhas só são refeitas quando mudam: a busca na rede atualiza a página e não pode levar um clique junto.
+    private func layoutProfileRows(y: CGFloat, width: CGFloat) -> CGFloat {
+        let rowH: CGFloat = 42
+        let total = CGFloat(ReadyProfile.all.count + profiles.custom.count) * (rowH + 2) + (profiles.custom.isEmpty ? 0 : 22)
+        let signature = "\(profiles.activeID)|\(Int(width))|" + profiles.custom.map { "\($0.id)=\($0.name)=\(customProfileDetail($0))" }.joined(separator: "|")
+        guard signature != profileSignature else { return y + total }
+        profileSignature = signature
+        profileViews.forEach { $0.removeFromSuperview() }
+        profileViews = []
+        var cy = y
+        func add(_ view: NSView) {
+            quickProfileCard.addSubview(view)
+            profileViews.append(view)
+        }
+        func row(_ id: String, _ name: String, _ detail: String, _ symbol: String, trailing: CGFloat) {
+            let button = ProfileButton(name: name, detail: detail, symbol: symbol) { [weak self] in self?.chooseProfile(id) }
+            button.trailing = trailing
+            button.selected = id == profiles.activeID
+            button.frame = NSRect(x: 8, y: cy, width: width - 16, height: rowH)
+            add(button)
+        }
+        for profile in ReadyProfile.all {
+            row(profile.id, profile.title, profile.detail, profile.symbol, trailing: 8)
+            cy += rowH + 2
+        }
+        guard !profiles.custom.isEmpty else { return cy }
+        let heading = UI.label("Personalizados", 11.5, .regular, Theme.muted.color)
+        heading.frame = NSRect(x: 13, y: cy + 5, width: width - 26, height: 16)
+        add(heading)
+        cy += 22
+        for profile in profiles.custom {
+            row(profile.id, profile.name, customProfileDetail(profile), "slider.horizontal.3", trailing: 66)
+            let edit = Btn.icon("pencil", "Renomear \(profile.name)", size: 13, onClick: { [weak self] in self?.renameProfile(profile.id) })
+            let drop = Btn.icon("trash", "Excluir \(profile.name)", size: 13, onClick: { [weak self] in self?.deleteProfile(profile.id) })
+            edit.frame = NSRect(x: width - 70, y: cy + 7, width: 28, height: 28)
+            drop.frame = NSRect(x: width - 40, y: cy + 7, width: 28, height: 28)
+            add(edit)
+            add(drop)
+            cy += rowH + 2
+        }
+        return cy
     }
 
     // O cartão é persistente: o campo de IP não perde o foco quando a lista se atualiza.
@@ -1009,7 +1084,7 @@ extension Client {
     @objc func openClientSettings() { openSettings(scope: 0, category: 0) }
 
     private var settingsShape: String {
-        "\(settingsScope)-\(settingsCategory)-\(Int(settingsContainer.bounds.width))-\(hostPanel.hasMissingPermissions)-"
+        "\(profiles.activeID)-\(profiles.activeTitle)-\(settingsScope)-\(settingsCategory)-\(Int(settingsContainer.bounds.width))-\(hostPanel.hasMissingPermissions)-"
             + "\(selectedResolutionOption().isCustom)-\(shortcutAccessButton.isHidden)-\(openDetails.sorted())-\(copiedKey ?? "")"
     }
 
@@ -1051,6 +1126,7 @@ extension Client {
         y += addPermissionAlert(to: doc, x: 16, y: y, width: groupW)
 
         if settingsScope == 0 {
+            y += SettingsGroup.add([profileRow()], to: doc, x: 16, y: y, width: groupW) + 12
             y += SettingsGroup.add(settingRows(settingsCategory), to: doc, x: 16, y: y, width: groupW)
         } else {
             let view = hostPanel.makeSettingsView()
@@ -1066,6 +1142,34 @@ extension Client {
         doc.addSubview(label)
         y += noteH + 26
         doc.setFrameSize(NSSize(width: width, height: max(settingsScroll.contentSize.height, y)))
+    }
+
+    // O perfil em uso fica no topo de todas as categorias: é nele que as mudanças abaixo são salvas.
+    private func profileRow() -> SettingRow {
+        profilePopup.removeAllItems()
+        for (title, symbol) in ReadyProfile.all.map({ ($0.title, $0.symbol) }) + profiles.custom.map({ ($0.name, "slider.horizontal.3") }) {
+            // Direto no menu: addItem(withTitle:) apagaria outro item com o mesmo nome.
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            profilePopup.menu?.addItem(item)
+        }
+        let ids = ReadyProfile.all.map(\.id) + profiles.custom.map(\.id)
+        profilePopup.selectItem(at: ids.firstIndex(of: profiles.activeID) ?? 0)
+        profilePopup.setAccessibilityLabel("Perfil")
+        let hint = profiles.ready == nil ? "O que você mudar aqui fica salvo neste perfil."
+            : "Perfil pronto: os ajustes dele ficam travados. Crie um perfil para mudar tudo."
+        let create = Btn("Criar perfil", .normal, .small, symbol: "plus", target: self, action: #selector(createProfile))
+        create.isEnabled = profiles.custom.count < ProfileStore.maxProfiles
+        let popup = profilePopup, createW = create.intrinsicContentSize.width
+        return SettingRow("Perfil", hint, size: NSSize(width: 190 + 8 + createW, height: 28), views: [popup, create]) { area in
+            popup.frame = NSRect(x: area.minX, y: area.minY, width: 190, height: 28)
+            create.frame = NSRect(x: popup.frame.maxX + 8, y: area.minY + 1, width: createW, height: 26)
+        }
+    }
+
+    // Dica do ajuste, ou o aviso de que o perfil pronto não deixa mexer nele.
+    private func hint(_ key: String, _ text: String? = nil) -> String? {
+        profiles.isFixed(key) ? "Fixo no perfil \(profiles.activeTitle)." : text
     }
 
     private func switchRow(_ title: String, _ control: NSButton, hint: String? = nil) -> SettingRow {
@@ -1137,10 +1241,12 @@ extension Client {
                 sliderRow("Bitrate", hint: nil, hintView: bitrateValueLabel, slider: bitrateSlider,
                           field: bitrateNumberField, unit: "Mbps", reset: bitrateResetButton),
                 switchRow("Taxa fixa", fixedRateOption, hint: "Não reduz quando a internet piora. O vídeo pode travar."),
-                popupRow("Codec", codecPopup),
-                switchRow("Texto nítido (YUV 4:4:4)", yuv444Option),
+                segmentRow("Prioridade", sessionModeControl, hint: sessionModeHint, lines: 1),
+                popupRow("Codec", codecPopup, hint: hint("client.codec")),
+                switchRow("Texto nítido (YUV 4:4:4)", yuv444Option,
+                          hint: hint("client.yuv444", "Letras coloridas sem borrão. Precisa do codec Automático ou HEVC.")),
                 switchRow("10 bits", hdrOption),
-                switchRow("V-Sync (evita tearing)", vsyncOption),
+                switchRow("V-Sync (evita tearing)", vsyncOption, hint: hint("client.vsync")),
                 switchRow("Suavização de quadros (Frame Pacing)", framePacingOption),
                 switchRow("Overlay de estatísticas", overlayOption, hint: "Ctrl+Alt+Shift+O durante a sessão.")
             ]
@@ -1156,10 +1262,12 @@ extension Client {
             var rows = [
                 segmentRow("Modo do mouse", mouseModeControl, hint: mouseModeHint, lines: 2),
                 switchRow("Mouse sem aceleração do macOS", rawMouseOption,
-                          hint: "Vale só no modo Jogo (relativo)."),
+                          hint: "Vale só enquanto um jogo controla o mouse."),
                 segmentRow("Atalhos do sistema no Host", shortcutCaptureControl, hint: shortcutCaptureHint, lines: 2),
                 switchRow("Command funciona como Control", commandAsControlOption,
-                          hint: "Envia Command como Control, e Control como a tecla Windows.")
+                          hint: "Envia Command como Control, e Control como a tecla Windows."),
+                switchRow("Atalhos de texto do Mac", macShortcutsOption,
+                          hint: "Command e Option com as setas, apagar palavra e Command+Tab funcionam como no Mac.")
             ]
             if !shortcutAccessButton.isHidden {
                 rows.append(SettingRow("Acessibilidade deste Mac", "Libere para capturar mais atalhos.",
@@ -1275,7 +1383,7 @@ extension Client {
             (1, "Codec", "h264 hevc h265 av1"), (1, "Texto nítido (YUV 4:4:4)", "444 cor"), (1, "10 bits", "hdr cor"),
             (1, "V-Sync", "tearing"), (1, "Frame Pacing", "suavização"), (1, "Overlay de estatísticas", "hud telemetria"),
             (2, "Som do computador", "áudio canais surround"), (2, "Microfone", "mic voz"),
-            (3, "Modo do mouse", "absoluto relativo jogo"), (3, "Atalhos do sistema", "teclado"), (3, "Controles Xbox", "gamepad vibração"),
+            (3, "Modo do mouse", "automático absoluto relativo desktop jogo ponteiro velocidade"), (3, "Atalhos do sistema", "teclado"), (3, "Controles Xbox", "gamepad vibração"),
             (4, "Clipboard", "área de transferência"), (4, "Webcam", "câmera"), (4, "Modo Debug", "logs depuração"),
             (4, "Benchmark visual", "desempenho")
         ]
@@ -1316,13 +1424,14 @@ extension Client {
             self.showSection(.client)
             self.window.makeFirstResponder(self.ip)
         }
-        action("Perfil Trabalho / Desktop", "desktopcomputer", "perfil desktop") { [weak self] in
-            self?.sessionModeControl.selectedSegment = 0
-            self?.sessionModeChanged()
+        for (id, name, symbol) in ReadyProfile.all.map({ ($0.id, $0.title, $0.symbol) })
+            + profiles.custom.map({ ($0.id, $0.name, "slider.horizontal.3") }) {
+            items.append(PaletteItem(group: "Perfis", title: "Perfil \(name)", symbol: symbol,
+                                     subtitle: id == profiles.activeID ? "Em uso" : "", keywords: "perfil rápido trocar usar",
+                                     run: { [weak self] in self?.chooseProfile(id) }))
         }
-        action("Perfil Jogos", "gamecontroller", "perfil game") { [weak self] in
-            self?.sessionModeControl.selectedSegment = 1
-            self?.sessionModeChanged()
+        if profiles.custom.count < ProfileStore.maxProfiles {
+            action("Criar perfil", "plus", "perfil rápido personalizado novo") { [weak self] in self?.createProfile() }
         }
         action("Alternar tema", "circle.lefthalf.filled", "claro escuro") { [weak self] in self?.toggleTheme() }
         action("Abrir pasta de logs", "folder", "arquivos") { [weak self] in self?.diagnostics.openLogsFolder() }

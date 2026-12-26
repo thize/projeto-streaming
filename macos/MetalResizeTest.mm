@@ -1,6 +1,8 @@
 #define STREAM_METAL_TEST 1
 #include "MetalPlayer.mm"
 #include <cassert>
+#include <fcntl.h>
+#import <objc/runtime.h>
 
 static std::atomic_uint released{0};
 static void recycle(void *,const void *bytes){
@@ -34,6 +36,298 @@ static void draw(Renderer *renderer,unsigned w,unsigned h){
     assert(sample(h/2)>240);
     if(h>w/2)assert(sample(2)<10);
     else assert(sample(2)>240);
+}
+// A player window that always has the keyboard, with the mouse in the hands of the test.
+static NSPoint testPointer;
+static NSUInteger testPressed=0;
+static bool testCovered=false, testPointerHidden=false;
+static int testWarps=0;
+@interface TestWindow : StreamPlayerWindow
+@end
+@implementation TestWindow
+-(BOOL)isKeyWindow{return YES;}
+-(NSPoint)mouseLocationOutsideOfEventStream{return testPointer;}
++(NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)number{
+    (void)point;(void)number;
+    return testCovered?0:gPlayerWindow.windowNumber;
+}
+@end
+static void testWindowedPointer(id<MTLDevice> gpu,Renderer *renderer){
+    if(!canConfinePointer())return;
+    [NSApplication sharedApplication];
+    method_setImplementation(class_getInstanceMethod(NSApplication.class,@selector(isActive)),
+        imp_implementationWithBlock(^BOOL(id){return YES;}));
+    method_setImplementation(class_getClassMethod(NSEvent.class,@selector(pressedMouseButtons)),
+        imp_implementationWithBlock(^NSUInteger(id){return testPressed;}));
+    associateMouseFn=[](bool){return true;};
+    cursorHideFn=[](bool h){testPointerHidden=h;};
+    warpMouseFn=[](CGPoint){++testWarps;};
+    // The packets go to the standard output.
+    int channel[2];
+    const int console=dup(STDOUT_FILENO);
+    assert(!pipe(channel)&&dup2(channel[1],STDOUT_FILENO)!=-1&&!fcntl(channel[0],F_SETFL,O_NONBLOCK));
+    struct Sent{int count=0,buttons=0;double x=-1,y=-1;bool active=false;};
+    auto sent=[&]{
+        Sent s;
+        uint8_t p[24];
+        while(read(channel[0],p,24)==24){
+            if(p[4]!=10)continue;
+            uint32_t x,y;
+            memcpy(&x,p+6,4);memcpy(&y,p+10,4);
+            s={s.count+1,p[15]|p[18],ntohl(x)/65535.0,ntohl(y)/65535.0,p[14]==1};
+        }
+        return s;
+    };
+    auto near=[](double a,double b){return fabs(a-b)<0.002;};
+
+    TestWindow *window=[[TestWindow alloc] initWithContentRect:NSMakeRect(300,300,960,540)
+        styleMask:kWindowedStyleMask backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed=NO;
+    StreamMetalView *view=[[StreamMetalView alloc] initWithFrame:NSMakeRect(0,0,960,540) device:gpu];
+    view.paused=YES;view.enableSetNeedsDisplay=NO;
+    window.contentView=view;
+    gStreamView=view;
+    videoSize=CGSizeMake(1920,1080);
+    setenv("STREAM_MOUSE","auto",1);setenv("STREAM_DESKTOP_INPUT","1",1);setenv("STREAM_CAPTURE_SYS_KEYS","never",1);
+    installInput(window);
+    hostCursorSync=true;hostCursorVisible=true;hostHoldsPointer=hasVirtualCursor=false;relativeMode=false;absolute=true;
+    StoredCursorShape shape;
+    shape.hash=activeHostCursorHash=9;shape.width=shape.height=32;shape.srcW=1920;shape.srcH=1080;
+    shape.rgba.assign(32*32*4,255);
+    gCursorShapes[9]=shape;
+    NSCursor *arrow=[NSCursor arrowCursor];
+
+    // What the clock does when the pointer is somewhere new, and the clicks that AppKit hands over.
+    auto see=[&](CGFloat x,CGFloat y){
+        testPointer=NSMakePoint(x,y);
+        if(followNativePointer(window,view,testPointer))sendInputInternal(view,nil,nullptr,false,true);
+    };
+    auto click=[&](NSEventType type,CGFloat x,CGFloat y){
+        testPointer=NSMakePoint(x,y);
+        testPressed=type==NSEventTypeLeftMouseDown;
+        [NSApp sendEvent:[NSEvent mouseEventWithType:type location:testPointer modifierFlags:0 timestamp:0
+            windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
+    };
+    auto heartbeat=[&]{sendInputInternal(view,nil,nullptr,true);};
+    auto confined=[&]{usleep(170000);syncConfinement();return !NSIsEmptyRect(window.mouseConfinementRect);};
+
+    // The session starts with the pointer beside the window: it stays there, free.
+    testPointer=NSMakePoint(-200,270);
+    syncMouseCaptureForWindow(window);
+    assert(pointerIsNative()&&pointerRoams()&&!confined()&&testWarps==0);
+    assert(gVisit.outside&&!testPointerHidden&&view.lastAppliedCursor==arrow);
+    heartbeat();
+    Sent s=sent();
+    assert(s.count==1&&near(s.x,0)&&near(s.y,0.5)&&!s.buttons);
+    see(-300,400);
+    assert(sent().count==0);
+    // In the image it is followed, with the pointer of the other computer.
+    see(240,405);
+    s=sent();
+    assert(s.count==1&&near(s.x,0.25)&&near(s.y,0.25));
+    NSCursor *host=currentSyncedCursorForView(view);
+    assert(host!=arrow&&view.lastAppliedCursor==host&&fabs(host.image.size.width-28.8)<0.01);
+    // It says its scale: the same drawing gets another size.
+    hostTraits.known=true;hostTraits.scale=2;
+    handleCursorStateChanged();
+    assert(view.lastAppliedCursor!=host&&fabs(view.lastAppliedCursor.image.size.width-14.4)<0.01);
+    hostTraits.scale=1;
+    // Hidden there, hidden here. Outside the arrow is always visible.
+    hostCursorVisible=false;
+    handleCursorStateChanged();
+    assert(testPointerHidden&&view.lastAppliedCursor==invisibleCursor());
+    see(1200,405);
+    s=sent();
+    assert(s.count==1&&near(s.x,1)&&near(s.y,0.25));
+    assert(!testPointerHidden&&view.lastAppliedCursor==arrow);
+    handleCursorStateChanged();
+    assert(!testPointerHidden&&view.lastAppliedCursor==arrow);
+    see(1300,100);
+    assert(sent().count==0);
+    heartbeat(); // the keyboard is still there
+    s=sent();
+    assert(s.count==1&&near(s.x,1)&&near(s.y,0.25)&&s.active);
+    see(480,270);
+    assert(sent().count==1&&testPointerHidden&&view.lastAppliedCursor==invisibleCursor());
+    hostCursorVisible=true;
+    handleCursorStateChanged();
+    assert(!testPointerHidden&&view.lastAppliedCursor==currentSyncedCursorForView(view));
+
+    // The title bar is this Mac's: neither the click nor the drag gets there, even over the image.
+    see(480,560);
+    sent();
+    click(NSEventTypeLeftMouseDown,480,560);
+    heartbeat();
+    s=sent();
+    assert(s.count==1&&!s.buttons&&near(s.y,0)&&mouseCaptured);
+    see(480,270);
+    assert(sent().count==0&&gVisit.outside);
+    click(NSEventTypeLeftMouseUp,480,270);
+    assert(sent().count==0);
+    see(480,270);
+    assert(sent().count==1&&!gVisit.outside);
+    // So is the border that resizes the window, which takes the first points of the image.
+    for(NSPoint border:{NSMakePoint(1,270),NSMakePoint(959,1)}){
+        see(border.x,border.y);
+        sent();
+        click(NSEventTypeLeftMouseDown,border.x,border.y);
+        heartbeat();
+        s=sent();
+        assert(s.count==1&&!s.buttons);
+        click(NSEventTypeLeftMouseUp,border.x,border.y);
+        assert(sent().count==0);
+    }
+    // Not even while it is being resized, when the mouse belongs to the window.
+    testPressed=1;testPointer=NSMakePoint(480,270);
+    setMouseCapturedState(false);
+    heartbeat();
+    s=sent();
+    assert(s.count==1&&!s.buttons);
+    testPressed=0;
+    syncMouseCaptureForWindow(window);
+    // A text gesture left Control down there. It goes up before the click.
+    cmdAsControl=macShortcuts=true;
+    desktopKeyRaw(window,DesktopKeyKind::FlagsChanged,58,NSEventModifierFlagOption|0x20,false,true);
+    for(DesktopKeyKind kind:{DesktopKeyKind::KeyDown,DesktopKeyKind::KeyUp})
+        desktopKeyRaw(window,kind,123,NSEventModifierFlagOption|0x20,false,true);
+    assert(macKeys.holds(0x9d));
+    sent();
+    // A drag from the image goes on outside, at the edge, until the button is released.
+    click(NSEventTypeLeftMouseDown,900,270);
+    uint8_t stroke[24];
+    assert(read(channel[0],stroke,24)==24&&stroke[4]==16&&stroke[5]==0&&stroke[6]==0x9d);
+    desktopKeyRaw(window,DesktopKeyKind::FlagsChanged,58,0,false,true);
+    cmdAsControl=macShortcuts=false;
+    s=sent();
+    assert(s.count==1&&s.buttons==1&&near(s.x,900/960.0));
+    see(1500,700);
+    s=sent();
+    assert(s.count==1&&s.buttons==1&&near(s.x,1)&&near(s.y,0)&&view.lastAppliedCursor==arrow);
+    see(-50,-20);
+    heartbeat();
+    s=sent();
+    assert(s.count==2&&s.buttons==1&&near(s.x,0)&&near(s.y,1));
+    click(NSEventTypeLeftMouseUp,-50,135);
+    s=sent();
+    assert(s.count==1&&!s.buttons&&near(s.x,0)&&near(s.y,0.75));
+    see(-60,135);
+    assert(sent().count==0&&gVisit.away());
+    // A release that never came is noticed by the heartbeat.
+    see(480,270);
+    click(NSEventTypeLeftMouseDown,480,270);
+    see(-60,135);
+    testPressed=0;
+    heartbeat();
+    s=sent();
+    assert(!s.buttons&&gVisit.away());
+    // Black bars, while there are any.
+    videoSize=CGSizeMake(1000,1000);
+    see(20,270);
+    sent();
+    click(NSEventTypeLeftMouseDown,20,270);
+    click(NSEventTypeLeftMouseUp,20,270);
+    assert(sent().count==0&&gVisit.outside&&mouseCaptured);
+    videoSize=CGSizeMake(1920,1080);
+    // Another window over the image.
+    see(480,270);
+    testCovered=true;
+    usleep(40000);
+    sent();
+    see(500,270);
+    assert(sent().count==1&&gVisit.outside);
+    see(510,270);
+    assert(sent().count==0);
+    testCovered=false;
+    usleep(40000);
+    see(520,270);
+    assert(sent().count==1&&!gVisit.outside);
+
+    // Moving and resizing the window, losing and getting the keyboard: the pointer is never moved.
+    see(960,135);
+    sent();
+    [renderer windowDidMove:[NSNotification notificationWithName:NSWindowDidMoveNotification object:window]];
+    [window setContentSize:NSMakeSize(640,360)];
+    heartbeat();
+    s=sent();
+    assert(near(s.x,1)&&near(s.y,0.75)&&fabs(virtualCursorPt.x-640)<0.01&&fabs(virtualCursorPt.y-90)<0.01);
+    setMouseCapturedState(false);
+    syncMouseCaptureForWindow(window);
+    handleCursorStateChanged();
+    heartbeat();
+    s=sent();
+    assert(near(s.x,1)&&near(s.y,0.75)&&testWarps==0);
+
+    // A game took it and gives it back: once, at the place it told.
+    setHostHold(true,0,0);
+    followHostPointer(window);
+    assert(relativeMode&&!pointerIsNative()&&!gVisit.outside&&testPointerHidden);
+    testWarps=0;
+    testPointer=NSMakePoint(320,180);
+    setHostHold(false,0x4000,0x4000);
+    followHostPointer(window);
+    assert(pointerRoams()&&testWarps==1&&!testPointerHidden);
+    assert(fabs(virtualCursorPt.x-160)<0.1&&fabs(virtualCursorPt.y-270)<0.1);
+    testPointer=NSMakePoint(160,270);
+    syncMouseCaptureForWindow(window);
+    handleCursorStateChanged();
+    assert(testWarps==1&&!confined());
+
+    // Full screen keeps it in the image, and a window lets it go at once.
+    gTrueFullscreen=true;
+    syncMouseCaptureForWindow(window);
+    assert(!pointerRoams()&&confined());
+    assert(NSEqualRects(window.mouseConfinementRect,[view convertRect:videoArea(view) toView:nil]));
+    testWarps=0;
+    see(900,180);
+    assert(testWarps==1&&!gVisit.outside);
+    gTrueFullscreen=false;
+    syncConfinement();
+    assert(NSIsEmptyRect(window.mouseConfinementRect));
+    testPointer=NSMakePoint(900,180);
+    syncMouseCaptureForWindow(window);
+    assert(testWarps==1&&gVisit.outside&&!confined());
+
+    // The window takes the shape of the video, and only a window leaves its place for next time.
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    NSString *key=[@"NSWindow Frame " stringByAppendingString:kPlayerFrame];
+    auto forget=[&]{[defaults removeObjectForKey:key];[defaults removeObjectForKey:@"player.fullscreen"];};
+    forget();
+    videoSize=CGSizeZero;
+    setenv("STREAM_CLIENT_WIDTH","2880",1);setenv("STREAM_CLIENT_HEIGHT","1808",1);
+    assert(CGSizeEqualToSize(expectedVideo(),CGSizeMake(2880,1808)));
+    setenv("STREAM_CLIENT_WIDTH","0",1);
+    assert(CGSizeEqualToSize(expectedVideo(),CGSizeMake(16,9)));
+    unsetenv("STREAM_CLIENT_WIDTH");unsetenv("STREAM_CLIENT_HEIGHT");
+    placeFirstTime(window);
+    assert(fabs(view.frame.size.width/view.frame.size.height-16/9.0)<0.01);
+    const NSRect before=window.frame;
+    fitWindowToVideo(window);
+    assert(NSEqualRects(window.frame,before)&&![defaults objectForKey:key]);
+    videoSize=CGSizeMake(2880,1808);
+    fitWindowToVideo(window);
+    const NSRect fitted=window.frame;
+    assert(!NSEqualRects(fitted,before)&&NSEqualSizes(window.contentAspectRatio,videoSize));
+    assert(fabs(view.frame.size.width/view.frame.size.height/(2880/1808.0)-1)<0.005);
+    assert(NSMinX(fitted)==NSMinX(before)&&NSMaxY(fitted)==NSMaxY(before));
+    NSString *saved=[defaults stringForKey:key];
+    assert(saved&&[defaults objectForKey:@"player.fullscreen"]&&![defaults boolForKey:@"player.fullscreen"]);
+    gTrueFullscreen=true;
+    [window setFrame:NSMakeRect(0,0,1200,900) display:NO];
+    fitWindowToVideo(window);
+    rememberWindow(window);
+    assert(NSEqualSizes(window.frame.size,NSMakeSize(1200,900)));
+    assert([[defaults stringForKey:key] isEqualToString:saved]&&[defaults boolForKey:@"player.fullscreen"]);
+    gTrueFullscreen=false;
+    assert([window setFrameUsingName:kPlayerFrame]&&NSEqualRects(window.frame,fitted));
+    forget();
+
+    setMouseCapturedState(false);
+    syncPointerSources();
+    fflush(stdout);
+    dup2(console,STDOUT_FILENO);
+    close(console);close(channel[0]);close(channel[1]);
+    gStreamView=nil;gPlayerWindow=nil;gCursorShapes.clear();
+    associateMouseFn=nullptr;cursorHideFn=nullptr;warpMouseFn=nullptr;
 }
 int main(){
     @autoreleasepool{
@@ -126,7 +420,7 @@ int main(){
         shapeMsg[13]=8;
         assert(!parseCursorMessage(shapeMsg.data(),shapeMsg.size()-1,cm));
         assert(parseCursorMessage(shapeMsg.data(),shapeMsg.size(),cm));
-        NSCursor *synced=buildSyncedNSCursor(cm.rgba,cm.width,cm.height,cm.hotX,cm.hotY,0.5,0.5);
+        NSCursor *synced=buildSyncedNSCursor(cm.rgba,cm.width,cm.height,cm.hotX,cm.hotY,CGSizeMake(16,16));
         assert(synced&&fabs(synced.image.size.width-16.0)<0.01&&fabs(synced.image.size.height-16.0)<0.01);
         assert(fabs(synced.hotSpot.x-4.0)<0.01&&fabs(synced.hotSpot.y-2.0)<0.01);
 
@@ -171,7 +465,18 @@ int main(){
         assert(overlayHealth(snap)==OverlayHealth::Good);
         NSString *text=formatOverlayLines(snap);
         assert([text containsString:@"HEVC"]&&[text containsString:@"1920×1080"]&&[text containsString:@"HDR"]);
-        assert([text containsString:@"4:4:4"]&&[text containsString:@"Desktop"]);
+        assert([text containsString:@"4:4:4"]&&[text containsString:@"\nPerfil  Desktop\n"]&&![text containsString:@"Modo"]);
+        // The mode in use may not be the one of the profile.
+        snap.mouse=snap.relative=snap.automatic=true;
+        assert([formatOverlayLines(snap) containsString:@"\nModo    Jogo  ·  automático\nPerfil  Desktop\n"]);
+        snap.relative=snap.automatic=false;snap.sessionMode="game";
+        assert([formatOverlayLines(snap) containsString:@"\nModo    Desktop  ·  fixo\nPerfil  Jogos\n"]);
+        snap.profile="Edição de vídeo";
+        assert([formatOverlayLines(snap) containsString:@"\nModo    Desktop  ·  fixo\nPerfil  Edição de vídeo\n"]);
+        snap.sessionMode=snap.profile=nullptr;
+        assert([formatOverlayLines(snap) containsString:@"\nModo    Desktop  ·  fixo\nFPS"]);
+        snap.mouse=false;
+        assert(![formatOverlayLines(snap) containsString:@"Modo"]);
         assert([text containsString:@"6.2 Mbps"]&&[text containsString:@"12.4 ms RTT"]&&[text containsString:@"FEC 4"]);
 
         assert(![text containsString:@"Limite"]);
@@ -312,6 +617,82 @@ int main(){
         assert(shouldHideOsCursorWhenCaptured());  // host baked cursor in video => local OS cursor hidden
         hostCursorSync=true; relativeMode=true;
         assert(shouldHideOsCursorWhenCaptured());  // relative game mode => local OS cursor always hidden
+        // A program on the other computer takes the pointer and gives it back at a place.
+        const uint8_t holdMsg[6]={5,1,0,0,0,0}, freeMsg[6]={5,0,0xff,0x7f,0xff,0x3f};
+        ParsedCursorMsg hold;
+        assert(parseCursorMessage(holdMsg,6,hold)&&hold.held);
+        assert(!parseCursorMessage(holdMsg,5,hold)&&!parseCursorMessage((const uint8_t[]){5,2,0,0,0,0},6,hold));
+        // What the other computer says about its screen and wheel. A longer message is a newer host.
+        {
+            const uint8_t told[9]={6,144,0,5,0,2,0,1,77};
+            ParsedCursorMsg m{};
+            assert(parseCursorMessage(told,8,m)&&m.traits.known&&m.traits.scale==1.5&&m.traits.wheelLines==5&&m.traits.wheelChars==2&&!m.traits.wheelPages&&m.traits.syncsLocks);
+            assert(parseCursorMessage(told,9,m)&&!parseCursorMessage(told,7,m));
+            assert(parseCursorMessage((const uint8_t[]){6,96,0,0xff,0xff,0,0,0},8,m)&&m.traits.wheelPages&&m.traits.wheelLines==3&&m.traits.wheelChars==3&&!m.traits.syncsLocks);
+            assert(!parseCursorMessage((const uint8_t[]){6,0,0,3,0,3,0,1},8,m));
+            static int heard=0;
+            onHostTraitsChanged=[]{++heard;};
+            assert(!hostTraits.known&&hostTraits.scale==1&&hostTraits.wheelLines==3);
+            parseCursorMessage(told,8,m);
+            setHostTraits(m.traits);
+            assert(hostTraits.known&&hostTraits.scale==1.5&&heard==1);
+            forgetHostCursor();
+            assert(!hostTraits.known&&hostTraits.scale==1&&heard==2);
+            onHostTraitsChanged=nullptr;
+        }
+        // How far the wheel goes: the screen there, the image here, and what the host tells of both.
+        {
+            auto vertical=[&]{return hostWheelRate(capView).vertical;};
+            auto near=[](double a,double b){return fabs(a-b)<1e-6;};
+            hostCursorSync=true;activeHostCursorHash=7;
+            assert(near(vertical(),1.2*1920/800));       // no pointer yet: the size of the video
+            StoredCursorShape shape{};
+            shape.width=shape.height=48;shape.srcW=2560;shape.srcH=1440;
+            gCursorShapes[7]=shape;
+            assert(near(vertical(),1.2*2560/800/1.5));   // an older host at 150%
+            hostTraits.known=true;hostTraits.scale=2;hostTraits.wheelLines=6;hostTraits.wheelChars=1;
+            assert(near(vertical(),1.2*2560/800/2/2)&&near(hostWheelRate(capView).horizontal,1.2*2560/800/2*3));
+            hostTraits.wheelPages=true;
+            assert(near(vertical(),120/450.0));
+            hostTraits={};hostCursorSync=false;
+            assert(near(vertical(),3)&&near(hostWheelRate(capView).horizontal,3)); // no channel, as with a Mac
+            gCursorShapes.clear();activeHostCursorHash=0;hostCursorSync=true;
+            assert(playsGame()); // the relative mode from above
+            relativeMode=false;assert(!playsGame());
+            hostHoldsPointer=true;assert(playsGame());
+            hostHoldsPointer=false;relativeMode=true;
+        }
+        assert(parseCursorMessage(freeMsg,6,hold)&&!hold.held&&hold.x==32767&&hold.y==16383);
+        gStreamView=capView;autoMouse=true;gameSession=true;
+        hostCursorSync=false;assert(autoWantsRelative());  // no channel: the game session decides
+        hostCursorSync=true;assert(autoWantsRelative());   // so it does with a host that never tells
+        gameSession=false;assert(!autoWantsRelative());gameSession=true;
+        hostTraits.known=true;assert(!autoWantsRelative());
+        setHostHold(true,0,0);assert(autoWantsRelative());
+        relativeMode=true;
+        setHostHold(hold.held,hold.x,hold.y);
+        const CGRect shown=videoArea(capView);
+        assert(!autoWantsRelative());
+        assert(fabs(virtualCursorPt.x-CGRectGetMidX(shown))<.1);
+        assert(fabs(virtualCursorPt.y-(CGRectGetMaxY(shown)-shown.size.height/4))<.1);
+        // A new window size lets the pointer go until the system knows the size.
+        if(canConfinePointer()){
+            canConfinePointerFn=canConfinePointer;gPlayerWindow=capWin;relativeMode=false;gTrueFullscreen=true;
+            for(CGFloat width:{900.0,700.0}){
+                [capWin setContentSize:NSMakeSize(width,600)];
+                mouseCaptured=true; // the window is not key here, and the new size released it
+                syncConfinement();
+                assert(NSIsEmptyRect(capWin.mouseConfinementRect));
+                usleep(170000);
+                syncConfinement();
+                assert(NSEqualRects(capWin.mouseConfinementRect,[capView convertRect:videoArea(capView) toView:nil]));
+            }
+            mouseCaptured=false;
+            syncConfinement();
+            assert(NSIsEmptyRect(capWin.mouseConfinementRect));
+            canConfinePointerFn=nullptr;gPlayerWindow=nil;gTrueFullscreen=false;
+        }
+        gStreamView=nil;autoMouse=gameSession=false;
         // Reset state cleanly and verify OS association + cursor restored.
         setMouseCapturedState(false);
         assert(testAssoc && !testHidden);
@@ -376,6 +757,10 @@ int main(){
             CVPixelBufferRelease(pY420);
         }
 
+        // Only the bytes from 16 to 20 are notices. The others are states of the session or unknown.
+        for (int code = 0; code < 256; ++code)
+            assert((quickNotice(uint8_t(code)) != nil) == (code >= 16 && code <= 20));
+
         // Verify AppKit presentation options for borderless/Spaces fullscreen and system shortcut capture.
         assert(resolvePresentationOptions(false,true,false,false)==NSApplicationPresentationDefault);
         assert(resolvePresentationOptions(false,true,true,false)==NSApplicationPresentationDefault);
@@ -399,6 +784,24 @@ int main(){
         const NSApplicationPresentationOptions spacesCap=
             resolvePresentationOptions(true,true,true,true);
         assert(spacesCap==(expectedCap|NSApplicationPresentationFullScreen));
+
+        // The keyboard settings reach the player, and Caps Lock follows the focus and the other computer.
+        for(const char *name:{"STREAM_DESKTOP_INPUT","STREAM_CMD_AS_CTRL","STREAM_MAC_SHORTCUTS"})setenv(name,"1",1);
+        relativeMode=paused=hostHoldsPointer=false;
+        installInput(capWin);
+        assert(macShortcutsApply()&&!keyboardFocusedFn());
+        hostHoldsPointer=true;assert(!macShortcutsApply());hostHoldsPointer=false;
+        static int capsAsked=0;
+        capsLockFn=[]{++capsAsked;return true;};keyboardFocusedFn=[]{return true;};emitInput=false;
+        HostTraits locks;locks.known=locks.syncsLocks=true;
+        setHostTraits(locks);assert(capsAsked==1);
+        [renderer windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:capWin]];
+        assert(capsAsked==2);
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:nil];
+        assert(capsAsked==3);
+        setHostTraits({});assert(capsAsked==3);
+        emitInput=true;
+        testWindowedPointer(gpu,renderer);
     }
     assert(released==104);
     puts("OK Metal 3 idle resizes, direct shader, cursor gating, Annex-B parser, 104/104 buffers released, Artemis HUD");

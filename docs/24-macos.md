@@ -42,6 +42,66 @@ Em **Compartilhar este Mac**, use **Criar sala** para selecionar até quatro reg
 
 O script de compilação também gera `target/Stream.app`. Para a conexão automática, siga o [guia do launcher](23-windows.md#conectar-ao-windows-com-o-mouse). Para usar o agente antigo, marque **Convite manual** e cole o IPv4 do Windows sem porta e o código de pareamento com ⌘V. Pode colar a linha inteira iniciada por `pairing `. O cliente usa UDP 4343 e só tenta salvar o código nas Chaves após a confirmação do PC. Nas próximas conexões, deixe o código em branco para usar o pareamento salvo para aquele IP. Um código novo não substitui automaticamente uma entrada existente.
 
+### Perfis rápidos
+
+O cartão **Perfil rápido**, na aba **Cliente**, troca um grupo de ajustes de uma vez. Os três perfis prontos não podem ser editados:
+
+| Perfil | Texto nítido (4:4:4) | Modo do mouse | Prioridade | Codec |
+|---|---|---|---|---|
+| Automático | Ligado | Automático | Imagem | Automático |
+| Trabalho / Desktop | Ligado | Desktop | Imagem | Automático |
+| Jogos | Desligado | Jogo | Menos atraso | O que você escolher |
+
+O V-Sync fica desligado nos três. Esses ajustes aparecem travados em **Configurações**. Resolução, FPS, bitrate, áudio e os demais continuam livres e valem para todos os perfis prontos.
+
+**Criar perfil** copia os ajustes de agora para um perfil seu, com o nome que você der. Nele tudo pode ser mudado e fica salvo só nele: tela, vídeo, áudio e entrada. A aba **Extras** e o overlay de estatísticas valem para todos. Dá para ter até 12 perfis, renomear e excluir. Trocar de perfil com uma sessão aberta vale na próxima conexão.
+
+Na primeira abertura depois da atualização, os ajustes que você já usava viram o perfil pronto equivalente. Se nenhum combinar, eles são guardados em um perfil chamado **Meus ajustes**.
+
+### Mouse no cliente do Mac
+
+Em **Modo do mouse**, **Automático** é o padrão. O ponteiro sobre a imagem é o do próprio macOS, com a velocidade e a aceleração configuradas neste Mac, e o Windows recebe a posição dele. Quando um jogo no Windows esconde e prende o cursor, o Mac passa sozinho a enviar movimento relativo e volta ao ponteiro normal quando o jogo o solta. A troca automática depende de um host Windows que avise quando um programa prende o ponteiro. Com um host anterior, ou com outro Mac, a **Prioridade** do vídeo decide: **Menos atraso** envia movimento relativo, **Imagem** usa o ponteiro e `Ctrl+Alt+Shift+M` alterna.
+
+**Desktop** e **Jogo** fixam um dos dois comportamentos. **Mouse sem aceleração do macOS** vale só enquanto um jogo controla o mouse. Em tela cheia, o macOS 13.2 ou posterior mantém o ponteiro preso à imagem. Em janela, ele entra e sai livre. Em versões anteriores o cliente redesenha o ponteiro, com atraso maior. Para ver qual está em uso, abra as estatísticas com `Ctrl+Alt+Shift+O`: a linha **Modo** mostra **Desktop** ou **Jogo** e se a escolha é automática ou fixa, e a linha **Perfil** mostra o perfil da sessão.
+
+O ponteiro do Windows aparece com o tamanho do ponteiro do Mac, igual em janela e em tela cheia. Pincéis e outros ponteiros grandes continuam na escala da imagem.
+
+Enquanto um jogo prende o ponteiro, o host Windows deixa de lado a velocidade e a "precisão do ponteiro" do Windows, para o movimento chegar 1:1. Os ajustes voltam quando o jogo solta o ponteiro e no fim da sessão. Se o programa cair no meio, voltam na próxima vez que o host ou uma sessão abrir.
+
+### Rolagem e gestos
+
+A rolagem move o conteúdo do Windows na mesma distância dos dedos, conforme a escala da tela e os ajustes de roda que o host informa. Com um host anterior, o cliente deduz a escala pelo tamanho do ponteiro. A Acessibilidade permitida para o Stream tira até 16 ms de atraso da rolagem. Sem ela, a distância é a mesma e só o atraso muda.
+
+A pinça vira Control com a roda, que dá zoom na maioria dos programas. Deslizar com três dedos volta ou avança a página, se **Passar de uma página a outra** estiver com três dedos nos ajustes do trackpad do Mac. Em jogos, a roda anda em entalhes inteiros, sem inércia, e os dois gestos ficam desligados.
+
+### Teclado
+
+Com **Command funciona como Control** ligado, **Atalhos de texto do Mac** faz os gestos do Mac funcionarem no Windows:
+
+| No Mac | No Windows |
+|---|---|
+| Command com ← ou → | Início ou fim da linha |
+| Command com ↑ ou ↓ | Início ou fim do texto |
+| Option com as setas | Anda por palavra |
+| Option com apagar | Apaga a palavra |
+| Command+Tab | Troca de janela |
+
+Shift continua selecionando. Os atalhos saem de cena enquanto um jogo controla o mouse. O Command+Tab só chega ao PC quando **Atalhos do sistema no Host** está valendo.
+
+O Caps Lock do PC segue o estado do Mac, e o teclado numérico sempre digita números. Os dois dependem de um host Windows que entenda a sincronia das travas. Com um host anterior, o Caps manda só o toque, como antes.
+
+### Janela
+
+A janela abre no lugar e no tamanho em que ficou, inclusive em outro monitor, e em tela cheia se a última sessão terminou assim. Ela segue a proporção do vídeo, sem faixas pretas. O ponteiro entra e sai dela livre, e só fica preso em tela cheia ou enquanto um jogo o prende. Um arrasto que começa na imagem continua valendo fora dela, até soltar o botão. Fora da imagem, os cliques são do Mac.
+
+### Copiar e colar
+
+Texto de até 3,9 MB passa inteiro. Quando a origem tem texto e imagem, como o Excel e o Word, os dois vão juntos e o programa de destino escolhe. Um arquivo por vez, de até 3,9 MB. O que não cabe gera um aviso na tela da sessão. Com uma versão anterior no outro computador, valem os limites antigos: texto de até 16 KiB, e um formato por vez.
+
+### Microfone
+
+Se o microfone em uso for desconectado ou parar de responder, o cliente avisa e continua tentando o mesmo aparelho. A voz volta sozinha quando ele volta. O cliente não troca para outro microfone. Se o próprio macOS trocar, o envio para em cerca de um segundo.
+
 Para testar, tente um IPv4 inválido, um código incompleto e um endereço sem serviço com código bem formado. Confira se as mensagens distinguem essas falhas e se o botão volta a ficar disponível. Um tempo de espera esgotado não permite distinguir um PC desligado de um bloqueio de rede.
 
 ## Aprovar um aparelho no Mac
@@ -119,4 +179,4 @@ O segundo teste usa H.264 gerado em software, confirma o formato com ffprobe e l
 
 ### Troca de texto durante a transmissão
 
-No painel do host, **Trocar texto** só funciona quando o cliente também solicita o recurso e recebe autorização. Confira o conteúdo em **Ver texto** antes de copiar. Abrir a mensagem não altera a área de transferência. Se a sessão mudar enquanto uma confirmação estiver aberta, o painel descarta essa confirmação. O limite é de 16 KiB em UTF-8. A troca manual do host é independente da opção de sincronização automática do cliente Mac.
+No painel do host, **Trocar texto** só funciona quando o cliente também solicita o recurso e recebe autorização. Confira o conteúdo em **Ver texto** antes de copiar. Abrir a mensagem não altera a área de transferência. Se a sessão mudar enquanto uma confirmação estiver aberta, o painel descarta essa confirmação. O texto que sai daqui tem até 16 KiB em UTF-8. O que chega tem até 3,9 MB. A imagem que vem junto com um texto entra direto, e o texto espera a confirmação. A troca manual do host é independente da opção de sincronização automática do cliente Mac.

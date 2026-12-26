@@ -1,0 +1,20 @@
+{
+  "ordem": 6,
+  "nome": "Imagem depois de um soluço da rede",
+  "sente": "A nitidez volta em poucos segundos.",
+  "antes": "14 s para voltar",
+  "depois": "até 3 s",
+  "mac": false,
+  "windows": true,
+  "muda": [
+    "Uma falha rápida da rede não derruba mais a qualidade por muito tempo.",
+    "Se a rede piorou de verdade, o cuidado de hoje continua."
+  ],
+  "tecnico": "Tempo até voltar à taxa de antes do corte. O 14 vem de uma sessão real. Na simulação, com milhares de partidas, a volta ficou entre 1 e 2,4 segundos na maioria dos casos. Falta medir numa sessão real com o PC.",
+  "grupo": 1,
+  "etapa": 4,
+  "medido": false,
+  "antesN": 14,
+  "depoisN": 3,
+  "nota": "Falta atualizar o PC"
+}

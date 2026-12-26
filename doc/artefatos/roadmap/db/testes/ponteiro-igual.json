@@ -1,0 +1,11 @@
+{
+ "ordem": 7,
+ "onde": "mac",
+ "assunto": "Ponteiro",
+ "passo": "Compare o ponteiro na janela pequena e em tela cheia.",
+ "espera": "O tamanho é o mesmo, parecido com o do Mac.",
+ "melhorias": [
+  "ponteiro"
+ ],
+ "feito": false
+}

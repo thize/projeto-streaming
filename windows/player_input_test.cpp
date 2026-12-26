@@ -133,6 +133,8 @@ static std::vector<std::array<uint64_t, 3>> gShapes;
 static bool gPointerOver = true;
 static void mockCursorShape(uint64_t hash, int w, int h) { gShapes.push_back({hash, uint64_t(w), uint64_t(h)}); }
 static bool mockPointerOver(HWND) { return gPointerOver; }
+static std::vector<POINT> gPlaces;
+static void mockPointerPlace(POINT pt) { gPlaces.push_back(pt); }
 
 static bool rectEq(const RECT& a, LONG l, LONG t, LONG r, LONG b) {
     return a.left == l && a.top == t && a.right == r && a.bottom == b;
@@ -157,6 +159,7 @@ static void bindMock(PlayerInput& in, bool bindActionSink = false) {
     in.cursorVisibleFn = mockCursorVisible;
     in.cursorShapeFn = mockCursorShape;
     in.pointerOverClientFn = mockPointerOver;
+    in.pointerPlaceFn = mockPointerPlace;
     in.rawInputFn = mockRawInput;
     in.releaseCaptureFn = mockReleaseCapture;
     in.titleSinkFn = mockTitleSink;
@@ -190,7 +193,12 @@ static void testExistingSysShortcuts() {
     assert(resolveHookScanCode(VK_RMENU, 0x38, LLKHF_EXTENDED) == 0xB8);
     assert(resolveHookScanCode(0xC1, 0x73, 0) == 0x73); // ABNT2 '/' (VK_ABNT_C1)
     assert(resolveHookScanCode(0xC2, 0x7E, 0) == 0x7E); // ABNT2 numpad '.' (VK_ABNT_C2)
-    assert(resolveHookScanCode(VK_PAUSE, 0x45, 0) == 0x45);
+    assert(resolveHookScanCode(VK_PAUSE, 0x45, 0) == 0);
+    assert(resolveHookScanCode(VK_NUMLOCK, 0x45, LLKHF_EXTENDED) == 0x45);
+    assert(resolveHookScanCode(VK_CANCEL, 0x46, LLKHF_EXTENDED) == 0xC6); // Ctrl+Pause
+    assert(resolveWmKeyScanCode(VK_PAUSE, makeKeyLParam(0x45)) == 0);
+    assert(resolveWmKeyScanCode(VK_NUMLOCK, makeKeyLParam(0x45, true)) == 0x45);
+    assert(resolveWmKeyScanCode(VK_CANCEL, makeKeyLParam(0x46, true)) == 0xC6);
     assert(resolveHookScanCode(VK_TAB, 0x0F, 0) == 0x0F);
 
     // 3. shouldCaptureSysShortcuts matrix
@@ -332,6 +340,32 @@ static void testExistingSysShortcuts() {
     assert(in.processLowLevelKey(VK_LCONTROL, 0x1D, 0, false));
     assert((gMock.keyPackets == std::vector<std::pair<unsigned char, unsigned char>>{{2, 0}}));
     assert((gMock.actions == std::vector<WPARAM>{ActToggleSysShortcuts}));
+}
+
+// 0x45 is Num Lock at the other computer: Pause must never send it, by the hook or by the window.
+static void testPauseStaysAndNumLockGoes() {
+    using Keys = std::vector<std::pair<unsigned char, unsigned char>>;
+    HWND h = reinterpret_cast<HWND>(160);
+    for (const bool hook : {true, false}) {
+        gMock.reset();
+        PlayerInput in;
+        bindMock(in);
+        in.desktop = in.enabled = true;
+        in.sysShortcutMode = hook ? SysShortcutMode::Always : SysShortcutMode::Never;
+        in.init(h);
+        // What the hook does not swallow goes on to the window, as in Windows.
+        auto press = [&](DWORD vk, bool ext, bool down) {
+            const bool taken = in.processLowLevelKey(vk, 0x45, ext ? LLKHF_EXTENDED : 0, down);
+            if (!taken) in.event(h, down ? WM_KEYDOWN : WM_KEYUP, vk, makeKeyLParam(0x45, ext));
+            return taken;
+        };
+        gMock.keyPackets.clear();
+        assert(!press(VK_PAUSE, false, true) && !press(VK_PAUSE, false, true) && !press(VK_PAUSE, false, false));
+        assert(gMock.keyPackets.empty());
+        assert(press(VK_NUMLOCK, true, true) == hook && press(VK_NUMLOCK, true, false) == hook);
+        assert((gMock.keyPackets == Keys{{1, 0x45}, {0, 0x45}}));
+        for (size_t i = 0; i < 256; ++i) assert(!in.llIntercepted[i] && !in.llSwallowUp[i]);
+    }
 }
 
 // Scenario 1: Auto-capture & cursor hiding at init() in Desktop (absolute) mode
@@ -823,7 +857,7 @@ static void testScenario10_OrthogonalModeToggleAndNonDesktopShortcuts() {
     assert(gMock.clipNullCount == prevClipNull);
     assert(gMock.cursorShowCount == prevCursorShow);
     assert(!gMock.lastToastPersistent);
-    assert(gMock.lastToast == L"Mouse: Jogo (Relativo)");
+    assert(gMock.lastToast == L"Mouse: Jogo (Relativo) · Ctrl+Alt+Shift+M para alternar");
 
     // Toggle back to Desktop (absolute) mode via Ctrl+Alt+Shift+M
     in.handleLocalAction(h, ActMouseGrab);
@@ -837,7 +871,7 @@ static void testScenario10_OrthogonalModeToggleAndNonDesktopShortcuts() {
     assert(gMock.clipNullCount == prevClipNull);
     assert(gMock.cursorShowCount == prevCursorShow);
     assert(!gMock.lastToastPersistent);
-    assert(gMock.lastToast == L"Mouse: Desktop (Absoluto)");
+    assert(gMock.lastToast == L"Mouse: Desktop (Absoluto) · Ctrl+Alt+Shift+M para alternar");
 
     // Non-desktop mode (!desktop && enabled) handles Ctrl+Alt+Shift+Z and M via WM_KEYDOWN
     gMock.reset();
@@ -965,6 +999,188 @@ static void testHostPointer() {
     assert(gShapes.back()[0] == 0);
 }
 
+static unsigned packetWord(const std::array<unsigned char, 24>& p, size_t at) {
+    return unsigned(p[at]) << 24 | unsigned(p[at + 1]) << 16 | unsigned(p[at + 2]) << 8 | p[at + 3];
+}
+
+static void hostSays(PlayerInput& in, HWND h, std::vector<uint8_t> message) {
+    in.hostCursorMessage(h, message.data(), message.size());
+}
+
+// How a host that says when a program takes the pointer begins.
+static void hostOpens(PlayerInput& in, HWND h) {
+    hostSays(in, h, {1});
+    hostSays(in, h, {6, 96, 0, 3, 0, 3, 0, 1});
+}
+
+// STREAM_MOUSE=auto, read as the player reads it.
+struct AutoSession {
+    explicit AutoSession(const char* session) {
+        gMock.reset();
+        gPlaces.clear();
+        gPointerOver = true;
+        _putenv_s("STREAM_MOUSE", "auto");
+        _putenv_s("STREAM_SESSION_MODE", session);
+    }
+    ~AutoSession() {
+        _putenv_s("STREAM_MOUSE", "");
+        _putenv_s("STREAM_SESSION_MODE", "");
+    }
+};
+
+static void testAutoStart() {
+    HWND h = reinterpret_cast<HWND>(150);
+    for (const bool game : {false, true}) {
+        AutoSession session(game ? "game" : "desktop");
+        PlayerInput in;
+        bindMock(in);
+        in.desktop = true;
+        assert(in.enabled && in.autoMouse.on);
+        in.init(h);
+        // Without the pointer's channel the profile decides.
+        assert(in.mouseCaptured && in.relativeMode == game && in.absolute == !game && gMock.rawInputOn == game);
+
+        // An older host has the channel and never says that a program took the pointer.
+        hostSays(in, h, {1});
+        assert(in.relativeMode == game && gMock.rawInputOn == game);
+
+        // With one that does, the pointer stays normal until then.
+        hostOpens(in, h);
+        assert(!in.relativeMode && in.absolute && !gMock.rawInputOn && in.mouseCaptured);
+        hostSays(in, h, {5, 1, 0, 0, 0, 0});
+        assert(in.relativeMode && gMock.rawInputOn);
+
+        // The channel fell with the pointer taken: back to the profile.
+        hostSays(in, h, {});
+        assert(!in.hostCursor.held && in.relativeMode == game && gMock.rawInputOn == game);
+        assert(gPlaces.size() == (game ? 0u : 1u));
+        assert(gMock.toastCount == 0 && gMock.clipNullCount == 0);
+    }
+}
+
+static void testAutoFollowsWithAButtonDown() {
+    AutoSession session("desktop");
+    HWND h = reinterpret_cast<HWND>(151);
+    PlayerInput in;
+    bindMock(in);
+    in.desktop = true;
+    in.init(h);
+    in.setVideoArea(h, RECT{0, 90, 1920, 990});
+    hostOpens(in, h);
+    in.event(h, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(500, 300));
+    assert(in.buttons == 2 && gMock.mousePackets.back()[15] == 2);
+
+    // A camera takes the pointer. The change goes out at once, with the button still down.
+    gMock.mousePackets.clear();
+    gMock.keyPackets.clear();
+    const int captures = gMock.releaseCaptureCount;
+    hostSays(in, h, {2});
+    assert(gMock.mousePackets.empty());
+    hostSays(in, h, {5, 1, 0x34, 0x12, 0, 0x40});
+    assert(in.relativeMode && gMock.rawInputOn && !gMock.cursorVisible && gPlaces.empty());
+    assert(gMock.mousePackets.size() == 1);
+    auto packet = gMock.mousePackets.back();
+    assert(packet[14] == 1 && packet[15] == 2 && packet[16] == 0);
+    assert(packetWord(packet, 6) == 0 && packetWord(packet, 10) == 0);
+    // Moving the hidden pointer says nothing now.
+    in.event(h, WM_MOUSEMOVE, MK_RBUTTON, MAKELPARAM(900, 700));
+    assert(gMock.mousePackets.size() == 1 && in.x == 0 && in.y == 0);
+    // The same message again changes nothing.
+    hostSays(in, h, {5, 1, 0x34, 0x12, 0, 0x40});
+    assert(gMock.mousePackets.size() == 1);
+
+    // Given back in the middle of the video, with the button still down.
+    hostSays(in, h, {5, 0, 0xff, 0x7f, 0xff, 0x7f});
+    assert(!in.relativeMode && !gMock.rawInputOn && gMock.clipActive);
+    assert(gPlaces.size() == 1 && gPlaces[0].x == 100 + 959 && gPlaces[0].y == 50 + 90 + 449);
+    assert(gMock.mousePackets.size() == 2);
+    packet = gMock.mousePackets.back();
+    assert(packet[14] == 1 && packet[15] == 2 && packet[16] == 1);
+    assert(packetWord(packet, 6) == 0x7fff && packetWord(packet, 10) == 0x7fff);
+    in.event(h, WM_RBUTTONUP, 0, MAKELPARAM(959, 539));
+    assert(in.buttons == 0 && gMock.mousePackets.back()[14] == 1 && gMock.mousePackets.back()[15] == 0);
+
+    // No packet let go of the button, nothing released every key, and no notice was shown.
+    for (const auto& [kind, code] : gMock.keyPackets) assert(kind == 3 && code == 0);
+    assert(gMock.toastCount == 0 && gMock.releaseCaptureCount == captures + 1);
+
+    // The far corner is still inside the image.
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    hostSays(in, h, {5, 0, 0xff, 0xff, 0xff, 0xff});
+    assert(gPlaces.back().x == 100 + 1919 && gPlaces.back().y == 50 + 989);
+    // Before the first image there is only the window.
+    in.videoArea = RECT{0, 0, 0, 0};
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    hostSays(in, h, {5, 0, 0, 0, 0xff, 0xff});
+    assert(gPlaces.back().x == 100 && gPlaces.back().y == 50 + 1079);
+
+    // Released with Z, the pointer belongs to this computer and is left alone.
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    in.handleLocalAction(h, ActTogglePause);
+    const size_t places = gPlaces.size(), packets = gMock.mousePackets.size();
+    hostSays(in, h, {5, 0, 0, 0, 0, 0});
+    assert(!in.relativeMode && !in.mouseCaptured && gPlaces.size() == places && gMock.mousePackets.size() == packets);
+    in.handleLocalAction(h, ActTogglePause);
+    assert(in.mouseCaptured && !in.relativeMode && !gMock.rawInputOn);
+}
+
+static void testAutoShortcut() {
+    AutoSession session("desktop");
+    HWND h = reinterpret_cast<HWND>(152);
+    PlayerInput in;
+    bindMock(in);
+    in.desktop = true;
+    in.init(h);
+    const std::wstring hint = L" · Ctrl+Alt+Shift+M para alternar";
+    hostOpens(in, h);
+
+    // Free: fixes the game mode, whatever the host says.
+    in.handleLocalAction(h, ActMouseGrab);
+    assert(!in.autoMouse.on && in.relativeMode && gMock.lastToast == L"Mouse: Jogo (Relativo)" + hint);
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    hostSays(in, h, {5, 0, 0, 0, 0, 0});
+    assert(in.relativeMode && gPlaces.empty());
+    in.handleLocalAction(h, ActMouseGrab);
+    assert(in.autoMouse.on && !in.relativeMode && gMock.lastToast == L"Mouse: Automático" + hint);
+    assert(gPlaces.empty()); // nothing was given back now
+
+    // Taken: fixes the desktop mode.
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    assert(in.relativeMode);
+    in.handleLocalAction(h, ActMouseGrab);
+    assert(!in.autoMouse.on && !in.relativeMode && gMock.lastToast == L"Mouse: Desktop (Absoluto)" + hint);
+    hostSays(in, h, {5, 1, 0, 0, 0, 0});
+    assert(!in.relativeMode);
+    in.handleLocalAction(h, ActMouseGrab);
+    assert(in.autoMouse.on && in.relativeMode && gMock.lastToast == L"Mouse: Automático" + hint);
+    assert(gMock.toastCount == 4 && !gMock.lastToastPersistent);
+}
+
+// The mode can change during the session, so the sensor stays on in both.
+static void testGyroOnlyMovesTheRelativeMouse() {
+    gMock.reset();
+    HWND h = reinterpret_cast<HWND>(153);
+    PlayerInput in;
+    bindMock(in);
+    in.desktop = in.enabled = true;
+    in.init(h);
+    in.sensors.live = in.sensors.gyro = true;
+    in.sensors.pad = &in;
+    in.sensors.update = [] {};
+    in.sensors.connected = [](void*) { return true; };
+    in.sensors.sample = [](void*, int, float* out, int) {
+        out[0] = out[1] = -1;
+        return true;
+    };
+    for (const bool relative : {false, true}) {
+        in.setRelativeMode(h, relative);
+        in.sensors.previous = GetTickCount64() - 20;
+        in.last = {};
+        in.send(h);
+        assert((in.x > 0) == relative && (in.y > 0) == relative);
+    }
+}
+
 static void testHeldMovementBoundsTheWait() {
     PlayerInput in;
     in.enabled = true;
@@ -981,7 +1197,12 @@ static void testHeldMovementBoundsTheWait() {
 int main() {
     testHeldMovementBoundsTheWait();
     testHostPointer();
+    testAutoStart();
+    testAutoFollowsWithAButtonDown();
+    testAutoShortcut();
+    testGyroOnlyMovesTheRelativeMouse();
     testExistingSysShortcuts();
+    testPauseStaysAndNumLockGoes();
     testScenario1_InitDesktopAbsolute();
     testScenario2_InitGameRelative();
     testScenario3_LetterboxAndFallback();

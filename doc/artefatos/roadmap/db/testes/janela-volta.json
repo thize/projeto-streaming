@@ -1,0 +1,11 @@
+{
+ "ordem": 5,
+ "onde": "mac",
+ "assunto": "Janela",
+ "passo": "Mude a janela de lugar e de tamanho, feche e conecte de novo.",
+ "espera": "Abre no mesmo lugar e tamanho, sem faixas pretas.",
+ "melhorias": [
+  "janela"
+ ],
+ "feito": false
+}

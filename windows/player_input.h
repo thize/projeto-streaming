@@ -66,7 +66,10 @@ inline unsigned char resolveHookScanCode(DWORD vkCode, DWORD scanCode, DWORD fla
         case VK_LSHIFT: return 0x2A;
         case VK_LWIN: return 0xDB;
         case VK_RWIN: return 0xDC;
-        case VK_PAUSE: return 0x45;
+        // Without E0, 0x45 is Num Lock when it is sent, although Windows reports it as extended.
+        // Pause has no code of its own there, so it stays here.
+        case VK_NUMLOCK: return 0x45;
+        case VK_PAUSE: return 0;
         default: break;
     }
     unsigned s = scanCode & 0x7Fu;
@@ -87,7 +90,8 @@ inline unsigned char resolveWmKeyScanCode(WPARAM vk, LPARAM lParam) {
         case VK_LSHIFT: return 0x2A;
         case VK_LWIN: return 0xDB;
         case VK_RWIN: return 0xDC;
-        case VK_PAUSE: return 0x45;
+        case VK_NUMLOCK: return 0x45;
+        case VK_PAUSE: return 0;
         default: break;
     }
     unsigned s = static_cast<unsigned>((lParam >> 16) & 0x7Fu);
@@ -160,8 +164,9 @@ struct PlayerInput {
     bool microphone = getenv("STREAM_MIC_GRANTED") != nullptr;
     bool muted = false, focused = false, positioned = false;
     const char* mode = getenv("STREAM_MOUSE");
+    AutoMouse autoMouse{mode, getenv("STREAM_SESSION_MODE")};
     bool relativeMode = mode && !strcmp(mode, "relative");
-    bool enabled = relativeMode || (mode && !strcmp(mode, "absolute"));
+    bool enabled = relativeMode || autoMouse.on || (mode && !strcmp(mode, "absolute"));
     bool absolute = !relativeMode;
 
     unsigned seq = 0, x = 0, y = 0;
@@ -214,6 +219,7 @@ struct PlayerInput {
     // All zeros is the arrow.
     void (*cursorShapeFn)(uint64_t hash, int width, int height) = nullptr;
     bool (*pointerOverClientFn)(HWND) = nullptr;
+    void (*pointerPlaceFn)(POINT) = nullptr;
     bool (*rawInputFn)(HWND, bool) = nullptr;
     void (*releaseCaptureFn)() = nullptr;
     void (*titleSinkFn)(HWND, const wchar_t*) = nullptr;
@@ -480,12 +486,14 @@ struct PlayerInput {
 
     // A message of the cursor channel. An empty one says the pointer is in the video again.
     void hostCursorMessage(HWND h, const uint8_t* data, size_t size) {
+        const bool held = hostCursor.held;
         if (!size) {
             hostCursor.forget();
         } else if (!hostCursor.apply(data, size)) {
             return;
         }
         if (mouseCaptured) showCapturedPointer(h);
+        followHostPointer(h, held && !hostCursor.held);
     }
 
     void applyMouseCapture(HWND h, bool on) {
@@ -732,8 +740,49 @@ struct PlayerInput {
             setRawInput(h, relativeMode);
             showCapturedPointer(h);
         }
-        showToast(h, relativeMode ? L"Mouse: Jogo (Relativo)" : L"Mouse: Desktop (Absoluto)", false, 2500);
         if (h) title(h);
+    }
+
+    // Puts the pointer of this computer where the other one left its own.
+    void placePointer(HWND h) {
+        RECT area = videoArea;
+        if (area.right <= area.left || area.bottom <= area.top) {
+            if (!queryClientRect(h, area)) return;
+        }
+        POINT pt{placeInArea(hostCursor.atX, area.left, area.right),
+                 placeInArea(hostCursor.atY, area.top, area.bottom)};
+        if (!mapClientToScreen(h, pt)) return;
+        if (pointerPlaceFn) pointerPlaceFn(pt);
+        else SetCursorPos(pt.x, pt.y);
+    }
+
+    // `returned` says that the program there has just given the pointer back.
+    void followHostPointer(HWND h, bool returned) {
+        if (!autoMouse.on) return;
+        const bool rel = autoMouse.relative(hostCursor);
+        if (rel == relativeMode) return;
+        returned = returned && !rel && mouseCaptured;
+        if (returned) placePointer(h); // while it is still hidden
+        setRelativeMode(h, rel);
+        if (!mouseCaptured) return;
+        if (returned) {
+            // Without a place the packet says the pointer is out of the image, and the other
+            // computer lets go of a button that is still down.
+            x = hostCursor.atX;
+            y = hostCursor.atY;
+            positioned = true;
+        }
+        last = {};
+        send(h);
+    }
+
+    void toggleMouseMode(HWND h) {
+        setRelativeMode(h, autoMouse.toggle(relativeMode, hostCursor));
+        showToast(h,
+                  autoMouse.on   ? L"Mouse: Automático · Ctrl+Alt+Shift+M para alternar"
+                  : relativeMode ? L"Mouse: Jogo (Relativo) · Ctrl+Alt+Shift+M para alternar"
+                                 : L"Mouse: Desktop (Absoluto) · Ctrl+Alt+Shift+M para alternar",
+                  false);
     }
 
     void emitPacket(const unsigned char packet[24]) {
@@ -965,7 +1014,7 @@ struct PlayerInput {
             case ActMouseGrab:
                 if (!pausedState.load(std::memory_order_acquire) && enabled) {
                     if (desktop) key(2);
-                    setRelativeMode(h, !relativeMode);
+                    toggleMouseMode(h);
                 }
                 return;
             case ActMinimize:
@@ -1063,6 +1112,7 @@ struct PlayerInput {
             if (!strcmp(envMode, "relative")) relativeMode = true;
             else if (!strcmp(envMode, "absolute")) relativeMode = false;
         }
+        if (autoMouse.on) relativeMode = autoMouse.relative(hostCursor);
         absolute = !relativeMode;
         ready = true;
         inSizeMove = false;
@@ -1073,7 +1123,7 @@ struct PlayerInput {
         readyState.store(true, std::memory_order_release);
         title(h);
         if (desktop && installOsHook) startHook();
-        if (enabled && installOsHook) sensors.start(relativeMode && flag("STREAM_GYRO"), touch && flag("STREAM_TOUCHPAD"));
+        if (enabled && installOsHook) sensors.start((relativeMode || autoMouse.on) && flag("STREAM_GYRO"), touch && flag("STREAM_TOUCHPAD"));
         if (enabled) syncMouseCapture(h);
     }
 
@@ -1448,7 +1498,8 @@ struct PlayerInput {
                 lastKeyActive = false;
             }
         }
-        sensors.poll(active, x, y, contacts);
+        unsigned unused[2]{}; // the gyroscope only moves the relative mouse
+        sensors.poll(active, absolute ? unused[0] : x, absolute ? unused[1] : y, contacts);
         if (touch) contacts.send(active, muted);
         unsigned char packet[24]{};
         memcpy(packet + 18, pen, 6);

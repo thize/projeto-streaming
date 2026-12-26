@@ -1,0 +1,20 @@
+{
+  "ordem": 8,
+  "nome": "Mouse em jogos",
+  "sente": "O jogo recebe o movimento da sua mão, sem a curva do Windows por cima.",
+  "antes": "até 4 vezes o movimento",
+  "depois": "1 vez",
+  "mac": false,
+  "windows": true,
+  "muda": [
+    "Vale para jogos que não leem o mouse direto.",
+    "O ajuste de mouse do PC volta ao que era quando o jogo solta o mouse, no fim da sessão e mesmo se o programa cair."
+  ],
+  "tecnico": "O Windows multiplica o movimento relativo pela velocidade e pela precisão do ponteiro. Durante o jogo, os dois ficam neutros, sem gravar no perfil.",
+  "grupo": 1,
+  "etapa": 4,
+  "medido": false,
+  "antesN": 4,
+  "depoisN": 1,
+  "nota": "Falta testar no PC"
+}

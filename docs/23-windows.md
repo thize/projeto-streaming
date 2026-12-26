@@ -16,6 +16,7 @@ Com a janela do player em foco, use o teclado físico, as setas, as teclas de fu
 | --- | --- |
 | Encerrar o player | Ctrl+Alt+Shift+Q |
 | Alternar entre ponteiro absoluto e movimento relativo para jogos | Ctrl+Alt+Shift+M |
+| Mostrar ou esconder as estatísticas, com o modo do mouse em uso (Desktop ou Jogo) e o perfil | Ctrl+Alt+Shift+O |
 | Minimizar | Ctrl+Alt+Shift+D |
 | Silenciar ou reativar o microfone autorizado | Ctrl+Alt+Shift+F8 |
 | Tela cheia | Ctrl+Alt+Shift+X (ou Ctrl+Alt+Shift+F) |
@@ -32,6 +33,10 @@ Para até quatro controles do tipo Xbox, conecte-os ao cliente e use um host com
 
 A descoberta usa broadcast IPv4 e UDP 4344. A sessão usa UDP 4343. Confira a permissão de rede local. No Windows, mantenha o FFmpeg no PATH e os auxiliares na pasta native. O host rápido usa H.264 NVENC. O cliente Windows exige as DLLs do FFmpeg indicadas no GUIA.md.
 
+### Perfis rápidos
+
+O launcher tem os mesmos perfis do [cliente do Mac](24-macos.md#perfis-rápidos): **Automático**, **Trabalho / Desktop** e **Jogos**, que não podem ser editados, e os que você criar. A única diferença é o **Automático**, que no Windows deixa o texto nítido desligado, porque o player pode precisar decodificar 4:4:4 pelo processador.
+
 ### Configurar dispositivos
 
 Para preparar o Windows x64, siga [o guia de instalação e testes](../windows/setup/CONTINUAR.md).
@@ -40,7 +45,7 @@ No Windows, abra **Configurar dispositivos** antes de conectar. Isso pausa o ace
 
 | Opção | Comportamento |
 | --- | --- |
-| Texto | Copia novas alterações de texto simples em ambos os sentidos, até 16 KiB por vez. O conteúdo substitui o texto local e pode incluir senhas. |
+| Texto | Copia texto, imagens e um arquivo por vez em ambos os sentidos, até 3,9 MB. O conteúdo substitui o que estava copiado e pode incluir senhas. |
 | Som do PC | Ative o envio no Windows e a reprodução no Mac. |
 | Microfone | Escolha a saída de reprodução no Windows. Para receber a voz em outro aplicativo como entrada, use um cabo de áudio virtual já configurado. |
 | Webcam | Escolha a prévia no launcher (160 × 90) ou a publicação via OBS Virtual Camera (640 × 360). Autorize o mesmo modo no Windows e no Mac. |
@@ -88,7 +93,7 @@ O processo auxiliar detém a reserva de modo. A perda do pipe de controle inicia
 
 ## Toque e movimento no Windows
 
-Use STREAM_MOUSE=relative ou absolute no cliente. Para dois contatos independentes habilite STREAM_TOUCH=1 no cliente e no host. O host requer o perfil play ou voice, STREAM_INPUT=1 e STREAM_GAME_PID válido. A sessão transmite posições normalizadas e pressão. Perder o foco envia três estados neutros e o host também aplica um limite de 120 ms para expiração. A caneta mantém seu próprio canal lógico.
+Use STREAM_MOUSE=auto, relative ou absolute no cliente. Com auto, o mouse fica absoluto e só passa a relativo enquanto um programa no host prende o ponteiro. Para dois contatos independentes habilite STREAM_TOUCH=1 no cliente e no host. O host requer o perfil play ou voice, STREAM_INPUT=1 e STREAM_GAME_PID válido. A sessão transmite posições normalizadas e pressão. Perder o foco envia três estados neutros e o host também aplica um limite de 120 ms para expiração. A caneta mantém seu próprio canal lógico.
 
 O giroscópio e o touchpad de um gamepad usam uma dependência opcional. Instale a biblioteca oficial x64 SDL3.dll em native junto de stream_video.dll. A biblioteca não acompanha o ZIP. STREAM_GYRO=1 transforma a rotação em movimento relativo do mouse. STREAM_TOUCHPAD=1 com toque habilitado usa os dois contatos do primeiro controle SDL em vez da tela de toque. Desative estas opções para não carregar SDL3. A rotação é convertida localmente e os dados brutos de IMU não são enviados. Consulte as interfaces [de sensores](https://wiki.libsdl.org/SDL3/SDL_GetGamepadSensorData) e [de toque](https://wiki.libsdl.org/SDL3/SDL_GetGamepadTouchpadFinger). A validação automatizada simulou o sensor e os contatos sem injetar eventos em aplicativos.
 

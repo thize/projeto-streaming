@@ -33,6 +33,8 @@ static void check(int r,const char* op){
 #include "nvenc_native.h"
 #include "curtain.h"
 #include "quiet.h"
+#include "pointer_hold.h"
+#include "host_traits.h"
 #include "gpu_power.h"
 #include <mmsystem.h>
 #pragma comment(lib,"gdi32.lib")
@@ -385,6 +387,14 @@ struct CursorSyncEmitter {
         emitRaw(msg,1);
     }
 
+    // The place goes from 0 to 65535 on each axis of the captured screen.
+    static void emitHold(bool held,uint16_t atX,uint16_t atY){
+        std::vector<uint8_t> msg{5,uint8_t(held)};
+        putU16Le(msg,atX);
+        putU16Le(msg,atY);
+        emitRaw(msg.data(),uint32_t(msg.size()));
+    }
+
     void emitUse(uint64_t hash){
         std::vector<uint8_t> msg;
         msg.reserve(9);
@@ -536,6 +546,61 @@ struct CursorSyncEmitter {
         lastSentHash=hash;
     }
 };
+
+// The duplication only says that the pointer is not on this screen. The system says why.
+static PointerSample samplePointer(const RECT& screen){
+    PointerSample s;
+    CURSORINFO info{};info.cbSize=sizeof info;
+    // It fails on the secure desktop. Touch and pen suppress the pointer without taking it.
+    if(!GetCursorInfo(&info)||(info.flags&CURSOR_SUPPRESSED))return s;
+    s.x=info.ptScreenPos.x;s.y=info.ptScreenPos.y;
+    s.visible=(info.flags&CURSOR_SHOWING)&&info.hCursor;
+    if(s.visible)return s;
+    RECT clip{},front{};
+    s.clipped=GetClipCursor(&clip)&&
+        (clip.right-clip.left<GetSystemMetrics(SM_CXVIRTUALSCREEN)||
+         clip.bottom-clip.top<GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    s.turning=(GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000;
+    const HWND window=GetForegroundWindow();
+    s.fullscreen=window&&GetWindowRect(window,&front)&&front.left<=screen.left&&front.top<=screen.top&&
+        front.right>=screen.right&&front.bottom>=screen.bottom;
+    return s;
+}
+
+static void emitPointerHold(bool held,const RECT& screen){
+    POINT at{(screen.left+screen.right)/2,(screen.top+screen.bottom)/2};
+    GetPhysicalCursorPos(&at);
+    auto place=[](LONG v,LONG from,LONG to){
+        const LONG last=std::max<LONG>(1,to-from-1);
+        return uint16_t(int64_t(std::clamp<LONG>(v-from,0,last))*65535/last);
+    };
+    CursorSyncEmitter::emitHold(held,place(at.x,screen.left,screen.right),place(at.y,screen.top,screen.bottom));
+}
+
+// A value whose call fails stays as it was.
+static HostTraits readHostTraits(HMONITOR monitor,HostTraits t){
+    using MonitorDpi=HRESULT(WINAPI*)(HMONITOR,int,UINT*,UINT*);
+    using SystemDpi=UINT(WINAPI*)();
+    auto find=[](HMODULE dll,const char* name){
+        return dll?reinterpret_cast<void*>(GetProcAddress(dll,name)):nullptr;
+    };
+    static const auto monitorDpi=reinterpret_cast<MonitorDpi>(
+        find(LoadLibraryExW(L"shcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32),"GetDpiForMonitor"));
+    static const auto systemDpi=reinterpret_cast<SystemDpi>(find(GetModuleHandleW(L"user32.dll"),"GetDpiForSystem"));
+    UINT dpi=0,dpiY=0,lines=0,chars=0;
+    if(monitorDpi){if(FAILED(monitorDpi(monitor,0/*MDT_EFFECTIVE_DPI*/,&dpi,&dpiY)))dpi=0;}
+    else if(systemDpi)dpi=systemDpi();
+    if(dpi)t.dpi=uint16_t(std::min(dpi,0xFFFFu));
+    if(SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0))t.wheelLines=HostTraits::wheel(lines);
+    if(SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS,0,&chars,0))t.wheelChars=HostTraits::wheel(chars);
+    return t;
+}
+
+static void emitHostTraits(const HostTraits& t){
+    const auto msg=t.message();
+    CursorSyncEmitter::emitRaw(msg.data(),uint32_t(msg.size()));
+    fprintf(stderr,"host_traits dpi=%u wheel_lines=%u wheel_chars=%u\n",t.dpi,t.wheelLines,t.wheelChars);
+}
 
 // GPU hardware cursor compositor for direct IDXGIOutputDuplication.
 // Supports COLOR (alpha blend), MASKED_COLOR (alpha==0 replace, else XOR),
@@ -826,6 +891,30 @@ static bool seedDesktopFromGdi(AVD3D11VADeviceContext* d3dCtx,ID3D11Texture2D* d
     return ok!=FALSE;
 }
 
+// What the client hears of the pointer and the screen besides the shapes. It goes on when another
+// route takes the capture over.
+struct PointerFeed {
+    PointerHold hold;
+    HostTraitsFeed traits;
+    double sampled=0;
+
+    void start(HMONITOR monitor){
+        traits.last=readHostTraits(monitor,traits.last);
+        emitHostTraits(traits.last);
+    }
+
+    void poll(const DXGI_OUTPUT_DESC& screen){
+        const double at=now();
+        if(at-sampled<0.004)return;
+        sampled=at;
+        if(hold.update(samplePointer(screen.DesktopCoordinates),at)){
+            emitPointerHold(hold.held,screen.DesktopCoordinates);
+            fprintf(stderr,"pointer_hold=%d\n",int(hold.held));
+        }
+        if(traits.due(at)&&traits.changed(readHostTraits(screen.Monitor,traits.last)))emitHostTraits(traits.last);
+    }
+};
+
 static unsigned parseOutputIdx(const char* selector){
     if(!selector)return 0;
     const char* p=strstr(selector,"output_idx=");
@@ -837,7 +926,7 @@ static unsigned parseOutputIdx(const char* selector){
 // Returns 0 on clean exit, 100 to request fallback to legacy ddagrab filter, or exits on fatal error.
 static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCodec* encoder,int fps,int& rate,int limit,bool tenBit,
                          const wchar_t* expected,const wchar_t* identity,HANDLE control,bool commands,
-                         bool& headerWritten,bool& localCursorActive){
+                         bool& headerWritten,bool& localCursorActive,PointerFeed& pointer){
     UINT currentAdapterIdx=0;
     auto openHwDeviceForAdapter=[](UINT adapterIdx,AVBufferRef*& outHwDev,AVD3D11VADeviceContext*& outD3dCtx)->bool{
         av_buffer_unref(&outHwDev);
@@ -1112,6 +1201,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
             ComPtr<ID3D11Texture2D> heldFrameTex;
             const bool zeroCopyOpt=!getenv("STREAM_ZERO_COPY_DXGI")||strcmp(getenv("STREAM_ZERO_COPY_DXGI"),"0")!=0;
             tick.maybePrint(now());
+            if(cursorSyncEnabled&&headerWritten)pointer.poll(outDesc);
             if(hr==S_OK){
                 if(fi.LastPresentTime.QuadPart!=0){
                     tick.acquired(fi.AccumulatedFrames);
@@ -1354,6 +1444,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                             headerWritten=true;
                             if(cursorSyncEnabled){
                                 cursorEmitter.emitActive();
+                                pointer.start(outDesc.Monitor);
                                 if(seenMouseUpdate){
                                     cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
                                 }
@@ -1458,6 +1549,7 @@ static int runDirectDxgi(const char* selectorArg,const char* encName,const AVCod
                 headerWritten=true;
                 if(cursorSyncEnabled){
                     cursorEmitter.emitActive();
+                    pointer.start(outDesc.Monitor);
                     if(seenMouseUpdate){
                         cursorEmitter.maybeEmit(compositor.visible,compositor.shapeInfo,compositor.shapeBytes,syncShapeDirty,srcW,srcH);
                     }
@@ -1527,11 +1619,15 @@ int main(int argc,char** argv){
     const bool forceDdagrab=getenv("STREAM_CAPTURE_DDAGRAB")&&!strcmp(getenv("STREAM_CAPTURE_DDAGRAB"),"1");
     // One codec byte per stream, shared by every path that can write it.
     bool headerWritten=false,separateCursor=false;
+    PointerFeed pointer;
     if(desktop&&!forceDdagrab){
         int rc=runDirectDxgi(argv[2],argv[3],encoder,fps,rate,limit,tenBit,expected,identity,control,commands,
-                             headerWritten,separateCursor);
+                             headerWritten,separateCursor,pointer);
         if(rc!=100)return rc;
     }
+    // This route takes over a session whose client already hears of the pointer.
+    const bool pointerChannel=headerWritten&&separateCursor;
+    ResolvedDxgiOutput screen{};
 
     unsigned selected=0;
     const bool convert=desktop||(getenv("STREAM_NV12")&&atoi(getenv("STREAM_NV12"))==1)||tenBit;
@@ -1558,6 +1654,7 @@ int main(int argc,char** argv){
         selector=route.selector(fps);
         fprintf(stderr,"capture_output_index=%u\n",selected);
     }
+    if(pointerChannel&&!findGlobalOutput(expected?selected:parseOutputIdx(argv[2]),screen))screen={};
     AVFilterGraph* graph=avfilter_graph_alloc();
     if(!graph)return 2;
     graph->nb_threads=1;
@@ -1586,6 +1683,7 @@ int main(int argc,char** argv){
     bool fresh=true;
     recovery.begin(now());
     while(!count||!limit||now()-start<limit){
+        if(pointerChannel&&count&&screen.desc.Monitor)pointer.poll(screen.desc);
         int received=av_buffersink_get_frame(b,frame);
         if(received==AVERROR(EAGAIN)){
             if(desktop&&recovery.stalled(now())){
@@ -1685,7 +1783,6 @@ int main(int argc,char** argv){
         if(packet->flags&AV_PKT_FLAG_KEY){++keys;lastKey=count;}
         if(force)fprintf(stderr,"recovery_frame=%d key=%d\n",count,int(bool(packet->flags&AV_PKT_FLAG_KEY)));
         if(trace)fprintf(stderr,"CAP %d %.7f %.7f converted=%.7f bytes=%d\n",count,capture,ready,converted,packet->size);
-        const bool takeover=headerWritten&&count==1;
         if(!headerWritten){
             if(fwrite(&id,1,1,stdout)!=1)return 7;
             headerWritten=true;
@@ -1693,7 +1790,7 @@ int main(int argc,char** argv){
         if(count==1)start=now();
         if(fwrite(&packet->size,4,1,stdout)!=1||fwrite(packet->data,packet->size,1,stdout)!=1||fflush(stdout))return 7;
         // ddagrab draws the pointer into the picture: hide the client's copy once that keyframe is out.
-        if(takeover&&separateCursor)CursorSyncEmitter{}.emitHide();
+        if(pointerChannel&&count==1)CursorSyncEmitter{}.emitHide();
         recovery.submitted(fps);
         av_packet_unref(packet);
     }

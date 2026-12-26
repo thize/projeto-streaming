@@ -1,14 +1,15 @@
 //! Aba Cliente.
 use super::{
-    components::{
-        Btn, badge, btn, card, group, heading, ibtn, input, note, rows, seg_item, seg_track, tag,
-    },
+    components::{Btn, badge, btn, card, group, heading, ibtn, input, note, rows, tag},
     icons::icon,
     state::Modal,
     theme::{RADIUS_SM, Theme, tint},
 };
 use crate::{
-    ClientField, Lobby, format_missing_permissions_summary, lobby_profiles::SavedDevice, quick,
+    ClientField, Lobby, format_missing_permissions_summary,
+    lobby_profiles::SavedDevice,
+    quick,
+    settings::{AppSettings, READY_PROFILES},
 };
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px, relative, rgb};
 use std::{net::SocketAddr, process::Command};
@@ -660,36 +661,186 @@ impl Lobby {
             .into_any_element()
     }
 
+    /// Tells what happened to the profile and, with a session open, when it starts to count.
+    pub(crate) fn say_profile(&mut self, what: &str) {
+        let title = self.settings.profile_title(&self.settings.profile);
+        let late = if self.result.is_some() {
+            " Vale na próxima conexão."
+        } else {
+            ""
+        };
+        self.toast(format!("Perfil {title} {what}.{late}"));
+    }
+
+    pub(crate) fn pick_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.commit_number();
+        if self.settings.choose_profile(id) {
+            let _ = self.settings.save();
+            self.say_profile("em uso");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_profile_name(&mut self, id: Option<String>) {
+        self.commit_number();
+        self.ui.menu = None;
+        self.rename_input = id
+            .as_deref()
+            .map(|id| self.settings.profile_title(id))
+            .unwrap_or_default();
+        self.focus_field = ClientField::RenameDevice;
+        self.ui.modal = Some(Modal::ProfileName(id));
+    }
+
+    fn profile_row(
+        &self,
+        t: &Theme,
+        id: &str,
+        icon_name: &'static str,
+        title: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let active = self.settings.profile == id;
+        let hover = tint(t.text, 0.05);
+        let pick = id.to_owned();
+        div()
+            .id(gpui::SharedString::from(format!("profile-{id}")))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(9.))
+            .py(px(5.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if active {
+                tint(t.accent, 0.55)
+            } else {
+                tint(t.accent, 0.)
+            })
+            .cursor_pointer()
+            .when(active, |d| d.bg(tint(t.accent, 0.16)))
+            .when(!active, |d| d.hover(move |s| s.bg(hover)))
+            .child(icon(
+                icon_name,
+                16.,
+                if active { t.accent } else { t.muted },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().font_weight(FontWeight::BOLD).child(title))
+                    .child(note(t, detail).truncate()),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| s.pick_profile(&pick, cx)))
+    }
+
     fn profile_card(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let game = self.settings.client.session_mode == "game";
+        let mut list: Vec<AnyElement> = Vec::new();
+        for p in &READY_PROFILES {
+            list.push(
+                self.profile_row(t, p.id, p.icon, p.title.into(), p.detail.into(), cx)
+                    .into_any_element(),
+            );
+        }
+        if !self.settings.profiles.is_empty() {
+            list.push(note(t, "Personalizados").pt(px(5.)).into_any_element());
+        }
+        for (i, p) in self.settings.profiles.iter().enumerate() {
+            // The one in use is ahead of its copy in the list until the next save.
+            let c = if p.id == self.settings.profile {
+                &self.settings.client
+            } else {
+                &p.client
+            };
+            let detail = format!(
+                "{} · {}",
+                if c.yuv444 {
+                    "Texto nítido"
+                } else {
+                    "Texto comum"
+                },
+                match c.pointer_mode.as_str() {
+                    "absolute" => "mouse de desktop",
+                    "relative" => "mouse de jogo",
+                    _ => "mouse automático",
+                }
+            );
+            let (edit, gone) = (p.id.clone(), p.id.clone());
+            list.push(
+                self.profile_row(t, &p.id, "gear", p.name.clone(), detail, cx)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .mr(px(-5.))
+                            .ml(px(-5.))
+                            .child(
+                                ibtn(t, ("profile-edit", i), "edit", t.muted, "Renomear").on_click(
+                                    cx.listener(move |s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.open_profile_name(Some(edit.clone()));
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ibtn(t, ("profile-drop", i), "trash", t.muted, "Excluir").on_click(
+                                    cx.listener(move |s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.ui.modal = Some(Modal::DropProfile(gone.clone()));
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let full = self.settings.profiles.len() >= AppSettings::MAX_PROFILES;
+        let late = self.result.is_some() && self.session_profile != self.settings.profile;
         card(t)
             .child(div().font_weight(FontWeight::BOLD).child("Perfil rápido"))
+            .child(div().flex().flex_col().gap(px(2.)).children(list))
             .child(
-                seg_track(t)
-                    .flex_nowrap()
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
                     .child(
-                        seg_item(t, "client-mode-desktop", "🖥 Trabalho / Desktop", !game)
-                            .flex_1()
-                            .on_click(cx.listener(|s, _, _, cx| s.act("client-mode-desktop", cx))),
+                        btn(
+                            t,
+                            "new-profile",
+                            "Criar perfil",
+                            Btn::ghost().sm().off(full),
+                        )
+                        .when(!full, |b| {
+                            b.on_click(cx.listener(|s, _, _, cx| s.act("new-profile", cx)))
+                        }),
                     )
                     .child(
-                        seg_item(t, "client-mode-game", "🎮 Jogos", game)
-                            .flex_1()
-                            .on_click(cx.listener(|s, _, _, cx| s.act("client-mode-game", cx))),
+                        btn(
+                            t,
+                            "open-client-settings",
+                            "Mais ajustes",
+                            Btn::ghost().sm().icon("gear"),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.act("open-client-settings", cx))),
                     ),
             )
-            .child(note(t, self.client_profile_summary()).min_h(px(34.)))
-            .child(
-                div().flex().child(
-                    btn(
+            .when(late, |d| {
+                d.child(
+                    note(
                         t,
-                        "open-client-settings",
-                        "Mais ajustes",
-                        Btn::ghost().sm().icon("gear"),
+                        "A sessão aberta usa outro perfil. Este vale na próxima conexão.",
                     )
-                    .on_click(cx.listener(|s, _, _, cx| s.act("open-client-settings", cx))),
-                ),
-            )
+                    .text_color(rgb(t.tone_text(t.warn))),
+                )
+            })
+            .child(note(t, self.client_profile_summary()).min_h(px(34.)))
             .into_any_element()
     }
 

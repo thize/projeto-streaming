@@ -6,7 +6,7 @@ use super::{
     state::{Palette, Scope},
     theme::{Theme, tint},
 };
-use crate::{Lobby, lobby_profiles::SavedDevice};
+use crate::{Lobby, lobby_profiles::SavedDevice, settings::READY_PROFILES};
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px, rgb};
 use std::{net::SocketAddr, time::Instant};
 
@@ -17,6 +17,7 @@ pub(crate) enum Run {
     Pair(SocketAddr),
     Device(String),
     Setting(Scope, usize, &'static str),
+    Profile(String),
     Action(&'static str),
 }
 
@@ -30,13 +31,14 @@ pub(crate) struct Item {
 }
 
 /// (título, categoria do Cliente ou 5 = Host, chave do destaque)
-const SETTINGS: [(&str, usize, &str); 32] = [
+const SETTINGS: [(&str, usize, &str); 33] = [
     ("Monitor no Host", 0, "display"),
     ("Resolução", 0, "resolution"),
     ("Escala de resolução", 0, "scale"),
     ("Tela cheia sem bordas", 0, "fullscreen"),
     ("Taxa de quadros (FPS)", 1, "fps"),
     ("Bitrate", 1, "bitrate"),
+    ("Prioridade do vídeo", 1, "session"),
     ("Codec de vídeo", 1, "codec"),
     ("Texto nítido (YUV 4:4:4)", 1, "yuv444"),
     ("10 bits", 1, "hdr cor"),
@@ -153,6 +155,22 @@ impl Lobby {
                 Run::Device(peer.id.clone()),
             ));
         }
+        let ready = READY_PROFILES.iter().map(|p| (p.id, p.icon, p.title));
+        let custom = &self.settings.profiles;
+        let custom = custom.iter().map(|p| (p.id.as_str(), "gear", &*p.name));
+        for (id, icon_name, title) in ready.chain(custom) {
+            out.push(item(
+                "Perfis",
+                icon_name,
+                format!("Perfil {title}"),
+                if self.settings.profile == id {
+                    "Em uso".to_owned()
+                } else {
+                    String::new()
+                },
+                Run::Profile(id.to_owned()),
+            ));
+        }
         let listening = self.listener.is_some();
         let mut actions: Vec<(&str, &str, &str)> = vec![
             if listening {
@@ -161,6 +179,7 @@ impl Lobby {
                 ("play", "Retomar recebimento de conexões", "enable")
             },
             ("refresh", "Atualizar busca na rede", "scan-now"),
+            ("gear", "Criar perfil", "new-profile"),
             ("term", "Abrir pasta de logs", "open-logs"),
             ("chart", "Rodar diagnóstico", "diagnose"),
             ("copy", "Exportar log (copiar)", "export-logs"),
@@ -242,6 +261,7 @@ impl Lobby {
                 self.ui.cat = cat;
                 self.ui.highlight = Some((key, Instant::now()));
             }
+            Run::Profile(id) => self.pick_profile(&id, cx),
             Run::Action("export-logs") => self.export_logs(cx),
             Run::Action("toggle-theme") => self.toggle_theme(),
             Run::Action("diagnose") => {

@@ -1,0 +1,22 @@
+{
+  "ordem": 1,
+  "nome": "Rolagem",
+  "sente": "A página anda junto com o dedo, na mesma distância do Mac.",
+  "antes": "10,8 ms",
+  "depois": "menos de 1 ms",
+  "mac": true,
+  "windows": true,
+  "muda": [
+    "A distância segue a escala do Windows e as linhas por entalhe que o PC informa.",
+    "Cada movimento do trackpad sai na hora, sem esperar a tela.",
+    "A roda comum continua com um entalhe inteiro quando você gira devagar.",
+    "Em jogo, um giro da roda é sempre um entalhe."
+  ],
+  "tecnico": "Números: espera média entre o movimento no trackpad e o envio, a 120 eventos por segundo. Antes a página andava de 1,5 vez (Windows a 100%) a 3 vezes (200%) o que o dedo andou; agora anda o mesmo. Sem a permissão de Acessibilidade no Mac, a distância fica certa, mas a espera continua a de antes.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": true,
+  "antesN": 10.8,
+  "depoisN": 0.88,
+  "nota": "Falta atualizar o PC"
+}

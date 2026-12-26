@@ -14,6 +14,9 @@ struct CursorMessage {
     uint64_t hash = 0;
     uint16_t width = 0, height = 0, hotX = 0, hotY = 0, srcW = 0, srcH = 0;
     const uint8_t* rgba = nullptr;
+    // Tag 5: a program there took the pointer, or gave it back at this place (0 to 65535).
+    bool held = false;
+    uint16_t x = 0, y = 0;
 };
 
 inline bool parseCursorMessage(const uint8_t* data, size_t size, CursorMessage& out) {
@@ -21,11 +24,19 @@ inline bool parseCursorMessage(const uint8_t* data, size_t size, CursorMessage& 
     if (!data || size < 1) return false;
     out.tag = data[0];
     if (out.tag == 1 || out.tag == 2) return size == 1;
+    auto u16 = [data](size_t at) { return uint16_t(data[at] | (data[at + 1] << 8)); };
+    if (out.tag == 5) {
+        if (size != 6 || data[1] > 1) return false;
+        out.held = data[1] == 1;
+        out.x = u16(2);
+        out.y = u16(4);
+        return true;
+    }
+    if (out.tag > 5) return true; // tag 6 has the traits of the host, and more come from a newer one
     if (out.tag != 3 && out.tag != 4) return false;
     if (out.tag == 3 ? size != 9 : size < 21) return false;
     for (int i = 0; i < 8; ++i) out.hash |= uint64_t(data[1 + i]) << (i * 8);
     if (out.tag == 3) return true;
-    auto u16 = [data](size_t at) { return uint16_t(data[at] | (data[at + 1] << 8)); };
     out.width = u16(9);
     out.height = u16(11);
     out.hotX = u16(13);
@@ -49,6 +60,9 @@ struct HostCursor {
     static constexpr size_t kShapes = 32;
     bool sync = false;
     bool visible = true;
+    bool told = false; // it told its traits, and so it also tells when a program takes the pointer
+    bool held = false; // a program there took the pointer
+    uint16_t atX = 0, atY = 0; // where it took it or gave it back
     uint64_t active = 0;
     std::vector<CursorShape> shapes; // oldest first
 
@@ -64,6 +78,10 @@ struct HostCursor {
     bool apply(const uint8_t* data, size_t size) {
         CursorMessage m;
         if (!parseCursorMessage(data, size, m)) return false;
+        if (m.tag > 5) {
+            if (m.tag == 6) told = true;
+            return true;
+        }
         sync = true;
         if (m.tag == 2) {
             visible = false;
@@ -80,18 +98,50 @@ struct HostCursor {
             }
             active = m.hash;
             visible = true;
+        } else if (m.tag == 5) {
+            held = m.held;
+            atX = m.x;
+            atY = m.y;
         }
         return true;
     }
 
     // The pointer is in the video again.
     void forget() {
-        sync = false;
+        sync = told = held = false;
         visible = true;
     }
 
     bool shows(bool relative) const { return sync && visible && !relative; }
 };
+
+// STREAM_MOUSE=auto: relative only while the other computer asks for it. Without the pointer's
+// channel, or with a host that never asks, there is no telling what a game does with it, and the
+// session's profile decides.
+struct AutoMouse {
+    bool offered = false; // the session started in it, so the shortcut can come back to it
+    bool on = false;
+    bool game = false;
+
+    AutoMouse(const char* mode, const char* session)
+        : offered(mode && !std::strcmp(mode, "auto")), on(offered),
+          game(session && !std::strcmp(session, "game")) {}
+
+    bool relative(const HostCursor& host) const { return host.sync && host.told ? host.held : game; }
+
+    // The shortcut fixes the opposite of what is in use, and the next one goes back. Returns
+    // whether the mouse is relative from now on.
+    bool toggle(bool relativeNow, const HostCursor& host) {
+        on = offered && !on;
+        return on ? relative(host) : !relativeNow;
+    }
+};
+
+// The pixel from `from` to `to` (left out) for a place that goes from 0 to 65535.
+inline long placeInArea(uint16_t place, long from, long to) {
+    const long last = std::max(0L, to - from - 1);
+    return from + long((int64_t(place) * last + 32767) / 65535);
+}
 
 struct CursorSize {
     int width = 0, height = 0, hotX = 0, hotY = 0;

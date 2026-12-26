@@ -1,0 +1,11 @@
+{
+ "ordem": 9,
+ "onde": "pc",
+ "assunto": "Copiar",
+ "passo": "Copie um texto bem grande no Mac e cole no Bloco de Notas do PC; depois faça o contrário.",
+ "espera": "Chega inteiro nos dois sentidos.",
+ "melhorias": [
+  "copiar"
+ ],
+ "feito": false
+}

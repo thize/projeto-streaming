@@ -7,7 +7,10 @@ use super::{
     state::{NumKind, Scope, mbps_text},
     theme::{RADIUS_SM, Theme, tint},
 };
-use crate::{HostField, Lobby};
+use crate::{
+    HostField, Lobby,
+    settings::{AppSettings, READY_PROFILES},
+};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px, rgb};
 use stream_access::profile::{aspect_ratio_label, auto_kbps};
 
@@ -111,6 +114,9 @@ impl Lobby {
                     .min_w_0()
                     .max_w(px(720.))
                     .gap(px(8.))
+                    .when(!host, |d| {
+                        d.child(group(t).child(self.profile_setting(t, cx)))
+                    })
                     .child(group(t).children(rows(t, items)))
                     .when_some(self.devices.notice.filter(|_| host), |d, message| {
                         d.child(
@@ -136,6 +142,68 @@ impl Lobby {
             .into_any_element()
     }
 
+    /// O perfil em uso fica no topo de todas as categorias: é nele que as mudanças abaixo são salvas.
+    fn profile_setting(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let custom = &self.settings.profiles;
+        let (ids, labels): (Vec<String>, Vec<String>) = READY_PROFILES
+            .iter()
+            .map(|p| (p.id.to_owned(), p.title.to_owned()))
+            .chain(custom.iter().map(|p| (p.id.clone(), p.name.clone())))
+            .unzip();
+        let selected = ids
+            .iter()
+            .position(|id| *id == self.settings.profile)
+            .unwrap_or(0);
+        let pick = dropdown(
+            self,
+            t,
+            "profile",
+            labels,
+            selected,
+            210.,
+            cx,
+            move |s, i, cx| {
+                if let Some(id) = ids.get(i) {
+                    s.pick_profile(id, cx);
+                }
+            },
+        );
+        let full = custom.len() >= AppSettings::MAX_PROFILES;
+        opt_row(
+            t,
+            "Perfil",
+            text(if self.settings.ready_profile().is_some() {
+                "Perfil pronto: os ajustes dele ficam travados. Crie um perfil para mudar tudo."
+            } else {
+                "O que você mudar aqui fica salvo neste perfil."
+            }),
+            self.ui.highlighted("profile"),
+            div().flex().items_center().gap(px(8.)).child(pick).child(
+                btn(
+                    t,
+                    "config-new-profile",
+                    "Criar perfil",
+                    Btn::default().sm().off(full),
+                )
+                .when(!full, |b| {
+                    b.on_click(cx.listener(|s, _, _, cx| s.act("new-profile", cx)))
+                }),
+            ),
+        )
+    }
+
+    /// Dica do ajuste, ou o aviso de que o perfil pronto não deixa mexer nele.
+    fn fixed_hint(&self, setting: &str, hint: impl Into<SharedString>) -> Option<SharedString> {
+        if self.settings.is_fixed(setting) {
+            text(format!(
+                "Fixo no perfil {}.",
+                self.settings.profile_title(&self.settings.profile)
+            ))
+        } else {
+            text(hint)
+        }
+    }
+
     pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.commit_number();
         self.ui.menu = None;
@@ -159,15 +227,20 @@ impl Lobby {
         action: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let fixed = self.settings.is_fixed(key);
         opt_row(
             t,
             title,
             hint,
             self.ui.highlighted(key),
-            switch(t, key, on).on_click(cx.listener(move |s, _, _, cx| {
-                s.commit_number();
-                s.act(action, cx)
-            })),
+            switch(t, key, on)
+                .when(fixed, |d| d.opacity(0.45).cursor_default())
+                .when(!fixed, |d| {
+                    d.on_click(cx.listener(move |s, _, _, cx| {
+                        s.commit_number();
+                        s.act(action, cx)
+                    }))
+                }),
         )
     }
 
@@ -425,24 +498,47 @@ impl Lobby {
         } else {
             c.bitrate_kbps
         };
-        let codec = seg_track(t).children(
-            [
-                ("auto", "Auto"),
-                ("h264", "H.264"),
-                ("hevc", "HEVC"),
-                ("av1", "AV1"),
-            ]
-            .into_iter()
-            .map(|(value, label)| {
-                seg_item(t, label, label, c.codec == value).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        s.settings.client.codec = value.to_owned();
-                        let _ = s.settings.save();
-                        cx.notify();
-                    },
-                ))
-            }),
-        );
+        let codec_fixed = self.settings.is_fixed("codec");
+        let session_fixed = self.settings.is_fixed("session");
+        let game = c.session_mode == "game";
+        let session = seg_track(t)
+            .when(session_fixed, |d| d.opacity(0.45))
+            .children(
+                [
+                    ("client-mode-desktop", "Imagem", !game),
+                    ("client-mode-game", "Menos atraso", game),
+                ]
+                .into_iter()
+                .map(|(id, label, on)| {
+                    seg_item(t, id, label, on)
+                        .when(session_fixed, |d| d.cursor_default())
+                        .when(!session_fixed, |d| {
+                            d.on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
+                        })
+                }),
+            );
+        let codec = seg_track(t)
+            .when(codec_fixed, |d| d.opacity(0.45))
+            .children(
+                [
+                    ("auto", "Auto"),
+                    ("h264", "H.264"),
+                    ("hevc", "HEVC"),
+                    ("av1", "AV1"),
+                ]
+                .into_iter()
+                .map(|(value, label)| {
+                    seg_item(t, label, label, c.codec == value)
+                        .when(codec_fixed, |d| d.cursor_default())
+                        .when(!codec_fixed, |d| {
+                            d.on_click(cx.listener(move |s, _, _, cx| {
+                                s.settings.client.codec = value.to_owned();
+                                let _ = s.settings.save();
+                                cx.notify();
+                            }))
+                        })
+                }),
+            );
         let codec_hint = match c.codec.as_str() {
             "h264" => "H.264: o mais compatível.",
             "hevc" => "HEVC / H.265: mais nitidez.",
@@ -492,8 +588,22 @@ impl Lobby {
             ),
             opt_row(
                 t,
+                "Prioridade",
+                self.fixed_hint(
+                    "session",
+                    if game {
+                        "O Host prepara o vídeo para responder mais rápido."
+                    } else {
+                        "O Host cuida mais da imagem parada."
+                    },
+                ),
+                self.ui.highlighted("session"),
+                session,
+            ),
+            opt_row(
+                t,
                 "Codec de vídeo",
-                text(codec_hint),
+                self.fixed_hint("codec", codec_hint),
                 self.ui.highlighted("codec"),
                 codec,
             ),
@@ -501,7 +611,10 @@ impl Lobby {
                 t,
                 "yuv444",
                 "Texto nítido (YUV 4:4:4)",
-                text("Máxima nitidez em texto na GPU (H.264/HEVC)."),
+                self.fixed_hint(
+                    "yuv444",
+                    "Letras coloridas sem borrão. Precisa do codec Auto ou HEVC.",
+                ),
                 c.yuv444,
                 "client-toggle-yuv444",
                 cx,
@@ -519,7 +632,10 @@ impl Lobby {
                 t,
                 "vsync",
                 "V-Sync (evita tearing)",
-                text("Sincroniza com o monitor (desligado reduz a latência)."),
+                self.fixed_hint(
+                    "vsync",
+                    "Sincroniza com o monitor (desligado reduz a latência).",
+                ),
                 c.vsync,
                 "client-toggle-vsync",
                 cx,
@@ -602,17 +718,22 @@ impl Lobby {
 
     fn input_rows(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = &self.settings.client;
-        let relative = c.mouse_mode == "relative";
+        let mouse_fixed = self.settings.is_fixed("mouse");
         let mouse = seg_track(t)
-            .child(
-                seg_item(t, "mouse-absolute", "Desktop (Absoluto)", !relative)
-                    .when(relative, |i| {
-                        i.on_click(cx.listener(|s, _, _, cx| s.act("client-toggle-mouse", cx)))
-                    }),
-            )
-            .child(
-                seg_item(t, "mouse-relative", "Jogo (Relativo)", relative).when(!relative, |i| {
-                    i.on_click(cx.listener(|s, _, _, cx| s.act("client-toggle-mouse", cx)))
+            .when(mouse_fixed, |d| d.opacity(0.45))
+            .children(
+                [
+                    ("client-mouse-auto", "Automático", "auto"),
+                    ("client-mouse-absolute", "Desktop", "absolute"),
+                    ("client-mouse-relative", "Jogo", "relative"),
+                ]
+                .into_iter()
+                .map(|(id, label, value)| {
+                    seg_item(t, id, label, c.pointer_mode == value)
+                        .when(mouse_fixed, |d| d.cursor_default())
+                        .when(!mouse_fixed, |d| {
+                            d.on_click(cx.listener(move |s, _, _, cx| s.act(id, cx)))
+                        })
                 }),
             );
         let shortcuts = c.capture_system_shortcuts.as_str();
@@ -640,8 +761,9 @@ impl Lobby {
             opt_row(
                 t,
                 "Modo do mouse",
-                text(
-                    "Ctrl+Alt+Shift+Z libera/captura o mouse na janela · Ctrl+Alt+Shift+M alterna relativo/absoluto.",
+                self.fixed_hint(
+                    "mouse",
+                    "Automático segue este computador e só muda quando um jogo captura o mouse. Ctrl+Alt+Shift: Z libera, M alterna.",
                 ),
                 self.ui.highlighted("mouse"),
                 mouse,

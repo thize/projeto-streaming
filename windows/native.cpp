@@ -88,7 +88,21 @@ static constexpr unsigned kLinkLost=0x80000001u;
 static constexpr unsigned kCaptureLost=0x80000002u;
 // A message of the cursor channel follows: its size and body. Matches NOTICE_CURSOR there.
 static constexpr unsigned kHostCursor=0x80000003u;
+// A short notice, with its code in the low byte. Matches NOTICE_QUICK there.
+static constexpr unsigned kQuickNotice=0x80000100u;
 static constexpr UINT WM_APP_HOST_CURSOR=WM_APP+12;
+
+// Matches `Notice` in desktop/src/notice.rs.
+static const wchar_t* quickNotice(unsigned code){
+    switch(code){
+        case 16: return L"Grande demais para copiar (limite de 3,9 MB)";
+        case 17: return L"Só dá para copiar um arquivo por vez";
+        case 18: return L"Atualize o Stream no outro computador para copiar textos grandes";
+        case 19: return L"Microfone desconectado";
+        case 20: return L"Microfone de volta";
+        default: return nullptr;
+    }
+}
 
 // Cursor messages go from the reading thread to the window thread. They wait here for a window.
 struct CursorInbox {
@@ -115,6 +129,7 @@ static CursorInbox cursorInbox;
 struct Input {
     std::atomic<bool> linkLost{false};
     std::atomic<bool> captureLost{false};
+    std::atomic<unsigned> notice{0};
     AVFormatContext* file=nullptr;
     AVBufferRef *device=nullptr;
     AVCodecContext *codec=nullptr;
@@ -147,12 +162,15 @@ struct Input {
     int readPacket(){
         if(!raw)return av_read_frame(file,packet);
         unsigned n=0;
+        bool quick=false;
         do{
             if(!exact(&n,4))return AVERROR_EOF;
+            quick=(n&~0xffu)==kQuickNotice;
+            if(quick)notice.store(n&0xffu,std::memory_order_release);
             if(n==kLinkLost)linkLost.store(true,std::memory_order_release);
             if(n==kCaptureLost)captureLost.store(true,std::memory_order_release);
             if(n==kHostCursor&&!readCursor())return AVERROR_INVALIDDATA;
-        }while(n==kLinkLost||n==kCaptureLost||n==kHostCursor);
+        }while(n==kLinkLost||n==kCaptureLost||n==kHostCursor||quick);
         if(!n||n>8388608)return AVERROR_INVALIDDATA;
         avcheck(av_new_packet(packet,n),"RAW1 allocation");
         if(!exact(packet->data,n))return AVERROR_INVALIDDATA;
@@ -1165,6 +1183,11 @@ extern "C" __declspec(dllexport) int stream_play(){
             if(output.hwnd&&input.captureLost.exchange(false,std::memory_order_acq_rel)){
                 diagToastActive=true;
                 controls.showToast(output.hwnd,L"A captura do PC foi interrompida. O Windows pode estar bloqueado ou pedindo autorização.",true);
+            }
+            if(output.hwnd){
+                metrics.setMouse(controls.enabled,controls.relativeMode,controls.autoMouse.on);
+                const wchar_t* text=quickNotice(input.notice.exchange(0,std::memory_order_acq_rel));
+                if(text)controls.showToast(output.hwnd,text,false);
             }
             if(output.wait&&waitForSlot&&!ownsSlot){
                 auto start=Clock::now();

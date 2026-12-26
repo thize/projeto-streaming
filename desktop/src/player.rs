@@ -1,6 +1,7 @@
 //! The player window and its input. They outlive a connection: when the network drops, the window
 //! stays open with the last frame and a new connection takes it over.
 use crate::net::{DesktopInputRouter, DesktopRoute};
+use crate::notice::Notice;
 use anyhow::{Context, Result};
 use quinn::Connection;
 use std::{
@@ -152,6 +153,42 @@ pub(crate) struct Plugged(Arc<Controls>);
 impl Drop for Plugged {
     fn drop(&mut self) {
         self.0.link.lock().unwrap().take();
+    }
+}
+
+/// Shows short notices over the image and passes them on to the app. Any part of the session can
+/// have its own copy.
+#[derive(Clone, Default)]
+pub(crate) struct Notices {
+    #[cfg(target_os = "macos")]
+    socket: Option<Arc<std::os::unix::net::UnixDatagram>>,
+    /// It does not hold the pipe open, which would keep the window from ending.
+    #[cfg(windows)]
+    pipe: Option<(mpsc::WeakSender<Vec<u8>>, watch::Receiver<bool>)>,
+}
+
+impl Notices {
+    pub fn show(&self, notice: Notice) {
+        println!("{}", notice.line());
+        self.over_image(notice);
+    }
+
+    /// For what the app is told in another way.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
+    pub fn over_image(&self, notice: Notice) {
+        #[cfg(target_os = "macos")]
+        if let Some(socket) = &self.socket {
+            let _ = socket.send(&[notice as u8]);
+        }
+        // The window reads the codec byte before anything else.
+        #[cfg(windows)]
+        if let Some((frames, codec_sent)) = &self.pipe
+            && *codec_sent.borrow()
+            && let Some(frames) = frames.upgrade()
+        {
+            let code = NOTICE_QUICK | u32::from(notice as u8);
+            let _ = frames.try_send(code.to_le_bytes().to_vec());
+        }
     }
 }
 
@@ -336,6 +373,19 @@ impl Player {
         }
     }
 
+    pub fn notices(&self) -> Notices {
+        Notices {
+            #[cfg(target_os = "macos")]
+            socket: (self.telemetry.as_ref())
+                .and_then(|socket| socket.try_clone().ok())
+                .map(Arc::new),
+            // Only these frames go as one block each, so nothing lands in the middle.
+            #[cfg(windows)]
+            pipe: (self.purpose.rfd)
+                .then(|| (self.frames.downgrade(), self.codec_sent.subscribe())),
+        }
+    }
+
     /// Lets the window show what it already has and close.
     pub async fn finish(self, limit: Duration) -> Result<ExitStatus> {
         let Self {
@@ -366,6 +416,10 @@ const NOTICE_LOST: u32 = 0x8000_0001;
 /// Matches `kCaptureLost` in windows/native.cpp.
 #[cfg(windows)]
 const NOTICE_CAPTURE: u32 = 0x8000_0002;
+
+/// Matches `kQuickNotice` in windows/native.cpp. The low byte is the notice.
+#[cfg(windows)]
+const NOTICE_QUICK: u32 = 0x8000_0100;
 
 /// Matches `kHostCursor` in windows/native.cpp.
 #[cfg(any(windows, test))]
@@ -542,6 +596,22 @@ fn video_is_ready_when_the_image_is_on_screen() {
     let mut other = FirstImage::new(false);
     assert!(other.arrived(at(0)));
     assert!(!other.arrived(at(1)) && !other.presented() && !other.overdue(at(9000)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn notices_reach_the_window_as_one_byte() {
+    let (ours, window) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let notices = Notices {
+        socket: Some(Arc::new(ours)),
+    };
+    let mut buf = [0u8; 36];
+    for notice in Notice::ALL {
+        notices.clone().show(notice);
+        assert_eq!(window.recv(&mut buf).unwrap(), 1);
+        assert_eq!(buf[0], notice as u8);
+    }
+    Notices::default().show(Notice::TooBig);
 }
 
 #[tokio::test]

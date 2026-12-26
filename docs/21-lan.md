@@ -24,7 +24,7 @@ Para testar a transmissão local, execute `serve tablet demo` no operador e `./s
 | Host | STREAM_NV12=1 | Também aplica o processador D3D11 na captura de janela RAW1. |
 | Host | STREAM_KBPS=6000 e STREAM_FPS=60 | Taxa de vídeo e FPS iniciais. |
 | Host | STREAM_GAME_PID e STREAM_INPUT=1 | Limita a entrada de teclado e mouse ao PID do jogo enquanto está em primeiro plano. |
-| Cliente | STREAM_NATIVE=1 e STREAM_MOUSE=relative ou absolute | Captura eventos da própria janela, inclusive botões, WASD, espaço, E e F. Escape encerra localmente. |
+| Cliente | STREAM_NATIVE=1 e STREAM_MOUSE=relative, absolute ou auto | Captura eventos da própria janela, inclusive botões, WASD, espaço, E e F. Escape encerra localmente. |
 | Ambos | STREAM_VIRTUAL_PAD=1 | Caminho XInput e ViGEm. Exige driver já disponível no host, PID do jogo e permissão de entrada. |
 | Host e cliente | STREAM_LOOPBACK=1 no host e STREAM_LISTEN=1 no cliente | Áudio de sistema por datagramas independentes do vídeo. A captura acompanha a troca de saída padrão. |
 | Cliente e host | STREAM_MIC=1 no cliente e STREAM_MIC_RETURN com nome exato no host | Microfone mono mediante autorização do host. No player Windows, F8 silencia e a barra de título exibe o estado. O teste demo não solicita o microfone. |

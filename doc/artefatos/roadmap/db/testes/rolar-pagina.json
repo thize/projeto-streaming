@@ -1,0 +1,11 @@
+{
+ "ordem": 1,
+ "onde": "mac",
+ "assunto": "Rolagem",
+ "passo": "Role uma página longa no navegador do PC em tela cheia.",
+ "espera": "O texto acompanha o dedo, sem atraso e sem disparar.",
+ "melhorias": [
+  "rolagem"
+ ],
+ "feito": false
+}

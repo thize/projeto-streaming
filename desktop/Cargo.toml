@@ -23,7 +23,7 @@ socket2="0.6"
 subtle="2"
 
 bytes="1"
-image={version="0.25",default-features=false,optional=true,features=["jpeg"]}
+image={version="0.25",default-features=false,optional=true,features=["jpeg","png"]}
 gpui={package="gpui-pre",version="=0.3.14",optional=true}
 gpui_platform={package="gpui-pre-platform",version="=0.3.14",optional=true}
 cpal="0.15"

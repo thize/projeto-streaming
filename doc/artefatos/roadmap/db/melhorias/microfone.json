@@ -1,0 +1,19 @@
+{
+  "ordem": 10,
+  "nome": "Microfone",
+  "sente": "Volta sozinho quando o fone é ligado de novo.",
+  "antes": "mudo até o fim da sessão",
+  "depois": "avisa e volta em até 2 s",
+  "mac": true,
+  "windows": true,
+  "muda": [
+    "Percebe em cerca de 1 segundo que o microfone sumiu.",
+    "Nunca troca para outro microfone por conta própria.",
+    "Fone Bluetooth que demora a ligar tem até 8 segundos antes do aviso."
+  ],
+  "tecnico": "O macOS não avisa a retirada do aparelho e passa a usar outro microfone sozinho; o app percebe e para de enviar. Medido com um microfone de teste criado no Mac.",
+  "grupo": 2,
+  "etapa": 5,
+  "medido": true,
+  "nota": "Falta atualizar o PC"
+}

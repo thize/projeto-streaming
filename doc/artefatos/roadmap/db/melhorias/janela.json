@@ -1,0 +1,18 @@
+{
+  "ordem": 4,
+  "nome": "Janela",
+  "sente": "Abre onde e como você deixou, sem faixas pretas, e o mouse sai dela.",
+  "antes": "sempre pequena, no centro, com faixas",
+  "depois": "do seu jeito, sem faixas",
+  "mac": true,
+  "windows": false,
+  "muda": [
+    "Lembra tamanho, lugar, monitor e tela cheia.",
+    "A janela fica sempre na proporção do vídeo.",
+    "Na janela, o mouse entra e sai livre; fica preso só em tela cheia ou em jogo."
+  ],
+  "tecnico": "Antes: 960×540 pontos, com 50 pontos de faixa preta de cada lado. Agora a primeira abertura usa 80% da tela livre, na forma do vídeo; neste Mac, 1218×765.",
+  "grupo": 1,
+  "etapa": 5,
+  "medido": false
+}

@@ -68,6 +68,7 @@ pub fn alone(device: &str) -> Result<Arc<Worker>> {
 
 /// Undoes what a power cut left behind. Does nothing after a normal end.
 pub fn recover() {
+    crate::flat_pointer::recover();
     if state(MUTED).is_ok_and(|ledger| ledger.exists()) {
         let restored = (|| -> Result<()> {
             use std::os::windows::process::CommandExt;

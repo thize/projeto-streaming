@@ -4,6 +4,7 @@
 #pragma comment(lib,"gdi32.lib")
 #include <array>
 #include <cstdint>
+#include <string>
 
 // Measurements describe CPU intervals, not GPU completion or optical latency.
 struct Histogram {
@@ -33,6 +34,9 @@ struct Metrics {
     const wchar_t* codecName=L"H.264";
     double lastFps=0,lastFrameMs=0;
     unsigned lastDrops=0;
+    const char* session=getenv("STREAM_SESSION_MODE");
+    const wchar_t* profile=_wgetenv(L"STREAM_PROFILE");
+    bool mouse=false,relative=false,automatic=false;
     unsigned previous=0,timeouts=0,occluded=0;
     Clock::time_point last=Clock::now();
     ~Metrics(){
@@ -59,20 +63,36 @@ struct Metrics {
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,FIXED_PITCH|FF_MODERN,L"Consolas");
         label=CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"STREAM  |  D3D11VA\r\nAguardando vídeo...",
             WS_CHILD|(visible?WS_VISIBLE:0)|SS_LEFT,
-            10,10,390,94,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
+            10,10,420,130,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         if(label&&font)SendMessageW(label,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+    }
+    // What the mouse does now, which may differ from what the profile started with.
+    std::wstring modeLine()const{
+        std::wstring lines;
+        if(mouse)lines=std::wstring(L"Modo    ")+(relative?L"Jogo":L"Desktop")+(automatic?L"  ·  automático\r\n":L"  ·  fixo\r\n");
+        std::wstring name=profile&&*profile?profile:!session?L"":!strcmp(session,"game")?L"Jogos":
+            !strcmp(session,"desktop")?L"Desktop":L"";
+        // A longer name than the app allows would not fit in the text below.
+        if(!name.empty())lines+=L"Perfil  "+name.substr(0,32)+L"\r\n";
+        return lines;
+    }
+    // A still screen brings no frame, so a change of mode does not wait for the next tick.
+    void setMouse(bool on,bool rel,bool follows){
+        if(on==mouse&&rel==relative&&follows==automatic)return;
+        mouse=on;relative=rel;automatic=follows;
+        renderLabel();
     }
     void renderLabel(){
         if(!label||!visible.load(std::memory_order_relaxed))return;
         double decMs=double(decodeUsEma.load(std::memory_order_relaxed))/1000.0;
-        wchar_t text[320]{};
+        wchar_t text[400]{};
         swprintf_s(text,
-            L"STREAM  ·  %ls  ·  %ux%u  ·  D3D11VA\r\n"
+            L"STREAM  ·  %ls  ·  %ux%u  ·  D3D11VA\r\n%ls"
             L"FPS     %.1f tela  ·  Frame %.2f ms\r\n"
             L"Dec     %.2f ms  ·  Drops %u\r\n"
             L"DXGI    %u timeouts  ·  Oclusões %u\r\n"
             L"Ctrl+Alt+Shift+O alterna overlay",
-            codecName,videoWidth,videoHeight,lastFps,lastFrameMs,decMs,lastDrops,timeouts,occluded);
+            codecName,videoWidth,videoHeight,modeLine().c_str(),lastFps,lastFrameMs,decMs,lastDrops,timeouts,occluded);
         SetWindowTextW(label,text);
         InvalidateRect(label,nullptr,TRUE);
     }

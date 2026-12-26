@@ -1039,7 +1039,8 @@ pub fn sink(
             proc.env("STREAM_MIC_GRANTED", "1");
         }
         if mic
-            || env::var("STREAM_MOUSE").is_ok_and(|s| matches!(s.as_str(), "relative" | "absolute"))
+            || env::var("STREAM_MOUSE")
+                .is_ok_and(|s| matches!(s.as_str(), "auto" | "relative" | "absolute"))
         {
             proc.stdout(Stdio::piped());
         }

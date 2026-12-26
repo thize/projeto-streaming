@@ -51,6 +51,9 @@ pub struct HostInfo {
     /// Understands `EXT_ONLY_VIRTUAL`.
     #[serde(default)]
     pub only_virtual: bool,
+    /// At 1, understands subtypes 3 to 5 of the rich clipboard.
+    #[serde(default)]
+    pub clip: u8,
 }
 
 fn live_missing_permissions() -> Vec<String> {
@@ -574,6 +577,7 @@ pub async fn scan_info(fresh: bool) -> Result<()> {
                 missing_permissions: Vec::new(),
                 mute_host: false,
                 only_virtual: false,
+                clip: 0,
             });
             Some((ip, info, "lan"))
         });
@@ -652,6 +656,7 @@ pub(crate) async fn advertise(
                 missing_permissions: live_missing_permissions(),
                 mute_host: cfg!(windows),
                 only_virtual: cfg!(windows) && has_vdisplay,
+                clip: 1,
             })?;
             let answer = [INFO, &payload].concat();
             let _ = socket.send_to(&answer, peer).await;
@@ -2842,7 +2847,7 @@ mod tests {
         let legacy: HostInfo =
             serde_json::from_str(r#"{"name":"Mac","has_password":false,"v":4}"#)?;
         assert!(legacy.missing_permissions.is_empty());
-        assert!(!legacy.mute_host && !legacy.only_virtual);
+        assert!(!legacy.mute_host && !legacy.only_virtual && legacy.clip == 0);
         let with_perms = HostInfo {
             name: "MacHost".into(),
             has_password: true,
@@ -2852,6 +2857,7 @@ mod tests {
             missing_permissions: vec!["screen_recording".into(), "accessibility".into()],
             mute_host: true,
             only_virtual: false,
+            clip: 1,
         };
         let encoded = serde_json::to_vec(&with_perms)?;
         let decoded: HostInfo = serde_json::from_slice(&encoded)?;
@@ -2859,6 +2865,7 @@ mod tests {
             decoded.missing_permissions,
             vec!["screen_recording", "accessibility"]
         );
+        assert_eq!(decoded.clip, 1);
 
         // 2. classify_host_error suppresses explicit refusal and maps structured errors.
         assert!(classify_host_error(&anyhow::anyhow!("recusado")).is_none());

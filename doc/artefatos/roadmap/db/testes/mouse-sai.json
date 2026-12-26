@@ -1,0 +1,11 @@
+{
+ "ordem": 6,
+ "onde": "mac",
+ "assunto": "Janela",
+ "passo": "Na janela pequena, leve o mouse para fora.",
+ "espera": "Ele sai com a seta do Mac e, ao voltar, segue no PC.",
+ "melhorias": [
+  "janela"
+ ],
+ "feito": false
+}

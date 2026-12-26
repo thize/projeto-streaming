@@ -403,6 +403,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     private let receive = Btn("Ver texto", .normal, .small)
     private var nonce: String?
     private var incoming: String?
+    var board = NSPasteboard.general
     private let sound = Switch("Enviar áudio do sistema")
     private let autoListen = Switch("Receber conexões ao abrir o app")
     private let defaultGrantControl = NSButton(checkboxWithTitle: "Controle completo por padrão ao parear", target: nil, action: nil)
@@ -1693,8 +1694,8 @@ final class HostPanel: NSObject, NSWindowDelegate {
     }
     @objc private func receiveText() {
         reviewText(confirmCopy) { value in
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType: .string)
+            self.board.clearContents()
+            self.board.setString(value, forType: .string)
         }
     }
     private func confirmCopy(_ incoming: String) -> Bool {
@@ -2188,10 +2189,42 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
     }
 
-    private static let pngSig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    private static func applyRichClipboard(_ raw: Data) -> String? {
+    /// What the lines "notice N" mean. They match `Notice` in desktop/src/notice.rs.
+    static let notices = [
+        "16": "Grande demais para copiar (limite de 3,9 MB)",
+        "17": "Só dá para copiar um arquivo por vez",
+        "18": "Atualize o Stream no outro computador para copiar textos grandes",
+        "19": "Microfone desconectado",
+        "20": "Microfone de volta"
+    ]
+    static let pngSig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    static func longText(_ bytes: Data) -> String? {
+        guard (1...3_900_000).contains(bytes.count), !bytes.contains(0) else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+    /// The two forms of one copy.
+    private static func textAndImage(_ raw: Data) -> (text: String, png: Data)? {
+        guard raw.count >= 5 else { return nil }
+        let size = raw[1..<5].reduce(0) { $0 << 8 | Int($1) }
+        guard size <= raw.count - 5, let text = longText(raw[5..<(5 + size)]) else { return nil }
+        let png = Data(raw[(5 + size)...])
+        return png.count >= 8 && png.starts(with: pngSig) ? (text, png) : nil
+    }
+    static func applyRichClipboard(_ raw: Data, to board: NSPasteboard) -> String? {
         guard raw.count >= 2, raw.count <= 4 * 1024 * 1024 else { return nil }
-        let board = NSPasteboard.general
+        if raw[0] == 3 {
+            guard let text = longText(raw.dropFirst()) else { return nil }
+            board.clearContents()
+            board.setString(text, forType: .string)
+            return "Texto recebido na área de transferência."
+        }
+        if raw[0] == 4 {
+            guard let both = textAndImage(raw) else { return nil }
+            board.clearContents()
+            board.setString(both.text, forType: .string)
+            board.setData(both.png, forType: .png)
+            return "Texto e imagem recebidos na área de transferência."
+        }
         if raw[0] == 1 {
             let png = raw.dropFirst()
             guard png.count >= 8, png.starts(with: pngSig) else { return nil }
@@ -2401,9 +2434,23 @@ final class HostPanel: NSObject, NSWindowDelegate {
             guard let data = Data(base64Encoded: String(parts[2])) else { return }
             if parts[1] == "2", camera.state == .on { showFrame(data) }
             if parts[1] == "16", data.count == 1 { requestApp(Int(data[0])) }
-            if parts[1] == "32", destination != nil, let msg = Self.applyRichClipboard(data) {
-                state.stringValue = msg
+            if parts[1] == "32", destination != nil {
+                // Text is reviewed before it replaces what was copied, whatever its size. The image
+                // that comes with it goes in right away, like one that comes alone.
+                var value: String?, direct: Data? = data
+                if data.first == 3 {
+                    value = Self.longText(data.dropFirst()); direct = nil
+                } else if data.first == 4 {
+                    let both = Self.textAndImage(data)
+                    value = both?.text; direct = both.map { Data([1]) + $0.png }
+                }
+                if let value { incoming = value; receive.isHidden = false }
+                if let direct, let msg = Self.applyRichClipboard(direct, to: board) { state.stringValue = msg }
             }
+            return
+        }
+        if parts.count == 2, parts[0] == "notice" {
+            if let text = Self.notices[String(parts[1])] { state.stringValue = text }
             return
         }
         if parts.count >= 2, parts[0] == "extra", parts[1] == "1" {

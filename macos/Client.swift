@@ -145,7 +145,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var peerCard: String?
     private(set) var retry: (endpoint: String, certificate: String, requireScreen: Bool)?
     var retryEndpoint: String? { retry?.endpoint }
-    var defaults = UserDefaults.standard
+    var defaults = UserDefaults.standard { didSet { profiles = ProfileStore(defaults: defaults) } }
+    lazy var profiles = ProfileStore(defaults: defaults)
     var localAddresses: Set<String> = []
     var discoveredNames: [String: String] = [:]
     var discoveredHasPassword: [String: Bool] = [:]
@@ -252,10 +253,18 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     var connectionStartedAt: Date?
     var connectionTickTimer: Timer?
     var elapsedText = "0s"
+    var openedFullscreen: Bool?
     let elapsedLabels = NSHashTable<NSTextField>.weakObjects()
 
     // Mode & summary
-    let sessionModeControl = Segmented(["🖥 Trabalho / Desktop", "🎮 Jogos"])
+    let sessionModeControl = Segmented(["Imagem", "Menos atraso"])
+    let sessionModeHint = NSTextField(wrappingLabelWithString: "")
+    let profilePopup: NSPopUpButton = Popup()
+    let newProfileButton = Btn("Criar perfil", .ghost, .small, symbol: "plus")
+    let profileNote = UI.wrapping("", 11.5, .medium, Theme.warn.color)
+    var profileViews: [NSView] = []
+    var profileSignature = ""
+    var sessionProfile: String?
     let videoSummaryLabel = UI.wrapping("", 11.5, .regular, Theme.muted.color)
     let adjustVideoButton = Btn("Ajustar ⚙", .ghost, .small)
 
@@ -294,11 +303,13 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     let onlyVirtualOption: NSButton = Switch("Apagar as outras telas")
     let audioChannelsPopup: NSPopUpButton = Popup()
     let micOption: NSButton = Switch("Enviar microfone")
-    let mouseModeControl = Segmented(["Desktop (absoluto)", "Jogo (relativo)"])
-    let mouseModeHint = NSTextField(wrappingLabelWithString: "Mouse preso à janela · Ctrl+Alt+Shift+Z libera/captura · Ctrl+Alt+Shift+M alterna.")
+    let mouseModeControl = Segmented(["Automático", "Desktop", "Jogo"])
+    static let mouseModes = ["auto", "absolute", "relative"]
+    let mouseModeHint = NSTextField(wrappingLabelWithString: "")
     let rawMouseOption: NSButton = Switch("Mouse sem aceleração do macOS")
     let shortcutCaptureControl = Segmented(["Nunca", "Tela cheia", "Sempre"])
     let commandAsControlOption: NSButton = Switch("Command funciona como Control")
+    let macShortcutsOption: NSButton = Switch("Atalhos de texto do Mac")
     let shortcutCaptureHint = NSTextField(wrappingLabelWithString: "")
     let shortcutAccessButton = Btn("Acessibilidade →", .normal, .small)
     let gamepadsOption: NSButton = Switch("Controles Xbox (até 4)")
@@ -682,22 +693,22 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     func loadPersistedClientSettings() {
         ensurePopupsPopulated()
-        customWidthVal = max(640, min(7680, defaults.object(forKey: "client.customWidth") as? Int ?? 1920)) & ~1
-        customHeightVal = max(360, min(4320, defaults.object(forKey: "client.customHeight") as? Int ?? 1080)) & ~1
+        customWidthVal = max(640, min(7680, profiles.object(forKey: "client.customWidth") as? Int ?? 1920)) & ~1
+        customHeightVal = max(360, min(4320, profiles.object(forKey: "client.customHeight") as? Int ?? 1080)) & ~1
         customWidthField.stringValue = String(customWidthVal)
         customHeightField.stringValue = String(customHeightVal)
 
-        var rKey = defaults.string(forKey: "client.resolution") ?? "host_native"
+        var rKey = profiles.string(forKey: "client.resolution") ?? "host_native"
         if rKey == "native" { rKey = "host_native" }
         rebuildResolutionPopup(selectingKey: rKey)
 
-        let scaleVal = max(50, min(200, defaults.object(forKey: "client.resolutionScale") as? Int ?? 100))
+        let scaleVal = max(50, min(200, profiles.object(forKey: "client.resolutionScale") as? Int ?? 100))
         scaleSlider.doubleValue = Double((scaleVal / 5) * 5)
 
-        let fpsVal = defaults.object(forKey: "client.fps") as? Int ?? 60
+        let fpsVal = profiles.object(forKey: "client.fps") as? Int ?? 60
         rebuildFpsPopup(selectingFps: fpsVal)
 
-        let storedBr = defaults.integer(forKey: "client.bitrate")
+        let storedBr = profiles.integer(forKey: "client.bitrate")
         if storedBr <= 0 {
             autoBitrateOption.state = .on
             manualBitrateKbps = recommendedBitrateKbps()
@@ -706,17 +717,17 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             manualBitrateKbps = max(500, min(500_000, storedBr))
         }
         bitrateSlider.doubleValue = max(0.5, min(500, Double(manualBitrateKbps) / 1000.0))
-        fixedRateOption.state = defaults.bool(forKey: "client.fixedRate") ? .on : .off
+        fixedRateOption.state = profiles.bool(forKey: "client.fixedRate") ? .on : .off
 
-        let cKey = defaults.string(forKey: "client.codec") ?? "auto"
+        let cKey = profiles.string(forKey: "client.codec") ?? "auto"
         if let idx = Self.codecOptions.firstIndex(where: { $0.key == cKey }) {
             codecPopup.selectItem(at: idx)
         }
 
         let dtKey: String
-        if let savedDt = defaults.string(forKey: "client.displayTarget") {
+        if let savedDt = profiles.string(forKey: "client.displayTarget") {
             dtKey = savedDt
-        } else if defaults.bool(forKey: "client.matchDisplay") {
+        } else if profiles.bool(forKey: "client.matchDisplay") {
             dtKey = "host_match"
         } else {
             dtKey = "host"
@@ -725,49 +736,52 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             displayTargetControl.selectedSegment = idx
         }
 
-        let fsOn = (defaults.string(forKey: "client.windowMode") == "fullscreen") || defaults.bool(forKey: "client.fullscreen")
+        let fsOn = (profiles.string(forKey: "client.windowMode") == "fullscreen") || profiles.bool(forKey: "client.fullscreen")
         windowModeControl.selectedSegment = fsOn ? 1 : 0
 
-        let modeKey = defaults.string(forKey: "client.sessionMode") ?? "desktop"
+        let modeKey = profiles.string(forKey: "client.sessionMode") ?? "desktop"
         sessionModeControl.selectedSegment = modeKey == "game" ? 1 : 0
-        yuv444Option.state = (defaults.object(forKey: "client.yuv444") as? Bool ?? false) ? .on : .off
-        hdrOption.state = defaults.bool(forKey: "client.hdr") ? .on : .off
-        vsyncOption.state = defaults.bool(forKey: "client.vsync") ? .on : .off
-        framePacingOption.state = defaults.bool(forKey: "client.framePacing") ? .on : .off
-        overlayOption.state = (defaults.object(forKey: "client.overlay") as? Bool ?? defaults.bool(forKey: "streamOverlay")) ? .on : .off
+        yuv444Option.state = (profiles.object(forKey: "client.yuv444") as? Bool ?? false) ? .on : .off
+        hdrOption.state = profiles.bool(forKey: "client.hdr") ? .on : .off
+        vsyncOption.state = profiles.bool(forKey: "client.vsync") ? .on : .off
+        framePacingOption.state = profiles.bool(forKey: "client.framePacing") ? .on : .off
+        overlayOption.state = (profiles.object(forKey: "client.overlay") as? Bool ?? profiles.bool(forKey: "streamOverlay")) ? .on : .off
         debugLogsOption.state = StreamLogStore.isDebugEnabled(defaults: defaults) ? .on : .off
 
-        audioOption.state = (defaults.object(forKey: "client.audio") as? Bool ?? true) ? .on : .off
-        muteHostOption.state = defaults.bool(forKey: "client.muteHost") ? .on : .off
-        onlyVirtualOption.state = defaults.bool(forKey: "client.onlyVirtual") ? .on : .off
-        let chKey = defaults.string(forKey: "client.audioChannels") ?? "stereo"
+        audioOption.state = (profiles.object(forKey: "client.audio") as? Bool ?? true) ? .on : .off
+        muteHostOption.state = profiles.bool(forKey: "client.muteHost") ? .on : .off
+        onlyVirtualOption.state = profiles.bool(forKey: "client.onlyVirtual") ? .on : .off
+        let chKey = profiles.string(forKey: "client.audioChannels") ?? "stereo"
         if let idx = Self.audioChannelOptions.firstIndex(where: { $0.key == chKey }) {
             audioChannelsPopup.selectItem(at: idx)
         }
-        micOption.state = defaults.bool(forKey: "client.mic") ? .on : .off
+        micOption.state = profiles.bool(forKey: "client.mic") ? .on : .off
 
-        let mKey = defaults.string(forKey: "client.mouseMode") ?? "absolute"
-        mouseModeControl.selectedSegment = mKey == "relative" ? 1 : 0
-        rawMouseOption.state = defaults.bool(forKey: "client.rawMouse") ? .on : .off
+        // The old key held what the session mode picked, not a choice of the person.
+        defaults.removeObject(forKey: "client.mouseMode")
+        let mKey = profiles.string(forKey: "client.pointerMode") ?? "auto"
+        mouseModeControl.selectedSegment = Self.mouseModes.firstIndex(of: mKey) ?? 0
+        rawMouseOption.state = profiles.bool(forKey: "client.rawMouse") ? .on : .off
 
-        let scKey = defaults.string(forKey: "client.captureSystemShortcuts") ?? "fullscreen"
+        let scKey = profiles.string(forKey: "client.captureSystemShortcuts") ?? "fullscreen"
         if let idx = Self.shortcutCaptureOptions.firstIndex(where: { $0.key == scKey }) {
             shortcutCaptureControl.selectedSegment = idx
         } else {
             shortcutCaptureControl.selectedSegment = 1
         }
 
-        commandAsControlOption.state = defaults.bool(forKey: "client.commandAsControl") ? .on : .off
-        gamepadsOption.state = (defaults.object(forKey: "client.gamepads") as? Bool ?? true) ? .on : .off
-        rumbleOption.state = (defaults.object(forKey: "client.rumble") as? Bool ?? true) ? .on : .off
-        clipboardOption.state = defaults.bool(forKey: "client.clipboard") ? .on : .off
+        commandAsControlOption.state = profiles.bool(forKey: "client.commandAsControl") ? .on : .off
+        macShortcutsOption.state = (profiles.object(forKey: "client.macShortcuts") as? Bool ?? true) ? .on : .off
+        gamepadsOption.state = (profiles.object(forKey: "client.gamepads") as? Bool ?? true) ? .on : .off
+        rumbleOption.state = (profiles.object(forKey: "client.rumble") as? Bool ?? true) ? .on : .off
+        clipboardOption.state = profiles.bool(forKey: "client.clipboard") ? .on : .off
 
         let camKey: String
-        if let stored = defaults.string(forKey: "client.webcamMode") {
+        if let stored = profiles.string(forKey: "client.webcamMode") {
             camKey = stored
-        } else if defaults.bool(forKey: "client.cameraObs") {
+        } else if profiles.bool(forKey: "client.cameraObs") {
             camKey = "obs"
-        } else if defaults.bool(forKey: "client.cameraPreview") {
+        } else if profiles.bool(forKey: "client.cameraPreview") {
             camKey = "preview"
         } else {
             camKey = "off"
@@ -779,46 +793,47 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     func savePersistedClientSettings() {
         ensurePopupsPopulated()
-        defaults.set(selectedResolutionOption().key, forKey: "client.resolution")
-        defaults.set(customWidthVal, forKey: "client.customWidth")
-        defaults.set(customHeightVal, forKey: "client.customHeight")
+        profiles.set(selectedResolutionOption().key, forKey: "client.resolution")
+        profiles.set(customWidthVal, forKey: "client.customWidth")
+        profiles.set(customHeightVal, forKey: "client.customHeight")
         let scalePct = Int((scaleSlider.doubleValue / 5.0).rounded()) * 5
-        defaults.set(scalePct, forKey: "client.resolutionScale")
-        defaults.set(selectedFps(), forKey: "client.fps")
+        profiles.set(scalePct, forKey: "client.resolutionScale")
+        profiles.set(selectedFps(), forKey: "client.fps")
         let storedBr = autoBitrateOption.state == .on ? 0 : manualBitrateKbps
-        defaults.set(storedBr, forKey: "client.bitrate")
-        defaults.set(fixedRateOption.state == .on, forKey: "client.fixedRate")
+        profiles.set(storedBr, forKey: "client.bitrate")
+        profiles.set(fixedRateOption.state == .on, forKey: "client.fixedRate")
         let cIdx = max(0, min(Self.codecOptions.count - 1, codecPopup.indexOfSelectedItem))
-        defaults.set(Self.codecOptions[cIdx].key, forKey: "client.codec")
+        profiles.set(Self.codecOptions[cIdx].key, forKey: "client.codec")
         let dtKey = selectedDisplayTargetKey()
-        defaults.set(dtKey, forKey: "client.displayTarget")
-        defaults.set(dtKey == "host_match", forKey: "client.matchDisplay")
+        profiles.set(dtKey, forKey: "client.displayTarget")
+        profiles.set(dtKey == "host_match", forKey: "client.matchDisplay")
         let fsOn = windowModeControl.selectedSegment == 1
-        defaults.set(fsOn ? "fullscreen" : "windowed", forKey: "client.windowMode")
-        defaults.set(fsOn, forKey: "client.fullscreen")
-        defaults.set(sessionModeControl.selectedSegment == 1 ? "game" : "desktop", forKey: "client.sessionMode")
-        defaults.set(yuv444Option.state == .on, forKey: "client.yuv444")
-        defaults.set(hdrOption.state == .on, forKey: "client.hdr")
-        defaults.set(vsyncOption.state == .on, forKey: "client.vsync")
-        defaults.set(framePacingOption.state == .on, forKey: "client.framePacing")
-        defaults.set(overlayOption.state == .on, forKey: "client.overlay")
-        defaults.set(overlayOption.state == .on, forKey: "streamOverlay")
-        defaults.set(audioOption.state == .on, forKey: "client.audio")
-        defaults.set(muteHostOption.state == .on, forKey: "client.muteHost")
-        defaults.set(onlyVirtualOption.state == .on, forKey: "client.onlyVirtual")
-        defaults.set(selectedAudioChannelsKey(), forKey: "client.audioChannels")
-        defaults.set(micOption.state == .on, forKey: "client.mic")
-        defaults.set(mouseModeControl.selectedSegment == 1 ? "relative" : "absolute", forKey: "client.mouseMode")
-        defaults.set(rawMouseOption.state == .on, forKey: "client.rawMouse")
-        defaults.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
-        defaults.set(commandAsControlOption.state == .on, forKey: "client.commandAsControl")
-        defaults.set(gamepadsOption.state == .on, forKey: "client.gamepads")
-        defaults.set(rumbleOption.state == .on, forKey: "client.rumble")
-        defaults.set(clipboardOption.state == .on, forKey: "client.clipboard")
+        profiles.set(fsOn ? "fullscreen" : "windowed", forKey: "client.windowMode")
+        profiles.set(fsOn, forKey: "client.fullscreen")
+        profiles.set(sessionModeControl.selectedSegment == 1 ? "game" : "desktop", forKey: "client.sessionMode")
+        profiles.set(yuv444Option.state == .on, forKey: "client.yuv444")
+        profiles.set(hdrOption.state == .on, forKey: "client.hdr")
+        profiles.set(vsyncOption.state == .on, forKey: "client.vsync")
+        profiles.set(framePacingOption.state == .on, forKey: "client.framePacing")
+        profiles.set(overlayOption.state == .on, forKey: "client.overlay")
+        profiles.set(overlayOption.state == .on, forKey: "streamOverlay")
+        profiles.set(audioOption.state == .on, forKey: "client.audio")
+        profiles.set(muteHostOption.state == .on, forKey: "client.muteHost")
+        profiles.set(onlyVirtualOption.state == .on, forKey: "client.onlyVirtual")
+        profiles.set(selectedAudioChannelsKey(), forKey: "client.audioChannels")
+        profiles.set(micOption.state == .on, forKey: "client.mic")
+        profiles.set(selectedMouseMode(), forKey: "client.pointerMode")
+        profiles.set(rawMouseOption.state == .on, forKey: "client.rawMouse")
+        profiles.set(selectedShortcutCaptureKey(), forKey: "client.captureSystemShortcuts")
+        profiles.set(commandAsControlOption.state == .on, forKey: "client.commandAsControl")
+        profiles.set(macShortcutsOption.state == .on, forKey: "client.macShortcuts")
+        profiles.set(gamepadsOption.state == .on, forKey: "client.gamepads")
+        profiles.set(rumbleOption.state == .on, forKey: "client.rumble")
+        profiles.set(clipboardOption.state == .on, forKey: "client.clipboard")
         let camKey = selectedWebcamModeKey()
-        defaults.set(camKey, forKey: "client.webcamMode")
-        defaults.set(camKey == "obs", forKey: "client.cameraObs")
-        defaults.set(camKey == "preview", forKey: "client.cameraPreview")
+        profiles.set(camKey, forKey: "client.webcamMode")
+        profiles.set(camKey == "obs", forKey: "client.cameraObs")
+        profiles.set(camKey == "preview", forKey: "client.cameraPreview")
         StreamLogStore.setDebugEnabled(debugLogsOption.state == .on, defaults: defaults)
     }
 
@@ -871,75 +886,61 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         pipe = nil
     }
 
-    static let pngSig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     static func validClipBasename(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 255 && name != "." && name != ".."
             && !name.contains("/") && !name.contains("\\")
             && !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
-    static func saveUniqueClipboardFile(name: String, data: Data) -> URL? {
-        guard validClipBasename(name), data.count <= 3_900_000,
-              let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
-        let dir = dl.appendingPathComponent("Stream Clipboard", isDirectory: true)
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-        catch { return nil }
-        let fm = FileManager.default
-        var candidate = dir.appendingPathComponent(name)
-        if fm.fileExists(atPath: candidate.path) {
-            let ns = name as NSString
-            let stem = ns.deletingPathExtension
-            let ext = ns.pathExtension
-            var found: URL?
-            for i in 1..<1000 {
-                let alt = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
-                let u = dir.appendingPathComponent(alt)
-                if !fm.fileExists(atPath: u.path) { found = u; break }
-            }
-            guard let ok = found else { return nil }
-            candidate = ok
+    static let clipLimit = 3_900_000
+    typealias ClipMessage = (kind: Int, data: Data)
+    /// The text on its own. A short one goes in the form that every version understands.
+    static func textMessage(_ text: Data) -> ClipMessage {
+        text.count <= 16384 ? (1, text) : (32, Data([3]) + text)
+    }
+    static func clipFile(_ url: URL) -> Data? {
+        guard validClipBasename(url.lastPathComponent), let data = try? Data(contentsOf: url), data.count <= clipLimit else { return nil }
+        let name = Data(url.lastPathComponent.utf8)
+        return Data([2, UInt8(name.count >> 8), UInt8(name.count & 0xff)]) + name + data
+    }
+    /// The image as PNG. It can be over the limit.
+    static func clipImage(_ board: NSPasteboard) -> Data? {
+        let png = board.data(forType: .png)
+        if let png, png.starts(with: HostPanel.pngSig), png.count <= clipLimit { return png }
+        guard let tiff = board.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) else { return png }
+        return rep.representation(using: .png, properties: [:]) ?? png
+    }
+    /// What goes to the other computer after a copy, in order. Kind 32 with a 5 is a warning: 1 is
+    /// too big and 2 is more than one file.
+    static func clipMessages(_ board: NSPasteboard) -> [ClipMessage] {
+        let tooBig: ClipMessage = (32, Data([5, 1]))
+        var text = board.string(forType: .string).map { Data($0.utf8.filter { $0 != 0 }) }
+        if text?.isEmpty == true { text = nil }
+        let longText = (text?.count ?? 0) > clipLimit
+        if longText { text = nil }
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], let url = urls.first {
+            let values = urls.count == 1 ? try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) : nil
+            let file = values?.isRegularFile == true ? values?.fileSize : nil
+            if let file, file <= clipLimit, let data = clipFile(url) { return [(32, data)] }
+            let reason: ClipMessage = (file ?? 0) > clipLimit ? tooBig : (32, Data([5, 2]))
+            // Never the image: it may be just the icon of the file.
+            return [reason] + (text.map { [textMessage($0)] } ?? [])
         }
-        do { try data.write(to: candidate, options: .atomic); return candidate }
-        catch { return nil }
+        let image = clipImage(board)
+        let png = image.flatMap { $0.count <= clipLimit && $0.starts(with: HostPanel.pngSig) ? $0 : nil }
+        if let text {
+            guard let png, 5 + text.count + png.count <= 4 * 1024 * 1024 else { return [textMessage(text)] }
+            let size = withUnsafeBytes(of: UInt32(text.count).bigEndian) { Data($0) }
+            return [(32, Data([4]) + size + text + png)]
+        }
+        let left = longText || (image?.count ?? 0) > clipLimit
+        return (left ? [tooBig] : []) + (png.map { [(32, Data([1]) + $0)] } ?? [])
     }
     func pollText() {
         guard syncText, let link = preview, previous != NSPasteboard.general.changeCount else { return }
         let board = NSPasteboard.general
         previous = board.changeCount
-        // 1. Single regular file URL (<= 3.9 MB) -> kind 32 subtype 2.
-        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           urls.count == 1, let url = urls.first, url.isFileURL,
-           let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-           vals.isRegularFile == true, let sz = vals.fileSize, sz <= 3_900_000,
-           Self.validClipBasename(url.lastPathComponent),
-           let fileData = try? Data(contentsOf: url), fileData.count <= 3_900_000 {
-            let nameBytes = Data(url.lastPathComponent.utf8)
-            var payload = Data([2, UInt8((nameBytes.count >> 8) & 0xff), UInt8(nameBytes.count & 0xff)])
-            payload.append(nameBytes)
-            payload.append(fileData)
-            if payload.count <= 4 * 1024 * 1024 {
-                link.queue.async { link.send(32, payload) }
-                return
-            }
-        }
-        // 2. PNG or TIFF image -> kind 32 subtype 1 (PNG).
-        if let png = board.data(forType: .png), png.count >= 8, png.count <= 3_900_000, png.starts(with: Self.pngSig) {
-            var payload = Data([1])
-            payload.append(png)
-            link.queue.async { link.send(32, payload) }
-            return
-        }
-        if let tiff = board.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           png.count >= 8, png.count <= 3_900_000 {
-            var payload = Data([1])
-            payload.append(png)
-            link.queue.async { link.send(32, payload) }
-            return
-        }
-        // 3. Fallback UTF-8 text (<= 16 KiB) -> kind 1.
-        guard let text = board.string(forType: .string), (1...16384).contains(text.utf8.count) else { return }
-        link.queue.async { link.send(1, Data(text.utf8)) }
+        let messages = Self.clipMessages(board)
+        link.queue.async { for message in messages { link.send(message.kind, message.data) } }
     }
 
     func devices(_ event: String) -> Bool {
@@ -948,6 +949,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if event == "mic-on" { note("Microfone autorizado"); return true }
         if event == "mic-denied" { note("Microfone recusado"); return true }
         if event == "mic-unavailable" { note("Microfone indisponível neste Mac, a voz não está sendo enviada"); return true }
+        if event == "mic-back" { note("Microfone de volta"); return true }
         if event == "audio-unavailable" { note("Saída de som indisponível, o vídeo continua"); return true }
         if parts.count == 2, parts[0] == "accepted", let mask = Int(parts[1]) {
             let camKey = selectedWebcamModeKey()
@@ -986,28 +988,16 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             return true
         }
         if parts.count == 3, parts[0] == "extra", parts[1] == "32", syncText,
-           let raw = Data(base64Encoded: String(parts[2])), raw.count >= 2, raw.count <= 4 * 1024 * 1024 {
+           let raw = Data(base64Encoded: String(parts[2])) {
             let board = NSPasteboard.general
-            if raw[0] == 1 {
-                let png = raw.dropFirst()
-                if png.count >= 8 && png.starts(with: Self.pngSig) {
-                    board.clearContents()
-                    board.setData(Data(png), forType: .png)
-                    previous = board.changeCount
-                }
-            } else if raw[0] == 2 && raw.count >= 3 {
-                let nlen = (Int(raw[1]) << 8) | Int(raw[2])
-                if nlen > 0 && nlen <= 255 && raw.count >= 3 + nlen,
-                   let name = String(data: raw.subdata(in: 3..<(3 + nlen)), encoding: .utf8) {
-                    let fileData = raw.subdata(in: (3 + nlen)..<raw.count)
-                    if let saved = Self.saveUniqueClipboardFile(name: name, data: fileData) {
-                        board.clearContents()
-                        board.writeObjects([saved as NSURL])
-                        previous = board.changeCount
-                        note("Arquivo recebido: \(saved.lastPathComponent)")
-                    }
-                }
+            if let message = HostPanel.applyRichClipboard(raw, to: board) {
+                previous = board.changeCount
+                if raw.first == 2 { note(message) }
             }
+            return true
+        }
+        if parts.count == 2, parts[0] == "notice" {
+            if let text = HostPanel.notices[String(parts[1])], notes.last != text { note(text) }
             return true
         }
         return false
@@ -1089,20 +1079,84 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         refreshChrome()
     }
 
-    @objc func sessionModeChanged() {
-        ensurePopupsPopulated()
-        let isGame = sessionModeControl.selectedSegment == 1
-        if isGame {
-            yuv444Option.state = .off
-        }
-        mouseModeControl.selectedSegment = isGame ? 1 : 0
-        vsyncOption.state = .off
-        if autoBitrateOption.state == .on {
-            manualBitrateKbps = recommendedBitrateKbps()
-            bitrateSlider.doubleValue = max(0.5, min(500, Double(manualBitrateKbps) / 1000.0))
-        }
-        savePersistedClientSettings()
-        refreshChrome()
+    func selectedMouseMode() -> String {
+        Self.mouseModes[max(0, min(Self.mouseModes.count - 1, mouseModeControl.selectedSegment))]
+    }
+
+    // MARK: - Perfis rápidos
+
+    func chooseProfile(_ id: String) {
+        guard profiles.exists(id), id != profiles.activeID else { return }
+        finishSettingsField()
+        profiles.choose(id)
+        profileChanged("Perfil \(profiles.activeTitle) em uso.")
+    }
+
+    // Um número ainda em edição pertence ao perfil de antes.
+    private func finishSettingsField() {
+        let fields = [customWidthField, customHeightField, customFpsField, scaleNumberField, bitrateNumberField]
+        if fields.contains(where: isEditingTextField) { window.makeFirstResponder(nil) }
+    }
+
+    func profileChanged(_ message: String) {
+        loadPersistedClientSettings()
+        updateAutoBitrate()
+        refreshAll()
+        guard uiBuilt, window.isVisible else { return }
+        Toast.show(process == nil ? message : message + " Vale na próxima conexão.", in: window)
+    }
+
+    private func askProfileName(_ title: String, _ text: String, current: String, button: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = current
+        field.placeholderString = "Ex.: Notebook, Edição de vídeo"
+        alert.accessoryView = field
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancelar")
+        alert.window.initialFirstResponder = field
+        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+
+    @objc func createProfile() {
+        guard profiles.custom.count < ProfileStore.maxProfiles else { return }
+        finishSettingsField()
+        guard let name = askProfileName("Criar perfil", "Começa com os ajustes de \(profiles.activeTitle). O que você mudar depois fica salvo nele.",
+                                        current: "", button: "Criar") else { return }
+        profiles.create(name)
+        profileChanged("Perfil \(profiles.activeTitle) criado.")
+    }
+
+    func renameProfile(_ id: String) {
+        guard let name = askProfileName("Renomear perfil", "O nome aparece só neste Mac.", current: profiles.title(id), button: "Salvar"),
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        profiles.rename(id, name)
+        refreshAll()
+    }
+
+    func deleteProfile(_ id: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Excluir o perfil \(profiles.title(id))?"
+        alert.informativeText = id == profiles.activeID ? "Os ajustes dele serão perdidos e o perfil Automático entra no lugar." : "Os ajustes dele serão perdidos."
+        alert.addButton(withTitle: "Excluir")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        removeProfile(id)
+    }
+
+    func removeProfile(_ id: String) {
+        let active = id == profiles.activeID
+        profiles.remove(id)
+        if active { profileChanged("Perfil \(profiles.activeTitle) em uso.") } else { refreshAll() }
+    }
+
+    @objc func profilePicked() {
+        let index = profilePopup.indexOfSelectedItem
+        let ids = ReadyProfile.all.map(\.id) + profiles.custom.map(\.id)
+        if ids.indices.contains(index) { chooseProfile(ids[index]) }
     }
 
     @objc func toggleUseHostPassword() {
@@ -1343,11 +1397,22 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
 
     @objc func fallbackToH264() {
         ensurePopupsPopulated()
+        // H.264 não cabe em um perfil pronto com o codec travado.
+        if profiles.isFixed("client.codec") {
+            let name = "Compatível (H.264)"
+            if let known = profiles.custom.first(where: { $0.name == name }) {
+                profiles.choose(known.id)
+                loadPersistedClientSettings()
+            } else {
+                profiles.create(name)
+            }
+        }
         if let idx = Self.codecOptions.firstIndex(where: { $0.key == "h264" }) {
             codecPopup.selectItem(at: idx)
         }
         yuv444Option.state = .off
         hdrOption.state = .off
+        updateAutoBitrate()
         savePersistedClientSettings()
         activeFeedback = nil
         lastStatusIsError = false
@@ -1530,6 +1595,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (manualConnectButton, #selector(connectManual)),
             (scanButton, #selector(scanNow)),
             (adjustVideoButton, #selector(openClientSettings)),
+            (newProfileButton, #selector(createProfile)),
+            (profilePopup, #selector(profilePicked)),
             (resolutionPopup, #selector(optionChanged)),
             (scaleSlider, #selector(scaleSliderChanged)),
             (scaleResetButton, #selector(resetScale)),
@@ -1553,6 +1620,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             (shortcutAccessButton, #selector(openClientAccessibility)),
             (rawMouseOption, #selector(optionChanged)),
             (commandAsControlOption, #selector(optionChanged)),
+            (macShortcutsOption, #selector(optionChanged)),
             (gamepadsOption, #selector(optionChanged)),
             (rumbleOption, #selector(optionChanged)),
             (clipboardOption, #selector(optionChanged)),
@@ -1565,9 +1633,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             control.target = self
             control.action = action
         }
-        sessionModeControl.target = self
-        sessionModeControl.action = #selector(sessionModeChanged)
-        for segmented in [displayTargetControl, windowModeControl, mouseModeControl, shortcutCaptureControl] {
+        for segmented in [displayTargetControl, windowModeControl, sessionModeControl, mouseModeControl, shortcutCaptureControl] {
             segmented.target = self
             segmented.action = #selector(optionChanged)
         }
@@ -1770,7 +1836,6 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if codecKey == "av1" || (codecKey == "auto" && av1HwSupported) {
             acceptList.append("av1")
         }
-        let mouseKey = mouseModeControl.selectedSegment == 1 ? "relative" : "absolute"
         let fsOn = windowModeControl.selectedSegment == 1
         var envMap: [String: String] = [
             "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
@@ -1779,10 +1844,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_PAD": "0",
             "STREAM_VIRTUAL_PAD": gamepadsOption.state == .on ? "1" : "0",
             "STREAM_RUMBLE": rumbleOption.state == .on ? "1" : "0",
-            "STREAM_MOUSE": mouseKey,
+            "STREAM_MOUSE": selectedMouseMode(),
             "STREAM_MOUSE_RAW": rawMouseOption.state == .on ? "1" : "0",
             "STREAM_CAPTURE_SYS_KEYS": selectedShortcutCaptureKey(),
             "STREAM_CMD_AS_CTRL": commandAsControlOption.state == .on ? "1" : "0",
+            "STREAM_MAC_SHORTCUTS": macShortcutsOption.state == .on ? "1" : "0",
             "STREAM_LISTEN": audioOption.state == .on ? "1" : "0",
             "STREAM_MIC": micOption.state == .on ? "1" : "0",
             "STREAM_SURROUND": selectedAudioChannelsKey() == "5.1" ? "1" : "0",
@@ -1796,6 +1862,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             "STREAM_FRAME_PACING": framePacingOption.state == .on ? "1" : "0",
             "STREAM_FULLSCREEN": fsOn ? "1" : "0",
             "STREAM_SESSION_MODE": sessionModeControl.selectedSegment == 1 ? "game" : "desktop",
+            "STREAM_PROFILE": profiles.activeTitle,
             "STREAM_CLIENT_PROFILE": "1",
             "STREAM_CLIENT_WIDTH": String(eff.w),
             "STREAM_CLIENT_HEIGHT": String(eff.h),
@@ -1860,6 +1927,9 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             return false
         }
         savePersistedClientSettings()
+        openedFullscreen = windowModeControl.selectedSegment == 1
+        sessionProfile = profiles.activeID
+        defaults.set(openedFullscreen, forKey: "player.fullscreen")
         clearRetry()
         activeFeedback = nil
         activeWarning = nil
@@ -1877,6 +1947,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         stage = "looking"
         unsaved = false
         StreamLogStore.append(source: "client", line: "starting connection to \(destination.endpoint)")
+        StreamLogStore.append(source: "client", line: "profile=\(profiles.ready?.id ?? "custom") yuv444=\(yuv444Option.state == .on ? 1 : 0) "
+            + "mouse=\(selectedMouseMode()) game=\(sessionModeControl.selectedSegment == 1 ? 1 : 0)")
         startConnectionTimer()
         show("1/5 · Procurando computador na rede…")
         let initialData = password.map { Data(($0 + "\n").utf8) }
@@ -2310,7 +2382,20 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         refreshChrome()
     }
 
+    // The player keeps this key up to date. The next session opens as this one ended, unless nothing
+    // changed there: then the control stays as the person has it now.
+    func keepWindowMode() {
+        guard let opened = openedFullscreen else { return }
+        openedFullscreen = nil
+        let last = defaults.bool(forKey: "player.fullscreen")
+        guard last != opened, sessionProfile == nil || sessionProfile == profiles.activeID else { return }
+        windowModeControl.selectedSegment = last ? 1 : 0
+        profiles.set(last ? "fullscreen" : "windowed", forKey: "client.windowMode")
+        profiles.set(last, forKey: "client.fullscreen")
+    }
+
     func finish(_ success: Bool) {
+        keepWindowMode()
         stopConnectionTimer()
         stopRelayWatch()
         let certificate = peerCertificate

@@ -1,7 +1,16 @@
 // Optional channel for the nearby launcher only. No data in discovery or pairing.
 // Frame types are also permission bits. Preview uses fixed BGRA, app video is bounded JPEG.
+use crate::clipboard::{self, Outgoing};
+use crate::notice::Notice;
+use crate::player::Notices;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::Duration,
+};
 use tokio::sync::mpsc::Receiver;
 
 pub const TEXT: u8 = 1;
@@ -9,7 +18,7 @@ pub const CAMERA: u8 = 2;
 pub const SCREEN: u8 = 4;
 pub const VIRTUAL: u8 = 8;
 pub const LIBRARY: u8 = 16;
-pub const CLIP_BIN: u8 = 32;
+pub const CLIP_BIN: u8 = clipboard::KIND_BIN;
 const FRAME: usize = 160 * 90 * 4;
 pub fn flags() -> u8 {
     let on = |name| std::env::var(name).as_deref() == Ok("1");
@@ -34,7 +43,7 @@ fn valid(kind: u8, size: usize, mask: u8, receiving_host: bool) -> bool {
             LIBRARY if receiving_host => size == 1,
             LIBRARY => (2..=4096).contains(&size),
             TEXT => (1..=16384).contains(&size),
-            CLIP_BIN => (2..=crate::clipboard::MAX_CLIP_BIN).contains(&size),
+            CLIP_BIN => (2..=clipboard::MAX_CLIP_BIN).contains(&size),
             VIRTUAL => receiving_host && (4..=65535).contains(&size),
             CAMERA => receiving_host && size == FRAME,
             _ => false,
@@ -45,7 +54,7 @@ fn library_command(data: &[u8]) -> bool {
 }
 fn content(kind: u8, data: &[u8]) -> bool {
     if kind == CLIP_BIN {
-        return crate::clipboard::is_valid_wire(data);
+        return clipboard::is_valid_wire(data);
     }
     kind != TEXT || (!data.contains(&0) && std::str::from_utf8(data).is_ok())
 }
@@ -69,15 +78,44 @@ pub fn lines() -> &'static tokio::sync::Mutex<Receiver<String>> {
         tokio::sync::Mutex::new(rx)
     })
 }
+/// The side that watches: where the host is, what it says in the session and the window.
+pub struct Viewer {
+    pub host: SocketAddr,
+    /// Turns true when the host says that it understands the newer clipboard messages.
+    pub told: tokio::sync::watch::Receiver<bool>,
+    pub notices: Notices,
+}
+
+impl Viewer {
+    /// Ends only when the host is known to understand subtypes 3 to 5. It is asked on the port that
+    /// also finds computers, which may not be open from outside, so what it says counts as well.
+    async fn knows_newer_host(mut self) -> bool {
+        let never = std::future::pending::<()>;
+        let asked = async {
+            let info = crate::nearby::probe_info(self.host).await;
+            if !info.is_ok_and(|info| info.clip >= 1) {
+                never().await;
+            }
+        };
+        let told = async {
+            if self.told.wait_for(|newer| *newer).await.is_err() {
+                never().await;
+            }
+        };
+        tokio::select! { () = asked => true, () = told => true }
+    }
+}
+
 pub async fn channel(
     c: &quinn::Connection,
-    host: bool,
+    viewer: Option<Viewer>,
     mask: u8,
     commands: Option<&mut Receiver<String>>,
 ) -> Result<()> {
     if mask & (TEXT | CAMERA | VIRTUAL | LIBRARY) == 0 {
         return std::future::pending().await;
     }
+    let host = viewer.is_none();
     if let Some(path) = (host && mask & LIBRARY != 0).then(catalog_path).flatten() {
         let catalog = shared_catalog(&path).await?;
         return channel_with_catalog(c, mask, commands, catalog, |line| println!("{line}")).await;
@@ -95,7 +133,20 @@ pub async fn channel(
     } else {
         tx.write_all(b"EXT1").await?
     }
-    exchange(tx, rx, host, mask, commands, |line| println!("{line}")).await
+    let notices = viewer.as_ref().map(|viewer| viewer.notices.clone());
+    let newer = async {
+        match viewer {
+            Some(viewer) => viewer.knows_newer_host().await,
+            None => false,
+        }
+    };
+    exchange(tx, rx, host, mask, commands, newer, |line| {
+        match (&notices, Notice::read(&line)) {
+            (Some(notices), Some(notice)) => notices.show(notice),
+            _ => println!("{line}"),
+        }
+    })
+    .await
 }
 
 type CatalogState = (Vec<usize>, Vec<usize>);
@@ -243,7 +294,8 @@ async fn channel_with_catalog(
     ensure!(&magic == b"EXT1");
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<String>(16);
     let (lib_tx, mut lib_rx) = tokio::sync::mpsc::channel::<String>(16);
-    let wire = exchange(tx, rx, true, mask, Some(&mut cmd_rx), |event| {
+    let old = std::future::ready(false);
+    let wire = exchange(tx, rx, true, mask, Some(&mut cmd_rx), old, |event| {
         if event.starts_with("extras ") {
             emit(event.clone());
             let _ = lib_tx.try_send(event);
@@ -317,16 +369,44 @@ async fn channel_with_catalog(
     tokio::select! { r = wire => r, r = forward => r, r = manager => r }
 }
 
+/// How long a copy waits to know what the host understands. Longer than the question can take.
+const ANSWER_LIMIT: Duration = Duration::from_secs(1);
+
+async fn write_frame(tx: &mut quinn::SendStream, kind: u8, data: &[u8]) -> Result<()> {
+    tx.write_all(&[kind]).await?;
+    if kind == CLIP_BIN {
+        tx.write_all(&(data.len() as u32).to_be_bytes()).await?;
+    } else {
+        tx.write_all(&(data.len() as u16).to_be_bytes()).await?;
+    }
+    Ok(tx.write_all(data).await?)
+}
+
+/// Tells the host that it can send the newer messages too.
+async fn greet(tx: &mut quinn::SendStream, newer: &AtomicBool, understood: bool) -> Result<()> {
+    if understood {
+        newer.store(true, Relaxed);
+        let hello = [clipboard::SUB_NOTICE, clipboard::NEWER];
+        write_frame(tx, CLIP_BIN, &hello).await?;
+    }
+    Ok(())
+}
+
+/// `asked` tells the viewer whether the host understands the newer clipboard messages, and until
+/// then the host counts as an older one. The host learns the same from the first message of a viewer
+/// that got a yes.
 async fn exchange(
     mut tx: quinn::SendStream,
     mut rx: quinn::RecvStream,
     host: bool,
     mask: u8,
     commands: Option<&mut Receiver<String>>,
+    asked: impl Future<Output = bool>,
     emit: impl Fn(String),
 ) -> Result<()> {
     let nonce = rand::random::<u64>();
     emit(format!("extras {mask} {nonce}"));
+    let newer = AtomicBool::new(false);
     let send = async {
         let mut local;
         let lines = match commands {
@@ -337,25 +417,52 @@ async fn exchange(
             }
         };
         let prefix = format!("{nonce} ");
-        while let Some(line) = lines.recv().await {
+        tokio::pin!(asked);
+        let mut asking = !host && mask & TEXT != 0;
+        let patience = tokio::time::Instant::now() + ANSWER_LIMIT;
+        loop {
+            let line = tokio::select! {
+                answer = &mut asked, if asking => {
+                    asking = false;
+                    greet(&mut tx, &newer, answer).await?;
+                    continue;
+                }
+                line = lines.recv() => line,
+            };
+            let Some(line) = line else { break };
             let Some((k, s)) = line.strip_prefix(&prefix).and_then(|s| s.split_once(' ')) else {
                 continue;
             };
-            let kind = k.parse::<u8>()?;
-            let data = B64.decode(s)?;
+            let mut kind = k.parse::<u8>()?;
+            let mut data = B64.decode(s)?;
             if !valid(kind, data.len(), mask, !host)
                 || !content(kind, &data)
                 || (!host && kind == LIBRARY && !library_command(&data))
             {
                 continue;
             }
-            tx.write_all(&[kind]).await?;
             if kind == CLIP_BIN {
-                tx.write_all(&(data.len() as u32).to_be_bytes()).await?;
-            } else {
-                tx.write_all(&(data.len() as u16).to_be_bytes()).await?;
+                if let Some(notice) = clipboard::notice(&data) {
+                    emit(notice.line());
+                }
+                // Copied in the first moment of the session: the answer decides how it goes.
+                if asking
+                    && data[0] >= clipboard::SUB_TEXT
+                    && let Ok(answer) = tokio::time::timeout_at(patience, &mut asked).await
+                {
+                    asking = false;
+                    greet(&mut tx, &newer, answer).await?;
+                }
+                match clipboard::for_peer(data, newer.load(Relaxed)) {
+                    Outgoing::Send(form, bytes) => (kind, data) = (form, bytes),
+                    Outgoing::Outdated => {
+                        emit(Notice::Outdated.line());
+                        continue;
+                    }
+                    Outgoing::Skip => continue,
+                }
             }
-            tx.write_all(&data).await?;
+            write_frame(&mut tx, kind, &data).await?;
         }
         anyhow::bail!("interface encerrada")
     };
@@ -396,6 +503,14 @@ async fn exchange(
                 }
             }
             *stamp = Some(std::time::Instant::now());
+            if kind == CLIP_BIN && data[0] == clipboard::SUB_NOTICE {
+                if data[1] == clipboard::NEWER {
+                    newer.store(true, Relaxed);
+                } else if let Some(notice) = clipboard::notice(&data) {
+                    emit(notice.line());
+                }
+                continue;
+            }
             emit(format!("extra {kind} {}", B64.encode(data)));
         }
     };
@@ -450,7 +565,8 @@ impl DemoCatalog {
         // No stdin, filesystem catalog, app lookup or process control.
         let (send, mut commands) = tokio::sync::mpsc::channel(4);
         let (emit, mut events) = tokio::sync::mpsc::channel(4);
-        let wire = exchange(tx, rx, true, mask, Some(&mut commands), |event| {
+        let old = std::future::ready(false);
+        let wire = exchange(tx, rx, true, mask, Some(&mut commands), old, |event| {
             let _ = emit.try_send(event);
         });
         let ui = async {
@@ -609,10 +725,11 @@ mod tests {
             let (b, mut bi) = channel(4);
             let (ha, mut host) = channel(4);
             let (mb, mut peer) = channel(4);
-            let left = exchange(out, input, true, 19, Some(&mut ai), |s| {
+            let old = || std::future::ready(false);
+            let left = exchange(out, input, true, 19, Some(&mut ai), old(), |s| {
                 ha.try_send(s).unwrap()
             });
-            let right = exchange(sender, receiver, false, 19, Some(&mut bi), |s| {
+            let right = exchange(sender, receiver, false, 19, Some(&mut bi), old(), |s| {
                 mb.try_send(s).unwrap()
             });
             let verify = async {
@@ -1043,6 +1160,7 @@ mod tests {
                 true,
                 VIRTUAL,
                 Some(&mut cmd_rx),
+                std::future::ready(false),
                 move |line| {
                     let Some(b64) = line.strip_prefix("extra 8 ") else {
                         return;
@@ -1261,7 +1379,8 @@ mod clip_bin_tests {
                 let mut magic = [0u8; 4];
                 rx.read_exact(&mut magic).await?;
                 assert_eq!(&magic, b"EXT1");
-                exchange(tx, rx, true, TEXT, Some(&mut host_rx), |line| {
+                let old = std::future::ready(false);
+                exchange(tx, rx, true, TEXT, Some(&mut host_rx), old, |line| {
                     if let Some(b64) = line.strip_prefix("extra 32 ")
                         && let Ok(bytes) = B64.decode(b64)
                         && let Some(ch) = seen_slot.lock().unwrap().take()
@@ -1279,7 +1398,8 @@ mod clip_bin_tests {
         let (nonce_tx, nonce_rx) = tokio::sync::oneshot::channel::<String>();
         let nonce_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(nonce_tx)));
         let cli_task = tokio::spawn(async move {
-            exchange(tx, rx, false, TEXT, Some(&mut cli_rx), |line| {
+            let old = std::future::ready(false);
+            exchange(tx, rx, false, TEXT, Some(&mut cli_rx), old, |line| {
                 if let Some(rest) = line.strip_prefix("extras ")
                     && let Some((_, nonce)) = rest.split_once(' ')
                     && let Some(ch) = nonce_slot.lock().unwrap().take()
@@ -1297,6 +1417,221 @@ mod clip_bin_tests {
         assert_eq!(got, wire);
         cli_task.abort();
         host_task.abort();
+        Ok(())
+    }
+
+    /// How the version before subtypes 3 to 5 checks what arrives. A refusal ends its channel.
+    fn accepted_by_old(kind: u8, data: &[u8]) -> bool {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        match kind {
+            TEXT => {
+                (1..=16384).contains(&data.len())
+                    && !data.contains(&0)
+                    && std::str::from_utf8(data).is_ok()
+            }
+            CLIP_BIN if (2..=4 * 1024 * 1024).contains(&data.len()) => match data {
+                [1, png @ ..] => png.starts_with(PNG),
+                [2, high, low, rest @ ..] => {
+                    let size = usize::from(u16::from_be_bytes([*high, *low]));
+                    (1..=255).contains(&size)
+                        && size <= rest.len()
+                        && rest.len() - size <= 3_900_000
+                        && std::str::from_utf8(&rest[..size]).is_ok_and(clipboard::valid_basename)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    type Sender = tokio::sync::mpsc::Sender<String>;
+    type Lines = tokio::sync::mpsc::UnboundedReceiver<String>;
+
+    /// Runs one side of the channel. Returns where to write what its app would, the lines the app
+    /// would get and the code of the session.
+    async fn side(
+        (tx, rx): (quinn::SendStream, quinn::RecvStream),
+        host: bool,
+        asked: impl Future<Output = bool> + Send + 'static,
+    ) -> (Sender, Lines, String) {
+        let (commands, mut pending) = tokio::sync::mpsc::channel(16);
+        let (told, mut lines) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let ended = told.clone();
+            let end = exchange(tx, rx, host, TEXT, Some(&mut pending), asked, |line| {
+                let _ = told.send(line);
+            });
+            let _ = ended.send(format!("ended {:?}", end.await));
+        });
+        let hello = lines.recv().await.unwrap();
+        let nonce = hello.strip_prefix("extras 1 ").unwrap().to_owned();
+        (commands, lines, nonce)
+    }
+
+    async fn frame(rx: &mut quinn::RecvStream) -> Result<(u8, Vec<u8>)> {
+        let read = async {
+            let mut kind = [0];
+            rx.read_exact(&mut kind).await?;
+            let mut size = [0; 4];
+            let skip = if kind[0] == CLIP_BIN { 0 } else { 2 };
+            rx.read_exact(&mut size[skip..]).await?;
+            let mut data = vec![0; u32::from_be_bytes(size) as usize];
+            rx.read_exact(&mut data).await?;
+            Ok((kind[0], data))
+        };
+        tokio::time::timeout(Duration::from_secs(5), read).await?
+    }
+
+    type Stream = (quinn::SendStream, quinn::RecvStream);
+    async fn streams() -> Result<(Stream, Stream, impl Sized)> {
+        use crate::pair::{Grants, Identity};
+        let identity = Identity::generate(Grants::Desktop)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(identity.cert.clone().into())?;
+        let (server, _, _) = crate::net::server_with("127.0.0.1:0".parse()?, identity)?;
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+        client
+            .set_default_client_config(quinn::ClientConfig::with_root_certificates(roots.into())?);
+        let (pc, mac) = tokio::try_join!(
+            async { server.accept().await.unwrap().await },
+            client.connect(server.local_addr()?, "stream.local")?
+        )?;
+        let mut viewer = mac.open_bi().await?;
+        viewer.0.write_all(b"EXT1").await?;
+        let mut host = pc.accept_bi().await?;
+        host.1.read_exact(&mut [0; 4]).await?;
+        Ok((host, viewer, (server, client, pc, mac)))
+    }
+
+    fn sample_png() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(3000, 0x42);
+        png
+    }
+
+    #[tokio::test]
+    async fn an_older_version_never_gets_what_it_refuses() -> Result<()> {
+        let long = "x".repeat(clipboard::SHORT_TEXT + 1);
+        let png = sample_png();
+        let both = |text: &str| clipboard::encode_text_png(text, &png).unwrap();
+        let image = clipboard::encode_png(&png).unwrap();
+        let file = clipboard::encode_file("a.txt", b"a").unwrap();
+        let sent = [
+            (TEXT, b"antes".to_vec()),
+            (CLIP_BIN, clipboard::encode_text(&long).unwrap()),
+            (CLIP_BIN, vec![clipboard::SUB_NOTICE, clipboard::TOO_BIG]),
+            (CLIP_BIN, both("A1\tB1")),
+            (CLIP_BIN, both("https://a.com/x.png")),
+            (CLIP_BIN, both(&long)),
+            (CLIP_BIN, image.clone()),
+            (CLIP_BIN, file.clone()),
+        ];
+        let arrives = [
+            (TEXT, b"antes".to_vec()),
+            (TEXT, b"A1\tB1".to_vec()),
+            (CLIP_BIN, image.clone()),
+            (CLIP_BIN, image.clone()),
+            (CLIP_BIN, image),
+            (CLIP_BIN, file),
+        ];
+        // The host talks to an older viewer, and the viewer to an older host: one that says so and
+        // one that does not answer.
+        for (host, answers) in [(true, true), (false, true), (false, false)] {
+            let (pc, mac, _open) = streams().await?;
+            let (ours, (_theirs, mut old)) = if host { (pc, mac) } else { (mac, pc) };
+            let (commands, mut lines, nonce) = side(ours, host, async move {
+                if !answers {
+                    std::future::pending::<()>().await;
+                }
+                false
+            })
+            .await;
+            for (kind, data) in &sent {
+                let line = format!("{nonce} {kind} {}", B64.encode(data));
+                commands.send(line).await?;
+            }
+            for expected in &arrives {
+                let got = frame(&mut old).await?;
+                assert!(accepted_by_old(got.0, &got.1));
+                assert_eq!(&got, expected);
+            }
+            assert_eq!(lines.recv().await.unwrap(), Notice::Outdated.line());
+            assert_eq!(lines.recv().await.unwrap(), Notice::TooBig.line());
+            assert!(lines.try_recv().is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn newer_messages_go_only_after_both_sides_know() -> Result<()> {
+        const QUICK: Duration = Duration::from_millis(150);
+        let long = "x".repeat(clipboard::SHORT_TEXT + 1);
+        let text = clipboard::encode_text(&long).unwrap();
+        let both = clipboard::encode_text_png("A1", &sample_png()).unwrap();
+        let hello = vec![clipboard::SUB_NOTICE, clipboard::NEWER];
+
+        // The viewer asks first. Meanwhile what every version understands goes at once, and the
+        // rest waits for the answer.
+        let (mut pc, mac, _open) = streams().await?;
+        let (answer, asked) = tokio::sync::oneshot::channel::<bool>();
+        let (commands, mut lines, nonce) =
+            side(mac, false, async move { asked.await.unwrap_or(false) }).await;
+        assert!(tokio::time::timeout(QUICK, frame(&mut pc.1)).await.is_err());
+        for (kind, data) in [(TEXT, b"oi".to_vec()), (CLIP_BIN, text.clone())] {
+            let line = format!("{nonce} {kind} {}", B64.encode(data));
+            commands.send(line).await?;
+        }
+        assert_eq!(frame(&mut pc.1).await?, (TEXT, b"oi".to_vec()));
+        assert!(tokio::time::timeout(QUICK, frame(&mut pc.1)).await.is_err());
+        answer.send(true).unwrap();
+        assert_eq!(frame(&mut pc.1).await?, (CLIP_BIN, hello.clone()));
+        assert_eq!(frame(&mut pc.1).await?, (CLIP_BIN, text.clone()));
+        assert!(lines.try_recv().is_err());
+
+        // The host says it only later: long text stays behind until then, and goes after.
+        let (mut pc, mac, _open) = streams().await?;
+        let (answer, asked) = tokio::sync::oneshot::channel::<bool>();
+        let (commands, mut lines, nonce) =
+            side(mac, false, async move { asked.await.unwrap_or(false) }).await;
+        let line = format!("{nonce} 32 {}", B64.encode(&text));
+        commands.send(line.clone()).await?;
+        assert_eq!(lines.recv().await.unwrap(), Notice::Outdated.line());
+        answer.send(true).unwrap();
+        assert_eq!(frame(&mut pc.1).await?, (CLIP_BIN, hello.clone()));
+        commands.send(line).await?;
+        assert_eq!(frame(&mut pc.1).await?, (CLIP_BIN, text.clone()));
+        assert!(lines.try_recv().is_err());
+
+        // Two newer sides, with the host hearing the hello.
+        let (pc, mac, _open) = streams().await?;
+        let mut host = side(pc, true, std::future::ready(false)).await;
+        let mut viewer = side(mac, false, std::future::ready(true)).await;
+        // Its arrival shows that the hello, sent before it, arrived too.
+        let line = format!("{} 1 {}", viewer.2, B64.encode("oi"));
+        viewer.0.send(line).await?;
+        let line = format!("extra 1 {}", B64.encode("oi"));
+        assert_eq!(host.1.recv().await.unwrap(), line);
+        let warning = [clipboard::SUB_NOTICE, clipboard::ONE_FILE];
+        for host_sends in [true, false] {
+            let (from, to) = if host_sends {
+                (&mut host, &mut viewer)
+            } else {
+                (&mut viewer, &mut host)
+            };
+            for data in [&text[..], &both, &warning, &[clipboard::SUB_NOTICE, 77]] {
+                let line = format!("{} 32 {}", from.2, B64.encode(data));
+                from.0.send(line).await?;
+            }
+            for expected in [
+                format!("extra 32 {}", B64.encode(&text)),
+                format!("extra 32 {}", B64.encode(&both)),
+                Notice::OneFile.line(),
+            ] {
+                assert_eq!(to.1.recv().await.unwrap(), expected);
+            }
+            assert_eq!(from.1.recv().await.unwrap(), Notice::OneFile.line());
+        }
+        assert!(host.1.try_recv().is_err() && viewer.1.try_recv().is_err());
         Ok(())
     }
 }
