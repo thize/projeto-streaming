@@ -157,7 +157,7 @@ async fn lookup(addr: SocketAddr) -> Result<Vec<u8>> {
         ensure!(response.len() > 1 && response[0] <= 1);
         return Ok(response.to_vec());
     }
-    anyhow::bail!("Sem resposta. Confira o IP, a rede local e o compartilhamento.")
+    anyhow::bail!("Sem resposta. Confira o IP, a rede e o compartilhamento. De fora de casa, o roteador precisa encaminhar UDP 4343 e 4344.")
 }
 async fn pair(addr: SocketAddr, emit: &Emit<'_>) -> Result<String> {
     let response = lookup(addr).await?;
@@ -313,7 +313,7 @@ async fn exchange_media(
     if address.is_empty() {
         return discover(emit).await;
     }
-    let addr = destination(address).context("Use um endereço IPv4 ou IPv6 da rede local")?;
+    let addr = destination(address).context("Use um endereço IPv4 ou IPv6 válido")?;
     let token = if saved.is_empty() {
         pair(addr, emit).await?
     } else {

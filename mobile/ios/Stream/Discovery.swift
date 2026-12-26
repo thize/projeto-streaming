@@ -54,8 +54,8 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         }
     }
 
-    // Match the native LAN policy. Manual connections may also use a local
-    // tunnel and a custom port. Bonjour must never advertise loopback.
+    // Same rule as `lan::routable`: a typed address may be local, a tunnel or public,
+    // with an optional port. Bonjour stays restricted to local addresses in `matches`.
     static func validDestination(_ raw: String) -> Bool {
         let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty, !value.utf8.contains(0) else { return false }
@@ -75,12 +75,17 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         }
         var v4 = in_addr()
         if !bracketed, inet_pton(AF_INET,host,&v4) == 1 {
-            return localV4(v4) || withUnsafeBytes(of:v4) { $0[0] == 127 }
+            return withUnsafeBytes(of:v4) { bytes in
+                !bytes.allSatisfy { $0 == 0 } && !bytes.allSatisfy { $0 == 255 } &&
+                !(224...239).contains(bytes[0]) && !(bytes[0] == 169 && bytes[1] == 254)
+            }
         }
         var v6 = in6_addr()
         guard inet_pton(AF_INET6,host,&v6) == 1 else { return false }
         return withUnsafeBytes(of:v6) { bytes in
-            bytes[0] & 0xfe == 0xfc || (bytes[15] == 1 && bytes.prefix(15).allSatisfy { $0 == 0 })
+            let mapped = bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+            return !bytes.allSatisfy { $0 == 0 } && bytes[0] != 0xff &&
+                !(bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80) && !mapped
         }
     }
 

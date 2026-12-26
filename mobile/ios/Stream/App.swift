@@ -49,10 +49,10 @@ private struct ManualConnection: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("192.168.1.10 ou fd12::10", text: $address).keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("IPv4 ou IPv6 local") } footer: {
+                    TextField("192.168.1.10 ou IP público", text: $address).keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("IPv4 ou IPv6") } footer: {
                     if !address.isEmpty && !Discovery.validDestination(address) {
-                        Text("Confira o IP local e a porta. Use um endereço como 192.168.1.10 ou [fd12::10]:4343.")
+                        Text("Confira o IP e a porta. Use um IP local ou público, como 192.168.1.10, 203.0.113.42 ou [fd12::10]:4343.")
                             .foregroundStyle(.red).accessibilityIdentifier("access.invalidIP")
                     }
                 }

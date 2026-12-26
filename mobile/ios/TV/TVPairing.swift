@@ -39,7 +39,7 @@ struct TVAddComputer: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .accessibilityIdentifier("access.address")
             if !address.isEmpty && !Discovery.validDestination(address) {
-                Text("Confira o IP local e a porta. Use um endereço como 192.168.1.10 ou [fd12::10]:4343.")
+                Text("Confira o IP e a porta. Use um IP local ou público, como 192.168.1.10, 203.0.113.42 ou [fd12::10]:4343.")
                     .font(.callout).foregroundStyle(.red)
             }
             Toggle("Entrar com senha", isOn: $guest)

@@ -28,15 +28,17 @@ enum DiscoveryTest {
             precondition(!Discovery.matches(ip, [record(ip)]))
         }
         for address in [" 192.168.1.3 ", "127.0.0.1", "100.127.0.1:65535", "::1",
-                        "fd12::10", "[fd12::10]:4343", "[::1]:1", "172.31.255.255"] {
+                        "fd12::10", "[fd12::10]:4343", "[::1]:1", "172.31.255.255", "8.8.8.8",
+                        "203.0.113.42:4343", "100.128.0.1", "2001:db8::1", "[2804:14d:5c60::10]:4343"] {
             precondition(Discovery.validDestination(address), address)
         }
-        for address in ["", "8.8.8.8", "100.128.0.1", "fe80::1", "host", "::", "10.0.0.1:0",
+        for address in ["", "0.0.0.0", "169.254.1.1", "224.0.0.1", "239.255.255.255", "255.255.255.255",
+                        "fe80::1", "febf::1", "ff02::1", "host", "::", "10.0.0.1:0", "8.8.8.8:0",
                         "10.0.0.1:65536", "[::1]", "[127.0.0.1]:1", "[::1]:+1", "127.0.0.1\0other",
                         "10.0.0.1\n10.0.0.2", "fd00::1\u{202E}", "::ffff:10.0.0.1"] {
             precondition(!Discovery.validDestination(address), address)
         }
-        print("Manual LAN destination and port tests passed")
+        print("Manual destination and port tests passed")
         let resolved = [record("10.0.0.2"), record("fd00::1")]
         precondition(Discovery.matches("FD00:0::1", resolved))
         precondition(!Discovery.matches("fd00::2", resolved))
