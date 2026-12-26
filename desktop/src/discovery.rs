@@ -65,11 +65,11 @@ pub async fn publish(addr: SocketAddr) -> Result<()> {
     let mut buffer = [0; 512];
     let mut next = Instant::now();
     loop {
-        let (n, from) = socket.recv_from(&mut buffer).await?;
+        let (n, from) = crate::nearby::next_packet(&socket, &mut buffer).await?;
         let SocketAddr::V4(peer) = from else { continue };
         if peer.ip().is_private() && buffer[..n] == query && Instant::now() >= next {
             next = Instant::now() + Duration::from_millis(200);
-            socket.send_to(&answer, from).await?;
+            let _ = socket.send_to(&answer, from).await;
         }
     }
 }

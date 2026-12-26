@@ -614,6 +614,30 @@ pub async fn scan_info(fresh: bool) -> Result<()> {
     Ok(())
 }
 
+/// True when the error belongs to one packet and the socket still works. Windows reports a packet
+/// larger than the buffer this way, and also an answer that found the peer's port closed.
+fn only_that_packet(err: &std::io::Error) -> bool {
+    const WSAEMSGSIZE: i32 = 10040;
+    const WSAENETRESET: i32 = 10052;
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+    ) || (cfg!(windows) && matches!(err.raw_os_error(), Some(WSAEMSGSIZE | WSAENETRESET)))
+}
+
+/// The next packet, whatever strangers send in between: anyone on the network can reach these ports.
+pub(crate) async fn next_packet(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    loop {
+        match socket.recv_from(buf).await {
+            Err(err) if only_that_packet(&err) => {}
+            result => return result,
+        }
+    }
+}
+
 pub(crate) async fn advertise(
     socket: &UdpSocket,
     addr: SocketAddr,
@@ -626,7 +650,7 @@ pub(crate) async fn advertise(
     let mut buf = [0; 64];
     let has_vdisplay = virtual_display_available();
     loop {
-        let (n, peer) = socket.recv_from(&mut buf).await?;
+        let (n, peer) = next_packet(socket, &mut buf).await?;
         let is_search = &buf[..n] == SEARCH;
         let is_unicast = &buf[..n] == HELLO || &buf[..n] == INFO;
         if (!is_search && !is_unicast)
@@ -2061,6 +2085,44 @@ mod tests {
         assert!(verify_retry(false, "a", Some("a")).is_err());
         assert!(verify_retry(true, "b", Some("a")).is_err());
         assert!(verify_retry(true, "a", Some("a")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_stray_packet_does_not_take_the_host_down() -> Result<()> {
+        let host = UdpSocket::bind("127.0.0.1:0").await?;
+        let to = host.local_addr()?;
+        let off = || Arc::new(AtomicBool::new(false));
+        let announce = advertise(
+            &host,
+            "0.0.0.0:4343".parse()?,
+            b"cert",
+            off(),
+            off(),
+            off(),
+            "PC".into(),
+        );
+        let client = async {
+            let peer = UdpSocket::bind("127.0.0.1:0").await?;
+            // Larger than anything the host reads, which Windows reports as an error.
+            peer.send_to(&[0; 1200], to).await?;
+            // Asks and leaves, so the answer finds the port closed.
+            let gone = UdpSocket::bind("127.0.0.1:0").await?;
+            gone.send_to(HELLO, to).await?;
+            drop(gone);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            peer.send_to(HELLO, to).await?;
+            let mut buf = [0; 64];
+            let n = timeout(Duration::from_secs(5), peer.recv(&mut buf)).await??;
+            ensure!(buf[..n].starts_with(HELLO));
+            Ok(())
+        };
+        tokio::select! {
+            result = announce => {
+                result?;
+                anyhow::bail!("the announcement ended")
+            }
+            result = client => result,
+        }
     }
 
     #[tokio::test]
