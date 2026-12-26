@@ -3,7 +3,8 @@ use super::{Backoff, Notice, Service, mix, output};
 use anyhow::{Result, ensure};
 use concurrent_queue::ConcurrentQueue;
 use cpal::{
-    BufferSize, Device, SampleFormat, Stream, StreamConfig, SupportedBufferSize,
+    BufferSize, Device, SampleFormat, SampleRate, Stream, StreamConfig, SupportedBufferSize,
+    SupportedStreamConfig,
     traits::{DeviceTrait, StreamTrait},
 };
 use std::{
@@ -15,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 type Block = [f32; 480];
+const RATE: SampleRate = SampleRate(48_000);
 /// 100 ms ring capacity (20 × 5 ms blocks) absorbs WAN bursts without hard overflows.
 const CAPACITY: usize = 20;
 /// Minimum prime target (15 ms) preserves ultra-low LAN latency on small callbacks.
@@ -32,8 +34,51 @@ const SPARE_BLOCKS: usize = 1;
 const TRIM_COOLDOWN_FRAMES: u64 = 48_000 / 10;
 /// Sound that comes back later than this was a pause or an outage, not jitter.
 const LATE_FRAMES: u64 = 48_000 / 10;
-/// 5 ms at 48 kHz asked of the device, so it does not pick a larger buffer on its own.
-const DEVICE_FRAMES: u32 = 240;
+/// 5 ms at 48 kHz asked of the device, so it does not pick a larger buffer on its own. ALSA divides it
+/// into four periods, and the sound servers behind it do not keep up with less than 10 ms.
+const DEVICE_FRAMES: u32 = if cfg!(target_os = "linux") { 480 } else { 240 };
+/// 80 ms, for a sound server that works in very large steps.
+const DEVICE_FRAMES_MAX: u32 = 3840;
+
+/// Notices a device that keeps taking less sound than arrives. PipeWire and PulseAudio may work in
+/// larger steps than the buffer asked of them, and then part of every step plays as silence.
+struct Appetite {
+    frames: u32,
+    dropped: u64,
+    /// Blocks lost lately, forgiven at two a second.
+    hunger: u64,
+    /// What piled up while the device was being opened says nothing about it.
+    opening: bool,
+}
+impl Default for Appetite {
+    fn default() -> Self {
+        Self {
+            frames: DEVICE_FRAMES,
+            dropped: 0,
+            hunger: 0,
+            opening: true,
+        }
+    }
+}
+impl Appetite {
+    /// Called once a second with the blocks that never played so far. 200 arrive in that time.
+    /// Returns true when the device has to be opened again with a larger buffer.
+    fn grew(&mut self, dropped: u64) -> bool {
+        let lost = dropped.wrapping_sub(self.dropped);
+        self.dropped = dropped;
+        if std::mem::take(&mut self.opening) || self.frames >= DEVICE_FRAMES_MAX {
+            return false;
+        }
+        // A single late burst from the network counts as ten at most, which is not enough.
+        self.hunger = (self.hunger + lost.min(10)).saturating_sub(2);
+        if self.hunger < 12 {
+            return false;
+        }
+        (self.hunger, self.opening) = (0, true);
+        self.frames *= 2;
+        true
+    }
+}
 
 #[derive(Default)]
 struct Counters {
@@ -42,6 +87,7 @@ struct Counters {
     longest: AtomicU64,
     starved: AtomicU64,
     overflow: AtomicU64,
+    trimmed: AtomicU64,
     muted: AtomicBool,
     switches: AtomicU64,
     producer: Option<std::thread::Thread>,
@@ -274,6 +320,7 @@ impl Samples {
                     && self.trim_cooldown_frames == 0
                 {
                     self.trim = true;
+                    self.counters.trimmed.fetch_add(1, Relaxed);
                     self.trim_cooldown_frames = TRIM_COOLDOWN_FRAMES;
                 }
             } else {
@@ -364,9 +411,28 @@ fn qpc_us() -> u64 {
     }
     (time as f64 * 1e6 / freq as f64) as u64
 }
-fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -> Result<Sink> {
+/// ALSA offers 44.1 kHz first even where 48 kHz works, and then everything is resampled twice.
+fn output_config(device: &Device) -> Result<SupportedStreamConfig> {
+    let first = device.default_output_config()?;
+    if !cfg!(target_os = "linux") || first.sample_rate() == RATE {
+        return Ok(first);
+    }
+    let better = device.supported_output_configs()?.find_map(|range| {
+        (range.channels() == first.channels() && range.sample_format() == first.sample_format())
+            .then(|| range.try_with_sample_rate(RATE))
+            .flatten()
+    });
+    Ok(better.unwrap_or(first))
+}
+fn open(
+    device: Device,
+    ring: Ring,
+    counters: Arc<Counters>,
+    diagnostic: bool,
+    frames: u32,
+) -> Result<Sink> {
     let name = device.name().ok();
-    let cfg = device.default_output_config()?;
+    let cfg = output_config(&device)?;
     ensure!(
         (16000..=192000).contains(&cfg.sample_rate().0)
             && cfg.sample_format() == SampleFormat::F32
@@ -414,7 +480,7 @@ fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -
             None,
         )
     };
-    let stream = match short_buffer(cfg.buffer_size()) {
+    let stream = match short_buffer(cfg.buffer_size(), frames) {
         Some(buffer_size) => build(StreamConfig {
             buffer_size,
             ..cfg.config()
@@ -428,10 +494,10 @@ fn open(device: Device, ring: Ring, counters: Arc<Counters>, diagnostic: bool) -
         name,
     })
 }
-fn short_buffer(supported: &SupportedBufferSize) -> Option<BufferSize> {
+fn short_buffer(supported: &SupportedBufferSize, frames: u32) -> Option<BufferSize> {
     match supported {
-        SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&DEVICE_FRAMES) => {
-            Some(BufferSize::Fixed(DEVICE_FRAMES))
+        SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&frames) => {
+            Some(BufferSize::Fixed(frames))
         }
         _ => None,
     }
@@ -512,7 +578,7 @@ impl Playback {
         std::thread::Builder::new()
             .name("audio-output".into())
             .spawn(move || {
-                let prepare = |d| open(d, ring.clone(), counters.clone(), diagnostic);
+                let mut appetite = Appetite::default();
                 let mut sink: Option<Sink> = None;
                 let mut backoff = Backoff::default();
                 let mut opening = Some(send);
@@ -520,7 +586,10 @@ impl Playback {
                 let (mut down, mut waiting) = (false, false);
                 loop {
                     // Never redirect an explicitly named microphone return to the system default.
-                    let change = refresh(&mut sink, requested.clone(), &mut backoff, prepare);
+                    let change = refresh(&mut sink, requested.clone(), &mut backoff, |device| {
+                        let (ring, counters) = (ring.clone(), counters.clone());
+                        open(device, ring, counters, diagnostic, appetite.frames)
+                    });
                     let lost = sink.as_ref().is_none_or(|s| s.failed.load(Relaxed));
                     match &change {
                         Ok(true) => {
@@ -550,7 +619,19 @@ impl Playback {
                         let _ = tx.send(!lost);
                     }
                     (requested, reply) = loop {
-                        match commands.recv_timeout(Duration::from_secs(1)) {
+                        let next = commands.recv_timeout(Duration::from_secs(1));
+                        let unused =
+                            counters.overflow.load(Relaxed) + counters.trimmed.load(Relaxed);
+                        if cfg!(target_os = "linux")
+                            && sink.is_some()
+                            && matches!(next, Err(RecvTimeoutError::Timeout))
+                            && appetite.grew(unused)
+                        {
+                            eprintln!("audio_buffer_frames={}", appetite.frames);
+                            sink = None;
+                            break (target.clone(), None);
+                        }
+                        match next {
                             Err(RecvTimeoutError::Disconnected) => return,
                             // A named output is only looked up again after it fails.
                             Err(RecvTimeoutError::Timeout)
@@ -638,14 +719,15 @@ impl Drop for Playback {
         let c = &self.counters;
         let pending = self.ring.len() + c.wide.as_ref().map_or(0, |w| w.len());
         eprintln!(
-            "audio_frames={} underruns={} overflow_blocks={} output_changes={} pending_blocks={} longest_callback={} silent_frames={}",
+            "audio_frames={} underruns={} overflow_blocks={} output_changes={} pending_blocks={} longest_callback={} silent_frames={} trimmed_blocks={}",
             c.rendered.load(Relaxed),
             c.underruns.load(Relaxed),
             c.overflow.load(Relaxed),
             c.switches.load(Relaxed),
             pending,
             c.longest.load(Relaxed),
-            c.starved.load(Relaxed)
+            c.starved.load(Relaxed),
+            c.trimmed.load(Relaxed)
         );
     }
 }
@@ -874,7 +956,36 @@ fn trimming_the_backlog_blends_instead_of_jumping() {
 #[test]
 fn a_short_device_buffer_is_asked_only_when_supported() {
     let range = |min, max| SupportedBufferSize::Range { min, max };
-    assert_eq!(short_buffer(&range(15, 4096)), Some(BufferSize::Fixed(240)));
-    assert_eq!(short_buffer(&range(480, 4096)), None);
-    assert_eq!(short_buffer(&SupportedBufferSize::Unknown), None);
+    assert_eq!(
+        short_buffer(&range(15, 4096), 240),
+        Some(BufferSize::Fixed(240))
+    );
+    assert_eq!(short_buffer(&range(480, 4096), 240), None);
+    assert_eq!(short_buffer(&SupportedBufferSize::Unknown, 240), None);
+}
+
+#[test]
+fn a_device_that_falls_behind_gets_a_larger_buffer() {
+    let mut appetite = Appetite::default();
+    let first = appetite.frames;
+    // What was lost before the device opened, clock drift and one late burst are not hunger.
+    for dropped in [50, 51, 52, 72, 72, 73, 74, 75, 76] {
+        assert!(!appetite.grew(dropped));
+    }
+    // Losses that last, even when they skip a second.
+    let mut dropped = 76;
+    let seconds = (1..)
+        .find(|second| {
+            dropped += if second % 3 == 0 { 0 } else { 8 };
+            appetite.grew(dropped)
+        })
+        .unwrap();
+    assert!((2..=5).contains(&seconds), "{seconds}");
+    assert_eq!(appetite.frames, first * 2);
+    assert!(!appetite.grew(dropped + 60), "lost while it opened again");
+    for _ in 0..20 {
+        dropped += 100;
+        appetite.grew(dropped);
+    }
+    assert_eq!(appetite.frames, DEVICE_FRAMES_MAX);
 }

@@ -293,6 +293,14 @@ fn retryable(reason: Option<quinn::ConnectionError>) -> bool {
     )
 }
 
+/// A packet as the computer expects it: in a shared room the ticket goes first.
+fn ticketed(ticket: Option<&[u8; 16]>, p: &[u8; 24]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(40);
+    packet.extend_from_slice(ticket.map_or(&[], |t| &t[..]));
+    packet.extend_from_slice(p);
+    packet
+}
+
 async fn exchange_media(
     address: &str,
     saved: &str,
@@ -483,6 +491,7 @@ async fn exchange_media(
     let mut held = 0u8;
     let mut pointer = [0u8; 24];
     let mut mouse = input::Pointer::default();
+    let mut rest = input::Rest::default();
     // The phone only reports changes; repeats and keep-alives are timed here.
     let mut pads = stream_access::pad::Sender::default();
     loop {
@@ -499,11 +508,22 @@ async fn exchange_media(
         let repeat = pads.wake();
         let wake = frames.as_ref().map(rfd::Video::wake);
         let again = mouse.deadline();
+        let hold = rest.deadline();
         tokio::select! {
             ()=async{tokio::time::sleep_until(again.unwrap().into()).await},if again.is_some()=>{
                 if let Some(mut p)=mouse.take() {
                     seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
                     let _=c.send_datagram(p.to_vec().into());
+                    rest.sent(&p,std::time::Instant::now());
+                }
+            }
+            ()=async{tokio::time::sleep_until(hold.unwrap().into()).await},if hold.is_some()&&(!shared||ticket!=[0;16])=>{
+                let now=std::time::Instant::now();
+                let alive=live.control.keys.lock().unwrap().fresh(now);
+                if let Some(mut p)=rest.repeat(alive,now) {
+                    seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
+                    let _=c.send_datagram(ticketed(shared.then_some(&ticket),&p).into());
+                    rest.sent(&p,now);
                 }
             }
             ()=async{tokio::time::sleep_until(wake.unwrap()).await},if wake.is_some()=>{}
@@ -527,6 +547,7 @@ async fn exchange_media(
                 input.clear();
                 live.control.keys.lock().unwrap().release();
                 held=0;
+                rest.clear();
                 pads.restart();
                 emit(22,if ticket==[0;16]{b"Observador"}else{b"Controle"});
             }
@@ -584,17 +605,20 @@ async fn exchange_media(
                     pads.set(usize::from(p[5]), p[6..19].try_into()?);
                     continue;
                 }
+                let now=std::time::Instant::now();
+                if p[4]==10 && (!shared||ticket!=[0;16]) && let Some(mut old)=rest.before(&p,now) {
+                    seq=seq.wrapping_add(1);old[..4].copy_from_slice(&seq.to_be_bytes());
+                    let _=c.send_datagram(ticketed(shared.then_some(&ticket),&old).into());
+                }
                 seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
                 if shared {
                     if ticket!=[0;16] && p[4]==10 {
-                        let mut packet=Vec::with_capacity(40);
-                        packet.extend_from_slice(&ticket);
-                        packet.extend_from_slice(&p);
-                        c.send_datagram(packet.into())?;
+                        c.send_datagram(ticketed(Some(&ticket),&p).into())?;
+                        rest.sent(&p,now);
                     }
                 } else if let Some(tx)=ordered.as_mut(){
                     // The computer releases everything, so the next snapshot presses again.
-                    if p[4]==16 && p[5]==2 {held=0;mouse.cancel();}
+                    if p[4]==16 && p[5]==2 {held=0;mouse.cancel();rest.clear();}
                     // Windows desktop mode separates scan codes from pointer snapshots.
                     if p[4]==10 {
                         for (i,key) in [17,30,31,32,57,18,33].into_iter().enumerate(){
@@ -609,15 +633,26 @@ async fn exchange_media(
                             timeout(WAIT,tx.write_all(&keep)).await??;
                         }
                     }
+                    // The computer only scrolls for a pointer it heard from a moment ago, and a remote
+                    // control or a resting finger may have been quiet for longer than that.
+                    if p[4]==17 {
+                        let mut here=pointer;
+                        here[..4].copy_from_slice(&seq.to_be_bytes());here[4]=10;here[14]=1;
+                        mouse.send(&mut here,now);
+                        timeout(WAIT,tx.write_all(&here)).await??;
+                        rest.sent(&here,now);
+                        seq=seq.wrapping_add(1);p[..4].copy_from_slice(&seq.to_be_bytes());
+                    }
                     let mut ordered=true;
                     if p[4]==10 {
-                        ordered=mouse.send(&mut p,std::time::Instant::now());
+                        ordered=mouse.send(&mut p,now);
                         // A stalled stream does not hold the movement back.
                         let _=c.send_datagram(p.to_vec().into());
+                        rest.sent(&p,now);
                     }
                     if ordered {timeout(WAIT,tx.write_all(&p)).await??;}
                 }
-                else if p[4]==10 {c.send_datagram(p.to_vec().into())?}
+                else if p[4]==10 {c.send_datagram(p.to_vec().into())?;rest.sent(&p,now);}
             }
             _=beat.tick(),if ordered.is_some()=>{
                 let due=live.control.keys.lock().unwrap().due(held,std::time::Instant::now());
@@ -845,6 +880,24 @@ pub unsafe extern "C" fn stream_key_scancode(
             0
         }
     }
+}
+
+/// Queue a turn of the mouse wheel (packet type 17) for desktop (`DTP1`) sessions; dropped on others.
+/// 120 is one notch. Positive `vertical` scrolls up and positive `horizontal` scrolls right.
+/// Returns 1 if queued, 0 if there is nothing to scroll or the session refused it.
+///
+/// # Safety
+/// Pointer must refer to a live session until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stream_scroll(ptr: *mut Session, vertical: i16, horizontal: i16) -> i32 {
+    if ptr.is_null() || (vertical, horizontal) == (0, 0) {
+        return 0;
+    }
+    let mut p = [0u8; 24];
+    p[4] = 17;
+    p[5..7].copy_from_slice(&vertical.clamp(-2400, 2400).to_be_bytes());
+    p[7..9].copy_from_slice(&horizontal.clamp(-2400, 2400).to_be_bytes());
+    i32::from(unsafe { &*ptr }.input.push(p).is_ok())
 }
 
 /// Report that the interface is alive and in focus (`focused != 0`), from its own thread and

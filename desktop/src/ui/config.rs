@@ -22,6 +22,31 @@ const ENCODERS: [(&str, &str); 5] = [
     ("qsv", "QSV (Intel)"),
     ("cpu", "CPU (libx264)"),
 ];
+/// Linux offers what `stream-capture --probe` opened; without it, the NVIDIA and CPU paths of ffmpeg.
+fn linux_encoders(probed: &[String]) -> Vec<(&'static str, &'static str)> {
+    let has = |suffix: &str| probed.iter().any(|name| name.ends_with(suffix));
+    let mut list = vec![ENCODERS[0]];
+    if probed.is_empty() || has("_nvenc") {
+        list.push(ENCODERS[1]);
+    }
+    if has("_vaapi") {
+        list.push(("vaapi", "VA-API (Intel/AMD)"));
+    }
+    if has("_v4l2m2m") {
+        list.push(("v4l2m2m", "V4L2 (chip da placa)"));
+    }
+    list.push(ENCODERS[4]);
+    list
+}
+
+fn encoder_choices(probed: &[String]) -> Vec<(&'static str, &'static str)> {
+    if cfg!(target_os = "linux") {
+        linux_encoders(probed)
+    } else {
+        ENCODERS.to_vec()
+    }
+}
+
 const WEBCAM: [(&str, &str); 3] = [
     ("off", "Desativada"),
     ("obs", "Apps (OBS Virtual Camera · 640×360)"),
@@ -727,7 +752,9 @@ impl Lobby {
             },
         );
         let covers = self.devices.cover_choices();
-        let cover_pick = if covers.is_empty() {
+        let cover_pick = if cfg!(target_os = "linux") {
+            note(t, "Indisponível no Linux").into_any_element()
+        } else if covers.is_empty() {
             note(t, "Requer 2ª tela").into_any_element()
         } else {
             let selected = covers
@@ -788,19 +815,20 @@ impl Lobby {
                 }
             },
         );
+        let encoders = encoder_choices(self.devices.encoders());
         let encoder = dropdown(
             self,
             t,
             "host-encoder",
-            ENCODERS.iter().map(|(_, l)| (*l).to_owned()).collect(),
-            ENCODERS
+            encoders.iter().map(|(_, l)| (*l).to_owned()).collect(),
+            encoders
                 .iter()
                 .position(|(v, _)| *v == h.encoder_backend)
                 .unwrap_or(0),
             220.,
             cx,
-            |s, i, _| {
-                if let Some((value, _)) = ENCODERS.get(i) {
+            move |s, i, _| {
+                if let Some((value, _)) = encoders.get(i) {
                     s.settings.host.encoder_backend = (*value).to_owned();
                     s.persist_and_apply_host_settings();
                 }
@@ -945,7 +973,11 @@ impl Lobby {
             opt_row(
                 t,
                 "Saída da voz do cliente",
-                text("Detecta CABLE Input / BlackHole automaticamente."),
+                text(if cfg!(target_os = "linux") {
+                    "Escolha a saída que alimenta o seu microfone virtual."
+                } else {
+                    "Detecta CABLE Input / BlackHole automaticamente."
+                }),
                 self.ui.highlighted("host-mic"),
                 voice_pick,
             ),

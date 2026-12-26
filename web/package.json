@@ -1,1 +1,1 @@
-{"name":"stream-web","private":true,"type":"module","scripts":{"build":"tsc","test":"node browser-test.mjs"},"devDependencies":{"typescript":"5.9.3","playwright-core":"1.57.0"}}
+{"name":"stream-web","private":true,"type":"module","scripts":{"build":"tsc && tsc -p tsconfig.tv.json","test":"node browser-test.mjs"},"devDependencies":{"typescript":"5.9.3","playwright-core":"1.57.0"}}

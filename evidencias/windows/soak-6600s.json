@@ -1,0 +1,18 @@
+{
+  "version": "a07483a+local",
+  "sha256": "5792cf4ae96f61dcfd6ab6057012149bf80d6a572322dbe60cea33c2d21219e1",
+  "system": "Windows 11",
+  "machine": "AMD64",
+  "seconds": 6600,
+  "fps": 60,
+  "encoder": "h264_nvenc",
+  "reliable": true,
+  "approved": false,
+  "reasons": [
+    "TimeoutError"
+  ],
+  "elapsed": 6668,
+  "delivered": 4215103,
+  "lost": 0,
+  "scope": "Sem aprovação. A cena de 6600 s não terminou no prazo de 6660 s porque atrasou enquanto outros programas saturavam o computador: a entrega caiu de cerca de 690 para 360 blocos por segundo entre 2400 e 3600 s e depois voltou. Nenhum bloco perdido até o corte."
+}

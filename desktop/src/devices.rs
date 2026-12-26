@@ -142,6 +142,18 @@ pub struct Hardware {
     outputs: Vec<String>,
     screens: Vec<(String, String)>,
     cover_screens: Vec<(String, String)>,
+    /// Linux only: what `stream-capture --probe` opened.
+    encoders: Vec<String>,
+}
+
+/// The screen chosen before comes back without a dialog. `linux_portal` writes this file.
+pub fn portal_remembered() -> bool {
+    std::env::var_os("HOME").is_some_and(|home| Path::new(&home).join("stream/portal").is_file())
+}
+
+pub fn wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
 pub fn probe_hardware() -> Hardware {
@@ -177,7 +189,10 @@ pub fn probe_hardware() -> Hardware {
         if let Ok(out) = cmd.arg("displays").output() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 if let Some((key, name)) = line.split_once(' ') {
-                    found.cover_screens.push((key.into(), name.into()));
+                    // Only Windows and Mac can blank a second screen.
+                    if !cfg!(target_os = "linux") {
+                        found.cover_screens.push((key.into(), name.into()));
+                    }
                     if !name.ends_with("indisponível") {
                         found.screens.push((key.into(), name.into()));
                     }
@@ -185,7 +200,36 @@ pub fn probe_hardware() -> Hardware {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(path) = std::env::current_exe() {
+        let capture = path.with_file_name("native").join("stream-capture");
+        if capture.is_file() {
+            let mut cmd = Command::new(capture);
+            quick::quiet(&mut cmd);
+            if let Ok(out) = cmd.arg("--probe").output() {
+                found.encoders = probed_encoders(&out.stdout);
+            }
+        }
+    }
     found
+}
+
+/// The list of the JSON `stream-capture --probe` prints.
+#[cfg(any(test, target_os = "linux"))]
+fn probed_encoders(output: &[u8]) -> Vec<String> {
+    serde_json::from_slice::<serde_json::Value>(output)
+        .ok()
+        .and_then(|v| serde_json::from_value(v.get("encoders")?.clone()).ok())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_probe_lists_encoders() {
+    assert_eq!(
+        probed_encoders(br#"{"encoders":["h264_vaapi","libx264"],"sources":[]}"#),
+        ["h264_vaapi", "libx264"]
+    );
+    assert!(probed_encoders(b"error").is_empty());
 }
 
 const SAVED_SCREEN: &str = "Tela salva";
@@ -202,6 +246,7 @@ pub struct Devices {
     writer: Option<virtual_camera::obs::Camera>,
     sound: bool,
     outputs: Vec<String>,
+    encoders: Vec<String>,
     screens: Vec<(String, String)>,
     cover_screens: Vec<(String, String)>,
     /// 0 = auto-detect virtual audio cable, 1 = explicitly disabled, 2+ = outputs[mic - 2].
@@ -235,7 +280,11 @@ fn sequence() -> u32 {
     // No parameters or borrowed data.
     unsafe { GetClipboardSequenceNumber() }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn sequence() -> u32 {
+    crate::clipboard::sequence()
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn sequence() -> u32 {
     0
 }
@@ -368,6 +417,7 @@ impl Devices {
         self.apps &= self.registered;
         self.screens = found.screens;
         self.cover_screens = found.cover_screens;
+        self.encoders = found.encoders;
         self.mic = match prev_mic.as_deref() {
             None => 0,
             Some("") => 1,
@@ -671,6 +721,12 @@ impl Devices {
     pub(crate) fn screen_choices(&self) -> (Vec<String>, usize) {
         let mut labels = vec![if self.loading {
             "Padrão".to_owned()
+        } else if cfg!(target_os = "linux") {
+            if wayland_session() {
+                "Tela escolhida no aviso do sistema".to_owned()
+            } else {
+                "Tela inteira".to_owned()
+            }
         } else if self.screens.is_empty() {
             "Padrão (sem alternativas)".to_owned()
         } else {
@@ -678,6 +734,10 @@ impl Devices {
         }];
         labels.extend(self.screens.iter().map(|(_, name)| name.clone()));
         (labels, self.screen.min(self.screens.len()))
+    }
+    /// Encoders detected on this Linux Host.
+    pub(crate) fn encoders(&self) -> &[String] {
+        &self.encoders
     }
     pub(crate) fn set_screen(&mut self, index: usize) {
         self.screen = index.min(self.screens.len());
@@ -716,6 +776,7 @@ impl Devices {
         let auto = match auto_virtual_mic_output(&self.outputs) {
             _ if self.loading => "Auto".to_owned(),
             Some(i) => format!("Auto ({})", self.outputs[i]),
+            None if cfg!(target_os = "linux") => "Auto (sem microfone virtual)".to_owned(),
             None => "Auto (instale VB-Cable)".to_owned(),
         };
         let mut labels = vec![auto, "Desativado".to_owned()];
@@ -838,7 +899,7 @@ impl Devices {
                     let _reset = Reset(busy);
                     if let Some(bin) = crate::clipboard::read_rich_bin() {
                         let _ = tx.try_send(format!("{token} 32 {}", B64.encode(bin)));
-                    } else if let Some(text) = fallback_text
+                    } else if let Some(text) = crate::clipboard::read_text().or(fallback_text)
                         && (1..=16384).contains(&text.len())
                     {
                         let _ = tx.try_send(format!("{token} 1 {}", B64.encode(text)));
@@ -861,7 +922,9 @@ impl Devices {
                 if let Ok(bytes) = B64.decode(data)
                     && let Ok(text) = String::from_utf8(bytes)
                 {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    if !crate::clipboard::write_text(&text) {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
                     self.sequence = sequence();
                 }
             }

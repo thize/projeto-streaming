@@ -6,8 +6,8 @@ Gerado a partir de [planejamento.json](../planejamento.json). Para atualizar, ed
 
 | Escopo | Tarefas | Implementação | Validação local | Homologação real |
 | --- | ---: | ---: | ---: | ---: |
-| Meta sem TV | 70 | 64 / 70 (91,4%) | 70 / 70 (100%) | 17 / 70 (24,3%) |
-| Roadmap completo (com TV) | 74 | 64 / 74 (86,5%) | 70 / 74 (94,6%) | 17 / 74 (23%) |
+| Meta sem TV | 70 | 65 / 70 (92,9%) | 70 / 70 (100%) | 17 / 70 (24,3%) |
+| Roadmap completo (com TV) | 74 | 68 / 74 (91,9%) | 73 / 74 (98,6%) | 17 / 74 (23%) |
 
 **Podem avançar agora** — C05.
 
@@ -488,10 +488,10 @@ Acesso rápido por navegador, rotas externas e produtividade. Validar conexão d
 - [ ] P1 · QA · em andamento
 - Dependências — H03, H04, H05, D08
 - Aceite — Relatório justifica manter ou consolidar transportes. Sem acesso externo não autorizado
-- Implementação — QUIC e WebRTC com TURN local comparados no Mac. Chrome, Firefox e WebKit passaram pelo fluxo de colaboração direto e com TURN.
-- Validação local — Comparações locais QUIC vs WebRTC com TURN no Mac e validação direta+TURN em Chrome e Edge no Windows; falta sensor físico e Safari real.
+- Implementação — QUIC e WebRTC com TURN local comparados no Mac. Chrome, Firefox e WebKit passaram pelo fluxo de colaboração direto e com TURN. ferramentas/latencia.py mede, com a mesma cena e a mesma rede simulada, quanto cada quadro demora da tela de origem à tela do cliente pela via nativa e pelo WebRTC. A decisão é manter os dois transportes.
+- Validação local — Comparações locais QUIC vs WebRTC com TURN no Mac e validação direta+TURN em Chrome e Edge no Windows. Tela a tela em rede simulada, mediana: 7,7 ms na via nativa e 46,4 ms no WebRTC sem atraso nem perda, 37,5 e 83,9 ms com 60 ms de ida e volta e 3% de perda. Falta sensor físico e Safari real.
 - Validação externa — Comparar por sensor e validar Safari real e redes externas.
-- Evidência — docs/28-validacao-local.md, docs/31-validacao-windows.md e evidencias/local-mobile/.
+- Evidência — docs/28-validacao-local.md, docs/31-validacao-windows.md e evidencias/local-mobile/, docs/25-web.md, ferramentas/latencia.py e evidencias/transportes/tela-a-tela.json.
 
 ## M6A · Android e iOS
 
@@ -513,7 +513,7 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G01
 - Aceite — Conectar em aparelho real, testar decoder com e sem low latency e troca de superfície
 - Implementação — Cliente Kotlin com ajustes em Compose, SurfaceView, MediaCodec, Oboe, AudioTrack de reserva, AudioRecord, Keystore, prévia de câmera, texto, catálogo, senha, Wake-on-LAN e opção de importar ajustes. A reprodução preserva a sessão ao recriar a superfície, solicita baixa latência quando disponível e limita a fila pela idade e quantidade de quadros. O acesso manual descarta o convite ao cancelar. Perfis locais por computador registrado com favorito, nome, som e ponteiro. Pausa local, tratamento de foco de áudio, retomada manual depois de desconectar fones e fila de vídeo limitada a 8 MiB. O formulário bloqueia senhas com espaços ou fora do intervalo ASCII aceito pelo host. O emulador retomou uma sessão registrada após segundo plano e descartou a sugestão na saída, na dispensa e após revogação. A lista diferencia aplicativos já abertos daqueles que o Stream pode pedir para fechar. A instrumentação do emulador cobre cancelamento, recusa, fechamento e host antigo. O emulador utilizou o canal QUIC da biblioteca em duas sessões, confirmou abertura e retomada e recusou o segundo aplicativo. O host sem biblioteca gerou indicação de indisponibilidade. O Android sincroniza a revogação de sensores e a liberação da sessão na ponte JNI. O painel mostra duração ativa, FPS e pico térmico. O relatório opcional é exportado pelo seletor de arquivos do Android. O Android oferece aprovação por IP, senha opcional e convite recolhido. A troca de modo limpa as credenciais. O cadastro e a conexão por convite passaram no emulador. O Android preserva um quadro-chave com menos de 250 ms e suas dependências se couberem na fila. O painel discrimina descartes à espera de quadro-chave e resgates. Ao sair para segundo plano, o app limpa o diálogo e as opções temporárias. O diagnóstico separa a taxa recebida da meta de vídeo informada pelo computador e exibe o motivo da mudança. A revisão de texto no Android é vinculada à sessão e à mensagem exibida. Uma nova mensagem exige nova revisão. É possível desativar a troca localmente até reconectar. A tela inicial resume os acessos da próxima conexão. Se houver algum, o cliente pede confirmação com o IP e a lista de recursos. Senha de visualização e retomada descartam esses acessos.
-- Validação local — Emulador Mac (rodada 120): 300/300 quadros em quatro sessões estabilizadas. Build Android ARM64 no Windows atualizado com JNI de stream_gamepad/evento 25, stream_key_scancode e stream_camera_virtual: 137/137 testes JUnit debug (24 suítes), 0 erros e 0 avisos de lint em código Kotlin (9 avisos de versão em build.gradle.kts), APKs debug e release sem assinatura comercial gerados.
+- Validação local — Emulador Mac (rodada 120): 300/300 quadros em quatro sessões estabilizadas. Build Android (arm64-v8a, armeabi-v7a e x86_64) no Windows atualizado com JNI de stream_gamepad/evento 25, stream_key_scancode e stream_camera_virtual: 164/164 testes JUnit debug, 0 erros e 0 avisos de lint em código Kotlin (9 avisos de versão em build.gradle.kts), APKs debug e release sem assinatura comercial gerados.
 - Validação externa — Validar aparelho físico, baixa latência ligada e desligada, troca de superfície, áudio e microfone. Repetir a reprodução sob carga.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-113.json evidencias/local-mobile/validacao-115.json evidencias/local-mobile/validacao-116.json evidencias/local-mobile/validacao-117.json evidencias/local-mobile/validacao-118.json evidencias/local-mobile/validacao-119.json docs/31-validacao-windows.md
 
@@ -523,7 +523,7 @@ Clientes móveis Android e iPhone. Homologar autonomia, latência e estabilidade
 - Dependências — G02, D07
 - Aceite — Gesto simultâneo, headset, background, permissão negada e troca de Wi-Fi funcionam
 - Implementação — Touchpad, toque direto, editor de ordem, giroscópio, gatilhos de teclado e eixos de controle. Sensores físicos ainda não validados. Teclas físicas e na tela combinam pressões independentes. Desconectar um dispositivo libera as entradas dele. Testes unitários cobrem repetição, aliases e desconexão. Pausar libera botões e teclas e impede envio de comandos até a retomada. Eixos analógicos de controles distintos são combinados com velocidade limitada. Ao perder foco, a sessão limpa toques e comandos. A ponte descarta amostras pendentes de sensores revogados, sem interromper texto e comandos autorizados. APIs FFI aditivas stream_gamepad (envio + evento 25 rumble/vibração), stream_key_scancode (teclado físico Set 1 sem duplicar WASD/Space/E/F) e stream_camera_virtual (JPEG 640x360 sob consentimento/revogação CAMERA além da prévia 160x90) expostas em bridge.c e ligadas em Worker.kt, Preview.kt e MainActivity.kt (incluindo GamepadBridge.kt, ScancodeMap.kt, VirtualCameraFrame.kt e faixa virtual opcional Controle).
-- Validação local — 137/137 testes JUnit Android passaram no Windows (incluindo GamepadBridgeTest, ScancodeMapTest e VirtualCameraFrameTest), 0 avisos de lint Kotlin, além dos testes prévios de touchpad/foco no emulador Mac.
+- Validação local — 164/164 testes JUnit Android passaram no Windows (incluindo GamepadBridgeTest, ScancodeMapTest e VirtualCameraFrameTest), 0 avisos de lint Kotlin, além dos testes prévios de touchpad/foco no emulador Mac.
 - Validação externa — Conferir gestos simultâneos, headset, controle, sensores, segundo plano, permissão negada e troca de Wi-Fi no aparelho.
 - Evidência — docs/28-validacao-local.md e evidencias/local-mobile/. evidencias/local-mobile/validacao-112.json evidencias/local-mobile/validacao-118.json docs/31-validacao-windows.md
 
@@ -566,20 +566,20 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - [ ] P1 · Infra · em andamento
 - Dependências — C11, A05, H06, G08
 - Aceite — Recusar pacote alterado, atualizar versão anterior e voltar após falha sem perder perfis
-- Implementação — Pacote Windows unificado (pacote.ps1 e pack.py --native) + manifesto assinado Ed25519 compatível com macOS (desktop/src/update.rs, stream update-keygen/sign/verify) + atualizador/rollback atômico PowerShell 5.1+ (windows/setup/Atualizar.ps1). Chaves oficiais/assinatura comercial seguem pendentes.
-- Validação local — test-windows-update.py 12/12 cenários no Windows; pacote.ps1 (Get-Sha256Hex .NET, zero DLLs/EXEs FFmpeg no ZIP) extraído em pasta limpa com SHA256SUMS.txt OK e check lost=0; Preparar.ps1 -Acao Verificar OK em Windows PowerShell 5.1 e PowerShell 7. Rodada 122 Mac: distribute.sh + update.swift 15 falhas + rollback real em ~/Applications/Stream.app OK.
-- Validação externa — Faltam chaves oficiais, assinatura de distribuição, notarização e validação das atualizações nos outros sistemas.
-- Evidência — evidencias/windows/update-rollback.json, docs/31-validacao-windows.md e evidencias/local-mobile/validacao-112.json. evidencias/local-mobile/validacao-mac-rodada122.json
+- Implementação — Pacote Windows unificado (pacote.ps1 e pack.py --native) + manifesto assinado Ed25519 compatível com macOS (desktop/src/update.rs, stream update-keygen/sign/verify) + atualizador/rollback atômico PowerShell 5.1+ (windows/setup/Atualizar.ps1). No Linux, o AppImage atualiza e restaura pelo mesmo manifesto (linux/update.sh). Chaves oficiais/assinatura comercial seguem pendentes.
+- Validação local — test-windows-update.py 12/12 cenários no Windows; pacote.ps1 (Get-Sha256Hex .NET, zero DLLs/EXEs FFmpeg no ZIP) extraído em pasta limpa com SHA256SUMS.txt OK e check lost=0; Preparar.ps1 -Acao Verificar OK em Windows PowerShell 5.1 e PowerShell 7. Rodada 122 Mac: distribute.sh + update.swift 15 falhas + rollback real em ~/Applications/Stream.app OK. Linux: linux/test-update.sh com pacote alterado, chave, canal e CPU errados recusados, 14 versões em sequência, três cópias mantidas e retorno por ID.
+- Validação externa — Faltam chaves oficiais, assinatura de distribuição e notarização.
+- Evidência — evidencias/windows/update-rollback.json, linux/test-update.sh, docs/31-validacao-windows.md e evidencias/local-mobile/validacao-112.json. evidencias/local-mobile/validacao-mac-rodada122.json
 
 ### I02 · Revisar identidade, rede, drivers, IPC, permissões, dependências e privacidade
 
 - [ ] P1 · Segurança · em andamento
 - Dependências — H06, E05, I01
 - Aceite — Sem achado bloqueador aberto e com inventário de redistribuição por artefato
-- Implementação — Inventário local das árvores Rust por alvo e bibliotecas nativas, verificação de assinatura e ensaios de recusa e revogação. O Mac exige consentimento separado para controle em cada novo registro. No iOS, cancelar a conexão impede a gravação tardia da chave. As duas plataformas móveis limitam gravações de registro a uma por tentativa e descartam permissões antigas. No Mac, a retirada tem prazo de confirmação e não encerra uma sessão substituta.
-- Validação local — ferramentas/inventory.py adaptado e executado no Windows gerando evidencias/windows/inventory.json (Windows-x64: 330 crates, engine: 15, stream-access: 55, mobile-windows: 60, Android: 55, zero caminhos pessoais) + diagnose sem vazamento de segredos + testes de revogação/escopo por destino.
+- Implementação — Inventário local das árvores Rust por alvo e bibliotecas nativas, verificação de assinatura e ensaios de recusa e revogação. O Mac exige consentimento separado para controle em cada novo registro. No iOS, cancelar a conexão impede a gravação tardia da chave. As duas plataformas móveis limitam gravações de registro a uma por tentativa e descartam permissões antigas. No Mac, a retirada tem prazo de confirmação e não encerra uma sessão substituta. O AppImage leva a licença de cada parte, a lista de componentes com versões e o endereço do código-fonte, e a montagem para se faltar algum aviso.
+- Validação local — ferramentas/inventory.py adaptado e executado no Windows gerando evidencias/windows/inventory.json (Windows-x64: 330 crates, engine: 15, stream-access: 55, mobile-windows: 60, Android: 55, zero caminhos pessoais) + diagnose sem vazamento de segredos + testes de revogação/escopo por destino. Linux: linux/notices.py reuniu 25 pacotes do sistema, FFmpeg, SDL e 475 crates no pacote x86_64.
 - Validação externa — Revisar licenças de redistribuição, dependências nativas, credenciais, permissões e drivers antes da publicação.
-- Evidência — evidencias/windows/inventory.json, evidencias/windows/update-rollback.json e docs/31-validacao-windows.md.
+- Evidência — evidencias/windows/inventory.json, evidencias/windows/update-rollback.json, linux/notices.py e docs/31-validacao-windows.md.
 
 ### I03 · Executar matriz final, ensaio de 24 h por candidato e 72 h no desktop de referência
 
@@ -587,16 +587,16 @@ Versão 1.0 para Windows, macOS, Android, iOS e web nos perfis homologados. Paco
 - Dependências — F05, E09, G08, H06, I01
 - Aceite — Relatório identifica cada versão, configuração, consumo, falha e motivo de exclusão
 - Implementação — Ensaios sintéticos de 120 segundos e matriz de testes no Mac, simuladores Apple, emulador Android e navegadores. O ensaio de 24 h anterior expirou aos 6.703 s de transmissão. O coletor passou a registrar intervalos de amostragem e carga, separar falhas e impedir duas execuções no mesmo diretório. O relatório de ensaio distingue resultados parciais e finais, calcula percentis de RTT e aponta lacunas de amostragem.
-- Validação local — Soak local Windows de 180 s (NVENC+FEC, demo sintética): 130.185 blocos entregues, lost=0, late=0, nacks=0, RSS P50=271,92 MiB / máx=272,42 MiB. Não conta como aceite de 24 h ou 72 h.
+- Validação local — Soak local Windows de 180 s (NVENC+FEC, demo sintética): 130.185 blocos entregues, lost=0, late=0, nacks=0, RSS P50=271,92 MiB / máx=272,42 MiB. Não conta como aceite de 24 h ou 72 h. Linux: 6.600 s no WSL2 aprovados (4.169.070 blocos, nenhum perdido, memória estável em 144 MiB). Windows: 6.600 s sem aprovação, porque a cena atrasou com o computador saturado por outros programas e passou do prazo, sem perda de blocos até o corte.
 - Validação externa — Faltam matriz física e estabilidade de 24 e 72 horas.
-- Evidência — evidencias/windows/soak-180s.json, evidencias/local-mobile/validacao-117.json e docs/31-validacao-windows.md.
+- Evidência — evidencias/windows/soak-180s.json, evidencias/windows/soak-6600s.json, evidencias/linux/soak-6600s.json, evidencias/local-mobile/validacao-117.json e docs/31-validacao-windows.md.
 
 ### I04 · Preparar guia de instalação, recuperação, privacidade, controle, diagnóstico e notas
 
 - [ ] P1 · Produto · em andamento
 - Dependências — I02, I03
 - Aceite — Usuário novo instala, joga, revoga, exporta relatório e desinstala sem recorrer ao desenvolvedor
-- Implementação — Guia de desenvolvimento, privacidade, permissões e recuperação manual em docs/27-mobile.md. Guia de instalação, primeira partida, revogação, relatório e desinstalação em docs/30-guia-rapido.md.
+- Implementação — Guia de desenvolvimento, privacidade, permissões e recuperação manual em docs/27-mobile.md. Guia de instalação, primeira partida, revogação, relatório e desinstalação em docs/30-guia-rapido.md, com seções para Windows, Linux e TVs.
 - Validação local — Guias atualizados com Atualizar.ps1 (rollback por ID), multi-peer/convidado Windows e roteiro de retomada; validação ponta a ponta por usuário novo em instalação limpa permanece pendente.
 - Validação externa — Validar instalação limpa e recuperação por versão em cada sistema.
 - Evidência — docs/30-guia-rapido.md, docs/31-validacao-windows.md e windows/setup/CONTINUAR.md.
@@ -620,40 +620,40 @@ Completar a cobertura desktop após a versão 1.0. Homologar nove combinações 
 - [ ] P1 · Linux · em andamento
 - Dependências — C11, I05
 - Aceite — Rodar em X11 e Wayland com indicação de cópia ou importação DMA-BUF
-- Implementação — CLI Linux ARM64 compilada e executada na máquina virtual. Decodificação H.264 e Opus via FFmpeg. Seleção VA-API e CUDA e integração com Secret Service implementadas. Player opcional SDL3/Vulkan com cópia pela CPU, leitura de pixels e reprodução QUIC em X11 com Lavapipe.
-- Validação local — CLI Linux ARM64 e player SDL3/Vulkan validados em VM Debian no Mac (evidencias/local-mobile/linux-arm64.json e rodada 122: X11 e Wayland/Cage com Lavapipe CPU e upload CPU); WSL sem distro instalada neste host Windows.
-- Validação externa — Validar GPUI, áudio, controles, Wayland e GPU física. Falta importação DMA-BUF.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
+- Implementação — Launcher GPUI no Linux com a mesma interface do Windows e do Mac. Player nativo em C com SDL3 em X11, Wayland e direto na tela (KMSDRM). Decodificação por VA-API com importação DMA-BUF, NVDEC, V4L2 ou CPU, com troca automática quando um caminho falha. Som pela saída do sistema com reserva que se ajusta. Teclado, mouse, controles, vibração, painel de medições e atalhos. O registro linux_player informa o decodificador e se a imagem chegou por dmabuf ou cópia.
+- Validação local — Ubuntu no WSL2 com RTX 4070 SUPER e Debian 13 em máquina virtual: H.264, HEVC e AV1 por CPU e NVDEC, X11 (Xvfb), Wayland (cage e sway) e KMSDRM a 60 fps, importação DMA-BUF com superfícies sintéticas (vgem), perda de decodificador, controles virtuais e 60 s sem crescimento de memória. 163 testes Rust no Linux.
+- Validação externa — Validar VA-API e DMA-BUF em placas AMD e Intel, tela física, som e controles reais.
+- Evidência — docs/29-linux.md, linux/test-player.py, linux/test-vulkan.py e evidencias/local-mobile/linux-arm64.json.
 
 ### F02 · Implementar host PipeWire, seleção de tela, KMS/X11 opcionais e encode por GPU
 
 - [ ] P1 · Linux · em andamento
 - Dependências — F01, D07
 - Aceite — Negar portal e reiniciar compositor sem travar. Jogar em cliente Windows
-- Implementação — Seletor de monitor ou janela via XDG Desktop Portal e PipeWire, sem persistência. Modo X11 local e opções VA-API e NVENC. Falha sem portal verificada em Linux.
-- Validação local — Seletor Portal/PipeWire com rejeição de ausência testado em Linux ARM64 virtualizado no Mac; rodada 122 registrou mock-portal/pipewiresrc iniciando, mas sem WirePlumber não houve entrega de quadros ao stream verify (parcial).
-- Validação externa — Validar seleção e revogação no compositor, reconexão e aceleração por GPU.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
+- Implementação — Captura nativa em C por X11 (monitor ou janela), portal do Wayland com PipeWire e KMS/DRM. A tela escolhida no portal fica salva, com opção de perguntar de novo. NVENC, VA-API com DMA-BUF, V4L2 e libx264, escolhidos por teste real. Entrada pelo portal, /dev/uinput ou XTest. Ponteiro enviado à parte, som do sistema, microfone de retorno, texto, imagens e arquivos copiados. O perfil Jogo só aceita comandos com a janela do jogo em foco. Fechar o compartilhamento ou reiniciar o compositor encerra o vídeo sem travar o serviço.
+- Validação local — Portal verdadeiro em Debian 13 com aprovação simulada: controle, recusa, fechamento e tela salva e revogação (12 verificações). KMS com imagem igual à do desktop a 60 fps e recorte de um buffer com vários monitores. X11 com NVENC H.264, HEVC e AV1. Foco do jogo com duas janelas. Cliente Windows recebeu H.264 e HEVC do host Linux sem perdas.
+- Validação externa — Aprovar o portal do GNOME e do KDE com uma pessoa, usar placas AMD e Intel e jogar em um cliente Windows em outra máquina.
+- Evidência — docs/29-linux.md, linux/test-capture.py, linux/test-portal.py, linux/test-kms.py, linux/test-game-focus.py e evidencias/interop/matriz.json.
 
 ### F03 · Preparar AppImage, testes de dependências e perfil Steam Deck
 
 - [ ] P1 · Linux · em andamento
 - Dependências — F02
 - Aceite — Instalar em distribuição limpa. Retomar pelo Gamescope sem teclado e medir consumo
-- Implementação — AppImage da CLI ARM64 montado e executado em Debian virtualizado, sem FUSE. Receita gráfica, verificação de dependências e perfil SteamOS.
-- Validação local — AppImage CLI ARM64 (5c3c20fa...) montado e executado em Debian virtualizado sem FUSE no Mac (rodada 122: delivered=1801, lost=0 em X11 e Wayland/Cage).
-- Validação externa — Validar o pacote gráfico em distribuição limpa e no Steam Deck.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json. evidencias/local-mobile/validacao-mac-rodada122.json
+- Implementação — AppImage x86_64 com launcher, captura, player, fonte própria e bibliotecas de reserva, gerado em contêiner com versões fixadas e pela CI em x86_64 e ARM64. Instala e remove o atalho e a regra de entrada, atualiza por manifesto Ed25519 e guarda três cópias para voltar. Abre em tela cheia no Gamescope com 60 fps e 15 Mbps. linux/deck-power.py mede bateria, consumo, temperatura e quadros.
+- Validação local — Instalação, abertura da janela, sessão e desinstalação em Debian 13, Ubuntu 24.04 e 26.04, Fedora, openSUSE Tumbleweed e Arch limpos. Atualização, recusa de pacote alterado, de chave, canal e CPU errados e retorno de cópia. Medidor de consumo testado com leituras simuladas.
+- Validação externa — Instalar no Steam Deck, retomar pelo Gamescope sem teclado e medir consumo.
+- Evidência — docs/29-linux.md, linux/test-clean-distros.sh, linux/test-update.sh e linux/test-deck-power.py.
 
 ### F06 · Executar interoperabilidade entre três hosts e três clientes desktop
 
 - [ ] P1 · QA · em andamento
 - Dependências — F03, F05, E09
 - Aceite — Relatório de nove combinações, fallback de codec, reconexão, instalação e desinstalação
-- Implementação — Mac para Mac em loopback. Linux ARM64 em loopback e comunicação Mac para Linux e Linux para Mac por virtio, com H.264 e Opus. Compilação cruzada do núcleo para Windows GNU.
-- Validação local — Pares virtuais Mac<->Mac, Linux<->Linux e Mac<->Linux por virtio executados no Mac; matriz física de 9 combinações entre 3 SOs permanece pendente.
-- Validação externa — Executar a matriz em três sistemas físicos com conexões entre máquinas.
-- Evidência — docs/29-linux.md, linux/test-on-mac.sh e evidencias/local-mobile/linux-arm64.json.
+- Implementação — ferramentas/interop.py liga duas pontas de sistemas diferentes, na mesma máquina, no WSL ou por SSH, sem abrir porta na rede. Cada par passa por H.264 confiável, H.264 em RTP, HEVC, recuo de HEVC para H.264 e dez segundos sem rede com retomada.
+- Validação local — Quatro dos nove pares aprovados com a versão atual e NVENC nos dois lados: Windows com Windows, Windows com Linux nos dois sentidos e Linux com Linux, cinco casos cada, sem perdas. Os cinco pares com Mac foram exercitados só em versões anteriores, por virtio.
+- Validação externa — Rodar os cinco pares com o Mac e repetir a matriz em três computadores físicos, com instalação e desinstalação.
+- Evidência — evidencias/interop/matriz.json, docs/29-linux.md e evidencias/local-mobile/linux-arm64.json.
 
 ## M6B · TVs e iPadOS
 
@@ -661,15 +661,22 @@ Entregar Android TV, Google TV, tvOS e homologar iPadOS. Validar cada dispositiv
 
 ### G04 · Adaptar Android TV e Google TV com foco, QR e controle remoto
 
-- [ ] P1 · TV · pendente
+- [ ] P1 · TV · em andamento
 - Dependências — G03, F06
 - Aceite — Iniciar e sair sem touch, validar gamepad Bluetooth e memória em TV de entrada. Medir temperatura, memória e input durante oito horas
+- Implementação — O APK do Android abre na TV uma interface própria, usada só com o controle remoto ou um gamepad: computadores encontrados e salvos, endereço digitado ou enviado pelo celular por QR, código de aprovação, ponteiro pelas setas com clique, botão direito, arraste e rolagem, painel com teclado, qualidade, som, informações e saída. Memória limitada em TVs com menos de 2 GB. mobile/android/tv-soak.py acompanha sessões longas.
+- Validação local — Emuladores Android TV 16 e Android 9: navegação só por setas, QR, pareamento com host Linux real, HEVC 1080p, ponteiro exato, painel e dez minutos sem quadro descartado, com 90 MB e crescimento de 0,9 MB. 164 testes JUnit e lint sem erros.
+- Validação externa — TV de entrada física: controle remoto, gamepad Bluetooth, decodificador, som, e oito horas de temperatura, memória e entrada.
+- Evidência — docs/33-android-tv.md e evidencias/tv/android9-10min.json.
 
 ### G07 · Adaptar foco, pareamento e gestos do controle para tvOS
 
-- [ ] P1 · TV · pendente
+- [ ] P1 · TV · em andamento
 - Dependências — G06, F06
 - Aceite — Completar sessão na Apple TV com controle físico e saída de áudio correta. Medir temperatura, memória e input durante oito horas
+- Implementação — Alvo StreamTV no projeto do iOS: lista de computadores, endereço, aprovação, ponteiro pelo Siri Remote com clique, botão direito, arraste e rolagem, painel, som, controle físico e catálogo de ícones. A biblioteca Rust compila para tvOS pelo próprio alvo e a CI compila para o simulador. A lógica do controle remoto e do painel passa em teste próprio com swiftc no Linux. O aplicativo ainda não foi compilado com o SDK da Apple.
+- Validação externa — Compilar no Xcode, instalar em uma Apple TV e validar Siri Remote, controle físico, saída de som e oito horas de temperatura, memória e entrada.
+- Evidência — docs/34-apple-tv.md, mobile/ios/TV e mobile/ios/test-tv-logic.sh.
 
 ### G09 · Homologar o cliente em iPadOS
 
@@ -687,15 +694,23 @@ Adicionar combinações especializadas sem comprometer a versão estável. Promo
 
 ### J01 · Provar WebRTC, HEVC/H.264, controles e instalação em Samsung Tizen e LG webOS
 
-- [ ] P2 · TV · pendente
+- [ ] P2 · TV · em andamento
 - Dependências — H02, G04, G07, G09
 - Aceite — Tabela por modelo e firmware decide web, SDK do fabricante ou dispositivo externo
+- Implementação — Página própria para TV servida pelo stream web, com código de oito caracteres, controle remoto, ponteiro, gamepad, som e diagnóstico, compatível com motores a partir do Chromium 68. Cascos instaláveis para Tizen (.wgt) e webOS (.ipk) com ícones e manifestos. HEVC opcional no painel do computador. A tabela por modelo e a regra de decisão estão prontas para receber medições.
+- Validação local — Fluxo completo no Chrome e no Edge a 1920×1080, com H.264 a 30 fps e HEVC negociado no Chrome. Casco, código, vídeo, som, ponteiro e saída nos motores Chromium 69, 79 e 94. Nenhum aparelho foi medido, então a tabela por modelo está vazia.
+- Validação externa — Instalar em TVs Samsung e LG, medir 60 fps por 30 minutos com controle e preencher a tabela por modelo e firmware.
+- Evidência — docs/32-tv-web.md, tv/README.md, web/tv-test.mjs e testes de desktop/src/web.rs.
 
 ### J02 · Avaliar Fire OS e Raspberry Pi ARM com V4L2/DRM onde disponível
 
-- [ ] P2 · TV · pendente
+- [ ] P2 · TV · em andamento
 - Dependências — G04, F03, G07, G09
 - Aceite — Perfil de entrada sustentado em aparelho físico e sem dependência inesperada
+- Implementação — Avaliação publicada por versão de Fire OS e por modelo de Raspberry Pi, com o que funciona, o que falta e a decisão para cada um. O Fire OS 7 ou mais novo usa o APK do Android TV e o Vega OS fica de fora. O Raspberry Pi 4 usa V4L2 para H.264 e o Pi 5 decodifica por CPU. O pacote do Linux compila para ARM64.
+- Validação local — AppImage ARM64 montado e aberto em Debian 13 e Ubuntu 24.04 emulados pelo QEMU: sessão completa, autotestes do player e da captura, instalação no menu e janela do aplicativo. Android 9, a base do Fire OS 7, passou dez minutos no emulador. Nenhuma placa ou Fire TV foi usada.
+- Validação externa — Sustentar o perfil de entrada em um Fire TV e em um Raspberry Pi 4 ou 5.
+- Evidência — docs/35-fireos-raspberry.md e evidencias/tv/android9-10min.json.
 
 ### J03 · Adicionar relay TURN optativo, cotas e custos por sessão
 

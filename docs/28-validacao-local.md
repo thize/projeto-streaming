@@ -63,6 +63,8 @@ Os testes Apple simularam a interrupção na entrada do aplicativo. A diferença
 | Windows | Pendente | Pendente nesta rodada | Pendente |
 | Linux | H.264 e Opus, VM ARM64 | Pendente | RTP1 e confiável, VM ARM64 |
 
+Esta tabela registra a rodada no Mac. Os pares entre Windows e Linux foram aprovados depois, em x86_64, e estão em `evidencias/interop/matriz.json`. Execute `python ferramentas/interop.py --help` para repetir ou acrescentar o Mac.
+
 No Debian ARM64 virtualizado passaram 63 testes Rust, incluindo transporte, controle, permissões e mídia. O ensaio entre sistemas usou uma porta virtio privada e endereços de loopback. Em Linux, RTP1 entregou 2.976 blocos e o transporte confiável 2.970. O Linux enviou 2.963 ao Mac e recebeu 2.965 dele. As quatro execuções terminaram sem perda final. A ausência do portal gráfico produziu recusa de captura. Consulte [Linux e reprodução no Mac](29-linux.md). A instalação e restauração locais foram testadas no Mac. A compilação cruzada para Windows GNU gerou um executável PE32+ x64. O binário não foi executado no macOS. Para cada par físico ainda é necessário registrar instalação, negociação e retorno a H.264, interrupção da rede, reconexão, entrada e remoção. Os testes móveis de reconexão cobrem outro caminho.
 
 ## Decisão de interoperabilidade J07

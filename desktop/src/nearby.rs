@@ -1024,6 +1024,11 @@ pub async fn host(addr: SocketAddr) -> Result<()> {
     ensure!((routable(addr) || addr.ip().is_unspecified()) && addr.port() == 4343);
     #[cfg(windows)]
     tokio::task::spawn_blocking(crate::exclusive::recover);
+    // Asked once, when sharing is turned on: no dialog then holds up a connection.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::net::linux_portal_for("desktop", true).await {
+        eprintln!("portal indisponível — {e:#}");
+    }
     let (tx, mut commands) = mpsc::channel(4);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {

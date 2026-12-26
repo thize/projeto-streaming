@@ -1,0 +1,2 @@
+# Lets who is using this computer create the virtual keyboard, pointer and gamepads of a Stream session.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

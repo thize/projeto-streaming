@@ -1,22 +1,84 @@
 #!/bin/sh
 set -eu
-dir="$(dirname "$(readlink -f "$0")")/usr/bin"
-export STREAM_RELIABLE=1
-export STREAM_ACCEPT="${STREAM_ACCEPT:-h264}"
-if [ -f /etc/os-release ] && grep -q '^ID=steamos' /etc/os-release; then
-  export STREAM_FPS="${STREAM_FPS:-60}"
-  export STREAM_KBPS="${STREAM_KBPS:-8000}"
-  export STREAM_HW="${STREAM_HW:-1}"
+here="$(dirname "$(readlink -f "$0")")"
+dir="$here/usr/bin"
+rule=/etc/udev/rules.d/60-stream-uinput.rules
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; elif command -v pkexec >/dev/null; then pkexec "$@"; else sudo "$@"; fi
+}
+
+case "${1:-}" in
+  --install-input)
+    # The rule travels through stdin because root may not read files inside a mounted AppImage.
+    as_root sh -c "umask 022; cat >$rule; modprobe uinput 2>/dev/null; udevadm control --reload; udevadm trigger --subsystem-match=misc --action=change" \
+      <"$here/usr/share/stream/60-stream-uinput.rules"
+    echo "Controle remoto liberado para quem estiver usando este computador."
+    exit 0 ;;
+  --remove-input)
+    as_root sh -c "rm -f $rule; udevadm control --reload; udevadm trigger --subsystem-match=misc --action=change"
+    echo "Controle remoto desativado."
+    exit 0 ;;
+  --install)
+    [ -n "${APPIMAGE:-}" ] || { echo "Execute a partir do arquivo AppImage." >&2; exit 1; }
+    mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
+    cp "$here/stream.svg" "$data/icons/hicolor/scalable/apps/local.stream.desktop.svg"
+    # In the Exec key a backslash is an escape twice over, once for the file and once for the argument.
+    quoted=$(printf '%s' "$APPIMAGE" | sed -e 's/[\\"`$]/\\\\&/g' -e 's/%/%%/g')
+    sed -e "s|^Exec=.*|Exec=\"$(printf '%s' "$quoted" | sed 's/[&|\\]/\\&/g')\"|" \
+        -e 's|^Icon=.*|Icon=local.stream.desktop|' "$here/stream.desktop" \
+        >"$data/applications/local.stream.desktop.desktop"
+    echo "Stream instalado no menu de aplicativos."
+    exit 0 ;;
+  --uninstall)
+    rm -f "$data/applications/local.stream.desktop.desktop" \
+          "$data/icons/hicolor/scalable/apps/local.stream.desktop.svg"
+    echo "Stream removido do menu. Apague o arquivo AppImage para concluir."
+    [ ! -f "$rule" ] || echo "Para desfazer a permissão de controle, use --remove-input."
+    exit 0 ;;
+esac
+
+# The system's libraries come first; ours only fill what is missing.
+present="$( (ldconfig -p || /sbin/ldconfig -p) 2>/dev/null || true)"
+extra=
+for folder in "$here"/usr/lib-fallback/*/; do
+  name="$(basename "$folder")"
+  case "$present" in
+    *"	$name ("*) ;;
+    *) extra="$extra${extra:+:}${folder%/}" ;;
+  esac
+done
+[ -z "$extra" ] || export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$extra"
+# ffmpeg serves the diagnostic scene and the fallback paths. The system's copy wins when there is one.
+export PATH="$PATH:$here/usr/libexec"
+
+if [ -x "$dir/native/stream-player" ]; then
+  export STREAM_NATIVE="${STREAM_NATIVE:-1}"
+else
+  export STREAM_RELIABLE=1 STREAM_ACCEPT="${STREAM_ACCEPT:-h264}"
 fi
-# Scope the custom sink to this app. The stream binary invokes ffplay via PATH.
+# The older sink, which takes the place of ffplay. The VM tests on the Mac still exercise it.
 if [ "${STREAM_LINUX_PLAYER:-}" = vulkan ]; then
-  player="$dir/../libexec/stream-vulkan"
+  player="$here/usr/libexec/stream-vulkan"
   if [ -x "$player/ffplay" ] && "$player/ffplay" --check-libraries 2>/dev/null; then
-    export STREAM_SYSTEM_FFPLAY="$(command -v ffplay || true)"
-    export PATH="$player:$PATH"
+    STREAM_SYSTEM_FFPLAY="$(command -v ffplay || true)"
+    export STREAM_SYSTEM_FFPLAY PATH="$player:$PATH"
   else
     echo "Stream: player Vulkan indisponível. Usando ffplay." >&2
   fi
 fi
-if [ "$#" -eq 0 ]; then exec "$dir/launcher"; fi
+# Steam Deck, or any system inside Gamescope: the window has no borders and no keyboard next to it.
+if [ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] || [ "${SteamDeck:-0}" = 1 ] || grep -qs '^ID=steamos' /etc/os-release; then
+  export STREAM_FPS="${STREAM_FPS:-60}" STREAM_KBPS="${STREAM_KBPS:-15000}" STREAM_HW="${STREAM_HW:-1}"
+  [ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] || export STREAM_FULLSCREEN="${STREAM_FULLSCREEN:-1}"
+fi
+case "${1:-}" in
+  "") exec "$dir/launcher" ;;
+  --update|--restore)
+    [ -n "${APPIMAGE:-}" ] || { echo "Execute a partir do arquivo AppImage." >&2; exit 1; }
+    action="${1#--}"
+    shift
+    exec sh "$here/usr/share/stream/update.sh" "$dir/stream" "$APPIMAGE" "$action" "$@" ;;
+esac
 exec "$dir/stream" "$@"

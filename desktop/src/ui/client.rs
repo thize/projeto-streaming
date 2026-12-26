@@ -2,6 +2,7 @@
 use super::{
     components::{
         Btn, badge, btn, card, group, heading, ibtn, input, note, rows, seg_item, seg_track, tag,
+        with_emoji,
     },
     icons::icon,
     state::Modal,
@@ -668,12 +669,17 @@ impl Lobby {
                 seg_track(t)
                     .flex_nowrap()
                     .child(
-                        seg_item(t, "client-mode-desktop", "🖥 Trabalho / Desktop", !game)
-                            .flex_1()
-                            .on_click(cx.listener(|s, _, _, cx| s.act("client-mode-desktop", cx))),
+                        seg_item(
+                            t,
+                            "client-mode-desktop",
+                            with_emoji("🖥", "Trabalho / Desktop"),
+                            !game,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(|s, _, _, cx| s.act("client-mode-desktop", cx))),
                     )
                     .child(
-                        seg_item(t, "client-mode-game", "🎮 Jogos", game)
+                        seg_item(t, "client-mode-game", with_emoji("🎮", "Jogos"), game)
                             .flex_1()
                             .on_click(cx.listener(|s, _, _, cx| s.act("client-mode-game", cx))),
                     ),

@@ -482,13 +482,31 @@ mod win32 {
 #[allow(unused_imports)]
 pub use win32::{apply_rich_bin, read_rich_bin};
 
-#[cfg(not(windows))]
+#[cfg(any(test, target_os = "linux"))]
+#[path = "linux_clipboard.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+#[allow(unused_imports)]
+pub use linux::{apply_rich_bin, read_rich_bin, read_text, sequence, write_text};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn read_rich_bin() -> Option<Vec<u8>> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn apply_rich_bin(_raw: &[u8]) -> bool {
+    false
+}
+
+/// Only Linux needs help with plain text; elsewhere the toolkit reads and writes it.
+#[cfg(not(target_os = "linux"))]
+pub fn read_text() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn write_text(_text: &str) -> bool {
     false
 }
 

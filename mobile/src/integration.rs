@@ -437,6 +437,8 @@ async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
         );
         assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 1), 1);
         assert_eq!(stream_key_scancode(ptr, 0x5b, 1, 0), 1);
+        assert_eq!(stream_scroll(ptr, 0, 0), 0);
+        assert_eq!(stream_scroll(ptr, -120, i16::MAX), 1);
         assert_eq!(stream_camera_virtual(ptr, jpeg.as_ptr(), 4), 1);
     }
     session.text.send((1, b"after".to_vec())).await?;
@@ -501,6 +503,15 @@ async fn gamepad_rumble_scancode_and_virtual_camera_revocation() -> Result<()> {
         ordered.read_exact(&mut scan_pkts).await?;
         assert_eq!(&scan_pkts[4..7], &[16, 1, 0xdb]);
         assert_eq!(&scan_pkts[28..31], &[16, 0, 0xdb]);
+
+        // The wheel comes right after a snapshot of the pointer that neither moves nor presses it.
+        let mut wheel = [0; 48];
+        ordered.read_exact(&mut wheel).await?;
+        assert_eq!(wheel[4..19], [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(wheel[28], 17);
+        assert_eq!(wheel[29..31], (-120i16).to_be_bytes());
+        assert_eq!(wheel[31..33], 2400i16.to_be_bytes());
+        assert!(wheel[24..28] > wheel[..4]);
 
         c.send_datagram(vec![0, 0, 0, 0, 8, 2, 121, 88].into())?;
         while !rumble_seen.get() {
@@ -864,6 +875,27 @@ async fn lost_pointer_packets_are_made_up_for() -> Result<()> {
         assert_eq!((seq(&click), click[15]), (seq(&again) + 1, 0));
         assert!(edges.take(&click, true));
         assert!(!edges.take(&datagram(&c, 24).await?, false));
+        // After a pause the computer forgot the position. The old one goes ahead of the nudge,
+        // or the nudge would only be a new starting point.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut game = engine::control::Sources::default();
+        let mut moved = 0;
+        point(104, 0);
+        for _ in 0..3 {
+            let p = datagram(&c, 24).await?;
+            let now = std::time::Instant::now();
+            moved += game.receive(&p, true, now).map_or(0, |e| e.motion.dx);
+        }
+        assert_eq!(moved, 4);
+        // A still pointer keeps its button down while the interface is there.
+        // SAFETY: the session outlives the call.
+        unsafe { stream_input_alive(ptr, 1) };
+        point(104, 1);
+        ordered.read_exact(&mut click).await?;
+        for _ in 0..4 {
+            let p = timeout(Duration::from_millis(120), datagram(&c, 24)).await??;
+            assert_eq!((&p[6..10], p[15]), (&104i32.to_be_bytes()[..], 1));
+        }
         video.finish()?;
         ctrl.write_all(&1u32.to_be_bytes()).await?;
         assert_eq!(auth.read_to_end(1).await?, [1]);

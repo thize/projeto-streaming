@@ -370,10 +370,14 @@ impl AppSettings {
         if !matches!(parsed.host.default_grant.as_str(), "desktop" | "view") {
             parsed.host.default_grant = default_grant();
         }
-        if !matches!(
-            parsed.host.encoder_backend.as_str(),
-            "auto" | "nvenc" | "amf" | "qsv" | "cpu"
-        ) {
+        let linux_only = cfg!(target_os = "linux")
+            && matches!(parsed.host.encoder_backend.as_str(), "vaapi" | "v4l2m2m");
+        if !linux_only
+            && !matches!(
+                parsed.host.encoder_backend.as_str(),
+                "auto" | "nvenc" | "amf" | "qsv" | "cpu"
+            )
+        {
             parsed.host.encoder_backend = default_encoder_backend();
         }
         parsed.path = Some(path);

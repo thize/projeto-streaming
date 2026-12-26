@@ -1,5 +1,6 @@
 const $ = <T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 const input=(id:string)=>$<HTMLInputElement>(id)
+const select=(id:string)=>$<HTMLSelectElement>(id)
 const button=(id:string)=>$<HTMLButtonElement>(id)
 const screen=$<HTMLVideoElement>("screen"), canvas=$<HTMLCanvasElement>("scene"), stage=$("stage")
 const hud=$("hud"), hudBody=$("hud-body")
@@ -409,7 +410,7 @@ function start(stream:MediaStream){
     if(ended||source){stream.getTracks().forEach(track=>track.stop());return}
     source=stream;screen.srcObject=stream
     stream.getVideoTracks()[0].onended=leave
-    button("invite").disabled=false
+    button("invite").disabled=button("tv-connect").disabled=false
     button("demo").disabled=button("share").disabled=true
     status("Fonte pronta")
 }
@@ -514,6 +515,24 @@ function clearContent(reason=""){
 }
 interface Transfer{id:number,name:string,size:number,sha:string,parts:ArrayBuffer[],received:number}
 function validId(n:number){return Number.isInteger(n)&&n>0&&n<=0xffffffff}
+function videoCodecs(){return RTCRtpSender.getCapabilities?.("video")?.codecs||[]}
+function offerHevc(){
+    if(videoCodecs().some(c=>c.mimeType.toLowerCase()==="video/h265"))return
+    const option=$<HTMLOptionElement>("codec-hevc")
+    option.disabled=true
+    option.textContent="HEVC: este navegador não envia H.265"
+}
+async function connectTv(){
+    const field=input("tv-code")
+    if(!field.value.trim()){message("Digite o código que aparece na TV.");return}
+    const r=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({op:"tv",id:field.value}),signal:AbortSignal.timeout(6000)})
+    if(ended)return
+    if(r.ok){field.value="";message("TV autorizada. O vídeo aparece nela em alguns segundos.");return}
+    message(r.status===404?"Código errado ou vencido. Confira o código que a TV mostra agora."
+        :r.status===409?"Esse código já foi usado. Aguarde a TV conectar."
+        :r.status===429?"Sala cheia: já há 4 convidados ou convites. Revogue um ou espere o convite vencer."
+        :"Não foi possível conectar a TV. Verifique a conexão.")
+}
 class Peer{
     pc:RTCPeerConnection
     data?:RTCDataChannel
@@ -590,11 +609,12 @@ class Peer{
             source!.getTracks().forEach(track=>pc.addTrack(track,source!))
             this.bind(pc.createDataChannel("control"))
             this.bind(pc.createDataChannel("transfer"))
-            const codecs=RTCRtpSender.getCapabilities("video")?.codecs||[]
-            const h264=codecs.filter(c=>c.mimeType.toLowerCase()==="video/h264")
+            const codecs=videoCodecs()
+            const only=(mime:string)=>codecs.filter(c=>c.mimeType.toLowerCase()===mime)
+            const first=[...(select("codec").value==="hevc"?only("video/h265"):[]),...only("video/h264")]
             for(const tr of pc.getTransceivers()){
-                if(tr.sender.track?.kind==="video"&&h264.length&&tr.setCodecPreferences)
-                    tr.setCodecPreferences([...h264,...codecs.filter(c=>!h264.includes(c))])
+                if(tr.sender.track?.kind==="video"&&first.length&&tr.setCodecPreferences)
+                    tr.setCodecPreferences([...first,...codecs.filter(c=>!first.includes(c))])
             }
         }else pc.ondatachannel=e=>this.bind(e.channel)
     }
@@ -944,6 +964,17 @@ function refuse(id:string){
     else void revokePeer(id)
     message("Não foi possível conectar este convidado. Confira a rede e gere outro convite.")
 }
+// Follows the system until a theme is picked here.
+function applyTheme(theme:string){
+    if(theme==="light"||theme==="dark")document.documentElement.dataset.theme=theme
+    else delete document.documentElement.dataset.theme
+}
+try{select("theme").value=localStorage.getItem("stream-theme")||"system"}catch{/* storage disabled */}
+applyTheme(select("theme").value)
+select("theme").onchange=()=>{
+    applyTheme(select("theme").value)
+    try{localStorage.setItem("stream-theme",select("theme").value)}catch{/* storage disabled */}
+}
 async function run(){
     if(!token||!window.isSecureContext)throw Error()
     if(!window.RTCPeerConnection||!crypto.subtle||(owner&&!HTMLCanvasElement.prototype.captureStream&&!navigator.mediaDevices?.getDisplayMedia)){
@@ -954,6 +985,11 @@ async function run(){
     $("title").textContent=owner?"Compartilhar sessão":"Assistir à sessão"
     if(owner){
         $("owner").hidden=false;$("web-extras").hidden=false;$("owner-media").hidden=false;status("Escolha a fonte")
+        offerHevc()
+        $<HTMLFormElement>("tv-form").onsubmit=e=>{
+            e.preventDefault()
+            void connectTv().catch(()=>message("Não foi possível conectar a TV. Verifique a conexão."))
+        }
         void loadCatalog()
         click("demo",()=>start(demo()))
         click("share",async()=>start(await navigator.mediaDevices.getDisplayMedia({video:true,audio:true})))

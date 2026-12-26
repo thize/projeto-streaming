@@ -25,7 +25,8 @@ internal class LocalFixture(
     val economy: Boolean, val lowLatency: Boolean, val audioTrack: Boolean, val replaceSurface: Boolean
 )
 
-class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener, InputManager.InputDeviceListener {
+internal class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener, InputManager.InputDeviceListener, SessionHost {
+    override val activity: Activity get() = this
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private var gyro: Button? = null
     private var lastSample = 0L
@@ -67,7 +68,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         return super.onGenericMotionEvent(e)
     }
     private val profiles by lazy { Profiles(getSharedPreferences("profiles", MODE_PRIVATE)) }
-    val vault by lazy { Vault(this) }
+    override val vault by lazy { Vault(this) }
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private external fun wake(mac: String): Boolean
     private var keyBar: LinearLayout? = null
@@ -78,14 +79,14 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private var observing = false
     private var paused = false
     private var fixtureUnplug = false
-    internal var fixtureAudioTrack = false
+    override var fixtureAudioTrack = false
         private set
     private var fixtureReplaceSurface = false
     private var pauseButton: Button? = null
     private var resumeAudio: Button? = null
     private var sound: SessionSound? = null
-    var lowLatency = true
-    var economy = false
+    override var lowLatency = true
+    override var economy = false
     private var diagnosticsPanel: TextView? = null
     private var captureNotice: TextView? = null
     private var lastReport: String? = null
@@ -118,9 +119,10 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private fun screenFps() = getSystemService(android.hardware.display.DisplayManager::class.java)
         .getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate + 0.5f }?.toInt() ?: 60
 
-    internal fun picture() = Picture.fromSettings(prefs.all).request(economy, screenFps())
+    override fun picture() = Picture.fromSettings(prefs.all).request(economy, screenFps())
 
-    internal fun frameLimit(source: Worker? = null, finalSample: Boolean = false): Int {
+    override fun frameLimit() = frameLimit(null)
+    private fun frameLimit(source: Worker?, finalSample: Boolean = false): Int {
         val power = getSystemService(android.os.PowerManager::class.java)
         val heat = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
         if (source == null) return FrameBudget.limit(economy,power.isPowerSaveMode,heat)
@@ -140,7 +142,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         frameLimit(source, finalSample = true)
         lastReport = source.diagnostics.export()
     }
-    var listen = true
+    override var listen = true
     private var cameraButton: Button? = null
     private var textReview: TextReviewDialog? = null
     private var activityForeground = false
@@ -152,7 +154,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
     private var clearAccess: (() -> Unit)? = null
     private var pendingCredential = ""
     private var stopped = false
-    internal val nextAccess = NextAccess()
+    override val nextAccess = NextAccess()
     private val permissionRequest = nextAccess.request
     private fun closeAccess() {
         val prompt = accessPrompt
@@ -281,7 +283,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() }
         }
     }
-    internal fun rumble(source: Worker, cmd: RumbleCommand) {
+    override fun rumble(source: Worker, cmd: RumbleCommand) {
         if (source !== worker || surface == null || paused || observing || !hasWindowFocus()) return
         val amp = RumbleParser.amplitude(cmd.left, cmd.right)
         if (amp == 0 || cmd.durationMs <= 0L) {
@@ -414,6 +416,12 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fire OS and some TV launchers also list the phone entry: the TV interface takes over there.
+        if (local.stream.tv.isTelevision(packageManager)) {
+            startActivity(android.content.Intent(this, TvActivity::class.java))
+            finish()
+            return
+        }
         economy = prefs.getBoolean("economy",false)
         lowLatency = prefs.getBoolean("lowLatency",true)
         val playback = defaults()
@@ -1086,7 +1094,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
             }
         })
     }
-    internal fun testSurface(source: Worker) {
+    override fun testSurface(source: Worker) {
         if (!LOCAL_FIXTURES || source !== worker || !fixtureReplaceSurface) return
         val view = surface ?: return
         view.visibility = View.INVISIBLE
@@ -1144,7 +1152,7 @@ class MainActivity : androidx.activity.ComponentActivity(), SensorEventListener,
         if (status.text != line) status.text = line
     }
 
-    fun event(source: Worker, kind: Int, text: String) {
+    override fun event(source: Worker, kind: Int, text: String) {
         if (worker !== source) return
         when (kind) {
             0 -> {

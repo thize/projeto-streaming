@@ -53,5 +53,10 @@ vigem-client={version="=0.1.4",features=["unstable_xtarget_notification"]}
 libc="0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.13.13", features = ["screencast"] }
+# The runtime must match the one the launcher toolkit picks (async-io).
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "screencast", "remote_desktop"] }
 futures-util = "0.3"
+libc = "0.2"
+x11rb = { version = "0.13", features = ["xtest"] }
+# Without these the launcher has no window on Linux.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", optional = true, features = ["x11", "wayland"] }

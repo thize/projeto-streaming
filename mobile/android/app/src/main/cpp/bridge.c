@@ -56,6 +56,12 @@ JNIEXPORT jboolean JNICALL Java_local_stream_Worker_keyScancode(JNIEnv *env, job
     if (!handle || scan <= 0 || scan > 0x7E) return JNI_FALSE;
     return stream_key_scancode((Session *)handle, (uint16_t)scan, extended ? 1 : 0, pressed ? 1 : 0) == 1;
 }
+JNIEXPORT jboolean JNICALL Java_local_stream_Worker_scroll(JNIEnv *env, jobject obj, jlong handle, jint vertical, jint horizontal) {
+    if (!handle) return JNI_FALSE;
+    if (vertical < -2400) vertical = -2400; else if (vertical > 2400) vertical = 2400;
+    if (horizontal < -2400) horizontal = -2400; else if (horizontal > 2400) horizontal = 2400;
+    return stream_scroll((Session *)handle, (int16_t)vertical, (int16_t)horizontal) == 1;
+}
 JNIEXPORT void JNICALL Java_local_stream_Worker_inputAlive(JNIEnv *env, jobject obj, jlong handle, jboolean focused) {
     if (handle) stream_input_alive((Session *)handle, focused ? 1 : 0);
 }

@@ -1,0 +1,137 @@
+{
+  "summary": {
+    "verdict": "PASSOU",
+    "problems": [],
+    "samples": 11,
+    "duration_s": 600,
+    "memory_growth_mb": 0.9,
+    "pss_kb_max": 90139,
+    "thermal_status_max": null,
+    "battery_c_max": null,
+    "fps_median": 33.0,
+    "dropped_total": 0
+  },
+  "samples": [
+    {
+      "elapsed_s": 0,
+      "pid": 5636,
+      "pss_kb": 88510,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 40.0,
+      "frames": 374,
+      "dropped": 0,
+      "rtt_ms": "5"
+    },
+    {
+      "elapsed_s": 60,
+      "pid": 5636,
+      "pss_kb": 87869,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 25.8,
+      "frames": 2370,
+      "dropped": 0,
+      "rtt_ms": "8"
+    },
+    {
+      "elapsed_s": 121,
+      "pid": 5636,
+      "pss_kb": 88689,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 27.8,
+      "frames": 4437,
+      "dropped": 0,
+      "rtt_ms": "5"
+    },
+    {
+      "elapsed_s": 182,
+      "pid": 5636,
+      "pss_kb": 88561,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 32.6,
+      "frames": 5976,
+      "dropped": 0,
+      "rtt_ms": "3"
+    },
+    {
+      "elapsed_s": 242,
+      "pid": 5636,
+      "pss_kb": 89763,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 33.8,
+      "frames": 7712,
+      "dropped": 0,
+      "rtt_ms": "3"
+    },
+    {
+      "elapsed_s": 302,
+      "pid": 5636,
+      "pss_kb": 88625,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 33.0,
+      "frames": 9692,
+      "dropped": 0,
+      "rtt_ms": "4"
+    },
+    {
+      "elapsed_s": 363,
+      "pid": 5636,
+      "pss_kb": 89811,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 23.9,
+      "frames": 11557,
+      "dropped": 0,
+      "rtt_ms": "5"
+    },
+    {
+      "elapsed_s": 423,
+      "pid": 5636,
+      "pss_kb": 88267,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 32.6,
+      "frames": 13281,
+      "dropped": 0,
+      "rtt_ms": "4"
+    },
+    {
+      "elapsed_s": 484,
+      "pid": 5636,
+      "pss_kb": 87967,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 45.0,
+      "frames": 15537,
+      "dropped": 0,
+      "rtt_ms": "2"
+    },
+    {
+      "elapsed_s": 544,
+      "pid": 5636,
+      "pss_kb": 90139,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 41.4,
+      "frames": 17971,
+      "dropped": 0,
+      "rtt_ms": "2"
+    },
+    {
+      "elapsed_s": 600,
+      "pid": 5636,
+      "pss_kb": 90083,
+      "thermal_status": null,
+      "battery_c": null,
+      "fps": 41.9,
+      "frames": 20270,
+      "dropped": 0,
+      "rtt_ms": "2"
+    }
+  ]
+}

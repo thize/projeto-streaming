@@ -19,6 +19,19 @@ mod leave;
 #[cfg(any(test, target_os = "linux"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_audio;
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_host;
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_input;
+#[cfg(target_os = "linux")]
+mod linux_portal;
+// The Linux host answers to the same names as the Windows one.
+#[cfg(target_os = "linux")]
+use linux_input::{controls, gamepads};
 mod media;
 mod metrics;
 mod nearby;
@@ -89,7 +102,8 @@ async fn main() -> Result<()> {
         let debug = settings::AppSettings::load_default().debug_logs;
         session_log::init(cmd, debug);
     }
-    let run = async {
+    // On the heap: the largest command does not fit the 1 MB stack of a debug build on Windows.
+    let run = Box::pin(async {
         match args.as_slice() {
             [a] if a == "log-dir" => {
                 let dir = session_log::ensure_log_dir()?;
@@ -152,11 +166,25 @@ async fn main() -> Result<()> {
             [a, addr, fingerprint] if a == "reconnect" => {
                 nearby::connect(addr.parse()?, Some(fingerprint)).await
             }
-            [a, addr] if a == "available" && cfg!(any(windows, target_os = "macos")) => {
+            [a, addr]
+                if a == "available"
+                    && cfg!(any(windows, target_os = "macos", target_os = "linux")) =>
+            {
                 nearby::host(addr.parse()?).await
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             [a, n] if a == "pad-test" => gamepads::check(n.parse()?),
+            #[cfg(target_os = "linux")]
+            [a] if a == "displays" => {
+                if linux_host::wayland() {
+                    println!("portal Perguntar a cada início");
+                } else {
+                    for line in linux_host::display_lines(&linux_host::monitors()) {
+                        println!("{line}");
+                    }
+                }
+                Ok(())
+            }
             #[cfg(windows)]
             [a] if a == "displays" => display::list(),
             #[cfg(windows)]
@@ -307,7 +335,12 @@ async fn main() -> Result<()> {
                 Ok(())
             }
             #[cfg(target_os = "linux")]
-            [a, mode, addr] if a == "host" && mode == "portal" => linux::host(addr.parse()?).await,
+            // The native capture opens the portal itself, with control and sound.
+            [a, mode, addr]
+                if a == "host" && mode == "portal" && linux_host::capture_binary().is_none() =>
+            {
+                linux::host(addr.parse()?).await
+            }
             [a, mode, addr] if a == "host" => net::host(addr.parse()?, mode).await,
             [a, addr] if a == "play" || a == "verify" => {
                 eprintln!("Cole o convite privado:");
@@ -321,7 +354,7 @@ async fn main() -> Result<()> {
                 "stream agent IP:PORTA [CATALOGO] | diagnose ARQUIVO | web IP:PORTA | check | lab | probe | wake MAC | host demo|desktop|window IP:PORTA | play|verify IP:PORTA"
             ),
         }
-    };
+    });
     leave::run(run).await
 }
 mod audio;

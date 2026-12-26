@@ -6,7 +6,7 @@ import java.io.File
 internal const val LOCAL_FIXTURES = true
 
 /** Only an app-private file can enable a debug session. Intent extras alone cannot. */
-internal fun MainActivity.localFixture(): LocalFixture? {
+internal fun android.app.Activity.localFixture(): LocalFixture? {
     if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
     return readLocalFixture(cacheDir) { intent.getBooleanExtra(it, false) }
 }

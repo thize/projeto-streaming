@@ -186,7 +186,7 @@ Os arquivos em `dist/local/stream-0.2.0` são de teste local. O arquivo Stream-S
 
 ### Pacotes de terminal
 
-- **Stream-Linux-arm64-cli.tar.gz** contém a CLI Linux ARM64 testada em Debian virtualizado no Mac. Consulte o guia Linux em docs/29-linux.md. A interface gráfica e o AppImage não fazem parte do arquivo.
+- **Stream-Linux-arm64-cli.tar.gz** contém a CLI Linux ARM64 testada em Debian virtualizado no Mac. Consulte o guia Linux em docs/29-linux.md. A interface gráfica e o AppImage não fazem parte do arquivo e saem de `linux/package.sh`.
 - **Stream-Windows-x64-cli.zip** contém somente a CLI Windows x64 compilada no Mac com MinGW. A verificação local cobre formato, integridade e ligação do executável. Ainda falta executá-lo no Windows. Para distribuição Windows completa use o fluxo nativo do projeto, incluindo os auxiliares gráficos e dependências. Não substitua o pacote de desktop por esse ZIP.
 - As duas CLIs dependem de FFmpeg instalado para gerar e verificar a cena sintética. Os arquivos são locais e não têm assinatura de distribuição.
 
@@ -196,7 +196,7 @@ Encerre o Stream. Na raiz do projeto, execute `bash macos/install-local.sh --res
 
 ## Limites atuais
 
-Ainda faltam a criação de monitores virtuais no Mac, retorno de câmera como dispositivo virtual no Mac, HDR nativo no celular, mais de uma sessão simultânea de acesso rápido, controle completo de periféricos e homologação em hardware. O Android combina Views e Compose, com SurfaceView e MediaCodec para vídeo. A saída usa Oboe e recorre a AudioTrack quando a rota de baixa latência fica indisponível. A CLI Linux ARM64 passou nos ensaios em máquina virtual, incluindo vídeo e áudio nos dois sentidos com o Mac. O portal PipeWire ainda precisa de um desktop gráfico. Consulte docs/29-linux.md. Os drivers e os pares Windows, Linux e macOS exigem verificação física. Consulte a matriz em `docs/08-backlog.md`.
+Ainda faltam a criação de monitores virtuais no Mac, retorno de câmera como dispositivo virtual no Mac, HDR nativo no celular, mais de uma sessão simultânea de acesso rápido, controle completo de periféricos e homologação em hardware. O Android combina Views e Compose, com SurfaceView e MediaCodec para vídeo. A saída usa Oboe e recorre a AudioTrack quando a rota de baixa latência fica indisponível. A CLI Linux ARM64 passou nos ensaios em máquina virtual, incluindo vídeo e áudio nos dois sentidos com o Mac. O pacote gráfico do Linux está descrito em [29-linux.md](29-linux.md). Os drivers e os pares Windows, Linux e macOS exigem verificação física. Consulte a matriz em `docs/08-backlog.md`.
 
 ## Salas com clientes pareados
 

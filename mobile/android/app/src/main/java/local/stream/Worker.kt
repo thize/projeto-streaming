@@ -61,7 +61,7 @@ class Vault(context: Context) {
     fun forget(ip: String) = store.edit { remove(ip) }
 }
 
-class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, private val fixtureAudio:Boolean=false) {
+class Worker internal constructor(private val ui: SessionHost, val ip: String, surface: Surface?, private val fixtureAudio:Boolean=false) {
     companion object { init { System.loadLibrary("stream") } }
     private external fun create(): Long
     private external fun runSession(handle: Long, addr: String, token: String)
@@ -73,6 +73,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     private external fun input(handle: Long,x: Int,y: Int,buttons: Int,keys: Int,absolute: Boolean)
     private external fun gamepad(handle: Long, slot: Int, attached: Boolean, buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
     private external fun keyScancode(handle: Long, scan: Int, extended: Boolean, pressed: Boolean): Boolean
+    private external fun scroll(handle: Long, vertical: Int, horizontal: Int): Boolean
     private external fun inputAlive(handle: Long, focused: Boolean)
     private external fun cameraVirtual(handle: Long, jpeg: ByteArray): Boolean
     private external fun closeApp(handle: Long, index: Int): Boolean
@@ -110,13 +111,17 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         capture.submit(0) { h -> queued = keyScancode(h, sc.scan, sc.extended, pressed) }
         return queued
     }
+    /** 120 is one wheel notch; positive scrolls up and to the right. */
+    fun sendScroll(vertical: Int, horizontal: Int = 0) {
+        if (!stopped && !paused && (vertical != 0 || horizontal != 0)) capture.submit(0) { scroll(it, vertical, horizontal) }
+    }
     // Held keys stay down on the computer only while the interface keeps reporting.
     fun alive(focused: Boolean) {
         if (!stopped && !(paused && focused)) capture.submit(0) { inputAlive(it, focused) }
     }
     fun showCamera() {
-        if (cameraAllowed && ui.hasWindowFocus() && source == null) {
-            source = Preview(ui,this).also { it.start() }
+        if (cameraAllowed && ui.activity.hasWindowFocus() && source == null) {
+            source = Preview(ui.activity,this).also { it.start() }
         }
     }
     private fun closePreview() {
@@ -177,7 +182,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         recorder = Thread {
             var mic: AudioRecord? = null
             try {
-                check(ui.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                check(ui.activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 val minimum = AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
                 val source = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,maxOf(minimum,4800))
@@ -312,6 +317,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
     @Volatile var rendered = 0
         private set
     @Volatile private var limited = 0
+    internal val droppedFrames get() = packets.dropped
     fun announceRate(text: String) {
         if (diagnostics.bitrate.announce(text) && LOCAL_FIXTURES && fixtureAudio)
             android.util.Log.i("StreamAudio","SessionTarget=$text")
@@ -347,18 +353,18 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
         waiting?.countDown()
         capture.revoke(CaptureGate.BOTH)
         capture.submit(0, ::stop)
-        ui.runOnUiThread { suspendCapture() }
+        ui.activity.runOnUiThread { suspendCapture() }
     }
     fun send(x: Int, y: Int, buttons: Int, keys: Int, absolute: Boolean) {
         if (!stopped && !paused) input(handle,x,y,buttons,keys,absolute)
     }
-    private fun notify(kind: Int, text: String) = ui.runOnUiThread { ui.event(this, kind, text) }
+    private fun notify(kind: Int, text: String) = ui.activity.runOnUiThread { ui.event(this, kind, text) }
     // Keeps the radio from sleeping between frames while the session runs.
     private fun holdWifi(): WifiManager.WifiLock? = runCatching {
         @Suppress("DEPRECATION")
         val mode = if (android.os.Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             else WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        ui.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode,"stream:session").apply {
+        ui.activity.applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode,"stream:session").apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -393,7 +399,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
             if (LOCAL_FIXTURES && fixtureAudio) android.util.Log.i("StreamAudio","Video=$videoCodec frames=$rendered queueDrops=${packets.dropped} peak=${packets.peak} waitMs=${packets.peakWaitMs} overflowMs=${packets.overflowAtMs} configureMs=$configureMs mode=$decoderMode requested=$preferLowLatency switches=$switches resumed=$framesAfterSwitch limit=$frameLimit limited=$limited waitingDrops=${packets.waitingDrops} rescuedKeys=${packets.rescuedKeys}")
             if (LOCAL_FIXTURES && fixtureAudio) android.util.Log.i("StreamAudio","Hidden video=$hiddenFrames pausedPCM=$mutedFrames resumedPCM=$resumedPCM")
             if (LOCAL_FIXTURES && fixtureAudio) android.util.Log.i("StreamAudio","Received PCM=$decodedFrames signal=$nonSilentFrames")
-            ui.runOnUiThread {
+            ui.activity.runOnUiThread {
                 try {
                     suspendCapture()
                     ui.event(this,0,"")
@@ -461,7 +467,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                     }
                 }
                 25 -> {
-                    RumbleParser.parse(data)?.let { cmd -> ui.runOnUiThread { ui.rumble(this, cmd) } }
+                    RumbleParser.parse(data)?.let { cmd -> ui.activity.runOnUiThread { ui.rumble(this, cmd) } }
                     return true
                 }
                 else -> notify(kind,data.decodeToString())
@@ -587,7 +593,7 @@ class Worker(private val ui: MainActivity, val ip: String, surface: Surface?, pr
                     rendered++
                     packets.started = true
                     if (switches > 0) framesAfterSwitch++
-                    if (LOCAL_FIXTURES && fixtureAudio && rendered == 60) ui.runOnUiThread { ui.testSurface(this) }
+                    if (LOCAL_FIXTURES && fixtureAudio && rendered == 60) ui.activity.runOnUiThread { ui.testSurface(this) }
                 }
                 if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
             } else if (deadline == 0L) return

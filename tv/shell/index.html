@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stream</title>
+<link rel="stylesheet" href="shell.css">
+</head><body>
+<button id="theme" type="button">Tema: Sistema</button>
+<main class="layer">
+  <h1>Stream</h1>
+  <form id="form" novalidate>
+    <label for="address">Endereço do seu computador</label>
+    <input id="address" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://stream.exemplo.com.br">
+    <button id="open">Abrir</button>
+  </form>
+  <p id="message" role="alert"></p>
+  <div id="recent" class="actions" aria-label="Endereços usados"></div>
+  <div class="actions"><button id="diag-open" type="button">Diagnóstico</button><button id="quit" type="button">Sair</button></div>
+</main>
+<div id="diag" class="layer" hidden>
+  <h2>Diagnóstico</h2>
+  <div id="diag-body" data-scroll tabindex="0"><dl id="diag-list"></dl><pre id="diag-json"></pre></div>
+  <div class="actions"><button id="diag-close" type="button">Fechar</button></div>
+</div>
+<script src="shell.js"></script>
+</body></html>

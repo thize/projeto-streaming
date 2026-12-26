@@ -12,12 +12,21 @@
   font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 }
 @media(prefers-color-scheme:dark){
-  :root{
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
     --canvas:#12171e;--bg:#1a2029;--soft:#242d39;--accent-soft:#213248;--line:#39424e;
     --text:#edf3fb;--dim:#b1bfce;--blue:#2875d7;--blue-hover:#3582e6;--link:#aacfff;
     --ok:#6ee6ac;--ok-soft:#1c352d;--danger:#ff9999;--danger-soft:#3a2126;
     --hover:#2f3a4a;--shadow:0 10px 28px #00000044,0 1px 3px #00000033;
   }
+}
+:root[data-theme="light"]{color-scheme:light}
+:root[data-theme="dark"]{
+    color-scheme:dark;
+    --canvas:#12171e;--bg:#1a2029;--soft:#242d39;--accent-soft:#213248;--line:#39424e;
+    --text:#edf3fb;--dim:#b1bfce;--blue:#2875d7;--blue-hover:#3582e6;--link:#aacfff;
+    --ok:#6ee6ac;--ok-soft:#1c352d;--danger:#ff9999;--danger-soft:#3a2126;
+    --hover:#2f3a4a;--shadow:0 10px 28px #00000044,0 1px 3px #00000033;
 }
 body{margin:0;background:var(--canvas);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
 header{
@@ -99,6 +108,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible,
 .danger,#leave,.peer button:last-of-type{color:var(--danger);background:var(--danger-soft);border-color:transparent}
 .danger:hover:not(:disabled),#leave:hover:not(:disabled),.peer button:last-of-type:hover:not(:disabled){filter:brightness(.95)}
 input,textarea{width:100%;font-size:13px;margin:6px 0;background:var(--bg)}
+select{font:inherit;font-size:13px;border-radius:6px;border:1px solid var(--line);color:var(--text);background:var(--bg);padding:6px 8px;max-width:100%}
+select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#codec{display:block;width:100%;margin-top:4px}
+#tv-form{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#tv-code{width:auto;flex:1;min-width:0;margin:0;text-transform:uppercase;font-family:Menlo,ui-monospace,monospace}
 #url{font:12.5px/1.4 Menlo,ui-monospace,SFMono-Regular,monospace}
 label{font-size:13px;color:var(--dim);display:block}
 input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--blue);flex:none}
@@ -161,7 +175,10 @@ a{color:var(--link)}
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4H22V17H2ZM12 17V21M7 21H17"/></svg>
     <div class="brand-text"><strong>Stream</strong><h1 id="title">Sala privada</h1></div>
   </div>
-  <output id="status" role="status">Aguardando convite</output>
+  <div class="row">
+    <label class="row">Tema <select id="theme"><option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>
+    <output id="status" role="status">Aguardando convite</output>
+  </div>
 </header>
 <main>
   <section class="stage-card">
@@ -192,9 +209,18 @@ a{color:var(--link)}
         <button id="share" class="primary">Compartilhar tela</button>
       </div>
       <p>O controle remoto movimenta o cursor da cena de teste. Não injeta comandos no computador.</p>
+      <label>Codec<select id="codec"><option value="h264">H.264 (padrão)</option><option id="codec-hevc" value="hevc">HEVC, se os dois lados aceitarem</option></select></label>
       <button id="invite" disabled>Criar convite de 2 minutos</button>
       <img id="qr" alt="Convite por QR">
       <input id="url" readonly hidden aria-label="Link de acesso">
+      <form id="tv-form" autocomplete="off">
+        <h3>Conectar uma TV</h3>
+        <label for="tv-code">Código que aparece na TV</label>
+        <div class="row">
+          <input id="tv-code" maxlength="9" autocomplete="off" spellcheck="false" placeholder="ABCD-2345">
+          <button id="tv-connect" disabled>Conectar TV</button>
+        </div>
+      </form>
       <div id="peers"></div>
       <details id="relay" hidden>
         <summary>Consumo de TURN</summary>

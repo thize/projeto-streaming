@@ -27,6 +27,9 @@ int32_t stream_gamepad(Session *, uint8_t slot, uint8_t attached, uint16_t butto
 // Queue Set 1 scancode (packet type 16) for desktop (DTP1) sessions; dropped on non-desktop sessions.
 // scan must be 1..0x7E; extended != 0 sets E0 (0x80); pressed != 0 for key down. Returns 1 if queued, 0 otherwise.
 int32_t stream_key_scancode(Session *, uint16_t scan, uint8_t extended, uint8_t pressed);
+// Queue a turn of the mouse wheel (packet type 17) for desktop (DTP1) sessions; dropped on non-desktop sessions.
+// 120 is one notch. Positive vertical scrolls up, positive horizontal scrolls right. Returns 1 if queued, 0 otherwise.
+int32_t stream_scroll(Session *, int16_t vertical, int16_t horizontal);
 // Report from the UI thread, at least every 150 ms, that the interface is alive and focused:
 // held keys stay down only meanwhile. focused == 0 releases every key and button.
 void stream_input_alive(Session *, uint8_t focused);

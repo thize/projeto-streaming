@@ -1,0 +1,36 @@
+# Build environment for the Linux AppImage. The oldest supported system sets the glibc the package
+# needs, so the build runs on Ubuntu 24.04 (glibc 2.39) whatever the machine underneath.
+#   podman build -t stream-linux-build -f linux/Containerfile linux
+#   podman run --rm -v "$PWD:/src" -w /src stream-linux-build bash linux/package.sh
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:/opt/stream/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PKG_CONFIG_PATH=/opt/stream/lib/pkgconfig LD_LIBRARY_PATH=/opt/stream/lib
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates clang cmake curl file git gpg gpgv nasm ninja-build patchelf pkgconf \
+      python3 xz-utils zstd desktop-file-utils \
+      libasound2-dev libpipewire-0.3-dev libpulse-dev libdbus-1-dev libudev-dev libssl-dev \
+      libva-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libgl-dev libvulkan-dev libx264-dev libopus-dev \
+      libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev \
+      libxi-dev libxcursor-dev libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-dev \
+      libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-damage0-dev libxcb-randr0-dev \
+      libxcb-composite0-dev libxcb-xkb-dev libwayland-dev wayland-protocols libdecor-0-dev \
+      libfontconfig-dev libfreetype-dev libsecret-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG JOBS=
+COPY build-deps.sh /tmp/build-deps.sh
+RUN bash /tmp/build-deps.sh /opt/stream && rm -rf /tmp/build-deps.sh
+
+RUN case "$(uname -m)" in \
+      x86_64) sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;; \
+      aarch64) sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;; \
+      *) echo "unsupported machine" >&2; exit 1 ;; \
+    esac \
+    && curl --proto '=https' -fsSL "https://static.rust-lang.org/rustup/archive/1.29.4/$(uname -m)-unknown-linux-gnu/rustup-init" -o /tmp/rustup-init \
+    && echo "$sha  /tmp/rustup-init" | sha256sum -c --quiet \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.98.1 -c clippy -c rustfmt \
+    && rm /tmp/rustup-init

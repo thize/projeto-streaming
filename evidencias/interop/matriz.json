@@ -1,0 +1,230 @@
+{
+  "windows>windows": {
+    "date": "2026-12-24",
+    "approved": true,
+    "same_machine": true,
+    "cases": {
+      "h264 confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "h264 rtp": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "hevc confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3425,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "recuo hevc para h264": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "rede 10 s fora": {
+        "ok": true,
+        "generations": 2,
+        "stats": {
+          "delivered": 3779,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        }
+      }
+    }
+  },
+  "windows>linux": {
+    "date": "2026-12-24",
+    "approved": true,
+    "same_machine": true,
+    "cases": {
+      "h264 confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "h264 rtp": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "hevc confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3425,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "recuo hevc para h264": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "rede 10 s fora": {
+        "ok": true,
+        "generations": 2,
+        "stats": {
+          "delivered": 3746,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        }
+      }
+    }
+  },
+  "linux>windows": {
+    "date": "2026-12-24",
+    "approved": true,
+    "same_machine": true,
+    "cases": {
+      "h264 confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "h264 rtp": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "hevc confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3425,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "recuo hevc para h264": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "rede 10 s fora": {
+        "ok": true,
+        "generations": 2,
+        "stats": {
+          "delivered": 3801,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        }
+      }
+    }
+  },
+  "linux>linux": {
+    "date": "2026-12-24",
+    "approved": true,
+    "same_machine": true,
+    "cases": {
+      "h264 confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "h264 rtp": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "h264_nvenc"
+      },
+      "hevc confiável": {
+        "ok": true,
+        "stats": {
+          "delivered": 3425,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "recuo hevc para h264": {
+        "ok": true,
+        "stats": {
+          "delivered": 3518,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        },
+        "encoder": "hevc_nvenc"
+      },
+      "rede 10 s fora": {
+        "ok": true,
+        "generations": 2,
+        "stats": {
+          "delivered": 3795,
+          "recovered": 0,
+          "lost": 0,
+          "late": 0
+        }
+      }
+    }
+  }
+}

@@ -937,14 +937,11 @@ fn client_stream_profile_from_env(
     if std::env::var("STREAM_CLIENT_YUV444").as_deref() == Ok("1") {
         flags |= FLAG_YUV444;
     }
-    if std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
-        && (cfg!(windows) || cfg!(target_os = "macos"))
-    {
+    if std::env::var("STREAM_NATIVE").as_deref() == Ok("1") && media::has_raw_player() {
         flags |= FLAG_RAW_VIDEO;
         if std::env::var("STREAM_FORCE_RELIABLE").as_deref() != Ok("1") {
             flags |= FLAG_FRAME_DATAGRAM;
-            if (cfg!(windows) || cfg!(target_os = "macos"))
-                && std::env::var("STREAM_LOCAL_CURSOR").as_deref() != Ok("0")
+            if std::env::var("STREAM_LOCAL_CURSOR").as_deref() != Ok("0")
                 && std::env::var("STREAM_MOUSE").as_deref() != Ok("off")
             {
                 flags |= FLAG_CURSOR_SYNC;
@@ -1094,6 +1091,18 @@ impl std::fmt::Display for AuthRevoked {
 
 impl std::error::Error for AuthRevoked {}
 
+/// Opens the system dialog when the screen of this session comes from the portal.
+#[cfg(target_os = "linux")]
+pub(crate) async fn linux_portal_for(mode: &str, control: bool) -> Result<()> {
+    if !matches!(mode, "desktop" | "window")
+        || crate::linux_host::capture_binary().is_none()
+        || crate::linux_host::current_source(mode)? != crate::linux_host::Source::Portal
+    {
+        return Ok(());
+    }
+    crate::linux_portal::prepare(control, !crate::linux_host::asks_every_time()).await
+}
+
 pub(crate) async fn send_session(
     c: Connection,
     records: &[([u8; 32], crate::pair::Grants, u32)],
@@ -1223,7 +1232,36 @@ pub(crate) async fn send_session_with_hello(
     } else {
         None
     };
-    #[cfg(not(target_os = "macos"))]
+    // The portal has to be asked before input is chosen, and before the capture starts.
+    #[cfg(target_os = "linux")]
+    if mode != "demo" && !fixture {
+        linux_portal_for(mode, allow_control).await?;
+    }
+    #[cfg(target_os = "linux")]
+    let linux_game = if mode != "demo"
+        && !fixture
+        && allow_control
+        && (desktop || (mode == "desktop" && grants == crate::pair::Grants::Mouse))
+    {
+        match crate::controls::Game::desktop_for(None) {
+            Ok(game) => Some(game),
+            Err(err) => {
+                let msg = "Este computador não aceita controle remoto: libere o acesso a /dev/uinput ou o controle pelo portal. Sessão iniciada em modo somente visualização.";
+                println!("permission-missing accessibility {msg}");
+                crate::session_log::warn(
+                    "host",
+                    &format!("input unavailable, downgrading to view-only: {err:#}"),
+                );
+                desktop = false;
+                view_only = true;
+                downgraded_accessibility = true;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (&mut desktop, &mut view_only, &mut downgraded_accessibility);
     // DTP1 is required by the mobile catalog. In the fixture only the wire
     // handshake changes. Desktop input devices remain disabled.
@@ -1334,6 +1372,10 @@ pub(crate) async fn send_session_with_hello(
     } else {
         crate::controls::Game::new(mode != "demo" && allow_control && grants.input())
     };
+    #[cfg(target_os = "linux")]
+    let mut game = linux_game.unwrap_or_else(|| {
+        crate::controls::Game::new(mode != "demo" && allow_control && grants.input())
+    });
     #[cfg(windows)]
     let touch = (&hello[..3] == b"CP1" || &hello[..3] == b"CP2")
         && hello[3] & 128 != 0
@@ -1342,16 +1384,21 @@ pub(crate) async fn send_session_with_hello(
     let ink = (&hello[..3] == b"CP1" || &hello[..3] == b"CP2")
         && hello[3] & 32 != 0
         && std::env::var("STREAM_PEN").as_deref() == Ok("1");
+    // The person may share the screen in the portal and refuse the control.
+    #[cfg(target_os = "linux")]
+    let control_refused = crate::linux_portal::refused();
     #[cfg(windows)]
+    let control_refused = false;
+    #[cfg(any(windows, target_os = "linux"))]
     let mut pads = crate::gamepads::Pads::new(
         false,
         std::env::var("STREAM_GAME_PID")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
-        mode != "demo" && grants.input(),
+        mode != "demo" && grants.input() && !control_refused,
     );
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if desktop {
         pads.enable_desktop();
     }
@@ -1378,11 +1425,16 @@ pub(crate) async fn send_session_with_hello(
     let mkv = encoder.starts_with("av1_");
     let reliable = std::env::var("STREAM_RELIABLE").as_deref() == Ok("1");
     let force_reliable = std::env::var("STREAM_FORCE_RELIABLE").as_deref() == Ok("1");
+    #[cfg(target_os = "linux")]
+    let linux_capture = crate::linux_host::capture_binary().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let linux_capture = false;
     let can_capture_raw = mode == "desktop"
-        && ((cfg!(windows)
-            && encoder.ends_with("_nvenc")
-            && std::env::var("STREAM_SOURCE_PQ").as_deref() != Ok("1")
-            && std::env::var_os("STREAM_AUDIO").is_none())
+        && (linux_capture
+            || (cfg!(windows)
+                && encoder.ends_with("_nvenc")
+                && std::env::var("STREAM_SOURCE_PQ").as_deref() != Ok("1")
+                && std::env::var_os("STREAM_AUDIO").is_none())
             || (cfg!(target_os = "macos")
                 && matches!(encoder.as_str(), "h264_videotoolbox" | "hevc_videotoolbox")));
     let rfd = !force_reliable
@@ -1535,8 +1587,10 @@ pub(crate) async fn send_session_with_hello(
             audio_notice,
         )
     });
-    let cursor_sync =
-        rfd && desktop && cfg!(windows) && client_profile.is_some_and(|p| p.cursor_sync());
+    let cursor_sync = rfd
+        && desktop
+        && (cfg!(windows) || linux_capture)
+        && client_profile.is_some_and(|p| p.cursor_sync());
     let allow_display = perms & crate::pair::PERM_DISPLAY != 0;
     let virtual_display = allow_display
         && client_profile.is_some_and(|p| p.virtual_display())
@@ -2167,7 +2221,7 @@ pub(crate) async fn send_session_with_hello(
                                 }
                             }
                         }
-                        #[cfg(windows)] game.ordered(&packet);
+                        #[cfg(any(windows, target_os="linux"))] game.ordered(&packet);
                         #[cfg(target_os="macos")]
                         if let Some(input)=mac_input.as_mut(){input.deliver(&packet).await?;}
                         input_used=0;
@@ -2175,8 +2229,8 @@ pub(crate) async fn send_session_with_hello(
                 }
                 _=watchdog.tick()=>{
                     #[cfg(windows)] display.check()?;
-                    #[cfg(windows)] game.expire();
-                    #[cfg(windows)] pads.tick(&c,None)?;
+                    #[cfg(any(windows, target_os="linux"))] game.expire();
+                    #[cfg(any(windows, target_os="linux"))] pads.tick(&c,None)?;
                 }
                 Some(requested)=async {
                     let rx = refresh.as_mut()?;
@@ -2239,7 +2293,7 @@ pub(crate) async fn send_session_with_hello(
                                     }
                                 }
                             }
-                            #[cfg(windows)] game.datagram(pkt);
+                            #[cfg(any(windows, target_os="linux"))] game.datagram(pkt);
                             #[cfg(target_os="macos")]
                             if let Some(input)=mac_input.as_mut(){input.deliver(pkt).await?;}
                         }
@@ -2249,7 +2303,8 @@ pub(crate) async fn send_session_with_hello(
                     #[cfg(target_os="macos")]
                     if !desktop && let Some(input)=mac_input.as_mut(){input.deliver(&d).await?;}
                     #[cfg(windows)] if !desktop && (d.get(4)!=Some(&15)||touch){game.receive(if d.len()==24 && d[4]==10 && !ink{&d[..18]}else{&d});}
-                    #[cfg(windows)] pads.receive(&d)?;
+                    #[cfg(target_os="linux")] if !desktop { game.receive(&d); }
+                    #[cfg(any(windows, target_os="linux"))] pads.receive(&d)?;
                 }
             }
         }
@@ -2264,6 +2319,12 @@ pub(crate) async fn send_session_with_hello(
             let count = handle.await??;
             tx.count = count;
             return Ok::<(), anyhow::Error>(());
+        }
+        // The native Linux capture announces itself; the players start at the codec byte.
+        if linux_capture && raw {
+            let mut magic = [0u8; 4];
+            pipe.as_mut().unwrap().read_exact(&mut magic).await?;
+            ensure!(&magic == b"R1FR", "captura sem cabeçalho R1FR");
         }
         loop {
             tokio::select! {
@@ -2366,9 +2427,9 @@ pub(crate) async fn send_session_with_hello(
         return Ok(tx.count);
     }
     result?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     drop(game);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     drop(pads);
     let capture_status = child.wait().await?;
     if !capture_status.success() || tx.count == 0 {
@@ -2568,6 +2629,13 @@ pub async fn host(addr: SocketAddr, mode: &str) -> Result<()> {
     if mode == "demo-catalog" {
         return demo_catalog(addr).await;
     }
+    #[cfg(target_os = "linux")]
+    let mode = if mode == "portal" && crate::linux_host::capture_binary().is_some() {
+        crate::linux_host::prefer_portal(true);
+        "desktop"
+    } else {
+        mode
+    };
     // Reject unknown sources before binding a socket or issuing an invitation.
     ensure!(
         matches!(mode, "demo" | "desktop" | "window")
@@ -2886,7 +2954,7 @@ async fn client_session(
     let player = slot.as_mut().context("player ausente")?;
     player.playing = None;
     let mut exit = player.exit();
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let _cursor_task = player.cursor.clone().map(|cursor| {
         let c = c.clone();
         AbortOnDrop(tokio::spawn(async move {
@@ -3057,7 +3125,7 @@ async fn client_session(
     let mut capture_blocked = false;
     let mut known_card = None;
     let mut next_full_report = 0u64;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (mut last_report_ms, mut last_bytes) = (0u64, 0u64);
     let mut sequence = 0u32;
     let mut heard = false;
@@ -3188,9 +3256,11 @@ async fn client_session(
                             continue;
                         }
                     }
-                    #[cfg(target_os="macos")]
+                    #[cfg(any(target_os="macos", target_os="linux"))]
                     if d.len()==8 && d[4]==8 && d[5]<4 && desktop {
-                        if let Some(socket)=player.feedback.as_ref(){let _=socket.send(&d[5..]);}
+                        // The Mac window reads slot and motors, the Linux one the whole packet.
+                        let from = if cfg!(target_os="macos") { 5 } else { 0 };
+                        if let Some(socket)=player.feedback.as_ref(){let _=socket.send(&d[from..]);}
                     } else if matches!(d.get(4),Some(2|13|14)) {
                         if !heard && !headless && std::env::var("STREAM_LISTEN").as_deref()==Ok("1") {
                             status("sound-received");
@@ -3208,7 +3278,7 @@ async fn client_session(
                     } else if !reliable && !rfd {
                         r.push(&d);
                     }
-                    #[cfg(not(target_os="macos"))]
+                    #[cfg(not(any(target_os="macos", target_os="linux")))]
                     {
                         #[cfg(windows)]
                         if d.get(4)==Some(&8) {
@@ -3504,7 +3574,7 @@ async fn client_session(
                 sequence = sequence.wrapping_add(1);
                 c.send_datagram(crate::adaptive::feedback(sequence, active_stats))?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(socket) = player.telemetry.as_ref() {
                 let dt_ms = now.saturating_sub(last_report_ms).max(1);
                 let delta_bytes = active_stats.bytes.saturating_sub(last_bytes);
@@ -3556,9 +3626,11 @@ async fn open_player(
     purpose: Purpose,
     cursor_sync: bool,
 ) -> Result<Player> {
-    #[cfg(target_os = "macos")]
-    let native = !headless && std::env::var("STREAM_NATIVE").as_deref() == Ok("1");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let native = !headless
+        && std::env::var("STREAM_NATIVE").as_deref() == Ok("1")
+        && media::has_raw_player();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let datagrams = |wanted: bool| -> Result<_> {
         if !wanted {
             return Ok((None, None));
@@ -3567,13 +3639,16 @@ async fn open_player(
         ours.set_nonblocking(true)?;
         Ok((Some(ours), Some(theirs)))
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (feedback, output) = datagrams(
-        purpose.desktop && !headless && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0"),
+        purpose.desktop
+            && !headless
+            && (cfg!(target_os = "macos") || native)
+            && std::env::var("STREAM_RUMBLE").as_deref() != Ok("0"),
     )?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (telemetry, stats) = datagrams(native)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (cursor, pointer) = if native && purpose.rfd && purpose.desktop && cursor_sync {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         ours.set_nonblocking(true)?;
@@ -3581,7 +3656,7 @@ async fn open_player(
     } else {
         (None, None)
     };
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = cursor_sync;
     #[cfg(all(test, unix))]
     if let Some(child) = resume_tests::fake_window(addr) {
@@ -3595,8 +3670,8 @@ async fn open_player(
         transport == b"RAW1" || purpose.rfd,
         purpose.microphone,
         purpose.desktop,
-        #[cfg(target_os = "macos")]
-        media::MacSockets {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        media::PlayerSockets {
             feedback: output,
             telemetry: stats,
             cursor: pointer,
@@ -3622,10 +3697,10 @@ async fn open_player(
     #[allow(unused_mut)]
     let mut player = Player::new(child, purpose, presence);
     // Only the native windows say so. ffplay and ffmpeg do not.
-    player.reports_images = cfg!(any(windows, target_os = "macos"))
+    player.reports_images = media::has_raw_player()
         && !headless
         && std::env::var("STREAM_NATIVE").as_deref() == Ok("1");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         player.feedback = feedback;
         player.telemetry = telemetry;

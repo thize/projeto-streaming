@@ -213,6 +213,15 @@ pub(crate) fn seg_track(t: &Theme) -> Div {
         .bg(tint(t.text, 0.07))
 }
 
+/// Many Linux systems have no color emoji font and would show an empty box.
+pub(crate) fn with_emoji(emoji: &str, text: &str) -> String {
+    if cfg!(target_os = "linux") {
+        text.to_owned()
+    } else {
+        format!("{emoji} {text}")
+    }
+}
+
 pub(crate) fn seg_item(
     t: &Theme,
     id: impl Into<ElementId>,

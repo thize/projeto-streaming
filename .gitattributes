@@ -3,4 +3,8 @@
 *.rs text eol=lf
 *.ts text eol=lf
 *.js text eol=lf
+linux/AppRun text eol=lf
+linux/Containerfile text eol=lf
+*.desktop text eol=lf
+*.rules text eol=lf
 *.zip binary

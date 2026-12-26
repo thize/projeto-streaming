@@ -166,8 +166,27 @@ fn output(name: Option<String>) -> Result<Device> {
     host.default_output_device().context("sem saída padrão")
 }
 
+/// Where sound is recorded from.
+enum Input {
+    Device(Device),
+    /// The system sound of a Linux Host.
+    #[cfg(target_os = "linux")]
+    Monitor(String),
+}
+impl Input {
+    fn name(&self) -> Option<String> {
+        match self {
+            Self::Device(device) => device.name().ok(),
+            #[cfg(target_os = "linux")]
+            Self::Monitor(name) => Some(name.clone()),
+        }
+    }
+}
+
 struct CaptureStream {
     stream: Option<Stream>,
+    #[cfg(target_os = "linux")]
+    monitor: Option<crate::linux_audio::Monitor>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -175,6 +194,8 @@ impl Drop for CaptureStream {
     fn drop(&mut self) {
         // Stop cpal callbacks first so no further blocks are enqueued, then join the encoder thread.
         self.stream.take();
+        #[cfg(target_os = "linux")]
+        self.monitor.take();
         self.stop.store(true, Relaxed);
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
@@ -187,9 +208,14 @@ struct Recording {
     mute: Mute,
     _stop: SyncSender<()>,
 }
-fn system_sound() -> Result<Device> {
+#[cfg(not(target_os = "linux"))]
+fn system_sound() -> Result<Input> {
     ensure!(cfg!(windows), "loopback só no Windows");
-    output(None)
+    output(None).map(Input::Device)
+}
+#[cfg(target_os = "linux")]
+fn system_sound() -> Result<Input> {
+    crate::linux_audio::default_monitor().map(Input::Monitor)
 }
 /// `chosen` is the device the person was already using. It is never replaced by another one.
 fn microphone_device(chosen: Option<&str>) -> Result<Device> {
@@ -238,11 +264,11 @@ impl Recording {
                         .is_none_or(|(_, _, failed)| failed.load(Relaxed));
                     if lost || !mic {
                         let device = if mic {
-                            microphone_device(chosen.as_deref())
+                            microphone_device(chosen.as_deref()).map(Input::Device)
                         } else {
                             system_sound()
                         };
-                        let name = device.as_ref().ok().and_then(|d| d.name().ok());
+                        let name = device.as_ref().ok().and_then(Input::name);
                         let keep = !lost
                             && (device.is_err()
                                 || live.as_ref().is_some_and(|(_, old, _)| *old == name));
@@ -315,24 +341,32 @@ enum EncodeQueue {
 fn record(
     c: Route,
     mic: bool,
-    device: Device,
+    input: Input,
     sequence: Arc<AtomicU32>,
     mute: Mute,
     failed: Arc<AtomicBool>,
     mix: (bool, Option<mix::Reference>),
 ) -> Result<CaptureStream> {
-    let cfg = if mic {
-        device.default_input_config()?
-    } else {
-        device.default_output_config()?
+    // Channels, rate and, for a device, what opens it.
+    let (n, rate, device) = match &input {
+        Input::Device(device) => {
+            let cfg = if mic {
+                device.default_input_config()?
+            } else {
+                device.default_output_config()?
+            };
+            let (n, rate) = (cfg.channels() as usize, cfg.sample_rate().0);
+            ensure!(
+                (16000..=192000).contains(&rate)
+                    && cfg.sample_format() == SampleFormat::F32
+                    && n > 0,
+                "entrada requer Float32 de 16 a 192 kHz"
+            );
+            (n, rate, Some((device, cfg.config())))
+        }
+        #[cfg(target_os = "linux")]
+        Input::Monitor(_) => (2, 48000, None),
     };
-    let n = cfg.channels() as usize;
-    ensure!(
-        (16000..=192000).contains(&cfg.sample_rate().0)
-            && cfg.sample_format() == SampleFormat::F32
-            && n > 0,
-        "entrada requer Float32 de 16 a 192 kHz"
-    );
     // Only the channels with a known position are read from an unusual device.
     let used = if mic {
         1
@@ -447,6 +481,8 @@ fn record(
     let wake = worker.thread().clone();
     let mut handle = CaptureStream {
         stream: None,
+        #[cfg(target_os = "linux")]
+        monitor: None,
         stop,
         worker: Some(worker),
     };
@@ -455,58 +491,64 @@ fn record(
     let mut wide_buf = [0.; mix::MAX];
     let mut pos = 0;
     let mut turn = mute.turn();
-    let rate = cfg.sample_rate().0;
     let mut converter = rate::Clock::default();
-    let s = device.build_input_stream(
-        &cfg.config(),
-        move |data: &[f32], _| {
-            let now = mute.turn();
-            if now != turn {
-                // This block still holds sound from before the change.
-                turn = now;
-                pos = 0;
-                converter = rate::Clock::default();
-                match &cb_queue {
-                    EncodeQueue::Pcm(q) => {
-                        let _ = q.force_push(None);
+    let mut feed = move |data: &[f32]| {
+        let now = mute.turn();
+        if now != turn {
+            // This block still holds sound from before the change.
+            turn = now;
+            pos = 0;
+            converter = rate::Clock::default();
+            match &cb_queue {
+                EncodeQueue::Pcm(q) => {
+                    let _ = q.force_push(None);
+                }
+                EncodeQueue::Wide(q) => {
+                    let _ = q.force_push(None);
+                }
+            }
+            wake.unpark();
+            return;
+        }
+        if !mute.allows(turn) {
+            return;
+        }
+        for frame in data.chunks_exact(n) {
+            converter.push(&frame[..used], rate, 48000, |f| match &cb_queue {
+                EncodeQueue::Pcm(q) => {
+                    if mic {
+                        pcm_buf[pos] = f[0];
+                    } else {
+                        mix::map(f, &mut pcm_buf[pos..pos + count]);
                     }
-                    EncodeQueue::Wide(q) => {
-                        let _ = q.force_push(None);
+                    pos += count;
+                    if pos == SAMPLES * count {
+                        let _ = q.force_push(Some((turn, pcm_buf)));
+                        wake.unpark();
+                        pos = 0;
                     }
                 }
-                wake.unpark();
-                return;
-            }
-            if !mute.allows(turn) {
-                return;
-            }
-            for frame in data.chunks_exact(n) {
-                converter.push(&frame[..used], rate, 48000, |f| match &cb_queue {
-                    EncodeQueue::Pcm(q) => {
-                        if mic {
-                            pcm_buf[pos] = f[0];
-                        } else {
-                            mix::map(f, &mut pcm_buf[pos..pos + count]);
-                        }
-                        pos += count;
-                        if pos == SAMPLES * count {
-                            let _ = q.force_push(Some((turn, pcm_buf)));
-                            wake.unpark();
-                            pos = 0;
-                        }
+                EncodeQueue::Wide(q) => {
+                    mix::map(f, &mut wide_buf[pos..pos + count]);
+                    pos += count;
+                    if pos == SAMPLES * count {
+                        let _ = q.force_push(Some(wide_buf));
+                        wake.unpark();
+                        pos = 0;
                     }
-                    EncodeQueue::Wide(q) => {
-                        mix::map(f, &mut wide_buf[pos..pos + count]);
-                        pos += count;
-                        if pos == SAMPLES * count {
-                            let _ = q.force_push(Some(wide_buf));
-                            wake.unpark();
-                            pos = 0;
-                        }
-                    }
-                });
-            }
-        },
+                }
+            });
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Input::Monitor(name) = &input {
+        handle.monitor = Some(crate::linux_audio::Monitor::start(name, feed, failed)?);
+        return Ok(handle);
+    }
+    let (device, config) = device.context("sem dispositivo de entrada")?;
+    let s = device.build_input_stream(
+        &config,
+        move |data: &[f32], _| feed(data),
         move |_| failed.store(true, Relaxed),
         None,
     )?;

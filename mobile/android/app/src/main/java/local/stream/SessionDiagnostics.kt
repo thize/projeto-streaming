@@ -143,9 +143,9 @@ internal class SessionDiagnostics(private val economy: Boolean) {
             else append("%.1f tela".format(lastRecentFps))
             if (limit > 0) append(" (lim $limit)")
             if (dec > 0.05) append("  ·  Dec %.1f ms".format(dec))
-            append("\nRede    ").append(rtt ?: "—")
+            append("\nRede    ").append(rtt?.let { "$it ms" } ?: "—")
             val rate = bitrate.summary()
-            if (rate.isNotEmpty()) append("  ·  ").append(rate)
+            if (rate.isNotEmpty()) append(" ").append(rate)
             sound?.let { append("\nSom     ").append(it) }
             append("\nFila    Lim ").append(limited).append("  ·  Desc ").append(dropped)
             if (waitingDrops > 0 || rescuedKeys > 0) {

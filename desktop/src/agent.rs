@@ -179,8 +179,26 @@ pub async fn run(addr: SocketAddr, catalog: Option<&Path>) -> Result<()> {
         "Local: list | start ID | resume ID | stop ID | share demo|window|desktop | pair ID view|play|voice | serve ID demo|window|desktop | forget ID | revoke | quit"
     );
     loop {
+        // Nobody is served: the choice made for the last session does not reach the next one.
+        #[cfg(target_os = "linux")]
+        if !active {
+            crate::linux_portal::close();
+        }
         let selected = paired.clone();
+        // `mode` changes while this session is served.
+        let wanted = mode;
         let serve = async {
+            #[cfg(target_os = "linux")]
+            crate::linux_host::prefer_portal(wanted == "portal");
+            #[cfg(target_os = "linux")]
+            let mode = match wanted {
+                "portal" if crate::linux_host::capture_binary().is_some() => "desktop",
+                // Without the native capture only the one-time view through GStreamer exists.
+                "portal" => return crate::linux::host(addr).await,
+                mode => mode,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let mode = wanted;
             if let Some(id) = selected {
                 crate::net::paired_host(addr, mode, &id).await
             } else {
@@ -213,13 +231,13 @@ pub async fn run(addr: SocketAddr, catalog: Option<&Path>) -> Result<()> {
                             }
                         },
                         ["serve",id,kind] if !active=>{
-                            mode=match *kind{"desktop"=>"desktop","window"=>"window","demo"=>"demo",_=>{eprintln!("fonte inválida");continue}};
+                            mode=match *kind{"desktop"=>"desktop","window"=>"window","demo"=>"demo","portal" if cfg!(target_os="linux")=>"portal",_=>{eprintln!("fonte inválida");continue}};
                             paired=Some((*id).to_owned());
                             active=true;break
                         },
                         ["share",kind] if !active=>{
                             paired=None;
-                            mode=match *kind{"desktop"=>"desktop","window"=>"window","demo"=>"demo",_=>{eprintln!("fonte inválida");continue}};
+                            mode=match *kind{"desktop"=>"desktop","window"=>"window","demo"=>"demo","portal" if cfg!(target_os="linux")=>"portal",_=>{eprintln!("fonte inválida");continue}};
                             active=true;break
                         },
                         ["keyframe"] if active=>crate::net::REFRESH.notify_one(),

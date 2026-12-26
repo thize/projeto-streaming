@@ -137,6 +137,8 @@ final class Worker {
     func sendKeyScancode(_ scancode: Scancode, pressed: Bool) -> Bool {
         stream_key_scancode(ptr, scancode.scan, scancode.extended ? 1 : 0, pressed ? 1 : 0) == 1
     }
+    // 120 is one wheel notch; positive scrolls up and to the right.
+    func sendScroll(vertical: Int16, horizontal: Int16) { _ = stream_scroll(ptr, vertical, horizontal) }
     // Held keys stay down on the computer only while the interface keeps reporting.
     func inputAlive(_ focused: Bool) { stream_input_alive(ptr, focused ? 1 : 0) }
     let text: Bool

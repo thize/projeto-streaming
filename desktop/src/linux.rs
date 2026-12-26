@@ -1,5 +1,5 @@
 // Linux desktop integration. Never pass a credential through argv or the environment.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use std::{
     io::Write,
@@ -23,22 +23,38 @@ fn command(op: &str, reference: &[u8]) -> Result<Command> {
     Ok(command)
 }
 
+/// secret-tool takes a value that starts with a dash for an option and refuses it.
+fn fresh_reference() -> [u8; 32] {
+    loop {
+        let reference = rand::random::<[u8; 32]>();
+        if !B64.encode(reference).starts_with('-') {
+            return reference;
+        }
+    }
+}
+
 pub fn store(bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!((1..=16384).contains(&bytes.len()));
-    let reference = rand::random::<[u8; 32]>();
+    let reference = fresh_reference();
     let mut child = command("store", &reference)?
         .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .context("Instale libsecret-tools e habilite o cofre da sessão")?;
-    child
+    let sent = child
         .stdin
         .take()
         .unwrap()
-        .write_all(B64.encode(bytes).as_bytes())?;
-    ensure!(
-        child.wait()?.success(),
-        "Não foi possível salvar a credencial"
-    );
+        .write_all(B64.encode(bytes).as_bytes());
+    let out = child.wait_with_output()?;
+    if sent.is_err() || !out.status.success() {
+        let reason = String::from_utf8_lossy(&out.stderr);
+        crate::session_log::warn(
+            "secret",
+            &format!("store {}: {}", out.status, reason.trim()),
+        );
+        bail!("Não foi possível salvar a credencial");
+    }
     Ok(reference.to_vec())
 }
 pub fn load(reference: &[u8]) -> Result<Vec<u8>> {
@@ -101,6 +117,11 @@ fn local_display_and_opaque_reference() {
     assert!(capture(":0", 30, false).is_ok());
     assert!(command("lookup", &[1; 31]).is_err());
     assert!(command("store", &[2; 32]).is_ok());
+}
+
+#[test]
+fn a_reference_is_never_taken_for_an_option() {
+    assert!((0..2000).all(|_| !B64.encode(fresh_reference()).starts_with('-')));
 }
 
 // Use only the node and restricted remote returned by the same portal session.

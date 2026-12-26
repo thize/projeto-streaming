@@ -94,6 +94,156 @@ pub fn gamepad() -> u16 {
     0
 }
 
+/// The same button bits as XInput, read from every pad under `/dev/input`.
+#[cfg(target_os = "linux")]
+pub fn gamepad() -> u16 {
+    linux_pad::buttons()
+}
+
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_pad {
+    const BTN_SOUTH: u16 = 0x130;
+    const BTN_EAST: u16 = 0x131;
+    /// `BTN_X` and `BTN_Y` as the Xbox and Steam Deck drivers report them.
+    const BTN_X: u16 = 0x133;
+    const BTN_Y: u16 = 0x134;
+    const BTN_DPAD_UP: u16 = 0x220;
+    const BTN_DPAD_DOWN: u16 = 0x221;
+
+    /// `keys` is the `EVIOCGKEY` bitmap; the axes are -1, 0 or 1.
+    pub fn mask(keys: &[u8], hat: i32, stick: i32) -> u16 {
+        let held = |code: u16| {
+            keys.get(usize::from(code / 8))
+                .is_some_and(|byte| byte & (1 << (code % 8)) != 0)
+        };
+        let mut mask = 0;
+        for (on, bit) in [
+            (held(BTN_DPAD_UP) || hat < 0 || stick < 0, 1),
+            (held(BTN_DPAD_DOWN) || hat > 0 || stick > 0, 2),
+            (held(BTN_SOUTH), 4096),
+            (held(BTN_EAST), 8192),
+            (held(BTN_X), 16384),
+            (held(BTN_Y), 32768),
+        ] {
+            if on {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+
+    /// Past half of the way from the centre.
+    pub fn direction(value: i32, min: i32, max: i32) -> i32 {
+        let quarter = (i64::from(max) - i64::from(min)) / 4;
+        if i64::from(value) <= i64::from(min) + quarter {
+            -1
+        } else if i64::from(value) >= i64::from(max) - quarter {
+            1
+        } else {
+            0
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn buttons() -> u16 {
+        use std::{
+            fs::File,
+            os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+            sync::Mutex,
+            time::{Duration, Instant},
+        };
+        const KEY_BYTES: usize = 0x300 / 8;
+        const ABS_Y: u32 = 1;
+        const ABS_HAT0Y: u32 = 0x11;
+        /// `_IOC(_IOC_READ, 'E', nr, size)`.
+        const fn read_request(nr: u32, size: usize) -> libc::Ioctl {
+            ((2u32 << 30) | ((size as u32) << 16) | ((b'E' as u32) << 8) | nr) as libc::Ioctl
+        }
+        /// `EVIOCGKEY` (0x18) and `EVIOCGBIT(EV_KEY)` (0x21).
+        fn bitmap(file: &File, nr: u32) -> Option<[u8; KEY_BYTES]> {
+            let mut bits = [0u8; KEY_BYTES];
+            // SAFETY: the kernel writes at most the size encoded in the request.
+            let done = unsafe {
+                libc::ioctl(
+                    file.as_raw_fd(),
+                    read_request(nr, KEY_BYTES),
+                    bits.as_mut_ptr(),
+                )
+            };
+            (done >= 0).then_some(bits)
+        }
+        fn axis(file: &File, axis: u32) -> i32 {
+            // value, minimum, maximum, fuzz, flat, resolution
+            let mut info = [0i32; 6];
+            // SAFETY: `input_absinfo` is six 32-bit integers.
+            let done = unsafe {
+                libc::ioctl(
+                    file.as_raw_fd(),
+                    read_request(0x40 + axis, size_of::<[i32; 6]>()),
+                    info.as_mut_ptr(),
+                )
+            };
+            if done < 0 || info[1] >= info[2] {
+                0
+            } else {
+                direction(info[0], info[1], info[2])
+            }
+        }
+        /// A pad is what has the south face button.
+        fn is_pad(file: &File) -> bool {
+            bitmap(file, 0x21).is_some_and(|bits| mask(&bits, 0, 0) & 4096 != 0)
+        }
+        fn scan() -> Vec<File> {
+            std::fs::read_dir("/dev/input")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
+                .filter_map(|e| {
+                    File::options()
+                        .read(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(e.path())
+                        .ok()
+                })
+                .filter(is_pad)
+                .collect()
+        }
+        static PADS: Mutex<Option<(Instant, Vec<File>)>> = Mutex::new(None);
+        let Ok(mut pads) = PADS.lock() else { return 0 };
+        if pads
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(3))
+        {
+            *pads = Some((Instant::now(), scan()));
+        }
+        pads.iter().flat_map(|(_, list)| list).fold(0, |all, pad| {
+            bitmap(pad, 0x18).map_or(all, |keys| {
+                all | mask(&keys, axis(pad, ABS_HAT0Y), axis(pad, ABS_Y))
+            })
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn buttons_and_axes_become_launcher_bits() {
+            let mut keys = [0u8; 96];
+            keys[usize::from(BTN_SOUTH / 8)] |= 1 << (BTN_SOUTH % 8);
+            assert_eq!(mask(&keys, 0, 0), 4096);
+            assert_eq!(mask(&[], -1, 0), 1);
+            assert_eq!(mask(&[], 0, 1), 2);
+            assert_eq!(direction(0, -32768, 32767), 0);
+            assert_eq!(direction(-30000, -32768, 32767), -1);
+            assert_eq!(direction(1, -1, 1), 1);
+            assert_eq!(direction(200, 0, 255), 1);
+        }
+    }
+}
+
 fn default_listen() -> bool {
     true
 }

@@ -10,6 +10,10 @@ stream route IP:PORTA ou stream route [IPv6]:PORTA verifica se o SO consegue sel
 
 Quando o convidado oculta a aba, o vídeo fica oculto e pausado, o som é silenciado e os comandos por toque ou teclado ficam bloqueados. Na volta, use **Retomar vídeo** e, se quiser ouvir, **Ouvir áudio**. O vínculo e a conexão WebRTC continuam ativos. A troca de aplicativo na máquina que compartilha a tela mantém a captura em andamento.
 
+## TV
+
+TVs Samsung e LG entram por `<endereço>/tv`: a TV mostra um código e o proprietário o digita em **Conectar uma TV**. O painel também tem o seletor **Codec** (H.264 padrão ou HEVC quando o navegador envia H.265) e o seletor de tema. Detalhes, pacotes e limites em [32-tv-web.md](32-tv-web.md).
+
 ## Permissões
 
 O host mantém a decisão de controle por geração, invalida a anterior antes de conceder a seguinte e pode devolver o controle após uma desconexão. O controle atua sobre a cena web. Não há injeção de comandos no desktop pelo navegador. Compartilhar uma tela depende do seletor do navegador. Quem criou a sala autoriza a troca de texto e arquivos com um participante por vez, independentemente da permissão de controle.
@@ -56,6 +60,50 @@ Ambas as rotas usaram testsrc2, 640×360 a 30 fps, áudio senoidal de 440 Hz, H.
 O laboratório descartou 39 datagramas na segunda rodada web e 43 na nativa. A entrega completa pelo QUIC confiável pode envolver espera por retransmissões. Os blocos recebidos no modo nativo e os quadros decodificados no navegador não são métricas intercambiáveis. A espera média no jitter buffer do navegador foi 32,6 e 32,0 ms, respectivamente. O teste não isolou o efeito do relay sobre esse tempo. Os resultados justificam preservar os dois caminhos e medir botão até pixel em campo antes de decidir sobre consolidação.
 
 Ambas as páginas usaram pares ICE relay/relay. O interceptador do contexto registrou zero tentativas de HTTP externo. A política recusava qualquer origem diferente da sala e o teste não abriu microfone ou monitor. As métricas não guardam o SDP, credenciais, convites, endereços ICE nem nomes de usuários. O teste de HTTP cobre as páginas do aplicativo, sem auditar comunicações internas do navegador ou de todo o sistema. Arquivos em evidencias/m7/lab-*.json.
+
+## Tela a tela: via nativa e WebRTC
+
+`ferramentas/latencia.py` mede quanto cada quadro demora entre aparecer na tela de origem e aparecer na tela do cliente. As duas rotas usam a mesma cena de 1280×720 a 60 fps, o mesmo teto de 6 Mbps, H.264 por software e a mesma rede simulada pelo kernel, com 20 Mbps. As telas são virtuais e lidas no mesmo relógio. Cada medição dura dez segundos. As feitas com o computador ocupado foram descartadas e refeitas. São três por combinação, 108 no total.
+
+Mediana do atraso em milissegundos, com o percentil 95 entre parênteses:
+
+| Ida e volta | Perda | Nativo com reparo | Nativo confiável | WebRTC |
+|---:|---:|---:|---:|---:|
+| 0 ms | 0% | 7,7 (12,6) | 7,6 (11,7) | 46,4 (57,7) |
+| 0 ms | 1% | 7,2 (9,7) | 7,9 (10,8) | 47,8 (69,8) |
+| 0 ms | 3% | 7,2 (9,5) | 7,4 (12,0) | 46,1 (50,5) |
+| 30 ms | 0% | 22,1 (24,1) | 22,9 (25,2) | 53,2 (68,1) |
+| 30 ms | 1% | 22,2 (24,2) | 22,4 (56,5) | 59,8 (74,5) |
+| 30 ms | 3% | 21,7 (23,0) | 23,4 (61,3) | 58,5 (83,5) |
+| 60 ms | 0% | 37,7 (39,9) | 37,5 (39,0) | 78,6 (114) |
+| 60 ms | 1% | 38,1 (40,7) | 38,6 (97,0) | 74,3 (91,6) |
+| 60 ms | 3% | 37,5 (39,4) | 51,2 (112) | 83,9 (141) |
+| 120 ms | 0% | 68,8 (77,6) | 68,8 (70,4) | 99,1 (114) |
+| 120 ms | 1% | 68,9 (71,9) | 70,9 (194) | 106 (201) |
+| 120 ms | 3% | 68,3 (70,6) | 155 (227) | 184 (224) |
+
+Quadros por segundo no cliente e tempo parado em pausas acima de 100 ms, em dez segundos:
+
+| Ida e volta | Perda | Nativo com reparo | Nativo confiável | WebRTC |
+|---:|---:|---:|---:|---:|
+| 0 ms | 0% | 60 fps, 0,0 s | 60 fps, 0,0 s | 56 fps, 0,0 s |
+| 0 ms | 1% | 60 fps, 0,0 s | 60 fps, 0,0 s | 55 fps, 0,1 s |
+| 0 ms | 3% | 60 fps, 0,0 s | 60 fps, 0,0 s | 49 fps, 1,1 s |
+| 30 ms | 0% | 60 fps, 0,0 s | 60 fps, 0,0 s | 56 fps, 0,0 s |
+| 30 ms | 1% | 60 fps, 0,0 s | 57 fps, 0,0 s | 50 fps, 0,1 s |
+| 30 ms | 3% | 60 fps, 0,0 s | 53 fps, 0,0 s | 40 fps, 1,3 s |
+| 60 ms | 0% | 60 fps, 0,0 s | 60 fps, 0,0 s | 53 fps, 0,0 s |
+| 60 ms | 1% | 59 fps, 0,1 s | 54 fps, 0,1 s | 42 fps, 0,5 s |
+| 60 ms | 3% | 59 fps, 0,1 s | 48 fps, 0,3 s | 30 fps, 1,6 s |
+| 120 ms | 0% | 59 fps, 0,0 s | 60 fps, 0,0 s | 56 fps, 0,0 s |
+| 120 ms | 1% | 59 fps, 0,0 s | 46 fps, 4,5 s | 33 fps, 4,1 s |
+| 120 ms | 3% | 59 fps, 0,2 s | 41 fps, 4,7 s | 22 fps, 4,2 s |
+
+O atraso inclui metade do tempo de ida e volta simulado, que nenhuma rota evita. A via nativa com reparo foi mais rápida que o WebRTC em todas as combinações, entre 30,3 e 115 ms na mediana, e quase não parou com perda. A via confiável empata com ela em rede boa e perde quando há perda com distância, porque espera a retransmissão. O WebRTC guarda uma reserva contra variação e derruba a cadência quando há perda.
+
+**Decisão: manter os dois transportes.** A via nativa com reparo é o caminho para jogar. O WebRTC fica para convidados e TVs sem o aplicativo, com atraso ainda utilizável em rede local.
+
+Limites do ensaio: codificação e decodificação por software, telas virtuais, um só computador, sem som e sem sensor óptico. Ele compara os transportes entre si e não vale como atraso de um botão até a tela. O navegador captura a tela pelo próprio compartilhamento, e essa parte também entra na conta do WebRTC. A via nativa foi medida com um aparelho registrado. O convite rápido usa outro formato e tem atraso maior. Medições em [tela-a-tela.json](../evidencias/transportes/tela-a-tela.json).
 
 ## Consumo do relay
 
