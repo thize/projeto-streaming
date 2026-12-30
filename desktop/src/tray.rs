@@ -2,13 +2,9 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::Cell,
-    ffi::OsString,
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
 };
 use windows_sys::{
@@ -24,7 +20,7 @@ use windows_sys::{
     },
     w,
 };
-use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+mod startup;
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -34,47 +30,6 @@ const SETTINGS: usize = 2;
 const QUIT: usize = 3;
 const LOGIN: usize = 4;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
-
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Stream Desktop";
-
-fn login_command(exe: &std::path::Path) -> io::Result<OsString> {
-    let mut command = OsString::from("\"");
-    command.push(exe);
-    command.push("\" --tray");
-    if command.encode_wide().count() > 260 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path too long for Run",
-        ));
-    }
-    Ok(command)
-}
-
-// Read the real per-user setting whenever the menu opens. Never take over
-// a Run entry belonging to another portable installation.
-fn login_enabled(command: &OsString) -> io::Result<bool> {
-    let value = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(RUN)
-        .and_then(|key| key.get_value::<OsString, _>(RUN_VALUE));
-    match value {
-        Ok(value) if &value == command => Ok(true),
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-fn toggle_login() -> io::Result<()> {
-    let command = login_command(&std::env::current_exe()?)?;
-    let enabled = login_enabled(&command)?;
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
-    if enabled {
-        key.delete_value(RUN_VALUE)
-    } else {
-        key.set_value(RUN_VALUE, &command)
-    }
-}
 
 // A native menu may run inside GPUI's own event dispatch. Defer navigation to
 // the launcher's next poll on the same thread, outside the window procedure.
@@ -230,10 +185,7 @@ fn menu(hwnd: HWND, mut point: POINT) -> usize {
         }
         AppendMenuW(menu, MF_STRING, OPEN, w!("Abrir Stream"));
         AppendMenuW(menu, MF_STRING, SETTINGS, w!("Configurações"));
-        let login_flags = match std::env::current_exe()
-            .and_then(|exe| login_command(&exe))
-            .and_then(|cmd| login_enabled(&cmd))
-        {
+        let login_flags = match startup::enabled() {
             Ok(true) => MF_CHECKED,
             Ok(false) => MF_UNCHECKED,
             Err(_) => MF_GRAYED,
@@ -325,7 +277,7 @@ unsafe extern "system" fn window_proc(
                         show(hwnd);
                     }
                     LOGIN => {
-                        if let Err(e) = toggle_login() {
+                        if let Err(e) = startup::toggle() {
                             crate::session_log::info("launcher", &format!("login: {e}"));
                             MessageBoxW(
                                 hwnd,
@@ -356,16 +308,6 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn startup_quotes_the_installed_launcher_and_requests_the_tray() {
-        let exe = std::path::Path::new(r"C:\Minha pasta\Stream\launcher.exe");
-        assert_eq!(
-            login_command(exe).unwrap(),
-            std::ffi::OsStr::new(r#""C:\Minha pasta\Stream\launcher.exe" --tray"#)
-        );
-        assert!(login_command(&exe.join("a".repeat(260))).is_err());
-    }
 
     #[test]
     fn one_action_per_click_even_when_the_shell_sends_both_events() {

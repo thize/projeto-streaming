@@ -5403,8 +5403,8 @@ dependencies = [
  "subtle",
  "tokio",
  "vigem-client",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
- "winreg",
  "x11rb",
 ]
 

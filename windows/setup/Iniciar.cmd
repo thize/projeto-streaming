@@ -26,4 +26,8 @@ if not errorlevel 1 (
 set "STREAM_ENCODER_BACKEND=cpu"
 set "STREAM_CPU_FALLBACK=1"
 :launch
-start "" "%~dp0launcher.exe"
+if /i "%~1"=="--tray" (
+ start "" "%~dp0launcher.exe" --tray
+) else (
+ start "" "%~dp0launcher.exe"
+)

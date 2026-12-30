@@ -4,7 +4,24 @@
 
 Ao abrir o Stream, o ícone aparece na área de notificação. O **X** e **Alt+F4** da janela principal ocultam o painel e mantêm o host e as conexões ativos. Clique no ícone ou abra o mesmo atalho para voltar. Se o ícone ficar atrás da seta, arraste-o para perto do relógio.
 
-Clique com o botão direito para abrir **Configurações** ou escolher **Sair do Stream** antes de atualizar. **Iniciar com o Windows** é opcional e vem desmarcado. Ative na pasta definitiva do aplicativo para abrir direto na bandeja no próximo login. Desmarque antes de mover ou apagar a pasta.
+Clique com o botão direito para abrir **Configurações**, alterar **Iniciar com o Windows** ou escolher **Sair do Stream** antes de atualizar. Com o início automático ativo, o Stream abre direto na bandeja ao entrar no Windows. Para uma cópia portátil, ative essa opção na pasta definitiva e desmarque antes de mover ou apagar a pasta.
+
+## Instalação por usuário
+
+Execute o instalador x64 para registrar o Stream em **Aplicativos instalados** e no menu Iniciar. A opção **Abrir o Stream ao entrar no Windows** vem marcada na primeira instalação. O instalador e a bandeja usam o mesmo atalho de inicialização. Ele executa `Iniciar.cmd --tray` com a detecção do codificador de vídeo.
+
+O destino é `%LOCALAPPDATA%\Programs\Stream`. Uma cópia portátil idêntica nessa pasta pode ser registrada em uso. Para trocar de versão, encerre o Stream antes de instalar. A desinstalação remove os arquivos do pacote e os atalhos, preservando configurações e backups pessoais. Os drivers opcionais continuam disponíveis em `Preparar.cmd`.
+
+### Gerar o instalador offline
+
+Use o Inno Setup 6 atualizado e uma pasta de distribuição x64 já preparada com o FFmpeg compartilhado de `Preparar.cmd`. Grave em `versao.txt` a identificação dessa compilação em uma linha. Para personalizar o ícone, inclua `Stream.ico` na raiz do pacote. A partir da raiz do projeto, execute no PowerShell com o caminho absoluto da distribuição.
+
+~~~powershell
+$payload = (Resolve-Path '.\dist\local\Stream').Path
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DPayload=$payload" .\windows\setup\Stream.iss
+~~~
+
+O resultado fica em `dist/local/Stream-Setup-x64.exe`. A lista de arquivos em [Stream.iss](../windows/setup/Stream.iss) exclui dados de usuário e versões anteriores. Mantenha a lista de DLLs alinhada com `Preparar.cmd` ao atualizar o FFmpeg.
 
 ## Conectar ao Windows com o mouse
 
