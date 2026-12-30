@@ -1,5 +1,11 @@
 # M4 · Windows
 
+## Bandeja do sistema
+
+Ao abrir o Stream, o ícone aparece na área de notificação. O **X** e **Alt+F4** da janela principal ocultam o painel e mantêm o host e as conexões ativos. Clique no ícone ou abra o mesmo atalho para voltar. Se o ícone ficar atrás da seta, arraste-o para perto do relógio.
+
+Clique com o botão direito para abrir **Configurações** ou escolher **Sair do Stream** antes de atualizar. **Iniciar com o Windows** é opcional e vem desmarcado. Ative na pasta definitiva do aplicativo para abrir direto na bandeja no próximo login. Desmarque antes de mover ou apagar a pasta.
+
 ## Conectar ao Windows com o mouse
 
 Use o launcher e o cliente atualizados juntos. O ZIP 0.2.0 original usa convites de visualização.

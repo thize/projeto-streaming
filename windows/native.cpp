@@ -935,6 +935,7 @@ struct Output{
         gpu=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
         if(!gpu->video_device||!gpu->video_context)throw std::runtime_error("no video device");
         WNDCLASSW wc{};wc.lpfnWndProc=windowProc;wc.hInstance=GetModuleHandleW(nullptr);
+        wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));
         wc.lpszClassName=L"StreamD3D11";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
         RegisterClassW(&wc);
         MONITORINFO workInfo{sizeof(workInfo)};

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+export MACOSX_DEPLOYMENT_TARGET=13.0
 mkdir -p target/mac-client-test
 cp macos/Client.swift target/mac-client-test/main.swift
 swiftc -DCLIENT_TEST target/mac-client-test/main.swift macos/ClientTest.swift macos/Diagnostics.swift \

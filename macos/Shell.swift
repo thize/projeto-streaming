@@ -77,7 +77,9 @@ final class Sidebar: FlippedView {
         addSubview(background)
         addSubview(edge)
         // O topo fica livre para os botões da janela.
-        addSubview(Surface(frame: NSRect(x: 16, y: 44, width: 30, height: 30), fill: Theme.accent.color, radius: 8))
+        let logo = NSImageView(frame: NSRect(x: 16, y: 44, width: 30, height: 30))
+        logo.image = NSApp.applicationIconImage
+        addSubview(logo)
         let name = UI.label("Stream", 13, .bold)
         name.frame = NSRect(x: 53, y: 43, width: 150, height: 17)
         addSubview(name)

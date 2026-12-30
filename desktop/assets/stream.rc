@@ -1,0 +1,2 @@
+// GPUI and the tray load the application icon by resource ID.
+1 ICON "stream.ico"

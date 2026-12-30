@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 
 enum ClientTest {
     static func run(_ client: Client) {
@@ -446,12 +447,78 @@ enum ClientTest {
 
         checkProfileCard(client)
         checkClipboard(client)
+        checkMenuBar()
 
         // Session log redaction check.
         let redacted = StreamLogStore.redact("pin 4829 password=supersecret")
         precondition(!redacted.contains("4829") && !redacted.contains("supersecret"))
 
-        print("OK ResolutionCatalog, quick profiles, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, saved devices, structured errors, focus preservation, clipboard, and log redaction")
+        print("OK ResolutionCatalog, quick profiles, virtual display, unified webcam, Artemis bitrate, persistent settings, PIN events, saved devices, structured errors, focus preservation, clipboard, menu bar, and log redaction")
+    }
+
+    private static func checkMenuBar() {
+        let launch = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: kAEOpenApplication,
+                                            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                            transactionID: AETransactionID(kAnyTransactionID))
+        precondition(!Client.isLoginLaunch(nil) && !Client.isLoginLaunch(launch))
+        launch.setParam(NSAppleEventDescriptor(enumCode: keyAELaunchedAsLogInItem), forKeyword: keyAEPropData)
+        precondition(Client.isLoginLaunch(launch))
+
+        // Only mount the menu and window. Do not start discovery or listen for remote sessions.
+        let client = Client()
+        var loginStatus = SMAppService.Status.notRegistered
+        var changes = [Bool]()
+        var settingsOpened = 0
+        var errors = 0
+        client.loginStatus = { loginStatus }
+        client.setLoginEnabled = { enabled in
+            changes.append(enabled)
+            loginStatus = enabled ? .enabled : .notRegistered
+        }
+        client.openLoginSettings = { settingsOpened += 1 }
+        client.reportLoginError = { _ in errors += 1 }
+        client.window.animationBehavior = .none
+        client.installStatusItem()
+        guard let item = client.statusItem, let menu = item.menu else { preconditionFailure("Missing Stream menu") }
+        client.installStatusItem()
+        precondition(client.statusItem === item)
+        precondition(!client.window.isReleasedWhenClosed)
+        precondition(!client.applicationShouldTerminateAfterLastWindowClosed(NSApp))
+        precondition(menu.items.filter { !$0.isSeparator }.map(\.title) ==
+                     ["Abrir Stream", "Configurações…", "Iniciar com o macOS", "Sair do Stream"])
+        precondition(menu.items.last?.action == #selector(NSApplication.terminate(_:)))
+        precondition(menu.items.last?.target === NSApp)
+
+        let login = menu.items[2]
+        precondition(login.state == .off && changes.isEmpty)
+        menu.performActionForItem(at: 2)
+        precondition(login.state == .on && changes == [true])
+        menu.performActionForItem(at: 2)
+        precondition(login.state == .off && changes == [true, false])
+        loginStatus = .requiresApproval
+        menu.delegate?.menuNeedsUpdate?(menu)
+        precondition(login.state == .mixed && login.title.contains("Ajustes"))
+        menu.performActionForItem(at: 2)
+        precondition(settingsOpened == 1 && changes == [true, false] && errors == 0)
+        loginStatus = .enabled
+        menu.delegate?.menuNeedsUpdate?(menu)
+        precondition(login.state == .on && login.title == "Iniciar com o macOS")
+        client.setLoginEnabled = { _ in throw NSError(domain: "LoginTest", code: 1) }
+        menu.performActionForItem(at: 2)
+        precondition(login.state == .on && errors == 1)
+
+        menu.performActionForItem(at: 0)
+        precondition(client.window.isVisible && client.section == .client)
+        client.window.performClose(nil)
+        precondition(!client.window.isVisible && client.statusItem === item)
+        menu.performActionForItem(at: 1)
+        precondition(client.window.isVisible && client.section == .settings)
+        client.window.performClose(nil)
+        precondition(!client.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+        precondition(client.window.isVisible && client.section == .settings && client.statusItem === item)
+        client.window.close()
+        client.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        precondition(client.statusItem == nil)
     }
 
     /// Copy and paste between the computers, on a pasteboard of its own.

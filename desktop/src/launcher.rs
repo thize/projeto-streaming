@@ -14,6 +14,8 @@ mod quick;
 mod session_log;
 mod session_state;
 mod settings;
+#[cfg(windows)]
+mod tray;
 mod ui;
 #[cfg(windows)]
 #[allow(dead_code)]
@@ -870,6 +872,7 @@ fn playing(hosts: &[SocketAddr]) -> Vec<SocketAddr> {
 }
 
 struct Lobby {
+    simple: bool,
     settings: AppSettings,
     devices: devices::Devices,
     active: Vec<SocketAddr>,
@@ -1780,7 +1783,7 @@ impl Lobby {
 
     fn handle_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        let simple = std::env::args_os().len() == 1;
+        let simple = self.simple;
         if self.panel.is_some() || !simple {
             self.act(key, cx);
             return;
@@ -2191,7 +2194,7 @@ impl Lobby {
                 self.tab = ViewTab::Logs;
                 self.refresh_logs(cx);
             }
-            "escape" if self.panel.is_none() && std::env::args_os().len() == 1 => {
+            "escape" if self.panel.is_none() && self.simple => {
                 self.ui.palette = None;
                 self.ui.menu = None;
                 self.close_modal();
@@ -2448,11 +2451,7 @@ impl Lobby {
                     self.availability = "Convite copiado.".into();
                 }
             }
-            "enter"
-                if std::env::args_os().len() == 1
-                    && self.panel.is_none()
-                    && self.tab == ViewTab::Client =>
-            {
+            "enter" if self.simple && self.panel.is_none() && self.tab == ViewTab::Client => {
                 return self.connect_client(cx);
             }
             _ => {
@@ -3048,7 +3047,7 @@ impl Lobby {
                 }
                 let mut target = host.clone();
                 let mut token = None;
-                if key == "paste" || (host.paired.is_none() && std::env::args_os().len() == 1) {
+                if key == "paste" || (host.paired.is_none() && self.simple) {
                     let text = cx
                         .read_from_clipboard()
                         .and_then(|i| i.text())
@@ -3528,10 +3527,23 @@ fn packaged_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let background = cfg!(windows) && args == ["--tray"];
+    let simple = args.is_empty() || background;
+    // The library / explicit-host launcher is a separate, short-lived window.
+    #[cfg(windows)]
+    let tray = if simple {
+        let Some(instance) = tray::Tray::claim(background)? else {
+            return Ok(());
+        };
+        Some(instance)
+    } else {
+        None
+    };
     let startup_settings = AppSettings::load_default();
     crate::session_log::init("launcher", startup_settings.debug_logs);
     crate::session_log::info("launcher", "launcher started");
-    let library = Library::load(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    let library = Library::load(if background { &[] } else { &args })?;
     let hosts = library.hosts.iter().map(|h| h.address).collect::<Vec<_>>();
     gpui_platform::application()
         .with_assets(ui::icons::Assets)
@@ -3546,10 +3558,9 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        let simple_win = std::env::args_os().len() == 1;
         let bounds = Bounds::centered(
             None,
-            if simple_win {
+            if simple {
                 size(px(1120.), px(740.))
             } else {
                 size(px(640.), px(520. + hosts.len() as f32 * 56.))
@@ -3558,8 +3569,10 @@ fn main() -> anyhow::Result<()> {
         );
         cx.open_window(
             WindowOptions {
+                show: !background,
+                focus: !background,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: simple_win.then(|| size(px(900.), px(620.))),
+                window_min_size: simple.then(|| size(px(900.), px(620.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Stream".into()),
                     // No Windows a barra é desenhada por nós (ver `ui::shell`).
@@ -3578,13 +3591,24 @@ fn main() -> anyhow::Result<()> {
                 window.focus(&focus, cx);
                 cx.new(|cx: &mut Context<Lobby>| {
                     let active = playing(&hosts);
+                    #[cfg(windows)]
+                    let tray = tray.map(|instance| instance.attach(window));
                     cx.spawn(async move |this, cx| {
                         loop {
                             cx.background_executor()
                                 .timer(std::time::Duration::from_millis(50))
                                 .await;
+                            #[cfg(windows)]
+                            let settings_requested = tray.as_ref().is_some_and(tray::Tray::poll_settings);
                             if this
                                 .update(cx, |s, cx| {
+                                    #[cfg(windows)]
+                                    if settings_requested {
+                                        s.ui.palette = None;
+                                        s.close_modal();
+                                        s.act("tab-settings", cx);
+                                        cx.notify();
+                                    }
                                     if s.ui.expire() {
                                         cx.notify()
                                     }
@@ -3680,7 +3704,6 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                     .detach();
-                    let simple = std::env::args_os().len() == 1;
                     let client_native_size = window
                         .display(cx)
                         .or_else(|| cx.primary_display())
@@ -3814,6 +3837,7 @@ fn main() -> anyhow::Result<()> {
                         0
                     };
                     let mut lobby = Lobby {
+                        simple,
                         settings: app_settings,
                         devices,
                         listener: None,
@@ -3867,7 +3891,7 @@ fn main() -> anyhow::Result<()> {
                         confirm_revoke_id: None,
                         host_active_session: false,
                         scanning: false,
-                        window_visible: true,
+                        window_visible: !background,
                         panel: None,
                         routes: quick::routes(),
                         route: 0,

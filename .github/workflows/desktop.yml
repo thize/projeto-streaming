@@ -24,6 +24,8 @@ jobs:
       - run: npm ci --prefix web --ignore-scripts
       - run: npm run build --prefix web
       - run: git diff --exit-code -- web/built
+      - if: runner.os == 'macOS'
+        run: sh macos/test-client.sh
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - run: cargo test --locked --all-features

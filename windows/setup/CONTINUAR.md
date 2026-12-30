@@ -8,6 +8,10 @@
 4. Abra **Preparar.cmd** de novo e escolha **7**. Confira Video, Monitor, Audio, Camera e Xbox. True indica detecção local. MonitorRegistrado indica apenas a presença do dispositivo. O teste local usa vídeo sintético e não abre câmera nem microfone. A listagem de monitores deve mostrar uma saída DXGI numérica para a tela desejada.
 5. Abra **Iniciar.cmd**. Ele inclui o FFmpeg no caminho desta execução e testa o NVENC. Se falhar, o host usa H.264 por CPU a 30 fps. Se solicitado pelo firewall, permita o Stream apenas na rede privada. A conexão usa UDP 4343 e a descoberta usa UDP 4344.
 
+## Usar a bandeja
+
+Fechar a janela principal mantém o host ativo. Clique no ícone azul perto do relógio para voltar ao painel e use o botão direito para acessar **Configurações**, marcar **Iniciar com o Windows** ou escolher **Sair do Stream**. Se o ícone estiver atrás da seta, arraste-o para a área visível. Antes de atualizar ou mover a pasta, desmarque o início automático se estiver ativo e saia pelo menu.
+
 ## Configurar a sessão
 
 No Windows, clique em **Configurar dispositivos**. Abrir o painel interrompe a sessão. Clique em cada linha para alternar e depois em **Aplicar e ativar acesso**. As permissões valem também para reconexões enquanto o launcher estiver aberto. No Mac, use o Stream.app deste pacote com o modo de computadores próximos. Marque os recursos desejados, conecte e compare o código nos dois aparelhos antes de autorizar. Aceite os pedidos do macOS apenas para os dispositivos que escolheu.

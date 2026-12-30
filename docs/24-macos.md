@@ -1,5 +1,9 @@
 # M5A · macOS 13 ou posterior
 
+O ícone do Stream fica na barra de menus. O botão vermelho e **⌘W** fecham a janela e mantêm o host e as conexões ativos. Clique no Dock ou escolha **Abrir Stream** para voltar. O menu também dá acesso a **Configurações** (⌘,) e **Sair do Stream** (⌘Q).
+
+**Iniciar com o macOS** vem desmarcado. Ative essa opção para abrir o Stream em segundo plano ao iniciar a sessão. Se o sistema pedir aprovação, clique de novo na opção para abrir os Ajustes do Sistema.
+
 O arquivo stream-0.2.0-macos-source.zip contém o código e os arquivos web já compilados. Após instalar as dependências, na pasta stream execute sh macos/validate.sh para compilar, verificar assinaturas e testar loopback sem captura da tela. Para parear use ./stream agent IP_DO_MAC:4343 e os comandos pair e serve descritos no guia LAN. O serviço por named pipe é exclusivo do Windows.
 
 No Apple Silicon, instale Xcode Command Line Tools, Rust e dependências de compilação (Homebrew ffmpeg, cmake, pkg-config, opus, Node). Na raiz do projeto execute

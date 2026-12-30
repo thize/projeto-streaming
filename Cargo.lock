@@ -5379,6 +5379,7 @@ dependencies = [
  "bytes",
  "concurrent-queue",
  "cpal",
+ "embed-resource",
  "engine",
  "futures-util",
  "gpui-pre",
@@ -5390,6 +5391,7 @@ dependencies = [
  "qrcode",
  "quinn",
  "rand 0.8.8",
+ "raw-window-handle",
  "rcgen",
  "ring",
  "rustls",
@@ -5402,6 +5404,7 @@ dependencies = [
  "tokio",
  "vigem-client",
  "windows-sys 0.61.2",
+ "winreg",
  "x11rb",
 ]
 

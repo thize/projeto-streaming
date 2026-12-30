@@ -3,6 +3,9 @@ name="stream"
 version="0.2.1"
 edition="2024"
 
+[build-dependencies]
+embed-resource="3"
+
 [dependencies]
 stream-access = { path="../access" }
 axum={version="0.8",default-features=false,features=["http1","tokio","json"]}
@@ -31,7 +34,10 @@ concurrent-queue="2.5"
 opus="0.4"
 
 [features]
-ui=["dep:image","dep:gpui","dep:gpui_platform","gpui_platform/font-kit","gpui_platform/runtime_shaders"]
+ui=[
+    "dep:image","dep:gpui","dep:gpui_platform","gpui_platform/font-kit","gpui_platform/runtime_shaders",
+    "dep:raw-window-handle","dep:winreg","windows-sys/Win32_UI_Shell","windows-sys/Win32_Security",
+]
 
 [[bin]]
 name="launcher"
@@ -39,6 +45,8 @@ path="src/launcher.rs"
 required-features=["ui"]
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle={version="0.6",optional=true}
+winreg={version="0.56",optional=true}
 hmac="0.12"
 windows-sys={version="0.61",features=["Win32_Devices_DeviceAndDriverInstallation","Win32_Devices_Display","Win32_Foundation","Win32_Graphics_Gdi","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_Security_Cryptography","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_LibraryLoader","Win32_System_Memory","Win32_System_Threading","Win32_UI_Controls","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input_XboxController","Win32_UI_WindowsAndMessaging"]}
 

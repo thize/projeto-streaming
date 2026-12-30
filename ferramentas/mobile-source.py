@@ -41,7 +41,7 @@ with ZipFile(output,"w",compression=ZIP_DEFLATED) as z:
     for path in files:
         if path.is_symlink() or not path.is_file():
             raise ValueError(path)
-        if path.suffix not in {".rs",".toml",".lock",".java",".kt",".kts",".mm",".cpp",".swift",".c",".h",".sh",".py",".png",".svg",".json",".ts",".js",".mjs",".xml",".properties",".html",".plist",".md",".desktop",".yml",".bat"} and path.name not in {"AppRun","gradlew","CMakeLists.txt","gradle-wrapper.jar"}:
+        if path.suffix not in {".rs",".toml",".lock",".java",".kt",".kts",".m",".mm",".cpp",".swift",".c",".h",".sh",".py",".png",".ico",".rc",".svg",".json",".ts",".js",".mjs",".xml",".properties",".html",".plist",".md",".desktop",".yml",".bat",".rules"} and path.name not in {"AppRun","Containerfile","gradlew","CMakeLists.txt","gradle-wrapper.jar"}:
             raise ValueError(path)
         entry=ZipInfo("stream/"+path.as_posix())
         entry.external_attr=(stat.S_IFREG | (0o755 if os.access(path,os.X_OK) else 0o644)) << 16
@@ -56,7 +56,8 @@ with tempfile.TemporaryDirectory(dir=root/"target") as temp:
             if (entry.external_attr >> 16) & 0o111:
                 (Path(temp)/entry.filename).chmod(0o755)
     project=Path(temp)/"stream"
-    for file in ["mobile/android/gradlew","mobile/ios/project.yml","mobile/Stream.h","macos/Client.swift","macos/Host.swift","web/built/app.js","linux/stream.svg"]:
+    for file in ["mobile/android/gradlew","mobile/ios/project.yml","mobile/Stream.h","macos/Client.swift","macos/Host.swift","web/built/app.js","linux/stream.svg",
+                 "desktop/assets/stream.png","desktop/assets/stream-96.png","desktop/assets/stream.ico","desktop/assets/stream.rc"]:
         assert (project/file).is_file(), file
     subprocess.run(["cargo","metadata","--no-deps","--locked","--format-version","1"],cwd=project,stdout=subprocess.DEVNULL,check=True)
     if args.verify_offline:

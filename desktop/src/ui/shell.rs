@@ -170,15 +170,7 @@ impl Lobby {
             .gap(px(9.))
             .px(px(6.))
             .when(narrow, |d| d.justify_center().px_0())
-            .child(
-                div()
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .rounded(px(8.))
-                    .bg(rgb(t.accent))
-                    .border_t_1()
-                    .border_color(rgba(0xffffff55)),
-            )
+            .child(gpui::img("stream.png").size(px(30.)).flex_shrink_0())
             .when(!narrow, |d| {
                 d.child(
                     div()
@@ -496,7 +488,7 @@ impl gpui::Render for Lobby {
             .text_size(px(13.))
             // O padrão do GPUI (1,618) deixa tudo mais alto que o protótipo.
             .line_height(relative(1.35));
-        if std::env::args_os().len() != 1 {
+        if !self.simple {
             let library = root.bg(rgb(t.canvas)).child(self.render_library(&t, cx));
             return framed(&t, window, library.into_any_element());
         }

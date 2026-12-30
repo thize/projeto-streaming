@@ -99,6 +99,11 @@ pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "stream.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/stream-96.png"
+            ))));
+        }
         if path == "fx/glow.svg" {
             return Ok(Some(Cow::Borrowed(GLOW)));
         }

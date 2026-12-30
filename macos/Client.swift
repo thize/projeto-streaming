@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 import VideoToolbox
 import AVFoundation
 import CoreImage
@@ -76,7 +77,12 @@ app.setActivationPolicy(.regular)
 let menu = NSMenu()
 let main = NSMenu()
 menu.addItem(withTitle: "Stream", action: nil, keyEquivalent: "").submenu = main
+main.addItem(withTitle: "Configurações…", action: #selector(Client.showSettings), keyEquivalent: ",")
+main.addItem(.separator())
 main.addItem(withTitle: "Sair do Stream", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+let fileMenu = NSMenu(title: "Arquivo")
+menu.addItem(withTitle: "Arquivo", action: nil, keyEquivalent: "").submenu = fileMenu
+fileMenu.addItem(withTitle: "Fechar janela", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 let edit = NSMenu(title: "Editar")
 menu.addItem(withTitle: "Editar", action: nil, keyEquivalent: "").submenu = edit
 for (title, action, key) in [
@@ -138,7 +144,7 @@ struct ClientFeedback: Equatable {
     let secondaryAction: Action?
 }
 
-class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDelegate {
+class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDelegate, NSMenuDelegate {
     var nearbyEndpoint: String?
     var activeEndpoint: String?
     var peerCertificate: String?
@@ -197,6 +203,21 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         backing: .buffered,
         defer: false
     )
+    private(set) var statusItem: NSStatusItem?
+    private let loginItem = NSMenuItem()
+    var loginStatus: () -> SMAppService.Status = { SMAppService.mainApp.status }
+    var setLoginEnabled: (Bool) throws -> Void = { enabled in
+        if enabled { try SMAppService.mainApp.register() }
+        else { try SMAppService.mainApp.unregister() }
+    }
+    var openLoginSettings: () -> Void = { SMAppService.openSystemSettingsLoginItems() }
+    var reportLoginError: (Error) -> Void = { error in
+        let alert = NSAlert()
+        alert.messageText = "Não foi possível alterar o início automático do Stream."
+        alert.informativeText = error.localizedDescription
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
     let hostPanel = HostPanel()
     let diagnostics = Diagnostics()
     var savedDevices = SavedDeviceStore()
@@ -1643,8 +1664,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let atLogin = Self.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent)
         window.title = "Stream"
-        window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.contentView = shell
@@ -1686,8 +1707,78 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         scan()
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.scanTick() }
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        installStatusItem()
+        if !atLogin { showMainWindow() }
+    }
+
+    static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    func installStatusItem() {
+        guard statusItem == nil else { return }
+        // Reuse this window and the existing host when reopened from the menu bar or Dock.
+        window.isReleasedWhenClosed = false
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let icon = NSApp.applicationIconImage?.copy() as? NSImage {
+            icon.size = NSSize(width: 18, height: 18)
+            item.button?.image = icon
+        } else {
+            item.button?.title = "S"
+        }
+        item.button?.toolTip = "Stream"
+        item.button?.setAccessibilityLabel("Stream")
+        let menu = NSMenu(title: "Stream")
+        menu.delegate = self
+        menu.addItem(withTitle: "Abrir Stream", action: #selector(showMainWindow), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Configurações…", action: #selector(showSettings), keyEquivalent: "").target = self
+        loginItem.target = self
+        loginItem.action = #selector(toggleLogin)
+        menu.addItem(loginItem)
+        menuNeedsUpdate(menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Sair do Stream", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
+        item.menu = menu
+        statusItem = item
+    }
+
+    // The user may have changed login items in System Settings while Stream was running.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateLoginItem(loginStatus())
+    }
+
+    private func updateLoginItem(_ status: SMAppService.Status) {
+        let pending = status == .requiresApproval
+        loginItem.title = pending ? "Iniciar com o macOS (aprovar nos Ajustes…)" : "Iniciar com o macOS"
+        loginItem.state = pending ? .mixed : (status == .enabled ? .on : .off)
+    }
+
+    @objc private func toggleLogin() {
+        let previous = loginStatus()
+        var failure: Error?
+        if previous != .requiresApproval {
+            do { try setLoginEnabled(previous != .enabled) }
+            catch { failure = error }
+        }
+        let current = loginStatus()
+        updateLoginItem(current)
+        if current == .requiresApproval { openLoginSettings() }
+        else if let failure { reportLoginError(failure) }
+    }
+
+    @objc func showMainWindow() {
+        if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        syncPinSheet()
+    }
+
+    @objc func showSettings() {
+        showMainWindow()
+        if palette != nil { closePalette() }
+        showSection(.settings)
     }
 
     /// Nothing is searched during a session. After it, or when the window shows up again, the
@@ -1784,8 +1875,17 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if let statusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
         hostPanel.stop()
         if let p = process, p.isRunning { p.terminate() }
     }
