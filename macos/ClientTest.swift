@@ -484,7 +484,7 @@ enum ClientTest {
         precondition(client.statusItem === item)
         precondition(!client.window.isReleasedWhenClosed)
         precondition(!client.applicationShouldTerminateAfterLastWindowClosed(NSApp))
-        precondition(menu.items.filter { !$0.isSeparator }.map(\.title) ==
+        precondition(menu.items.filter { !$0.isSeparatorItem }.map(\.title) ==
                      ["Abrir Stream", "Configurações…", "Iniciar com o macOS", "Sair do Stream"])
         precondition(menu.items.last?.action == #selector(NSApplication.terminate(_:)))
         precondition(menu.items.last?.target === NSApp)
