@@ -482,6 +482,7 @@ enum ClientTest {
         guard let item = client.statusItem, let menu = item.menu else { preconditionFailure("Missing Stream menu") }
         client.installStatusItem()
         precondition(client.statusItem === item)
+        precondition(item.button?.image?.isTemplate == true)
         precondition(!client.window.isReleasedWhenClosed)
         precondition(!client.applicationShouldTerminateAfterLastWindowClosed(NSApp))
         precondition(menu.items.filter { !$0.isSeparatorItem }.map(\.title) ==

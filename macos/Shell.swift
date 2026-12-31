@@ -71,6 +71,88 @@ enum AppIcon {
         Bundle.main.url(forResource: "Stream", withExtension: "icns").flatMap(NSImage.init(contentsOf:))
             ?? NSApp.applicationIconImage?.copy() as? NSImage
     }
+
+    /// Monochrome monitor for the menu bar. Same shapes as Android's stream_monochrome.xml.
+    static var menuBar: NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+            // The artwork spans x 63…1135 and y 107…1150. It fills the whole height.
+            let scale = rect.height / 1043
+            context.translateBy(x: rect.midX - 599 * scale, y: -107 * scale)
+            context.scaleBy(x: scale, y: scale)
+            context.setFillColor(.black)
+            context.setStrokeColor(.black)
+            context.setLineCap(.round)
+
+            let body = CGMutablePath()
+            body.move(to: p(78, 709))
+            for (control, end) in [(p(95, 471), p(188, 264)), (p(238, 143), p(400, 131)), (p(642, 106), p(867, 112)),
+                                   (p(1028, 117), p(1064, 280)), (p(1130, 535), p(1132, 801)), (p(1135, 940), p(1010, 974))] {
+                body.addQuadCurve(to: end, control: control)
+            }
+            body.addLine(to: p(1032, 1050))
+            body.addQuadCurve(to: p(968, 1118), control: p(1045, 1114))
+            body.addLine(to: p(408, 1150))
+            body.addQuadCurve(to: p(277, 1116), control: p(334, 1151))
+            body.addLine(to: p(216, 1084))
+            body.addQuadCurve(to: p(197, 1002), control: p(177, 1062))
+            body.addLine(to: p(212, 961))
+            body.addQuadCurve(to: p(78, 709), control: p(63, 885))
+            body.closeSubpath()
+            // Screen, with the notch where the cursor sits.
+            body.move(to: p(326, 535))
+            for (control, end) in [(p(332, 287), p(474, 271)), (p(694, 236), p(860, 243)), (p(984, 247), p(981, 581))] {
+                body.addQuadCurve(to: end, control: control)
+            }
+            body.addLine(to: p(1024, 608))
+            body.addQuadCurve(to: p(1022, 766), control: p(1116, 677))
+            body.addLine(to: p(1038, 785))
+            body.addCurve(to: p(902, 876), control1: p(1103, 869), control2: p(997, 972))
+            body.addLine(to: p(887, 861))
+            body.addQuadCurve(to: p(741, 754), control: p(769, 951))
+            body.addQuadCurve(to: p(457, 767), control: p(574, 773))
+            body.addQuadCurve(to: p(326, 535), control: p(311, 767))
+            body.closeSubpath()
+            body.addEllipse(in: CGRect(x: 681, y: 845, width: 90, height: 90))
+            context.addPath(body)
+            context.fillPath(using: .evenOdd)
+
+            let cursor = CGMutablePath()
+            cursor.move(to: p(774, 621))
+            cursor.addQuadCurve(to: p(824, 587), control: p(767, 561))
+            cursor.addLine(to: p(985, 684))
+            cursor.addQuadCurve(to: p(979, 732), control: p(1020, 712))
+            cursor.addLine(to: p(942, 748))
+            cursor.addLine(to: p(997, 814))
+            cursor.addCurve(to: p(943, 853), control1: p(1028, 855), control2: p(978, 892))
+            cursor.addLine(to: p(887, 787))
+            cursor.addLine(to: p(856, 823))
+            cursor.addQuadCurve(to: p(812, 806), control: p(822, 851))
+            cursor.closeSubpath()
+            context.addPath(cursor)
+            context.fillPath()
+
+            context.setLineWidth(64)
+            context.move(to: p(498, 516))
+            context.addCurve(to: p(621, 504), control1: p(521, 438), control2: p(595, 440))
+            context.move(to: p(763, 496))
+            context.addCurve(to: p(882, 483), control1: p(787, 419), control2: p(858, 422))
+            context.strokePath()
+
+            // Speaker slots are holes in the body.
+            context.setBlendMode(.clear)
+            context.setLineWidth(46)
+            context.move(to: p(380, 871))
+            context.addLine(to: p(522, 864))
+            context.move(to: p(385, 931))
+            context.addLine(to: p(527, 924))
+            context.strokePath()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
 }
 
 final class Sidebar: FlippedView {
