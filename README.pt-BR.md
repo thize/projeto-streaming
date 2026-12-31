@@ -221,6 +221,18 @@ As suítes locais verificadas somam **180** testes Rust no Windows / **163** no 
 
 ---
 
+### Permissões no macOS
+
+Abra **Stream → Permissões deste Mac…**. Para transmitir, permita Gravação de Tela.
+Arraste a linha do Stream para a lista nos Ajustes se ele ainda não aparecer.
+Se o macOS pedir, reabra o aplicativo. Use **Retomar Host** para voltar a receber conexões.
+Acessibilidade habilita o controle remoto. Sem ela, o Host permite apenas visualização.
+Para conectar a outro computador, você pode fechar o assistente.
+
+O Stream solicita câmera e microfone ao ativar cada recurso. Se o acesso for negado,
+abra os Ajustes pelo aviso e ative o recurso novamente. Para revisar a descoberta
+na rede, use **⌘K → Rede Local**.
+
 ## Atalhos de teclado
 
 | Ação | Atalho |

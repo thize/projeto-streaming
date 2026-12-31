@@ -116,6 +116,11 @@ import Cocoa
         host.relaunchApp = { relaunched = true }
 
         host.permissionProvider = { (false, false) }
+        var requestedGuide = false
+        host.requestPermissionGuide = { requestedGuide = true }
+        host.toggleSharing()
+        precondition(requestedGuide && !host.isSharing)
+        host.requestPermissionGuide = nil
         host.refreshPermissionStatus()
         precondition(host.hasMissingPermissions)
         precondition(host.permissionsButton.title == "⚠ Permissões 0/2")

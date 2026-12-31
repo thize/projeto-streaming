@@ -78,6 +78,7 @@ let menu = NSMenu()
 let main = NSMenu()
 menu.addItem(withTitle: "Stream", action: nil, keyEquivalent: "").submenu = main
 main.addItem(withTitle: "Configurações…", action: #selector(Client.showSettings), keyEquivalent: ",")
+main.addItem(withTitle: "Permissões deste Mac…", action: #selector(Client.showPermissionGuide), keyEquivalent: "")
 main.addItem(.separator())
 main.addItem(withTitle: "Sair do Stream", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 let fileMenu = NSMenu(title: "Arquivo")
@@ -218,6 +219,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
+    let permissionGuide = PermissionGuide()
     let hostPanel = HostPanel()
     let diagnostics = Diagnostics()
     var savedDevices = SavedDeviceStore()
@@ -858,6 +860,25 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         StreamLogStore.setDebugEnabled(debugLogsOption.state == .on, defaults: defaults)
     }
 
+    func explainMediaFailure(_ type: AVMediaType, denied: Bool) {
+        let name = type == .audio ? "Microfone" : "Câmera"
+        guard denied else { show(name + " indisponível neste Mac.", error: true); return }
+        show(name + " sem permissão. Você pode continuar sem esse recurso.", error: true)
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = name + " desativado no Stream"
+        alert.informativeText = "Ative o Stream nos Ajustes de Privacidade e Segurança. Depois, volte e habilite o recurso na conexão."
+        alert.addButton(withTitle: "Abrir Ajustes")
+        alert.addButton(withTitle: "Agora não")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let pane = type == .audio ? "Microphone" : "Camera"
+            guard let self, response == .alertFirstButtonReturn,
+                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane),
+                  self.openSettingsURL(url) else { return }
+            self.permissionGuide.follow(type == .audio ? .mic : .camera)
+        }
+    }
+
     @objc func authorizeMic(_ sender: NSButton) {
         savePersistedClientSettings()
         guard sender.state == .on, process == nil else {
@@ -872,7 +893,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 if !allowed || AVCaptureDevice.default(for: .audio) == nil {
                     sender.state = .off
                     self.savePersistedClientSettings()
-                    self.show("Microfone ausente ou acesso negado em Privacidade e Segurança.", error: true)
+                    self.explainMediaFailure(.audio, denied: !allowed)
                 }
                 self.refreshChrome()
             }
@@ -893,7 +914,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 if !allowed || AVCaptureDevice.default(for: .video) == nil {
                     self.webcamPopup.selectItem(at: 0)
                     self.savePersistedClientSettings()
-                    self.show("Câmera ausente ou acesso negado em Privacidade e Segurança.", error: true)
+                    self.explainMediaFailure(.video, denied: !allowed)
                 }
                 self.refreshChrome()
             }
@@ -1413,7 +1434,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
     }
 
     @objc func openLocalNetworkSettings() {
-        _ = openSettingsURL(HostPanel.localNetworkSettingsURL)
+        if openSettingsURL(HostPanel.localNetworkSettingsURL) { permissionGuide.follow(.network) }
     }
 
     @objc func fallbackToH264() {
@@ -1708,7 +1729,10 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.scanTick() }
         window.center()
         installStatusItem()
-        if !atLogin { showMainWindow() }
+        if !atLogin {
+            showMainWindow()
+            if hostPanel.hasMissingPermissions { openPermissionSettings() }
+        }
     }
 
     static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
@@ -1730,6 +1754,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         menu.addItem(withTitle: "Configurações…", action: #selector(showSettings), keyEquivalent: "").target = self
         loginItem.target = self
         loginItem.action = #selector(toggleLogin)
+        menu.addItem(withTitle: "Permissões deste Mac…", action: #selector(showPermissionGuide), keyEquivalent: "").target = self
         menu.addItem(loginItem)
         menuNeedsUpdate(menu)
         menu.addItem(.separator())
@@ -1768,6 +1793,11 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         syncPinSheet()
+    }
+
+    @objc func showPermissionGuide() {
+        showMainWindow()
+        openPermissionSettings()
     }
 
     @objc func showSettings() {
@@ -2013,6 +2043,15 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         let p = Process(), input = Pipe(), output = Pipe(), errPipe = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
         p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record, usePassword: password != nil)
+        // A saved profile can outlive a grant. Never start a revoked device.
+        if micOption.state == .on && !PermissionGuide.Access.mic.granted {
+            micOption.state = .off
+            explainMediaFailure(.audio, denied: true)
+        }
+        if selectedWebcamModeKey() != "off" && !PermissionGuide.Access.camera.granted {
+            webcamPopup.selectItem(at: 0)
+            explainMediaFailure(.video, denied: true)
+        }
         p.environment = ProcessInfo.processInfo.environment.merging(sessionEnvironment()) { _, new in new }
         p.standardInput = input
         p.standardOutput = output

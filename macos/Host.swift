@@ -311,8 +311,12 @@ final class HostPanel: NSObject, NSWindowDelegate {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
+    var requestPermissionGuide: (() -> Void)?
+    var guideSettings: ((URL) -> Void)?
     private func openSettings(_ url: URL) {
-        if !openSettingsURL(url) {
+        if openSettingsURL(url) {
+            guideSettings?(url)
+        } else {
             state.stringValue = "Abra Ajustes do Sistema e escolha Privacidade e Segurança."
         }
     }
@@ -551,10 +555,10 @@ final class HostPanel: NSObject, NSWindowDelegate {
     }
     var permissionCode: String { permissionStatus.allGranted ? "2/2" : (permissionStatus.capture ? "ACC0" : "CAP0") }
     var permissionConsequence: String {
-        permissionStatus.capture ? "Clientes veem a tela, mas mouse e teclado não funcionam." : "Clientes conectam, mas veem tela preta."
+        permissionStatus.capture ? "Clientes veem a tela, mas mouse e teclado não funcionam." : "Permita a gravação para transmitir a tela deste Mac."
     }
     var permissionStep: String {
-        "Em Ajustes → Privacidade e Segurança → " + permissionStatus.missingNames.joined(separator: " e ") + ", ative o Stream e toque em Reverificar."
+        "Em Ajustes → Privacidade e Segurança → " + permissionStatus.missingNames.joined(separator: " e ") + ", ative o Stream. O painel é atualizado automaticamente."
     }
     var permissionTrace: String {
         "CGPreflightScreenCaptureAccess() = \(permissionStatus.capture)\nAXIsProcessTrusted() = \(permissionStatus.input)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)"
@@ -1845,7 +1849,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
     }
 
     func startListeningIfIdle() {
-        guard process == nil, autoListen.state == .on else { return }
+        guard process == nil, autoListen.state == .on, permissionProvider().capture else { return }
         userInitiatedHost = true
         toggle()
     }
@@ -2071,6 +2075,11 @@ final class HostPanel: NSObject, NSWindowDelegate {
         userInitiatedHost = true
         refreshLocalIPs()
         refreshPermissionStatus()
+        guard permissionStatus.capture else {
+            state.stringValue = "Permita a Gravação de Tela e clique em Retomar Host."
+            requestPermissionGuide?()
+            return
+        }
         guard let monitor = display.selectedItem?.representedObject as? NSNumber else { state.stringValue = "Tela indisponível."; return }
         let p = Process(), input = Pipe(), output = Pipe(), errPipe = Pipe()
         var e = env
@@ -2101,6 +2110,11 @@ final class HostPanel: NSObject, NSWindowDelegate {
                 e["STREAM_GAME_PID"] = String(app.processIdentifier); e["STREAM_INPUT"] = "1"
             }
         }
+        // Preserve the selected capture scope even when remote input is disabled.
+        if !permissionStatus.input {
+            e["STREAM_DEFAULT_GRANT"] = "view"
+            e["STREAM_INPUT"] = "0"
+        }
         if let endpoint = returnAudio.selectedItem?.representedObject as? String {
             e["STREAM_MIC_RETURN"] = endpoint
         }
@@ -2118,7 +2132,7 @@ final class HostPanel: NSObject, NSWindowDelegate {
         }
         StreamLogStore.append(source: "host", line: "started stream available on 0.0.0.0:4343")
         pipe = input.fileHandleForWriting; process = p
-        permissionWatch = PermissionWatch(control: fullDesktopControl || application != nil)
+        permissionWatch = PermissionWatch(control: e["STREAM_INPUT"] == "1")
         checkPermissions()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak p] _ in
             guard let self, let p, self.process === p else { return }

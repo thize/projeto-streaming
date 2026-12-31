@@ -9,6 +9,19 @@ enum ClientTest {
         client.defaults = testDefaults
         client.savedDevices = SavedDeviceStore(defaults: testDefaults)
 
+        for capture in [false, true] {
+            for input in [false, true] {
+                let state = HostPanel.PermissionStatus(capture: capture, input: input)
+                let expected: PermissionGuide.Access? = !capture ? .screen : (input ? nil : .control)
+                precondition(PermissionGuide.next(state) == expected)
+            }
+        }
+        for bounds in [NSRect(x: -620, y: 70, width: 620, height: 500), NSRect(x: 176, y: 117, width: 821, height: 956)] {
+            let guide = PermissionGuide.frame(bounds, drag: true)
+            precondition(bounds.contains(guide) && guide.maxX == bounds.maxX - 16 && guide.minY == bounds.minY + 20)
+        }
+        precondition(!PermissionGuide.Access.network.draggable && !PermissionGuide.Access.mic.draggable)
+        precondition(PermissionGuide.Access.screen.draggable && PermissionGuide.Access.control.draggable)
         // ResolutionCatalog unit checks (aspect ratios, scaling, Artemis bitrate formula, custom bounds).
         precondition(ResolutionCatalog.aspectRatioString(width: 1920, height: 1080) == "16:9")
         precondition(ResolutionCatalog.aspectRatioString(width: 3024, height: 1890) == "16:10")
@@ -486,26 +499,27 @@ enum ClientTest {
         precondition(!client.window.isReleasedWhenClosed)
         precondition(!client.applicationShouldTerminateAfterLastWindowClosed(NSApp))
         precondition(menu.items.filter { !$0.isSeparatorItem }.map(\.title) ==
-                     ["Abrir Stream", "Configurações…", "Iniciar com o macOS", "Sair do Stream"])
+                     ["Abrir Stream", "Configurações…", "Permissões deste Mac…", "Iniciar com o macOS", "Sair do Stream"])
         precondition(menu.items.last?.action == #selector(NSApplication.terminate(_:)))
         precondition(menu.items.last?.target === NSApp)
 
-        let login = menu.items[2]
+        let loginIndex = menu.indexOfItem(withTitle: "Iniciar com o macOS")
+        let login = menu.items[loginIndex]
         precondition(login.state == .off && changes.isEmpty)
-        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: loginIndex)
         precondition(login.state == .on && changes == [true])
-        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: loginIndex)
         precondition(login.state == .off && changes == [true, false])
         loginStatus = .requiresApproval
         menu.delegate?.menuNeedsUpdate?(menu)
         precondition(login.state == .mixed && login.title.contains("Ajustes"))
-        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: loginIndex)
         precondition(settingsOpened == 1 && changes == [true, false] && errors == 0)
         loginStatus = .enabled
         menu.delegate?.menuNeedsUpdate?(menu)
         precondition(login.state == .on && login.title == "Iniciar com o macOS")
         client.setLoginEnabled = { _ in throw NSError(domain: "LoginTest", code: 1) }
-        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: loginIndex)
         precondition(login.state == .on && errors == 1)
 
         menu.performActionForItem(at: 0)
@@ -517,6 +531,13 @@ enum ClientTest {
         client.window.performClose(nil)
         precondition(!client.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
         precondition(client.window.isVisible && client.section == .settings && client.statusItem === item)
+        client.hostPanel.permissionProvider = { (false, false) }
+        menu.performActionForItem(at: 2)
+        guard let sheet = client.window.attachedSheet else { preconditionFailure("Missing permission sheet") }
+        precondition(sheet.title == "Permissões deste Mac")
+        let steps = sheet.contentView!.subviews.flatMap { $0.subviews }.compactMap { $0 as? Btn }
+        precondition(steps.map { $0.isEnabled } == [true, false])
+        client.window.endSheet(sheet)
         client.window.close()
         client.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         precondition(client.statusItem == nil)

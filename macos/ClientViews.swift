@@ -19,9 +19,15 @@ extension Client {
         themeButton = theme
         let topBar = TopBar(pill: hostPanel.permissionsButton, pause: hostPanel.pauseButton, search: search, theme: theme)
         self.topBar = topBar
+        hostPanel.requestPermissionGuide = { [weak self] in self?.openPermissionSettings() }
+        hostPanel.guideSettings = { [weak self] url in
+            self?.permissionGuide.follow(url == HostPanel.screenCaptureSettingsURL ? .screen : .control)
+        }
         hostPanel.onPillClick = { [weak self] in
             guard let self else { return }
-            if self.section == .host {
+            if self.hostPanel.hasMissingPermissions {
+                self.openPermissionSettings()
+            } else if self.section == .host {
                 self.hostPanel.togglePermissions()
             } else {
                 self.hostPanel.showPermissionsCard()
@@ -247,11 +253,7 @@ extension Client {
     }
 
     func openPermissionSettings() {
-        if hostPanel.permissionStatus.capture {
-            hostPanel.openAccessibilitySettings()
-        } else {
-            hostPanel.openScreenCaptureSettings()
-        }
+        permissionGuide.present(in: window, host: hostPanel)
     }
 
     func recheckHostPermissions() {
@@ -267,7 +269,7 @@ extension Client {
         var spec = AlertCardSpec(tone: hostPanel.permissionTone, title: hostPanel.permissionTitle, code: hostPanel.permissionCode)
         spec.body = hostPanel.permissionConsequence
         spec.actions = [
-            Btn("Abrir Ajustes", .primary, .small, onClick: { [weak self] in self?.openPermissionSettings() }),
+            Btn("Configurar", .primary, .small, onClick: { [weak self] in self?.openPermissionSettings() }),
             Btn("Reverificar", .normal, .small, onClick: { [weak self] in self?.recheckHostPermissions() })
         ]
         spec.detail = hostPanel.permissionTrace
@@ -1398,6 +1400,8 @@ extension Client {
                                      keywords: "host este mac", run: { [weak self] in self?.openSettings(scope: 1, category: 0) }))
         }
         let status = hostPanel.permissionStatus
+        items.append(PaletteItem(group: "Permissões", title: "Configurar permissões deste Mac", symbol: "lock.shield",
+                                 keywords: "assistente controle tela", run: { [weak self] in self?.openPermissionSettings() }))
         items.append(PaletteItem(group: "Permissões", title: "Gravação de Tela", symbol: "rectangle.dashed.badge.record",
                                  subtitle: status.capture ? "Autorizada" : "Pendente", keywords: "permissão captura cap0",
                                  run: { [weak self] in self?.hostPanel.openScreenCaptureSettings() }))
