@@ -2153,7 +2153,29 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         return true
     }
 
-    static func feedbackForErrorCode(_ code: String, humanMessage: String, hostIP: String) -> ClientFeedback {
+    // A progress event locates a failure. It cannot establish its cause.
+    static func unclassifiedFailure(stage: String, detail: String, code: String = "unknown") -> ClientFeedback {
+        let context: String
+        switch stage {
+        case "looking", "vault": context = "A busca pelo Host foi interrompida."
+        case "connecting": context = "A conexão terminou antes da autenticação."
+        case "auth", "code", "trusted": context = "A conexão terminou durante a autenticação."
+        case "authenticated": context = "A conexão terminou após a autenticação."
+        case "negotiating", "paired": context = "A conexão terminou durante a negociação da sessão."
+        case "waiting-video": context = "A conexão terminou enquanto o Stream aguardava o primeiro quadro."
+        case "video-ready", "connected": context = "A sessão foi interrompida."
+        default: context = "A conexão terminou sem uma causa confirmada."
+        }
+        return ClientFeedback(
+            kind: .error, code: code, title: "Erro não catalogado",
+            guidance: context + " Confira as versões do Stream e os logs nos dois computadores.",
+            technicalDetail: [stage.isEmpty ? "" : "Etapa: " + stage, "Código: " + code, detail]
+                .filter { !$0.isEmpty }.joined(separator: " · "),
+            primaryAction: .retry, secondaryAction: .openLogs
+        )
+    }
+
+    static func feedbackForErrorCode(_ code: String, humanMessage: String, hostIP: String, stage: String = "") -> ClientFeedback {
         let cleanMsg = humanMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         switch code {
         case "host-missing-screen-recording":
@@ -2256,12 +2278,24 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 primaryAction: .openLocalNetworkSettings,
                 secondaryAction: .retry
             )
-        case "udp-4343-blocked":
+        case "protocol-version-mismatch":
+            return ClientFeedback(
+                kind: .error, code: code, title: "Versões incompatíveis do protocolo QUIC",
+                guidance: "Atualize o Stream nos dois computadores e tente novamente.",
+                technicalDetail: cleanMsg, primaryAction: .retry, secondaryAction: .openLogs
+            )
+        case "input-stalled":
+            return ClientFeedback(
+                kind: .error, code: code, title: "Envio de comandos interrompido",
+                guidance: "A sessão foi encerrada para liberar as teclas e os botões no Host.",
+                technicalDetail: cleanMsg, primaryAction: .retry, secondaryAction: .openLogs
+            )
+        case "udp-4343-blocked", "connect-timeout":
             return ClientFeedback(
                 kind: .error,
                 code: code,
-                title: "Porta UDP 4343 bloqueada pelo firewall",
-                guidance: "A descoberta (UDP 4344) respondeu, mas o tráfego de sessão na porta UDP 4343 está bloqueado. Libere UDP 4343 no firewall do Host.",
+                title: "Tempo esgotado ao conectar ao Host",
+                guidance: "A sessão UDP não foi estabelecida a tempo. Confira se o Host está recebendo conexões e consulte os logs.",
                 technicalDetail: cleanMsg,
                 primaryAction: .retry,
                 secondaryAction: .openLogs
@@ -2280,8 +2314,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             return ClientFeedback(
                 kind: .error,
                 code: code,
-                title: "Conectado, mas nenhum quadro de vídeo foi recebido",
-                guidance: "O Host autenticou a conexão, mas nenhum quadro chegou. Confira a captura e o codificador nos logs do Host.",
+                title: "Tempo esgotado ao aguardar o primeiro quadro",
+                guidance: "O vídeo não iniciou a tempo. Confira os logs do Host e do cliente.",
                 technicalDetail: cleanMsg,
                 primaryAction: .fallbackH264,
                 secondaryAction: .openLogs
@@ -2336,26 +2370,18 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 primaryAction: .pairAgain,
                 secondaryAction: .openLogs
             )
-        case "certificate":
+        case "certificate", "certificate-mismatch":
             return ClientFeedback(
                 kind: .error,
                 code: code,
-                title: "Certificado do Host mudou",
-                guidance: "O computador remoto gerou uma nova identidade. Clique em Parear novamente para confirmar o novo vínculo.",
+                title: "Não foi possível validar o certificado do Host",
+                guidance: "Confirme a identidade do computador antes de refazer o pareamento.",
                 technicalDetail: cleanMsg,
                 primaryAction: .pairAgain,
                 secondaryAction: .openLogs
             )
         default:
-            return ClientFeedback(
-                kind: .error,
-                code: code,
-                title: cleanMsg.isEmpty ? "Falha na conexão (\(code))" : cleanMsg,
-                guidance: "Verifique a rede, as permissões no Host e abra a pasta de logs se o problema persistir.",
-                technicalDetail: cleanMsg.isEmpty ? code : "",
-                primaryAction: .retry,
-                secondaryAction: .openLogs
-            )
+            return unclassifiedFailure(stage: stage, detail: cleanMsg, code: code)
         }
     }
 
@@ -2415,7 +2441,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             let parts = rest.split(separator: " ", maxSplits: 1)
             let code = parts.first.map(String.init) ?? "unknown"
             let human = parts.count > 1 ? String(parts[1]) : ""
-            var fb = Self.feedbackForErrorCode(code, humanMessage: human, hostIP: ip.stringValue)
+            var fb = Self.feedbackForErrorCode(code, humanMessage: human.isEmpty ? lastErrorLine : human, hostIP: ip.stringValue, stage: stage)
             if fb.technicalDetail.isEmpty && !lastErrorLine.isEmpty {
                 fb.technicalDetail = lastErrorLine
             }
@@ -2596,59 +2622,12 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             show(fb.title, error: true)
             return
         }
-        let fallbackCode: String
+        let fb: ClientFeedback
         switch stage {
         case "pin-wrong", "pin-denied", "password-wrong", "password-disabled", "host-display-unavailable", "certificate", "refused":
-            fallbackCode = stage
-        case "looking":
-            fallbackCode = "host-unreachable"
-        case "connecting":
-            fallbackCode = "host-unreachable"
-        case "waiting-video":
-            fallbackCode = "video-timeout"
-        case "authenticated":
-            fallbackCode = "host-capture-failed"
-        case "auth", "negotiating":
-            fallbackCode = stage
+            fb = Self.feedbackForErrorCode(stage, humanMessage: lastErrorLine, hostIP: ip.stringValue)
         default:
-            fallbackCode = "connection-failed"
-        }
-        var fb: ClientFeedback
-        if fallbackCode == "auth" {
-            fb = ClientFeedback(
-                kind: .error,
-                code: "auth",
-                title: "Falha na autenticação com o Host",
-                guidance: "Confira as permissões e o vínculo deste aparelho no Host e tente novamente.",
-                technicalDetail: lastErrorLine,
-                primaryAction: .retry,
-                secondaryAction: .openLogs
-            )
-        } else if fallbackCode == "negotiating" {
-            fb = ClientFeedback(
-                kind: .error,
-                code: "negotiating",
-                title: "A conexão terminou durante a negociação",
-                guidance: "A negociação terminou sem confirmação. Confira os logs do Host para identificar a causa.",
-                technicalDetail: lastErrorLine,
-                primaryAction: .fallbackH264,
-                secondaryAction: .openLogs
-            )
-        } else if fallbackCode == "connection-failed" {
-            fb = ClientFeedback(
-                kind: .error,
-                code: "connection-failed",
-                title: "A conexão não pôde ser concluída",
-                guidance: "Verifique se o Stream está aberto no Host, se a rede/Tailscale está acessível e confira os logs se persistir.",
-                technicalDetail: lastErrorLine,
-                primaryAction: .retry,
-                secondaryAction: .openLogs
-            )
-        } else {
-            fb = Self.feedbackForErrorCode(fallbackCode, humanMessage: lastErrorLine, hostIP: ip.stringValue)
-            if fb.technicalDetail.isEmpty && !lastErrorLine.isEmpty {
-                fb.technicalDetail = lastErrorLine
-            }
+            fb = Self.unclassifiedFailure(stage: stage, detail: lastErrorLine)
         }
         activeFeedback = fb
         lastErrorSummary = Self.formattedErrorText(fb)

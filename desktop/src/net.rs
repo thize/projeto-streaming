@@ -2789,10 +2789,10 @@ async fn client_session(
         Ok(res) => res,
         Err(_) => {
             if nearby {
-                let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
-                status(&format!("error udp-4343-blocked {msg}"));
-                crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
-                return Err(HostAway(format!("udp-4343-blocked: {msg}")).into());
+                let msg = "Tempo esgotado ao estabelecer a sessão UDP com o Host.";
+                status(&format!("error connect-timeout {msg}"));
+                crate::session_log::error("client", &format!("connect-timeout addr={addr}"));
+                return Err(HostAway(format!("connect-timeout: {msg}")).into());
             }
             let msg = "Tempo esgotado ao conectar ao Host (UDP 4343).";
             status(&format!("error connect-timeout {msg}"));
@@ -2812,15 +2812,21 @@ async fn client_session(
             let msg = "Certificado do Host não confere com o pareamento salvo.";
             status(&format!("error certificate-mismatch {msg}"));
             crate::session_log::error("client", "certificate-mismatch");
+            return Err(HostAway(format!("certificate-mismatch: {msg}")).into());
         }
     }
     let c = match connect_result {
         Ok(c) => c,
+        Err(quinn::ConnectionError::VersionMismatch) => {
+            let msg = "Cliente e Host não têm uma versão do protocolo QUIC em comum.";
+            status(&format!("error protocol-version-mismatch {msg}"));
+            return Err(HostAway(format!("protocol-version-mismatch: {msg}")).into());
+        }
         Err(quinn::ConnectionError::TimedOut) if nearby => {
-            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
-            status(&format!("error udp-4343-blocked {msg}"));
-            crate::session_log::error("client", &format!("udp-4343-blocked addr={addr}"));
-            return Err(HostAway(format!("udp-4343-blocked: {msg}")).into());
+            let msg = "Tempo esgotado ao estabelecer a sessão UDP com o Host.";
+            status(&format!("error connect-timeout {msg}"));
+            crate::session_log::error("client", &format!("connect-timeout addr={addr}"));
+            return Err(HostAway(format!("connect-timeout: {msg}")).into());
         }
         Err(err) => {
             let msg = format!("Falha ao conectar ao Host: {err}");
@@ -3638,14 +3644,23 @@ async fn client_session(
                         active_stats
                     ),
                 );
-                let msg = "Conectado ao host, mas nenhum quadro de vídeo chegou em 6s. Tente modo compatível (H.264 4:2:0) ou verifique se o monitor do host está ligado.";
-                status(&format!("error video-timeout {msg}"));
+                let (code, msg) = match player_fatal_signal {
+                    Some(Signal::DecoderFailed) => (
+                        "decoder-failed",
+                        "O player informou falha de decodificação.",
+                    ),
+                    _ => (
+                        "video-timeout",
+                        "O tempo de espera pelo primeiro quadro terminou.",
+                    ),
+                };
+                status(&format!("error {code} {msg}"));
                 if !player.shown {
                     drop(slot.take());
                 }
                 ep.close(1u32.into(), b"video timeout");
                 let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;
-                return Err(HostAway(format!("video-timeout: {msg}")).into());
+                return Err(HostAway(format!("{code}: {msg}")).into());
             }
         }
         let full_reports = link.is_some_and(|l| l.reports);

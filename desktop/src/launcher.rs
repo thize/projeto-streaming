@@ -216,10 +216,10 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 ),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
-            "udp-4343-blocked" => (
-                "Porta UDP 4343 bloqueada (Firewall)".to_owned(),
+            "udp-4343-blocked" | "connect-timeout" => (
+                "Tempo esgotado na conexão UDP 4343".to_owned(),
                 fallback_msg(
-                    "O Host foi encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.",
+                    "A sessão UDP não foi estabelecida a tempo. Confira os logs dos dois computadores.",
                 ),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
@@ -289,7 +289,7 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 ),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
-            "host-unreachable" | "connect-timeout" | "connect-failed" => (
+            "host-unreachable" | "connect-failed" => (
                 "Não foi possível alcançar o Host".to_owned(),
                 fallback_msg(
                     "Verifique se o aplicativo Stream está aberto no Host, se ambos estão na mesma rede/Tailscale e se o IP está correto.",
@@ -303,8 +303,13 @@ fn parse_client_stdout_alert(line: &str) -> Option<UiAlert> {
                 ),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),
+            "protocol-version-mismatch" => (
+                "Versões incompatíveis do protocolo QUIC".to_owned(),
+                fallback_msg("Atualize o Stream nos dois computadores."),
+                vec![AlertAction::Retry, AlertAction::OpenLogs],
+            ),
             other => (
-                format!("Erro na conexão ({other})"),
+                format!("Erro não catalogado ({other})"),
                 fallback_msg("Não foi possível concluir a conexão com o Host."),
                 vec![AlertAction::Retry, AlertAction::OpenLogs],
             ),

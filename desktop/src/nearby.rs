@@ -1693,10 +1693,10 @@ async fn pair_pin(
     let c = match timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await {
         Ok(Ok(c)) => c,
         Ok(Err(quinn::ConnectionError::TimedOut)) | Err(_) => {
-            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
-            println!("error udp-4343-blocked {msg}");
-            crate::session_log::error("client", &format!("pair_pin udp-4343-blocked addr={addr}"));
-            anyhow::bail!("udp-4343-blocked: {msg}");
+            let msg = "Tempo esgotado ao estabelecer a sessão UDP com o Host.";
+            println!("error connect-timeout {msg}");
+            crate::session_log::error("client", &format!("pair_pin connect-timeout addr={addr}"));
+            anyhow::bail!("connect-timeout: {msg}");
         }
         Ok(Err(e)) => {
             println!("error connect-failed Falha ao conectar para pareamento: {e}");
@@ -1820,13 +1820,13 @@ async fn pair_password(
     let c = match timeout(Duration::from_secs(5), ep.connect(addr, "stream.local")?).await {
         Ok(Ok(c)) => c,
         Ok(Err(quinn::ConnectionError::TimedOut)) | Err(_) => {
-            let msg = "Host encontrado na rede (UDP 4344), mas a porta de transmissão UDP 4343 está bloqueada pelo firewall.";
-            println!("error udp-4343-blocked {msg}");
+            let msg = "Tempo esgotado ao estabelecer a sessão UDP com o Host.";
+            println!("error connect-timeout {msg}");
             crate::session_log::error(
                 "client",
-                &format!("pair_password udp-4343-blocked addr={addr}"),
+                &format!("pair_password connect-timeout addr={addr}"),
             );
-            anyhow::bail!("udp-4343-blocked: {msg}");
+            anyhow::bail!("connect-timeout: {msg}");
         }
         Ok(Err(e)) => {
             println!("error connect-failed Falha ao conectar ao Host: {e}");

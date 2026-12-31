@@ -350,6 +350,22 @@ enum ClientTest {
         let warnLabels = warnRow.views.compactMap { $0 as? NSTextField }
         precondition(warnLabels.contains { $0.stringValue.contains("Permissão pendente") })
 
+        for stage in ["looking", "connecting", "auth", "authenticated", "negotiating", "waiting-video"] {
+            client.finish(true)
+            client.stage = stage
+            client.lastErrorLine = "Error: stream finished early (0 bytes read)"
+            client.finish(false)
+            precondition(client.activeFeedback?.title == "Erro não catalogado")
+            precondition(client.lastErrorSummary.contains(stage) && client.lastErrorSummary.contains("stream finished early"))
+            precondition(client.activeFeedback?.primaryAction == .retry)
+        }
+        client.update("error future-code detalhe original")
+        precondition(client.activeFeedback?.title == "Erro não catalogado")
+        precondition(client.lastErrorSummary.contains("future-code") && client.lastErrorSummary.contains("detalhe original"))
+        client.update("error protocol-version-mismatch QUIC")
+        precondition(client.activeFeedback?.title.contains("incompatíveis") == true)
+        client.finish(true)
+        client.lastErrorLine = ""
         client.update("waiting-video")
         client.update("mic-denied")
         precondition(client.stage == "waiting-video" && Client.connectionStageInfo(for: "waiting-video").step == 5)
