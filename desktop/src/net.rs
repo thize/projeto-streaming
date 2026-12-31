@@ -2693,6 +2693,49 @@ pub(crate) async fn client_with_status(
 ) -> Result<Stats> {
     client_session(addr, invite, headless, nearby, &status, &mut None).await
 }
+// Denial is a normal response on the existing control stream. Keep reading
+// video on that same session, without opening any local recording device.
+async fn negotiate_mic(ctrl: &mut quinn::RecvStream, requested: bool) -> Result<bool> {
+    if !requested {
+        return Ok(false);
+    }
+    let mut reply = [0];
+    timeout(AUTH, ctrl.read_exact(&mut reply)).await??;
+    Ok(reply == [1])
+}
+
+#[tokio::test]
+async fn mic_denial_preserves_video_channel() -> Result<()> {
+    let (ep, invite, _) = server("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    let host = async {
+        let c = ep.accept().await.unwrap().await?;
+        let mut tx = c.open_uni().await?;
+        tx.write_all(b"\x00video").await?;
+        tx.finish()?;
+        c.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let peer = async {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from(
+            B64.decode(invite.split_once('.').unwrap().0)?,
+        ))?;
+        let mut local = Endpoint::client("127.0.0.1:0".parse()?)?;
+        local.set_default_client_config(quinn::ClientConfig::with_root_certificates(Arc::new(
+            roots,
+        ))?);
+        let c = local.connect(addr, "stream.local")?.await?;
+        let mut rx = c.accept_uni().await?;
+        assert!(!negotiate_mic(&mut rx, true).await?);
+        assert_eq!(rx.read_to_end(5).await?, b"video");
+        c.close(0u32.into(), b"done");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(AUTH, async { tokio::try_join!(host, peer) }).await??;
+    Ok(())
+}
+
 /// One connection. `slot` holds the window: an open one is taken over instead of starting another,
 /// and it is left there when the session fails so the next connection can do the same.
 async fn client_session(
@@ -2906,14 +2949,10 @@ async fn client_session(
     let rtp_enabled = &ok == b"RTP1";
     ensure!(rfd || rtp_enabled || reliable || ok == VERSION || &ok == b"MKV1");
     status("authenticated");
-    let mut permission = [0];
-    if want_mic {
-        timeout(AUTH, ctrl.read_exact(&mut permission)).await??;
-        if permission != [1] {
-            eprintln!("microfone não autorizado pelo host")
-        }
+    let microphone = negotiate_mic(&mut ctrl, want_mic).await?;
+    if want_mic && !microphone {
+        crate::session_log::info("client", "mic-denied: continuing without microphone");
     }
-    let microphone = want_mic && permission == [1];
     health.stage(Stage::Audio);
     let (sound_tx, mut sound_rx) = tokio::sync::mpsc::unbounded_channel();
     let audio = {
@@ -2952,7 +2991,6 @@ async fn client_session(
             "authenticated transport={transport_label} desktop={desktop} rfd={rfd} reliable={reliable}"
         ),
     );
-    status("waiting-video");
     let purpose = Purpose {
         rfd,
         desktop,
@@ -3056,6 +3094,21 @@ async fn client_session(
     } else {
         auth.write_all(&[2]).await?;
         0
+    };
+    status("waiting-video");
+    #[cfg(target_os = "macos")]
+    let mut mic_state = if !want_mic {
+        if password.is_some() && std::env::var("STREAM_MIC").as_deref() == Ok("1") {
+            4
+        } else {
+            0
+        }
+    } else if !microphone {
+        1
+    } else if audio.microphone() {
+        2
+    } else {
+        3
     };
     let _extras_task = (extras != 0).then(|| {
         let c_ext = c.clone();
@@ -3206,6 +3259,14 @@ async fn client_session(
             }
             Some(service) = sound_rx.recv() => {
                 report_sound(service);
+                #[cfg(target_os = "macos")]
+                if microphone {
+                    match service {
+                        crate::audio::Service::Microphone => mic_state = 3,
+                        crate::audio::Service::MicrophoneBack => mic_state = 2,
+                        _ => {}
+                    }
+                }
                 match service {
                     crate::audio::Service::Microphone => notices.over_image(Notice::MicrophoneLost),
                     crate::audio::Service::MicrophoneBack => notices.over_image(Notice::MicrophoneBack),
@@ -3639,6 +3700,16 @@ async fn client_session(
                     payload[28..32].copy_from_slice(&link.target.kbps.to_be_bytes());
                     payload[32..].copy_from_slice(&link.maximum.to_be_bytes());
                 }
+                // Local player only. Keep the network and 36-byte statistics formats intact.
+                #[cfg(target_os = "macos")]
+                let _ = socket.send(&[
+                    b'P',
+                    requested,
+                    extras,
+                    mic_state,
+                    u8::from(desktop),
+                    u8::from(shared),
+                ]);
                 let _ = socket.send(&payload);
             }
             eprintln!("{} ms RTT {:?} {:?}", now, c.rtt(), active_stats);

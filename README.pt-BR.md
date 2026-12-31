@@ -223,7 +223,9 @@ As suítes locais verificadas somam **180** testes Rust no Windows / **163** no 
 
 ### Permissões no macOS
 
-Abra **Stream → Permissões deste Mac…**. Para transmitir, permita Gravação de Tela.
+O assistente só aparece quando falta algum dos dois acessos do Host e fecha
+ao confirmar ambos. **Agora não** permite usar o cliente. Para revisar as permissões,
+abra **Stream → Permissões deste Mac…**. Para transmitir, permita Gravação de Tela.
 Arraste a linha do Stream para a lista nos Ajustes se ele ainda não aparecer.
 Se o macOS pedir, reabra o aplicativo. Use **Retomar Host** para voltar a receber conexões.
 Acessibilidade habilita o controle remoto. Sem ela, o Host permite apenas visualização.
@@ -232,6 +234,11 @@ Para conectar a outro computador, você pode fechar o assistente.
 O Stream solicita câmera e microfone ao ativar cada recurso. Se o acesso for negado,
 abra os Ajustes pelo aviso e ative o recurso novamente. Para revisar a descoberta
 na rede, use **⌘K → Rede Local**.
+
+Na sessão do Mac, **Ctrl+Alt+Shift+O** mostra as permissões locais no início da
+conexão e os recursos negociados com o Host. Uma recusa do microfone mantém o
+vídeo conectado. A conexão por senha não solicita envio de voz. O painel distingue
+recusa, recurso não solicitado e ausência de confirmação.
 
 ## Atalhos de teclado
 

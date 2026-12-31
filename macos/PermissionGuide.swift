@@ -53,15 +53,18 @@ final class PermissionGuide {
     private var check: Timer?
     private var seen = false
     private var dropped = false
-    private let screen = Btn("Permitir", .primary)
-    private let control = Btn("Permitir", .primary)
-    private let finish = Btn("Agora não")
-    private let hint = NSTextField(wrappingLabelWithString: "")
-
     deinit { timer?.invalidate(); check?.invalidate() }
 
     func present(in window: NSWindow, host: HostPanel) {
         guard window.attachedSheet == nil else { return }
+        host.refreshPermissionStatus()
+        guard host.hasMissingPermissions else {
+            Toast.show("Gravação de Tela e Acessibilidade já estão permitidas.", in: window)
+            return
+        }
+        let screen = Btn("Permitir", .primary, onClick: { [weak host] in host?.openScreenCaptureSettings() })
+        let control = Btn("Permitir", .primary, onClick: { [weak host] in host?.openAccessibilitySettings() })
+        let hint = NSTextField(wrappingLabelWithString: "")
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 510, height: 390),
                             styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = "Permissões deste Mac"
@@ -80,13 +83,14 @@ final class PermissionGuide {
                 detail: "Permite transmitir a imagem deste Mac.", button: screen)
         addStep(body, y: 121, icon: "accessibility", title: "Acessibilidade",
                 detail: "Opcional para quem só quer ver a tela.", button: control)
-        screen.onClick = { [weak host] in host?.openScreenCaptureSettings() }
-        control.onClick = { [weak host] in host?.openAccessibilitySettings() }
         hint.frame = NSRect(x: 26, y: 61, width: 458, height: 46)
         hint.textColor = .secondaryLabelColor
         body.addSubview(hint)
+        let finish = Btn("Agora não", .normal, onClick: { [weak window, weak panel] in
+            if let panel { window?.endSheet(panel) }
+        })
+        finish.keyEquivalent = "\u{1b}"
         finish.frame = NSRect(x: 309, y: 16, width: 177, height: 32)
-        finish.onClick = { [weak window, weak panel] in if let panel { window?.endSheet(panel) } }
         body.addSubview(finish)
         let restart = Btn("Reabrir Stream", .normal, onClick: { [weak host] in host?.relaunchStreamApp() })
         restart.frame = NSRect(x: 24, y: 16, width: 145, height: 32)
@@ -98,17 +102,20 @@ final class PermissionGuide {
             screen.isEnabled = Self.next(state) == .screen
             control.isEnabled = Self.next(state) == .control
             restart.isHidden = state.capture
-            finish.title = state.allGranted ? "Concluir" : (state.capture ? "Somente visualizar" : "Agora não")
-            hint.stringValue = state.allGranted ? (host.isSharing ? "Permissões liberadas. Se o controle ainda estiver inativo, pause e retome o Host." : "Permissões liberadas. Clique em Retomar Host para receber conexões.") :
-                (state.capture ? "Para controlar mouse e teclado remotamente, permita Acessibilidade." :
-                "Ative o Stream nos Ajustes. Se o macOS pedir, reabra o app. Você ainda pode conectar a outro computador.")
+            finish.title = state.capture ? "Somente visualizar" : "Agora não"
+            hint.stringValue = state.capture ? "Para controlar mouse e teclado remotamente, permita Acessibilidade." :
+                "Ative o Stream nos Ajustes. Se o macOS pedir, reabra o app. Você ainda pode conectar a outro computador."
         }
-        host.refreshPermissionStatus()
         update()
-        check = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak host] _ in
-            guard let host else { return }
+        check = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak window, weak panel] timer in
+            guard let window, let panel, window.attachedSheet === panel else { timer.invalidate(); return }
             let snap = host.permissionProvider()
             if snap != (host.permissionStatus.capture, host.permissionStatus.input) { host.refreshPermissionStatus() }
+            if host.permissionStatus.allGranted {
+                timer.invalidate()
+                window.endSheet(panel)
+                return
+            }
             update()
         }
         window.beginSheet(panel) { [weak self] _ in

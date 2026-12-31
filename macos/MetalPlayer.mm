@@ -3394,7 +3394,41 @@ static CGColorSpaceRef sdrLayerColorSpace() {
 
 enum class OverlayHealth : int { Good = 0, Warn = 1, Bad = 2 };
 
+struct SessionAccess {
+    bool valid = false;
+    uint8_t requested = 0, allowed = 0, mic = 0;
+    bool desktop = false, shared = false;
+};
+
+static bool parseSessionAccess(const uint8_t *buf, size_t len, SessionAccess &out) {
+    if (len != 6 || buf[0] != 'P' || (buf[2] & ~buf[1]) || buf[3] > 4) return false;
+    out = {true, buf[1], buf[2], buf[3], buf[4] != 0, buf[5] != 0};
+    return true;
+}
+
+static void appendAccess(NSMutableArray<NSString *> *lines, const SessionAccess &access) {
+    const char *local = getenv("STREAM_LOCAL_ACCESS");
+    if (local && strlen(local) == 4) {
+        auto state = [&](int i) { return local[i] == '1' ? @"sim" : @"não"; };
+        [lines addObject:[NSString stringWithFormat:@"Mac     Gravação de tela %@ · Acessibilidade %@", state(0), state(1)]];
+        [lines addObject:[NSString stringWithFormat:@"        Microfone %@ · Câmera %@", state(2), state(3)]];
+    }
+    if (!access.valid) return;
+    auto extra = [&](unsigned bit) {
+        if (!(access.requested & bit)) return @"não pedido";
+        return access.allowed & bit ? @"sim" : @"não";
+    };
+    NSArray *mic = @[@"não pedido", @"recusado", @"permitido", @"indisponível", @"fora do modo senha"];
+    NSString *control = access.desktop ? @"completo" : (access.shared ? @"compartilhado" : @"limitado ou só visualização");
+    [lines addObject:[NSString stringWithFormat:@"Host    Controle %@ · Mic %@", control, mic[access.mic]]];
+    [lines addObject:[NSString stringWithFormat:@"        Webcam %@ · Clipboard %@", extra(2 | 8), extra(1)]];
+    [lines addObject:[NSString stringWithFormat:@"        Apps %@ · Seleção de tela %@", extra(16), extra(4)]];
+    [lines addObject:enabledFlag("STREAM_CLIENT_VIRTUAL_DISPLAY") ?
+        @"        Monitor virtual: sem confirmação" : @"        Monitor virtual: não pedido"];
+}
+
 struct NetTelemetry {
+    SessionAccess access{};
     bool valid = false;
     double rttMs = 0;
     uint32_t kbps = 0;
@@ -3504,6 +3538,7 @@ static NSString *formatOverlayLines(const OverlaySnapshot &s) {
     }
     [lines addObject:[NSString stringWithFormat:@"Fila    Subst %u  ·  Indisp %u  ·  GPU %u",
         s.superseded, s.unavailable, s.gpuErrors]];
+    appendAccess(lines, s.net.access);
     [lines addObject:@"Ctrl+Alt+Shift+O overlay  ·  X tela cheia  ·  Z liberar mouse"];
     return [lines componentsJoinedByString:@"\n"];
 }
@@ -3853,8 +3888,9 @@ static void drainStatsSocket() {
             linkLost = buf[0] == 1;
             captureLost = buf[0] == 2;
             // The next session in this window has its own first image.
-            if (linkLost) announceImage.store(true, std::memory_order_relaxed);
-        } else parseNetTelemetry(buf, size_t(size), latestNet);
+            if (linkLost) { latestNet.access = {}; announceImage.store(true, std::memory_order_relaxed); }
+        } else if (size == 6) parseSessionAccess(buf, 6, latestNet.access);
+        else parseNetTelemetry(buf, size_t(size), latestNet);
     }
 }
 static void syncOverlayVisibility() {

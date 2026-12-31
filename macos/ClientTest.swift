@@ -351,6 +351,7 @@ enum ClientTest {
         precondition(warnLabels.contains { $0.stringValue.contains("Permissão pendente") })
 
         client.update("waiting-video")
+        client.update("mic-denied")
         precondition(client.stage == "waiting-video" && Client.connectionStageInfo(for: "waiting-video").step == 5)
         client.update("video-ready")
         precondition(client.stage == "video-ready")
@@ -537,7 +538,28 @@ enum ClientTest {
         precondition(sheet.title == "Permissões deste Mac")
         let steps = sheet.contentView!.subviews.flatMap { $0.subviews }.compactMap { $0 as? Btn }
         precondition(steps.map { $0.isEnabled } == [true, false])
-        client.window.endSheet(sheet)
+        var visited: URL?
+        client.hostPanel.openSettingsURL = { visited = $0; return true }
+        steps[0].performClick(nil)
+        precondition(visited == HostPanel.screenCaptureSettingsURL)
+        let close = sheet.contentView!.subviews.compactMap { $0 as? Btn }.first { $0.title == "Agora não" }
+        close?.performClick(nil)
+        precondition(client.window.attachedSheet == nil)
+        client.hostPanel.permissionProvider = { (true, false) }
+        client.openPermissionSettings()
+        guard let second = client.window.attachedSheet else { preconditionFailure("Missing control step") }
+        let rows = second.contentView!.subviews.flatMap { $0.subviews }.compactMap { $0 as? Btn }
+        precondition(rows.map { $0.isEnabled } == [false, true])
+        rows[1].performClick(nil)
+        precondition(visited == HostPanel.accessibilitySettingsURL)
+        client.hostPanel.permissionProvider = { (true, true) }
+        let deadline = Date().addingTimeInterval(3)
+        while client.window.attachedSheet != nil && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        precondition(client.window.attachedSheet == nil)
+        client.openPermissionSettings()
+        precondition(client.window.attachedSheet == nil)
         client.window.close()
         client.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         precondition(client.statusItem == nil)

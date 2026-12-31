@@ -463,7 +463,12 @@ int main(){
         snap.codecId=AV_CODEC_ID_HEVC;snap.width=1920;snap.height=1080;snap.hdr=true;snap.yuv444=true;snap.sessionMode="desktop";
         snap.rxFps=60.0;snap.renderFps=59.9;snap.decodeMs=1.4;snap.net=net;
         assert(overlayHealth(snap)==OverlayHealth::Good);
+        uint8_t access[] = {'P',3,1,1,1,0};
+        assert(parseSessionAccess(access,6,snap.net.access));
         NSString *text=formatOverlayLines(snap);
+        assert([text containsString:@"Mic recusado"] && [text containsString:@"Webcam não · Clipboard sim"]);
+        access[2]=8;
+        assert(!parseSessionAccess(access,6,snap.net.access));
         assert([text containsString:@"HEVC"]&&[text containsString:@"1920×1080"]&&[text containsString:@"HDR"]);
         assert([text containsString:@"4:4:4"]&&[text containsString:@"\nPerfil  Desktop\n"]&&![text containsString:@"Modo"]);
         // The mode in use may not be the one of the profile.

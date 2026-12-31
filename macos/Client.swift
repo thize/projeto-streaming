@@ -2043,16 +2043,20 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         let p = Process(), input = Pipe(), output = Pipe(), errPipe = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("stream")
         p.arguments = launchArguments(endpoint: destination.endpoint, record: destination.record, usePassword: password != nil)
-        // A saved profile can outlive a grant. Never start a revoked device.
-        if micOption.state == .on && !PermissionGuide.Access.mic.granted {
-            micOption.state = .off
-            explainMediaFailure(.audio, denied: true)
+        // A saved preference is not authorization. Mask only the current session.
+        var session = sessionEnvironment()
+        let micBlocked = micOption.state == .on && !PermissionGuide.Access.mic.granted
+        let cameraBlocked = selectedWebcamModeKey() != "off" && !PermissionGuide.Access.camera.granted
+        if micBlocked { session["STREAM_MIC"] = "0" }
+        if cameraBlocked {
+            session["STREAM_PREVIEW"] = "0"
+            session["STREAM_CAMERA_APPS"] = "0"
         }
-        if selectedWebcamModeKey() != "off" && !PermissionGuide.Access.camera.granted {
-            webcamPopup.selectItem(at: 0)
-            explainMediaFailure(.video, denied: true)
-        }
-        p.environment = ProcessInfo.processInfo.environment.merging(sessionEnvironment()) { _, new in new }
+        session["STREAM_LOCAL_ACCESS"] = [
+            hostPanel.permissionProvider().capture, accessibilityGranted(),
+            PermissionGuide.Access.mic.granted, PermissionGuide.Access.camera.granted
+        ].map { $0 ? "1" : "0" }.joined()
+        p.environment = ProcessInfo.processInfo.environment.merging(session) { _, new in new }
         p.standardInput = input
         p.standardOutput = output
         p.standardError = errPipe
@@ -2076,6 +2080,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         notes.removeAll()
         detail.stringValue = ""
         lastErrorLine = ""
+        if micBlocked { note("Microfone sem permissão neste Mac. A sessão continua sem voz.") }
+        if cameraBlocked { note("Câmera sem permissão neste Mac. A sessão continua sem webcam.") }
         nearbyEndpoint = destination.endpoint
         pipe = input.fileHandleForWriting
         stage = "looking"
@@ -2275,7 +2281,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
                 kind: .error,
                 code: code,
                 title: "Conectado, mas nenhum quadro de vídeo foi recebido",
-                guidance: "A conexão foi aberta porém 0 quadros de vídeo chegaram. Pode haver incompatibilidade de codec/4:4:4 ou captura bloqueada no Host.",
+                guidance: "O Host autenticou a conexão, mas nenhum quadro chegou. Confira a captura e o codificador nos logs do Host.",
                 technicalDetail: cleanMsg,
                 primaryAction: .fallbackH264,
                 secondaryAction: .openLogs
@@ -2622,8 +2628,8 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
             fb = ClientFeedback(
                 kind: .error,
                 code: "negotiating",
-                title: "O Host recusou os recursos solicitados na negociação",
-                guidance: "Tente desativar opções extras (4:4:4, HDR ou webcam) ou confira as permissões por cliente no Host.",
+                title: "A conexão terminou durante a negociação",
+                guidance: "A negociação terminou sem confirmação. Confira os logs do Host para identificar a causa.",
                 technicalDetail: lastErrorLine,
                 primaryAction: .fallbackH264,
                 secondaryAction: .openLogs
