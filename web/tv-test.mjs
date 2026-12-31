@@ -79,6 +79,7 @@ try{
         const tv=await context.newPage()
         tv.setDefaultTimeout(20000)
         await tv.goto(origin+"/tv")
+        assert.equal(await tv.locator("#pairing h1 img").evaluate(img=>img.naturalWidth),96)
         const codeShown=page=>page.waitForFunction(()=>/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(document.querySelector("#code").textContent)&&document.querySelector("#code").textContent)
         const first=await (await codeShown(tv)).jsonValue()
         assert.match(await tv.textContent("#countdown"),/vale por mais \d+ s/)
@@ -320,6 +321,7 @@ try{
         page.setDefaultTimeout(10000)
         const file=pathToFileURL(fileURLToPath(new URL("../tv/shell/index.html",import.meta.url))).href
         await page.goto(file)
+        assert.equal(await page.locator("h1 img").evaluate(img=>img.naturalWidth),96)
         const focused=()=>page.evaluate(()=>document.activeElement?.id||"")
         assert.equal(await focused(),"address")
         for(const bad of ["","stream.example","http://stream.example","https://stream.example/path","https://user@stream.example","https://stream.example:99999","ftp://x","https://a b"]){

@@ -17,7 +17,7 @@ os.chdir(root)
 paths = ["Cargo.toml","Cargo.lock","rust-toolchain.toml","access","desktop","engine","macos","mobile","linux",
          "windows/capture.cpp","windows/capture_route.h","windows/capture_route_test.cpp",
          "windows/test-capture-route.sh","windows/decode_retry.h","windows/decode_retry_test.cpp","windows/capture_pace.h","windows/capture_pace_test.cpp","windows/host_cursor.h","windows/host_cursor_test.cpp","windows/pointer_hold.h","windows/pointer_hold_test.cpp","windows/host_traits.h","windows/host_traits_test.cpp","windows/nv12.h","windows/engine_pipe.h","windows/curtain.h","windows/quiet.h",
-         "web/built","web/index.html","web/package-lock.json","web/app.ts","web/package.json","web/tsconfig.json",
+         "web/built","web/index.html","web/tv.html","web/package-lock.json","web/app.ts","web/tv.ts","web/package.json","web/tsconfig.json","web/tsconfig.tv.json",
          "ferramentas/m2-dxgi.py","ferramentas/m2-dxgi-test.py","ferramentas/m2-dxgi.md","ferramentas/m2-dxgi-bars.html",
          "ferramentas/inventory.py","ferramentas/g08-field.py","ferramentas/g08-field-test.py","ferramentas/m7-room.py","ferramentas/m3-loopback.py","ferramentas/m3-repeatability.py","ferramentas/m3-repair.py","ferramentas/m3-resume.py","ferramentas/j06-interop.py","ferramentas/mobile-source.py","ferramentas/browser-turn.py","ferramentas/m7_lab.py",
          "ferramentas/wire-test.py","ferramentas/abi-test.py","ferramentas/agent-test.py",
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(dir=root/"target") as temp:
             if (entry.external_attr >> 16) & 0o111:
                 (Path(temp)/entry.filename).chmod(0o755)
     project=Path(temp)/"stream"
-    for file in ["mobile/android/gradlew","mobile/ios/project.yml","mobile/Stream.h","macos/Client.swift","macos/Host.swift","web/built/app.js","linux/stream.svg",
+    for file in ["mobile/android/gradlew","mobile/ios/project.yml","mobile/Stream.h","macos/Client.swift","macos/Host.swift","web/built/app.js","web/tv.html","linux/stream.png",
                  "desktop/assets/stream.png","desktop/assets/stream-96.png","desktop/assets/stream.ico","desktop/assets/stream.rc"]:
         assert (project/file).is_file(), file
     subprocess.run(["cargo","metadata","--no-deps","--locked","--format-version","1"],cwd=project,stdout=subprocess.DEVNULL,check=True)

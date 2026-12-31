@@ -23,7 +23,12 @@ export HOME=/tmp/home APPIMAGE_EXTRACT_AND_RUN=1
 mkdir -p "$HOME"
 app=/tmp/Stream.AppImage
 STREAM_SECONDS=3 "$app" check
+legacy="$HOME/.local/share/icons/hicolor/scalable/apps/local.stream.desktop.svg"
+mkdir -p "$(dirname "$legacy")"
+touch "$legacy"
 "$app" --install
+[ ! -e "$legacy" ]
+[ -s "$HOME/.local/share/icons/hicolor/512x512/apps/local.stream.desktop.png" ]
 grep -q "^Exec=\"/tmp/Stream.AppImage\"$" "$HOME/.local/share/applications/local.stream.desktop.desktop"
 "$app" --uninstall
 # The session log stays: it belongs to the person, not to the menu entry.

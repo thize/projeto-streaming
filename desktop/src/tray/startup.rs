@@ -50,8 +50,13 @@ fn owned(path: &Path, exe: &Path) -> Result<bool> {
     }
     let len = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
     let target = PathBuf::from(OsString::from_wide(&buf[..len]));
+    // The shell can expand 8.3 components in a shortcut's target.
+    let matches = |expected: &Path| {
+        target == expected
+            || matches!((target.canonicalize(), expected.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    };
     ensure!(
-        target == exe || target == exe.with_file_name("Iniciar.cmd"),
+        matches(exe) || matches(&exe.with_file_name("Iniciar.cmd")),
         "Startup shortcut belongs to another installation"
     );
     Ok(true)
@@ -103,6 +108,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("Stream tray {}", std::process::id()));
         std::fs::create_dir(&dir)?;
         let exe = dir.join("launcher.exe");
+        std::fs::write(&exe, "")?;
         let path = dir.join("Stream.lnk");
         let script = dir.join("Iniciar.cmd");
         // SAFETY: this test thread owns its COM apartment and only writes
@@ -127,13 +133,15 @@ mod tests {
                 link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
                 let len = target.iter().position(|&ch| ch == 0).unwrap();
                 let expected = if packaged { &script } else { &exe };
-                assert_eq!(OsString::from_wide(&target[..len]), expected.as_os_str());
+                let actual = PathBuf::from(OsString::from_wide(&target[..len]));
+                assert_eq!(actual.canonicalize()?, expected.canonicalize()?);
                 toggle_at(&path, &exe)?;
                 assert!(!path.exists());
             }
             CoUninitialize();
         }
         std::fs::remove_file(script)?;
+        std::fs::remove_file(exe)?;
         std::fs::remove_dir(dir)?;
         Ok(())
     }

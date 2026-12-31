@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory(dir=reports) as folder:
         binary("magic.mgc", work / "usr/lib/file/magic.mgc")
         binary("bin/ffmpeg", ffmpeg)
         item("Stream.AppDir/usr/bin/stream", stat.S_IFREG | 0o755, stream)
-        binary('Stream.AppDir/stream.svg',repo/'linux/stream.svg')
+        binary('Stream.AppDir/stream.png',repo/'linux/stream.png')
         entry=(repo/'linux/AppRun').read_text().replace('exec "$dir/launcher"', 'echo "Stream CLI: run with check or route ADDRESS"; exit 0')
         desktop=(repo/'linux/stream.desktop').read_text().replace('Name=Stream','Name=Stream CLI').replace('Terminal=false','Terminal=true')
         item('Stream.AppDir/AppRun',stat.S_IFREG|0o755,entry.encode())

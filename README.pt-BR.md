@@ -1,4 +1,4 @@
-<p align="center"><img src="linux/stream.svg" width="84" alt="Logo do Stream" /></p>
+<p align="center"><img src="desktop/assets/stream-96.png" width="84" alt="Logo do Stream" /></p>
 
 <h1 align="center">Stream</h1>
 

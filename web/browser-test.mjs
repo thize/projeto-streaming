@@ -47,6 +47,8 @@ try{
         return tab
     }
     const host=await page(url)
+    assert.equal(await host.locator(".brand img").evaluate(img=>img.naturalWidth),96)
+    assert.equal(await host.locator('link[rel="icon"]').getAttribute("href"),"/stream.png")
     const forbidden=await host.evaluate(async()=> (await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:'{"op":"list"}'})).status)
     assert.equal(forbidden,401)
     pass("unauthenticated request rejected")

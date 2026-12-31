@@ -11,7 +11,7 @@ import {deflateRawSync,gzipSync} from "node:zlib"
 const here=fileURLToPath(new URL(".",import.meta.url))
 const dist=fileURLToPath(new URL("../dist/local/tv/",import.meta.url))
 const args=process.argv.slice(2)
-const shell=["index.html","shell.js","shell.css"].map(f=>[f,join(here,"shell",f)])
+const shell=["index.html","shell.js","shell.css","stream.png"].map(f=>[f,join(here,"shell",f)])
 const targets={
     tizen:[...shell,...["config.xml","icon.png"].map(f=>[f,join(here,"tizen",f)])],
     webos:[...shell,...["appinfo.json","icon.png","largeIcon.png"].map(f=>[f,join(here,"webos",f)])],

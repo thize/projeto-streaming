@@ -27,7 +27,7 @@ python3 linux/notices.py "$app"
 install -m644 linux/60-stream-uinput.rules "$app/usr/share/stream/"
 install -m644 LICENSE linux/update.sh "$app/usr/share/stream/"
 install -m755 linux/AppRun "$app"
-cp linux/stream.{desktop,svg} "$app/"
+cp linux/stream.{desktop,png} "$app/"
 tools="$target/appimage-tools"
 mkdir -p "$tools"
 get() { [[ -s "$2" ]] || curl --proto '=https' -fsSL --retry 3 "$1" -o "$2"; }

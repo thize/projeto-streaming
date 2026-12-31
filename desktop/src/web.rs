@@ -358,6 +358,7 @@ pub async fn run(addr: SocketAddr) -> Result<()> {
         catalog,
     };
     let app=Router::new().route("/",get(||async{Html(include_str!("../../web/index.html"))}))
+.route("/stream.png",get(||async{([(header::CONTENT_TYPE,"image/png")],include_bytes!("../assets/stream-96.png").as_slice())}))
 .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("../../web/built/app.js"))}))
 .route("/tv",get(||async{Html(include_str!("../../web/tv.html"))}))
 .route("/tv.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("../../web/built/tv.js"))}))
@@ -367,7 +368,7 @@ pub async fn run(addr: SocketAddr) -> Result<()> {
 .layer(axum::middleware::map_response(|mut r:axum::response::Response|async move{
 let h=r.headers_mut();
 h.insert(header::CACHE_CONTROL,"no-store".parse().unwrap());
-h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'unsafe-inline'; media-src blob:; img-src blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'".parse().unwrap());
+h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'unsafe-inline'; media-src blob:; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'".parse().unwrap());
 h.insert(header::REFERRER_POLICY,"no-referrer".parse().unwrap());r
 }))
 .with_state(Arc::new(Mutex::new(room)));

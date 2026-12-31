@@ -197,7 +197,7 @@ with gzip.open(initrd, "wb", compresslevel=1) as f:
     # Populate Vulkan.AppDir
     put("Vulkan.AppDir/AppRun", Path("linux/AppRun"))
     item("Vulkan.AppDir/stream.desktop", stat.S_IFREG | 0o644, Path("linux/stream.desktop").read_bytes())
-    item("Vulkan.AppDir/stream.svg", stat.S_IFREG | 0o644, Path("linux/stream.svg").read_bytes())
+    item("Vulkan.AppDir/stream.png", stat.S_IFREG | 0o644, Path("linux/stream.png").read_bytes())
     put("Vulkan.AppDir/usr/bin/stream", Path("target/aarch64-unknown-linux-gnu/release/stream"))
     put("Vulkan.AppDir/usr/libexec/stream-vulkan/ffplay", vk / "player")
 

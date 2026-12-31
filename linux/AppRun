@@ -22,8 +22,9 @@ case "${1:-}" in
     exit 0 ;;
   --install)
     [ -n "${APPIMAGE:-}" ] || { echo "Execute a partir do arquivo AppImage." >&2; exit 1; }
-    mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
-    cp "$here/stream.svg" "$data/icons/hicolor/scalable/apps/local.stream.desktop.svg"
+    mkdir -p "$data/applications" "$data/icons/hicolor/512x512/apps"
+    cp "$here/stream.png" "$data/icons/hicolor/512x512/apps/local.stream.desktop.png"
+    rm -f "$data/icons/hicolor/scalable/apps/local.stream.desktop.svg"
     # In the Exec key a backslash is an escape twice over, once for the file and once for the argument.
     quoted=$(printf '%s' "$APPIMAGE" | sed -e 's/[\\"`$]/\\\\&/g' -e 's/%/%%/g')
     sed -e "s|^Exec=.*|Exec=\"$(printf '%s' "$quoted" | sed 's/[&|\\]/\\&/g')\"|" \
@@ -33,6 +34,7 @@ case "${1:-}" in
     exit 0 ;;
   --uninstall)
     rm -f "$data/applications/local.stream.desktop.desktop" \
+          "$data/icons/hicolor/512x512/apps/local.stream.desktop.png" \
           "$data/icons/hicolor/scalable/apps/local.stream.desktop.svg"
     echo "Stream removido do menu. Apague o arquivo AppImage para concluir."
     [ ! -f "$rule" ] || echo "Para desfazer a permissão de controle, use --remove-input."
