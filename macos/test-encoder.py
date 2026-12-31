@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory(prefix="stream-encoder-") as folder:
                        "stream=width,height,codec_name,nb_read_frames","-of","json","pipe:0"],
                       input=encoded.stdout,capture_output=True,timeout=15,check=True)
         stream, = json.loads(info.stdout)["streams"]
-        if info.stderr or stream != dict(width=640,height=360,codec_name=codec,nb_read_frames="75"):
+        # 75 moving frames plus the keyframe requested while the picture is still.
+        if info.stderr or stream != dict(width=640,height=360,codec_name=codec,nb_read_frames="76"):
             raise RuntimeError((stream,info.stderr))
         print(json.dumps(dict(**stream,accepted_kbps=accepted,rejected_kbps=9000,
                               readback_bps=readback,frames_source="synthetic NV12")),flush=True)

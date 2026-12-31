@@ -56,7 +56,9 @@ with tempfile.TemporaryDirectory(dir=root/"target") as tmp:
                 # Replace only the private copy. Exit cleanly while the host is still sending.
                 stub = path/"metal-player"
                 stub.unlink()
-                stub.write_text("#!/usr/bin/env python3\nimport sys\nassert len(sys.stdin.buffer.read(262144)) == 262144\n")
+                stub.write_text("#!/usr/bin/env python3\nimport sys, time\nassert len(sys.stdin.buffer.read(262144)) == 262144\n"
+                                # The client reports "connected" only after the player shows an image.
+                                "print('first_frame_rendered=1 size=640x360 codec=H.264', file=sys.stderr, flush=True)\ntime.sleep(.3)\n")
                 stub.chmod(0o700)
             with sp.Popen([exe, "host", "demo", endpoint], env=env, stdout=sp.PIPE) as host:
                 try:

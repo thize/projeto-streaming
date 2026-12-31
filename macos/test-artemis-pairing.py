@@ -109,8 +109,10 @@ exec ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=640x360:rate=30 \\
 """)
         (path / "screen-host").chmod(0o700)
         # Lightweight player stub that reads a chunk and exits cleanly (no GUI/Metal window needed).
+        # The client reports "connected" only after the player shows an image.
         stub = path / "metal-player"
-        stub.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdin.buffer.read(65536)\n")
+        stub.write_text("#!/usr/bin/env python3\nimport sys, time\nsys.stdin.buffer.read(65536)\n"
+                        "print('first_frame_rendered=1 size=640x360 codec=H.264', file=sys.stderr, flush=True)\ntime.sleep(.3)\n")
         stub.chmod(0o700)
 
         service = "local.stream.test." + uuid.uuid4().hex
