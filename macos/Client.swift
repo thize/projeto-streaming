@@ -1721,7 +1721,7 @@ class Client: NSObject, NSApplicationDelegate, NSComboBoxDelegate, NSTextFieldDe
         // Reuse this window and the existing host when reopened from the menu bar or Dock.
         window.isReleasedWhenClosed = false
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let icon = NSApp.applicationIconImage?.copy() as? NSImage {
+        if let icon = AppIcon.artwork {
             icon.size = NSSize(width: 18, height: 18)
             item.button?.image = icon
         } else {

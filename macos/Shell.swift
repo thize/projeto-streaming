@@ -64,6 +64,15 @@ final class ShellView: FlippedView {
     }
 }
 
+enum AppIcon {
+    // macOS puts a transparent icon inside a grey tile and returns that from applicationIconImage.
+    // At these sizes the tile leaves the monitor too small, so read the artwork from the bundle.
+    static var artwork: NSImage? {
+        Bundle.main.url(forResource: "Stream", withExtension: "icns").flatMap(NSImage.init(contentsOf:))
+            ?? NSApp.applicationIconImage?.copy() as? NSImage
+    }
+}
+
 final class Sidebar: FlippedView {
     private let background = Surface(frame: .zero, fill: Theme.panel.alpha(0.86))
     private let edge = Surface(frame: .zero, fill: Theme.line.color)
@@ -78,7 +87,7 @@ final class Sidebar: FlippedView {
         addSubview(edge)
         // O topo fica livre para os botões da janela.
         let logo = NSImageView(frame: NSRect(x: 16, y: 44, width: 30, height: 30))
-        logo.image = NSApp.applicationIconImage
+        logo.image = AppIcon.artwork
         addSubview(logo)
         let name = UI.label("Stream", 13, .bold)
         name.frame = NSRect(x: 53, y: 43, width: 150, height: 17)
