@@ -56,6 +56,9 @@ Get-ChildItem -LiteralPath "$stage/native" -File | Copy-Item -Destination 'dist/
 $sdk = if ($env:STREAM_SDK) { $env:STREAM_SDK } else { 'target/ffmpeg-sdk/ffmpeg-9.1-full_build-shared' }
 if (Test-Path -LiteralPath "$sdk/bin") {
     Copy-Item -Path "$sdk/bin/*.dll", "$sdk/bin/ff*.exe" -Destination 'dist/local/native' -Force
+    # Mesmo marcador que o Preparar.ps1 grava; sem ele a verificacao diz que falta o video.
+    $ffmpeg = Get-Content -LiteralPath 'windows/setup/pacotes.txt' | Where-Object { $_ -like 'ffmpeg.zip|*' }
+    Set-Content -LiteralPath 'dist/local/native/ffmpeg.sha256' -Value $ffmpeg.Split('|')[2] -Encoding Ascii
 }
 
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
