@@ -1,0 +1,6 @@
+ffmpeg.zip|https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip|d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898
+vdd.zip|https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip|9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066
+nefcon.zip|https://github.com/nefarius/nefcon/releases/download/v1.21.1/nefcon_v1.21.1.zip|28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a
+cable.zip|https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip|bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90
+obs.exe|https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64-Installer.exe|700be33c01468c2a1e43820bbcc49ba914f570f0f82250022bb680fba43b2a67
+vigem.exe|https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe|89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a

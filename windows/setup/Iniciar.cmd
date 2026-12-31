@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if not exist "native\ffmpeg.exe" (
- echo Execute Preparar.cmd primeiro.
+ echo Faltam arquivos de video. Execute o instalador do Stream de novo.
  pause
  exit /b 1
 )

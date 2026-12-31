@@ -1,0 +1,162 @@
+name: windows-installer
+# Compila o instalador unico, instala num Windows limpo e, numa tag v*, anexa numa release em rascunho.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - windows/**
+      - ferramentas/pacote.ps1
+      - .github/workflows/windows-installer.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.98.1 --profile minimal
+      - name: FFmpeg SDK
+        shell: pwsh
+        run: |
+          ./windows/setup/Preparar.ps1 -Acao Cache -Cache target/cache
+          Expand-Archive -LiteralPath target/cache/ffmpeg.zip -DestinationPath target/ffmpeg-sdk
+      - name: Compilar e gerar o instalador
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cmd /c windows\build.cmd
+          if ($LASTEXITCODE -ne 0) { throw 'build.cmd falhou' }
+          cargo build --locked --profile distribution --features ui
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build falhou' }
+          ./ferramentas/pacote.ps1
+          # Toda DLL do Visual C++ usada pelos binarios precisa ir junto.
+          $payload = 'target/installer-payload'
+          $missing = @()
+          foreach ($bin in Get-ChildItem -Recurse $payload -Include *.exe, *.dll) {
+              $deps = dumpbin /nologo /dependents $bin.FullName | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' }
+              Write-Host "$($bin.Name): $($deps -join ', ')"
+              $missing += $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vcomp|vccorlib)' -and !(Test-Path "$payload/$_") -and $bin.DirectoryName -notlike '*VC*' }
+          }
+          if ($missing) { throw "DLL ausente no instalador: $($missing -join ', ')" }
+      - name: Telas do assistente
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force runs/telas | Out-Null
+          function Save-Screen($name) {
+              $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+              $graphics = [System.Drawing.Graphics]::FromImage($image)
+              $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+              $image.Save("$PWD/runs/telas/$name.png")
+              $graphics.Dispose(); $image.Dispose()
+          }
+          $shell = New-Object -ComObject WScript.Shell
+          Start-Process dist/local/Stream-Setup-x64.exe
+          Start-Sleep -Seconds 8
+          $pages = '1-boas-vindas', '2-tarefas', '3-componentes', '4-resumo'
+          foreach ($page in $pages) {
+              $window = Get-Process | Where-Object { $_.ProcessName -like 'Stream-Setup*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($window) { $shell.AppActivate($window.Id) | Out-Null }
+              Start-Sleep -Seconds 2
+              Save-Screen $page
+              if ($page -ne $pages[-1]) {
+                  $shell.SendKeys('{ENTER}')
+                  Start-Sleep -Seconds 15
+              }
+          }
+          Get-Process | Where-Object ProcessName -like 'Stream-Setup*' | Stop-Process -Force
+      - name: Instalar, usar e desinstalar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:LOCALAPPDATA\Programs\Stream"
+          $logs = "$PWD\runs\logs"
+          New-Item -ItemType Directory -Force $logs | Out-Null
+
+          # So no CI: ninguem pode responder a confirmacao do driver de video virtual.
+          Expand-Archive -LiteralPath target/cache/vdd.zip -DestinationPath target/vdd
+          $signature = Get-AuthenticodeSignature (Get-ChildItem target/vdd -Recurse -Filter MttVDD.cat | Select-Object -First 1).FullName
+          [IO.File]::WriteAllBytes("$PWD\target\vdd.cer", $signature.SignerCertificate.Export('Cert'))
+          Import-Certificate -FilePath target\vdd.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+
+          function Install($name) {
+              $process = Start-Process -FilePath dist\local\Stream-Setup-x64.exe -PassThru -ArgumentList `
+                  '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DEPS=monitor,camera,xbox', "/LOG=$logs\$name.log"
+              $handle = $process.Handle
+              if (!$process.WaitForExit(900000)) { $process.Kill(); throw "$name travou" }
+              if ($process.ExitCode -ne 0) { Get-Content "$logs\$name.log" -Tail 60; throw "$name saiu com $($process.ExitCode)" }
+              $results = @(Select-String -Path "$logs\$name.log" -Pattern 'Stream componente (\w+): codigo (-?\d+)' |
+                  ForEach-Object { [pscustomobject]@{ Nome = $_.Matches[0].Groups[1].Value; Codigo = [int]$_.Matches[0].Groups[2].Value } })
+              Write-Host "$name -> $(($results | ForEach-Object { "$($_.Nome)=$($_.Codigo)" }) -join ' ')"
+              return $results
+          }
+
+          $first = @(Install 'instalacao')
+          if (Test-Path "$env:LOCALAPPDATA\Programs\StreamSetup\componentes.log") {
+              Copy-Item "$env:LOCALAPPDATA\Programs\StreamSetup\componentes.log" $logs
+              Get-Content "$logs\componentes.log"
+          }
+          foreach ($file in 'launcher.exe', 'stream.exe', 'vcruntime140.dll', 'pacotes.txt', 'Iniciar.cmd',
+                  'native\capture.exe', 'native\stream_video.dll', 'native\ffmpeg.exe', 'native\avcodec-63.dll') {
+              if (!(Test-Path "$app\$file")) { throw "Faltou $file" }
+          }
+          $failed = @($first | Where-Object { $_.Codigo -notin 0, 3010 })
+          if ($first.Count -ne 4 -or $failed) { throw "Componentes: esperado Video, Monitor, Camera e Xbox prontos" }
+
+          $env:Path = "$app\native;$env:Path"
+          $env:STREAM_SECONDS = '2'; $env:STREAM_ENCODER = 'libx264'
+          & "$app\stream.exe" check
+          if ($LASTEXITCODE -ne 0) { throw 'stream.exe check falhou' }
+
+          # Com o Stream aberto, reinstalar precisa fechar, nao baixar nada de novo e terminar bem.
+          Start-Process "$app\launcher.exe" -ArgumentList '--tray'
+          Start-Sleep -Seconds 10
+          if (!(Get-Process launcher -ErrorAction SilentlyContinue)) { throw 'launcher.exe nao ficou aberto' }
+          $second = @(Install 'reinstalacao')
+          if ($second.Count -ne 0) { throw 'A reinstalacao repetiu componentes ja instalados' }
+          if (Get-Process launcher -ErrorAction SilentlyContinue) { throw 'O Stream nao foi fechado' }
+
+          Start-Process "$env:LOCALAPPDATA\Programs\StreamSetup\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          foreach ($try in 1..30) { if (!(Test-Path $app)) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path $app) { Get-ChildItem -Recurse $app; throw 'A desinstalacao deixou arquivos' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer-logs
+          path: runs/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stream-Setup-x64
+          path: dist/local/Stream-Setup-x64.exe
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stream-Setup-x64
+      - name: Release em rascunho
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "A tag $GITHUB_REF_NAME nao bate com a versao $version"; exit 1; }
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "Stream $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" Stream-Setup-x64.exe --clobber

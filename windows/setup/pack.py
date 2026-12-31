@@ -44,7 +44,7 @@ else:
 
 for name in ('launcher.exe', 'stream.exe'):
     files[name] = (args.binaries / name).read_bytes()
-for name in ('Iniciar.cmd', 'Preparar.cmd', 'Preparar.ps1', 'Atualizar.ps1', 'CONTINUAR.md'):
+for name in ('Iniciar.cmd', 'Preparar.cmd', 'Preparar.ps1', 'pacotes.txt', 'Atualizar.ps1', 'CONTINUAR.md'):
     files[name] = (here / name).read_text(encoding='utf-8').replace('\n', '\r\n').encode('utf-8')
 for name in ('23-windows.md', '24-macos.md', '30-guia-rapido.md'):
     files[name] = (root / 'docs' / name).read_bytes().replace(b'../windows/setup/', b'')

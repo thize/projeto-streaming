@@ -1,18 +1,23 @@
 # Windows PowerShell 5.1 x64. No registry changes or system-wide PATH edits.
 [CmdletBinding()]
-param([ValidateSet('Menu','Tudo','Video','Monitor','Audio','Camera','Xbox','Verificar','Cache')][string]$Acao='Menu',
-      [string]$Cache='')
+param([ValidateSet('Menu','Tudo','Video','Monitor','Audio','Camera','Xbox','Verificar','Cache','Inventario')][string]$Acao='Menu',
+      [string]$Cache='',
+      # Modo usado pelo instalador: pasta do Stream, arquivo de saida e sem perguntas.
+      [string]$Destino='',
+      [string]$Saida='',
+      [switch]$Instalador)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+# Aberto a partir de um PowerShell 7, o 5.1 herda modulos que nao carregam.
+if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath="$env:ProgramFiles\WindowsPowerShell\Modules;$PSHOME\Modules"}
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (!$Cache) { $Cache = Join-Path $ScriptDir 'downloads' }
-$packages = @{
-    'ffmpeg.zip'=@('https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip','d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898')
-    'vdd.zip'=@('https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip','9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066')
-    'nefcon.zip'=@('https://github.com/nefarius/nefcon/releases/download/v1.21.1/nefcon_v1.21.1.zip','28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a')
-    'cable.zip'=@('https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip','bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90')
-    'obs.exe'=@('https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64-Installer.exe','700be33c01468c2a1e43820bbcc49ba914f570f0f82250022bb680fba43b2a67')
-    'vigem.exe'=@('https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe','89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a')
+# Tabela unica de downloads, usada tambem pelo instalador (Stream.iss).
+$packages = @{}
+foreach($line in [IO.File]::ReadAllLines((Join-Path $ScriptDir 'pacotes.txt'))){
+    if(!$line.Trim()){continue}
+    $name,$url,$digest=$line.Trim().Split('|')
+    $packages[$name]=@($url,$digest)
 }
 function Get-Sha256Hex([string]$Path){
     $full=(Resolve-Path -LiteralPath $Path).ProviderPath
@@ -53,13 +58,13 @@ function Assert-Signature([string]$Path){
     if($sig.Status -ne 'Valid'){throw "Assinatura nao validada em $Path ($($sig.Status))"}
     Write-Host "Assinado por $($sig.SignerCertificate.Subject)"
 }
-function Invoke-Setup([string]$File,[string]$Arguments=''){
+function Invoke-Setup([string]$File,[string]$Arguments='',[int[]]$Aceitos=@()){
     Assert-Signature $File
     $options=@{FilePath=$File;WorkingDirectory=(Split-Path -Parent $File);Verb='RunAs';Wait=$true;PassThru=$true}
     if($Arguments){$options.ArgumentList=$Arguments}
     $process=Start-Process @options
-    if($process.ExitCode -eq 3010){Write-Host 'Reinicio necessario.'}
-    elseif($process.ExitCode -ne 0){throw "Instalador retornou $($process.ExitCode) em $File"}
+    if($process.ExitCode -in 3010,1641){Write-Host 'Reinicio necessario.';$script:reinicio=$true}
+    elseif($process.ExitCode -ne 0 -and $process.ExitCode -notin $Aceitos){throw "Instalador retornou $($process.ExitCode) em $File"}
 }
 function Get-Inventory {
     $devices=@(Get-PnpDevice -PresentOnly -ErrorAction Stop)
@@ -98,23 +103,25 @@ function Install-Component([string]$Name){
                     $file=Join-Path $bin $item
                     if(!(Test-Path -LiteralPath $file)){throw "Ausente $item"}
                 }
+                [IO.Directory]::CreateDirectory($native) | Out-Null
                 foreach($item in $required){
                     $file=Join-Path $bin $item
                     $dest=Join-Path $native $item
-                    if((Test-Path -LiteralPath $dest) -and (Get-Sha256Hex $dest) -ne (Get-Sha256Hex $file)){
+                    if(!$Instalador -and (Test-Path -LiteralPath $dest) -and (Get-Sha256Hex $dest) -ne (Get-Sha256Hex $file)){
                         throw "Versao diferente em $dest. Extraia o Stream em uma nova pasta."
                     }
-                    if(!(Test-Path -LiteralPath $dest)){Copy-Item -LiteralPath $file -Destination $dest}
+                    if($Instalador -or !(Test-Path -LiteralPath $dest)){Copy-Item -LiteralPath $file -Destination $dest -Force}
                 }
             }
             'Monitor' {
                 Expand-Archive -LiteralPath (Get-PackageFile 'vdd.zip') -DestinationPath "$work\display"
                 Assert-Signature "$work\display\MttVDD.cat"
                 $pnp="$env:SystemRoot\System32\pnputil.exe"
-                Invoke-Setup $pnp ('/add-driver "'+$work+'\display\MttVDD.inf" /install')
+                # 259 = pacote adicionado, ainda sem dispositivo.
+                Invoke-Setup $pnp ('/add-driver "'+$work+'\display\MttVDD.inf" /install') 259
                 if(!(Get-Inventory).MonitorRegistrado){
                     Expand-Archive -LiteralPath (Get-PackageFile 'nefcon.zip') -DestinationPath "$work\tools"
-                    Invoke-Setup "$work\tools\x64\nefconc.exe" '--create-device-node --hardware-id Root\MttVDD --class-name Display --class-guid 4D36E968-E325-11CE-BFC1-08002BE10318 --no-duplicates'
+                    Invoke-Setup "$work\tools\x64\nefconc.exe" ('install "'+$work+'\display\MttVDD.inf" Root\MttVDD --no-duplicates')
                 }
                 Write-Host 'No Windows, use Estender estes videos. Nao desative a tela fisica.'
             }
@@ -127,12 +134,12 @@ function Install-Component([string]$Name){
             'Camera' {
                 Write-Host 'Instale o OBS com Virtual Camera. Nao inicie a camera pelo OBS.'
                 Copy-Item -LiteralPath (Get-PackageFile 'obs.exe') -Destination "$work\OBS-Studio-33.0.3-Windows-x64-Installer.exe"
-                Invoke-Setup "$work\OBS-Studio-33.0.3-Windows-x64-Installer.exe"
+                Invoke-Setup "$work\OBS-Studio-33.0.3-Windows-x64-Installer.exe" $(if($Instalador){'/S'})
             }
             'Xbox' {
                 Write-Host 'ViGEmBus 1.22 e legado. Use somente para controles virtuais.'
                 Copy-Item -LiteralPath (Get-PackageFile 'vigem.exe') -Destination "$work\ViGEmBus_1.22.0_x64_x86_arm64.exe"
-                Invoke-Setup "$work\ViGEmBus_1.22.0_x64_x86_arm64.exe"
+                Invoke-Setup "$work\ViGEmBus_1.22.0_x64_x86_arm64.exe" $(if($Instalador){'/exenoui /qn /norestart'})
             }
         }
     } finally {Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
@@ -143,9 +150,33 @@ if($Acao -eq 'Cache'){
     return
 }
 if($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Use Windows x64 e PowerShell de 64 bits.'}
-$native=Join-Path $PSScriptRoot 'native'
+if(!$Destino){$Destino=$ScriptDir}
+$native=Join-Path $Destino 'native'
 $required=@('ffmpeg.exe','ffprobe.exe','ffplay.exe','avdevice-63.dll','avfilter-12.dll','avcodec-63.dll','avformat-63.dll','avutil-61.dll','swresample-7.dll','swscale-10.dll')
-if(!(Test-Path -LiteralPath "$native\capture.exe")){throw 'Extraia todo o ZIP antes de continuar.'}
+if($Acao -eq 'Inventario'){
+    $state=Get-Inventory
+    $lines=foreach($item in $state.PSObject.Properties){"$($item.Name)=$([int][bool]$item.Value)"}
+    [IO.File]::WriteAllLines($Saida,[string[]]$lines)
+    return
+}
+if($Instalador){
+    # Codigos de saida: 0 pronto, 3010 reiniciar, 2 nao confirmado, 1 falha.
+    if($Saida){Start-Transcript -Path $Saida -Append | Out-Null}
+    $code=1
+    try {
+        Install-Component $Acao
+        $detected=$false
+        foreach($try in 1..5){
+            if((Get-Inventory).$Acao){$detected=$true;break}
+            Start-Sleep -Seconds 2
+        }
+        # O VB-CABLE so fica pronto depois de reiniciar.
+        $code=if($reinicio -or ($detected -and $Acao -eq 'Audio')){3010}elseif($detected){0}else{2}
+    } catch {Write-Warning "$Acao - $_"}
+    if($Saida){Stop-Transcript | Out-Null}
+    exit $code
+}
+if(!(Test-Path -LiteralPath "$native\capture.exe")){throw 'Instalacao incompleta. Execute o instalador do Stream de novo.'}
 if($Acao -eq 'Menu'){
     Get-Inventory | Format-List
     Write-Host '1 Preparar tudo   2 FFmpeg   3 Monitor virtual   4 VB-CABLE   5 OBS Camera   6 Xbox   7 Verificar   0 Sair'
