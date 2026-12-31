@@ -50,9 +50,9 @@ Um controle de jogo físico vai direto para o computador. Para abrir o painel co
 
 ## O que falta validar em aparelho
 
-Nada disto foi compilado com o SDK da Apple nem executado em uma Apple TV.
+O alvo compila com o SDK do tvOS 27.3, para simulador e aparelho, com o ícone em camadas e o Top Shelf no catálogo. Ainda não foi executado em simulador nem em uma Apple TV.
 
-- Compilação dos dois SDKs, ligação da biblioteca Rust e os recursos de ícone e Top Shelf no catálogo.
+- Assinatura e instalação no aparelho, e a aparência do ícone e do Top Shelf na tela inicial.
 - Siri Remote: sensibilidade do ponteiro, clique, arraste, Menu e Play/Pause com o painel aberto e fechado, e o foco ao alternar.
 - Controle físico: entrega ao computador, Menu + Options e a volta depois do painel.
 - Troca de modo da televisão para a taxa de quadros (depende de **Correspondência de Conteúdo** nos ajustes).
