@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed launchers tint the alpha mask. Keep the eyes and cursor separate from the frame. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="432" android:viewportHeight="432">
+    <group android:translateX="99" android:translateY="94"
+        android:scaleX="0.193" android:scaleY="0.193">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="
+                M78,709 Q95,471 188,264 Q238,143 400,131 Q642,106 867,112
+                Q1028,117 1064,280 Q1130,535 1132,801 Q1135,940 1010,974
+                L1032,1050 Q1045,1114 968,1118 L408,1150 Q334,1151 277,1116
+                L216,1084 Q177,1062 197,1002 L212,961 Q63,885 78,709 Z
+                M326,535 Q332,287 474,271 Q694,236 860,243 Q984,247 981,581
+                L1024,608 Q1116,677 1022,766 L1038,785 C1103,869 997,972 902,876
+                L887,861 Q769,951 741,754 Q574,773 457,767 Q311,767 326,535 Z
+                M379,852 L521,845 A19,19 0,0 1,523 883 L381,890 A19,19 0,0 1,379 852 Z
+                M384,912 L526,905 A19,19 0,0 1,528 943 L386,950 A19,19 0,0 1,384 912 Z
+                M681,890 A45,45 0,1 0,771 890 A45,45 0,1 0,681 890 Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="54" android:strokeLineCap="round"
+            android:pathData="M498,516 C521,438 595,440 621,504 M763,496 C787,419 858,422 882,483" />
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M774,621 Q767,561 824,587 L985,684 Q1020,712 979,732
+                L942,748 L997,814 C1028,855 978,892 943,853 L887,787
+                L856,823 Q822,851 812,806 Z" />
+    </group>
+</vector>
