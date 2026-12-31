@@ -8,6 +8,7 @@ on:
     paths:
       - windows/**
       - ferramentas/pacote.ps1
+      - ferramentas/telas-instalador.ps1
       - .github/workflows/windows-installer.yml
 permissions:
   contents: read
@@ -51,32 +52,7 @@ jobs:
       - name: Telas do assistente
         shell: pwsh
         continue-on-error: true
-        run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          New-Item -ItemType Directory -Force runs/telas | Out-Null
-          function Save-Screen($name) {
-              $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-              $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
-              $graphics = [System.Drawing.Graphics]::FromImage($image)
-              $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-              $image.Save("$PWD/runs/telas/$name.png")
-              $graphics.Dispose(); $image.Dispose()
-          }
-          $shell = New-Object -ComObject WScript.Shell
-          Start-Process dist/local/Stream-Setup-x64.exe
-          Start-Sleep -Seconds 8
-          $pages = '1-boas-vindas', '2-tarefas', '3-componentes', '4-resumo'
-          foreach ($page in $pages) {
-              $window = Get-Process | Where-Object { $_.ProcessName -like 'Stream-Setup*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-              if ($window) { $shell.AppActivate($window.Id) | Out-Null }
-              Start-Sleep -Seconds 2
-              Save-Screen $page
-              if ($page -ne $pages[-1]) {
-                  $shell.SendKeys('{ENTER}')
-                  Start-Sleep -Seconds 15
-              }
-          }
-          Get-Process | Where-Object ProcessName -like 'Stream-Setup*' | Stop-Process -Force
+        run: ./ferramentas/telas-instalador.ps1 -Prefixo novo -Telas '1-boas-vindas', '2-tarefas', '3-componentes', '4-resumo'
       - name: Instalar, usar e desinstalar
         shell: pwsh
         run: |
@@ -95,8 +71,15 @@ jobs:
               $process = Start-Process -FilePath dist\local\Stream-Setup-x64.exe -PassThru -ArgumentList `
                   '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DEPS=monitor,camera,xbox', "/LOG=$logs\$name.log"
               $handle = $process.Handle
-              if (!$process.WaitForExit(900000)) { $process.Kill(); throw "$name travou" }
-              if ($process.ExitCode -ne 0) { Get-Content "$logs\$name.log" -Tail 60; throw "$name saiu com $($process.ExitCode)" }
+              $finished = $process.WaitForExit(900000)
+              if (!$finished) { $process.Kill() }
+              $components = "$env:LOCALAPPDATA\Programs\StreamSetup\componentes.log"
+              if (Test-Path $components) { Copy-Item $components $logs -Force }
+              if (!$finished -or $process.ExitCode -ne 0) {
+                  Get-Content "$logs\$name.log" -Tail 60 | Write-Host
+                  if (Test-Path $components) { Get-Content $components | Write-Host }
+                  throw "$name falhou (codigo $($process.ExitCode))"
+              }
               $results = @(Select-String -Path "$logs\$name.log" -Pattern 'Stream componente (\w+): codigo (-?\d+)' |
                   ForEach-Object { [pscustomobject]@{ Nome = $_.Matches[0].Groups[1].Value; Codigo = [int]$_.Matches[0].Groups[2].Value } })
               Write-Host "$name -> $(($results | ForEach-Object { "$($_.Nome)=$($_.Codigo)" }) -join ' ')"
@@ -104,10 +87,7 @@ jobs:
           }
 
           $first = @(Install 'instalacao')
-          if (Test-Path "$env:LOCALAPPDATA\Programs\StreamSetup\componentes.log") {
-              Copy-Item "$env:LOCALAPPDATA\Programs\StreamSetup\componentes.log" $logs
-              Get-Content "$logs\componentes.log"
-          }
+          if (Test-Path "$logs\componentes.log") { Get-Content "$logs\componentes.log" }
           foreach ($file in 'launcher.exe', 'stream.exe', 'vcruntime140.dll', 'pacotes.txt', 'Iniciar.cmd',
                   'native\capture.exe', 'native\stream_video.dll', 'native\ffmpeg.exe', 'native\avcodec-63.dll') {
               if (!(Test-Path "$app\$file")) { throw "Faltou $file" }
@@ -128,9 +108,12 @@ jobs:
           if ($second.Count -ne 0) { throw 'A reinstalacao repetiu componentes ja instalados' }
           if (Get-Process launcher -ErrorAction SilentlyContinue) { throw 'O Stream nao foi fechado' }
 
+          ./ferramentas/telas-instalador.ps1 -Prefixo instalado -Telas '1-boas-vindas', '2-tarefas', '3-componentes'
+
           Start-Process "$env:LOCALAPPDATA\Programs\StreamSetup\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
           foreach ($try in 1..30) { if (!(Test-Path $app)) { break }; Start-Sleep -Seconds 1 }
           if (Test-Path $app) { Get-ChildItem -Recurse $app; throw 'A desinstalacao deixou arquivos' }
+          if (Test-Path (Join-Path ([Environment]::GetFolderPath('Startup')) 'Stream.lnk')) { throw 'O atalho de inicializacao ficou' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

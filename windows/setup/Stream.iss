@@ -28,7 +28,6 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 UsePreviousAppDir=no
-; The ZIP updater replaces the entire application directory.
 UninstallFilesDir={localappdata}\Programs\StreamSetup
 UninstallDisplayName=Stream
 UninstallDisplayIcon={app}\{#AppIcon}
@@ -90,7 +89,6 @@ Type: files; Name: "{app}\{#RelativePath}"
 #expr IncludeFile("Preparar.cmd")
 #expr IncludeFile("Preparar.ps1")
 #expr IncludeFile("pacotes.txt")
-#expr IncludeFile("Atualizar.ps1")
 #expr IncludeFile("CONTINUAR.md")
 #expr IncludeFile("versao.txt")
 #expr IncludeFile("native\capture.exe")
@@ -98,7 +96,6 @@ Type: files; Name: "{app}\{#RelativePath}"
 #expr IncludeFile("native\scene.exe")
 
 [UninstallDelete]
-Type: files; Name: "{userstartup}\Stream.lnk"; Check: IsStreamLink('{userstartup}\Stream.lnk')
 ; Copiados pelo Preparar.ps1, fora do registro do instalador.
 Type: files; Name: "{app}\native\ffmpeg.exe"
 Type: files; Name: "{app}\native\ffprobe.exe"
@@ -110,6 +107,7 @@ Type: files; Name: "{app}\native\avformat-63.dll"
 Type: files; Name: "{app}\native\avutil-61.dll"
 Type: files; Name: "{app}\native\swresample-7.dll"
 Type: files; Name: "{app}\native\swscale-10.dll"
+Type: files; Name: "{app}\native\ffmpeg.sha256"
 Type: files; Name: "{localappdata}\Programs\StreamSetup\componentes.log"
 Type: dirifempty; Name: "{app}\native"
 Type: dirifempty; Name: "{app}"
@@ -254,10 +252,10 @@ begin
   DepsPage := CreateInputOptionPage(wpSelectTasks,
     'O que instalar neste computador',
     'Marque só o que for usar. O que já existe aparece como instalado.',
-    'Tela extra: um segundo monitor para ver no outro aparelho. Se o Windows perguntar sobre o driver, escolha Instalar.' + #13#10 +
-    'Microfone: usa a voz do outro aparelho aqui. Na janela do VB-CABLE, clique em Install Driver. É um programa mantido por doações (vb-cable.com).' + #13#10 +
-    'Câmera: usa a câmera do outro aparelho em chamadas.' + #13#10 +
-    'Controle: usa o controle do outro aparelho em jogos.',
+    '• Tela extra: um segundo monitor para ver no outro aparelho. Se o Windows perguntar sobre o driver, escolha Instalar.' + #13#10 +
+    '• Microfone: usa a voz do outro aparelho aqui. Na janela do VB-CABLE, clique em Install Driver. É um programa mantido por doações (vb-cable.com).' + #13#10 +
+    '• Câmera: usa a câmera do outro aparelho em chamadas.' + #13#10 +
+    '• Controle: usa o controle do outro aparelho em jogos.',
     False, True);
   DownloadPage := CreateDownloadPage('Baixando o que falta', 'Os arquivos vêm direto dos fabricantes e são conferidos.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
@@ -292,6 +290,15 @@ begin
   end;
 end;
 
+function PackageTitle(Name: String): String;
+var
+  I: Integer;
+begin
+  Result := Name;
+  for I := 0 to LastDep do
+    if (Name <> '') and (Pos(Name, DepPackages(I)) > 0) then Result := DepTitle(I);
+end;
+
 function DownloadSelected: Boolean;
 var
   I, P, Count: Integer;
@@ -324,7 +331,8 @@ begin
       if DownloadPage.AbortedByUser then
         Log('Stream: download cancelado')
       else
-        SuppressibleMsgBox('Não foi possível baixar os componentes. Confira a internet e tente de novo.' + #13#10#13#10 +
+        SuppressibleMsgBox('Não foi possível baixar ' + PackageTitle(DownloadPage.LastBaseNameOrUrl) + '.' + #13#10 +
+          'Confira a internet e tente de novo. Se for um item opcional, clique em Voltar e desmarque.' + #13#10#13#10 +
           GetExceptionMessage, mbCriticalError, MB_OK, IDOK);
       Result := False;
     end;
@@ -358,22 +366,20 @@ begin
     Result := Result + NewLine + MemoTasksInfo;
 end;
 
-{ Fecha o Stream desta pasta, com aviso. Outras copias continuam abertas. }
-function CloseStream(Dir: String): Boolean;
+{ Fecha o Stream desta pasta, com aviso. Na instalacao, tambem copias portateis abertas. }
+function CloseStream(Script, Dir, Extra: String): Boolean;
 var
-  Running: String;
+  Command: String;
 begin
   Result := True;
-  StringChangeEx(Dir, '''', '''''', True);
-  Running := '@(Get-Process launcher,stream,capture,scene,ffmpeg,ffplay,ffprobe -ErrorAction SilentlyContinue | ' +
-    'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AddBackslash(Dir) + ''', [StringComparison]::OrdinalIgnoreCase) })';
-  if RunPowerShell('-Command "if(' + Running + '.Count){exit 10}"') <> 10 then Exit;
+  Command := '-File ' + AddQuotes(Script) + ' -Destino ' + AddQuotes(Dir) + Extra + ' -Acao ';
+  if RunPowerShell(Command + 'Abertos') <> 10 then Exit;
   if SuppressibleMsgBox('O Stream está aberto. Posso fechar para continuar?', mbConfirmation, MB_YESNO, IDYES) <> IDYES then
   begin
     Result := False;
     Exit;
   end;
-  Result := RunPowerShell('-Command "' + Running + ' | Stop-Process -Force; Start-Sleep -Seconds 1"') = 0;
+  Result := RunPowerShell(Command + 'Fechar') = 0;
 end;
 
 function InstallDependency(Index: Integer): Integer;
@@ -390,7 +396,8 @@ var
 begin
   Result := '';
   Notes := '';
-  if not CloseStream(WizardDirValue) then
+  LoadInventory;
+  if not CloseStream(ExpandConstant('{tmp}\Preparar.ps1'), WizardDirValue, ' -Portatil') then
   begin
     Result := 'Feche o Stream (ícone perto do relógio, Sair do Stream) e abra o instalador de novo.';
     Exit;
@@ -446,7 +453,7 @@ end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := CloseStream(ExpandConstant('{app}'));
+  Result := CloseStream(ExpandConstant('{app}\Preparar.ps1'), ExpandConstant('{app}'), '');
 end;
 
 function IsStreamLink(Path: String): Boolean;
@@ -463,6 +470,13 @@ begin
   except
     Log('Keeping unreadable shortcut ' + Path);
   end;
+end;
+
+{ Um Check em [UninstallDelete] so e avaliado na instalacao, quando o atalho ainda nao existe. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and IsStreamLink('{userstartup}\Stream.lnk') then
+    DeleteFile(ExpandConstant('{userstartup}\Stream.lnk'));
 end;
 
 function NeedsCopy(RelativePath, ExpectedHash: String): Boolean;

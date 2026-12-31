@@ -30,7 +30,7 @@ $env:STREAM_NATIVE="1"
 .\stream.exe play 127.0.0.1:4343
 ~~~
 
-STREAM_NATIVE habilita o novo player SDR D3D11VA. O adaptador de vídeo usa DLLs compartilhadas do FFmpeg. A cópia local em dist/local/native já as contém. O ZIP inclui a ponte stream_video.dll, sem os binários de terceiros. Para usar o modo nativo no ZIP, coloque na subpasta native as DLLs da distribuição **FFmpeg 9.1 full shared x64** do [Gyan](https://www.gyan.dev/ffmpeg/builds/), incluindo avcodec-63.dll, avformat-63.dll e avutil-61.dll. O SHA-256 do arquivo 7z testado foi 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7. Para usar ffplay no lugar da ponte, deixe STREAM_NATIVE desativado.
+STREAM_NATIVE habilita o novo player SDR D3D11VA. O adaptador de vídeo usa DLLs compartilhadas do FFmpeg. A cópia local em dist/local/native já as contém. O instalador inclui a ponte stream_video.dll e baixa o FFmpeg durante a instalação. Numa cópia sem ele, coloque na subpasta native as DLLs da distribuição **FFmpeg 9.1 full shared x64** do [Gyan](https://www.gyan.dev/ffmpeg/builds/), incluindo avcodec-63.dll, avformat-63.dll e avutil-61.dll. O SHA-256 do arquivo 7z testado foi 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7. Para usar ffplay no lugar da ponte, deixe STREAM_NATIVE desativado.
 
 O player nativo trabalha apenas com vídeo. Para som ao vivo, use o canal Opus separado. O tom sintético multiplexado só é audível no ffplay. Em modo nativo, Escape fecha a janela. A opção verify mantém o cliente sem janela e usa FFmpeg para verificar a decodificação.
 

@@ -1,11 +1,13 @@
 # Windows PowerShell 5.1 x64. No registry changes or system-wide PATH edits.
 [CmdletBinding()]
-param([ValidateSet('Menu','Tudo','Video','Monitor','Audio','Camera','Xbox','Verificar','Cache','Inventario')][string]$Acao='Menu',
+param([ValidateSet('Menu','Tudo','Video','Monitor','Audio','Camera','Xbox','Verificar','Cache','Inventario','Abertos','Fechar')][string]$Acao='Menu',
       [string]$Cache='',
       # Modo usado pelo instalador: pasta do Stream, arquivo de saida e sem perguntas.
       [string]$Destino='',
       [string]$Saida='',
-      [switch]$Instalador)
+      [switch]$Instalador,
+      # Com Abertos/Fechar: inclui copias portateis abertas em outras pastas.
+      [switch]$Portatil)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 # Aberto a partir de um PowerShell 7, o 5.1 herda modulos que nao carregam.
@@ -81,7 +83,9 @@ function Get-Inventory {
     $audio=@($devices | Where-Object {$_.Class -eq 'AudioEndpoint' -and $_.Status -eq 'OK' -and $_.FriendlyName -match 'VB-Audio Virtual Cable|CABLE (Input|Output)'})
     $bus=@($devices | Where-Object {$_.FriendlyName -match 'ViGEm|Virtual Gamepad Emulation'})
     [pscustomobject]@{
-        Video=!( @($required | Where-Object {!(Test-Path -LiteralPath (Join-Path $native $_))}).Count )
+        Video=(!@($required | Where-Object {!(Test-Path -LiteralPath (Join-Path $native $_))}).Count) -and
+            (Test-Path -LiteralPath (Join-Path $native 'ffmpeg.sha256')) -and
+            ((Get-Content -LiteralPath (Join-Path $native 'ffmpeg.sha256') -TotalCount 1) -eq $packages['ffmpeg.zip'][1])
         Monitor=[bool]($monitor | Where-Object Status -eq 'OK')
         MonitorRegistrado=($mttvdd.Count -gt 0)
         Audio=([bool]($audio | Where-Object InstanceId -match 'MMDEVAPI\\\{0\.0\.0\.') -and [bool]($audio | Where-Object InstanceId -match 'MMDEVAPI\\\{0\.0\.1\.'))
@@ -108,10 +112,12 @@ function Install-Component([string]$Name){
                     $file=Join-Path $bin $item
                     $dest=Join-Path $native $item
                     if(!$Instalador -and (Test-Path -LiteralPath $dest) -and (Get-Sha256Hex $dest) -ne (Get-Sha256Hex $file)){
-                        throw "Versao diferente em $dest. Extraia o Stream em uma nova pasta."
+                        throw "Versao diferente em $dest. Abra o instalador do Stream de novo."
                     }
                     if($Instalador -or !(Test-Path -LiteralPath $dest)){Copy-Item -LiteralPath $file -Destination $dest -Force}
                 }
+                # Gravado so depois de copiar tudo: sem ele, o instalador baixa e copia de novo.
+                Set-Content -LiteralPath (Join-Path $native 'ffmpeg.sha256') -Value $packages['ffmpeg.zip'][1] -Encoding Ascii
             }
             'Monitor' {
                 Expand-Archive -LiteralPath (Get-PackageFile 'vdd.zip') -DestinationPath "$work\display"
@@ -143,6 +149,33 @@ function Install-Component([string]$Name){
             }
         }
     } finally {Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
+}
+if($Acao -in 'Abertos','Fechar'){
+    # Abertos sai com 10 quando ha um Stream desta pasta em execucao.
+    if(!$Destino){$Destino=$ScriptDir}
+    $names='launcher.exe','stream.exe','capture.exe','scene.exe','ffmpeg.exe','ffplay.exe','ffprobe.exe'
+    $folders=@($Destino)
+    if($Portatil){
+        $folders+=@(Get-CimInstance Win32_Process -Filter "Name='launcher.exe'" | Where-Object ExecutablePath |
+            ForEach-Object {Split-Path -Parent $_.ExecutablePath} |
+            Where-Object {Test-Path -LiteralPath (Join-Path $_ 'Iniciar.cmd')})
+    }
+    function Get-StreamProcess {
+        Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.Name -in $names} | Where-Object {
+            $path=$_.ExecutablePath
+            @($folders | Where-Object {$path.StartsWith($_.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)}).Count
+        }
+    }
+    $open=@(Get-StreamProcess)
+    if($Acao -eq 'Abertos'){if($open.Count){exit 10};exit 0}
+    # Primeiro o painel e o host: os auxiliares veem o canal fechar e devolvem som e telas.
+    $open | Where-Object {$_.Name -in 'launcher.exe','stream.exe' -and $_.CommandLine -notmatch '-worker'} |
+        ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}
+    Start-Sleep -Seconds 5
+    Get-StreamProcess | ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}
+    Start-Sleep -Seconds 1
+    if(@(Get-StreamProcess).Count){exit 1}
+    exit 0
 }
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 if($Acao -eq 'Cache'){

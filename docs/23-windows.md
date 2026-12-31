@@ -8,20 +8,25 @@ Clique com o botão direito para abrir **Configurações**, alterar **Iniciar co
 
 ## Instalação por usuário
 
-Execute o instalador x64 para registrar o Stream em **Aplicativos instalados** e no menu Iniciar. A opção **Abrir o Stream ao entrar no Windows** vem marcada na primeira instalação. O instalador e a bandeja usam o mesmo atalho de inicialização. Ele executa `Iniciar.cmd --tray` com a detecção do codificador de vídeo.
+A entrega para Windows é um único arquivo, `Stream-Setup-x64.exe`. Ele registra o Stream em **Aplicativos instalados** e no menu Iniciar, mostra o que falta no computador e instala o que for marcado, como descrito no [guia de instalação](../windows/setup/CONTINUAR.md). A opção **Abrir o Stream ao entrar no Windows** vem marcada na primeira instalação. O instalador e a bandeja usam o mesmo atalho de inicialização. Ele executa `Iniciar.cmd --tray` com a detecção do codificador de vídeo.
 
-O destino é `%LOCALAPPDATA%\Programs\Stream`. Uma cópia portátil idêntica nessa pasta pode ser registrada em uso. Para trocar de versão, encerre o Stream antes de instalar. A desinstalação remove os arquivos do pacote e os atalhos, preservando configurações e backups pessoais. Os drivers opcionais continuam disponíveis em `Preparar.cmd`.
+O destino é `%LOCALAPPDATA%\Programs\Stream`. Para trocar de versão, abra o instalador novo. A desinstalação remove os arquivos do programa, o FFmpeg baixado e os atalhos, preservando configurações e backups pessoais. Os drivers e o OBS continuam instalados.
 
-### Gerar o instalador offline
+Para automatizar, use `/VERYSILENT /NORESTART` e `/DEPS=monitor,audio,camera,xbox`. O VB-CABLE abre a janela própria, mesmo assim.
 
-Use o Inno Setup 6 atualizado e uma pasta de distribuição x64 já preparada com o FFmpeg compartilhado de `Preparar.cmd`. Grave em `versao.txt` a identificação dessa compilação em uma linha. Para personalizar o ícone, inclua `Stream.ico` na raiz do pacote. A partir da raiz do projeto, execute no PowerShell com o caminho absoluto da distribuição.
+### Gerar o instalador
+
+O workflow [windows-installer](../.github/workflows/windows-installer.yml) compila, instala num Windows limpo e publica o instalador como artefato. Numa tag `v<versão>` ele anexa o arquivo a uma release em rascunho.
+
+Para gerar no seu computador, com Visual Studio, Inno Setup 6 e o SDK do FFmpeg, execute num Developer PowerShell x64 a partir da raiz do projeto.
 
 ~~~powershell
-$payload = (Resolve-Path '.\dist\local\Stream').Path
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DPayload=$payload" .\windows\setup\Stream.iss
+cmd /c windows\build.cmd
+cargo build --locked --profile distribution --features ui
+./ferramentas/pacote.ps1
 ~~~
 
-O resultado fica em `dist/local/Stream-Setup-x64.exe`. A lista de arquivos em [Stream.iss](../windows/setup/Stream.iss) exclui dados de usuário e versões anteriores. Mantenha a lista de DLLs alinhada com `Preparar.cmd` ao atualizar o FFmpeg.
+O resultado fica em `dist/local/Stream-Setup-x64.exe`. A lista de arquivos está em [Stream.iss](../windows/setup/Stream.iss). Os endereços e os SHA-256 dos downloads estão em [pacotes.txt](../windows/setup/pacotes.txt). Mantenha a lista de DLLs do FFmpeg alinhada entre o `Stream.iss` e o `Preparar.ps1`.
 
 ## Conectar ao Windows com o mouse
 
@@ -52,7 +57,7 @@ No Mac, o menu **Enviar ao Windows** inclui Iniciar, Alt+Tab, Win+Tab, Win+D, Wi
 
 O mouse inclui arrasto, botão central, dois botões laterais e rolagem vertical e horizontal. O player solta os comandos ao perder o foco. No Mac, clique dentro da imagem, fora das faixas pretas.
 
-Para até quatro controles do tipo Xbox, conecte-os ao cliente e use um host com ViGEmBus já instalado. No pacote de periféricos, use Preparar.cmd para instalar o barramento opcional. O cliente Mac oferece controles e vibração nas opções de conexão. Os botões, direcionais, gatilhos e analógicos são enviados como controle Xbox 360 virtual. A vibração depende do hardware. No Mac, os motores são aproximados por intensidade e textura tátil.
+Para até quatro controles do tipo Xbox, conecte-os ao cliente e use um host com ViGEmBus já instalado. Para instalar o barramento opcional, abra o instalador e marque **Controle de videogame**. O cliente Mac oferece controles e vibração nas opções de conexão. Os botões, direcionais, gatilhos e analógicos são enviados como controle Xbox 360 virtual. A vibração depende do hardware. No Mac, os motores são aproximados por intensidade e textura tátil.
 
 A descoberta usa broadcast IPv4 e UDP 4344. A sessão usa UDP 4343. Confira a permissão de rede local. No Windows, mantenha o FFmpeg no PATH e os auxiliares na pasta native. O host rápido usa H.264 NVENC. O cliente Windows exige as DLLs do FFmpeg indicadas no GUIA.md.
 

@@ -34,8 +34,8 @@ foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
 }
 
 Copy-Item -LiteralPath 'desktop/assets/stream.ico' -Destination "$stage/Stream.ico"
-foreach ($setupFile in @('Iniciar.cmd', 'Preparar.cmd', 'Preparar.ps1', 'pacotes.txt', 'Atualizar.ps1', 'CONTINUAR.md')) {
-    $raw = [IO.File]::ReadAllText((Join-Path 'windows/setup' $setupFile), [Text.UTF8Encoding]::new($false))
+foreach ($setupFile in @('Iniciar.cmd', 'Preparar.cmd', 'Preparar.ps1', 'pacotes.txt', 'CONTINUAR.md')) {
+    $raw = [IO.File]::ReadAllText((Resolve-Path "windows/setup/$setupFile").ProviderPath, [Text.UTF8Encoding]::new($false))
     $crlf = ($raw -replace "`r`n", "`n") -replace "`n", "`r`n"
     [IO.File]::WriteAllText((Join-Path (Resolve-Path $stage) $setupFile), $crlf, [Text.UTF8Encoding]::new($false))
 }
@@ -47,6 +47,15 @@ $version = $Matches[1]
 
 foreach ($item in @('stream.exe', 'launcher.exe', 'engine.dll', 'native/stream_video.dll', 'native/capture.exe', 'native/scene.exe')) {
     Assert-MZHeader (Join-Path $stage $item)
+}
+
+# Copia local para rodar sem instalar, com o FFmpeg do SDK.
+New-Item -Force -ItemType Directory 'dist/local/native' | Out-Null
+Get-ChildItem -LiteralPath $stage -File | Copy-Item -Destination 'dist/local' -Force
+Get-ChildItem -LiteralPath "$stage/native" -File | Copy-Item -Destination 'dist/local/native' -Force
+$sdk = if ($env:STREAM_SDK) { $env:STREAM_SDK } else { 'target/ffmpeg-sdk/ffmpeg-9.1-full_build-shared' }
+if (Test-Path -LiteralPath "$sdk/bin") {
+    Copy-Item -Path "$sdk/bin/*.dll", "$sdk/bin/ff*.exe" -Destination 'dist/local/native' -Force
 }
 
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
